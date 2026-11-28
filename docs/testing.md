@@ -27,7 +27,7 @@ Paths after the task run only those files or folders, and flags such as `--filte
 
 ```bash
 deno task test:integration server/outbox/postgres-repository.integration.test.ts
-deno task test:integration --filter "claims" server/outbox/
+deno task test:integration --filter "removeProcessed" server/outbox/
 ```
 
 `infra/compose.integration.yml` defines the containers under the compose project `ts-libs-it`.
