@@ -13,19 +13,19 @@
 
 /** The child `deno test` grants, and the reasons for them, are in the comment on the task. */
 const BASE_ARGS = [
-  "test",
-  "--no-prompt",
-  "--allow-read",
-  "--allow-env",
-  "--allow-net",
-  "--allow-write=.volumes",
-  "--ignore=.volumes",
+  `test`,
+  `--no-prompt`,
+  `--allow-read`,
+  `--allow-env`,
+  `--allow-net`,
+  `--allow-write=.volumes`,
+  `--ignore=.volumes`,
 ]
 
-const TIER_GLOB = "**/*.integration.test.ts"
+const TIER_GLOB = `**/*.integration.test.ts`
 
 /** `deno test` flags whose value may follow as a separate argument. */
-const VALUE_FLAGS = new Set(["--filter", "--reporter", "--junit-path"])
+const VALUE_FLAGS = new Set([`--filter`, `--reporter`, `--junit-path`])
 
 /** The arguments after `deno`: the tier's flags, the arguments given, and the glob if no path is. */
 export function integrationTestArgs(args: string[]): string[] {
