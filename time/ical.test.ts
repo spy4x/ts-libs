@@ -1,7 +1,8 @@
 // Behaviour tests for the lossless iCalendar model. Fixtures under `testdata/ical/` are recorded
-// from Stalwart 0.16 and Radicale 3.5 (text anonymised, octet lengths kept) or hand-written in
-// the shape Tasks.org, Thunderbird, Apple Calendar, Nextcloud and Outlook produce. Deterministic:
-// a fixed-seed generator, explicit zones, no host clock.
+// from Stalwart 0.16 and Radicale 3.5 (text anonymised, octet lengths kept), recorded Outlook
+// (Exchange 2010) and Thunderbird exports taken from other projects' test suites (`SOURCES.md`),
+// or hand-written in the shape Tasks.org, Thunderbird, Apple Calendar, Nextcloud and Outlook
+// produce. Deterministic: a fixed-seed generator, explicit zones, no host clock.
 
 import { assert, assertEquals, assertExists, assertThrows } from "@std/assert"
 import {
@@ -37,7 +38,7 @@ async function fixtures(): Promise<Map<string, string>> {
       out.set(entry.name, await Deno.readTextFile(new URL(entry.name, FIXTURES)))
     }
   }
-  assertEquals(out.size, 12, "expected 12 recorded and hand-written fixtures")
+  assertEquals(out.size, 14, "expected 14 recorded and hand-written fixtures")
   return out
 }
 
@@ -440,6 +441,49 @@ Deno.test("resolveInstant resolves Thunderbird's legacy TZID through the documen
   assertEquals(start.tzid, "/mozilla.org/20070129_1/America/New_York")
   assertEquals(resolveInstant(start, { root })?.toISOString(), "2026-10-20T13:00:00.000Z")
   assertEquals(resolveInstant(due, { root })?.toISOString(), "2026-12-15T22:00:00.000Z")
+})
+
+Deno.test("resolveInstant resolves a recorded Outlook export's Windows TZID, with and without its VTIMEZONE", async () => {
+  const text = await fixture("outlook-exchange-recorded.ics")
+  const root = parse(text)
+  const start = readDate(getProperty(child(root, "VEVENT"), "DTSTART")!)!
+  assertEquals(start.tzid, "Romance Standard Time")
+  // 06:00 in Paris on 24 October 2017 is summer time, +02:00.
+  assertEquals(resolveInstant(start)?.toISOString(), "2017-10-24T04:00:00.000Z")
+  assertEquals(resolveInstant(start, { root })?.toISOString(), "2017-10-24T04:00:00.000Z")
+  // Under a name the Windows table does not know, only the recorded VTIMEZONE can resolve it.
+  const renamed = parse(text.replaceAll("Romance Standard Time", "Head Office"))
+  const custom = readDate(getProperty(child(renamed, "VEVENT"), "DTSTART")!)!
+  assertEquals(custom.tzid, "Head Office")
+  assertEquals(resolveInstant(custom, { root: renamed })?.toISOString(), "2017-10-24T04:00:00.000Z")
+  assertEquals(resolveInstant(custom), undefined)
+})
+
+Deno.test("resolveInstant resolves a recorded Thunderbird export through its historical VTIMEZONE, in summer and in winter", async () => {
+  const text = await fixture("thunderbird-recorded.ics")
+  const start = readDate(getProperty(child(parse(text), "VEVENT"), "DTSTART")!)!
+  assertEquals(start.tzid, "Europe/London")
+  // 15:00 in London on 23 October 2024 is British Summer Time, +01:00.
+  assertEquals(resolveInstant(start)?.toISOString(), "2024-10-23T14:00:00.000Z")
+  // Under a name that is no IANA zone, only Thunderbird's VTIMEZONE can resolve it.
+  const renamed = text.replaceAll("Europe/London", "Head Office")
+  const summerRoot = parse(renamed)
+  const summer = readDate(getProperty(child(summerRoot, "VEVENT"), "DTSTART")!)!
+  assertEquals(summer.tzid, "Head Office")
+  assertEquals(resolveInstant(summer), undefined)
+  assertEquals(
+    resolveInstant(summer, { root: summerRoot })?.toISOString(),
+    "2024-10-23T14:00:00.000Z",
+  )
+  const winterRoot = parse(
+    renamed.replace("Head Office:20241023T150000", "Head Office:20241215T150000"),
+  )
+  const winter = readDate(getProperty(child(winterRoot, "VEVENT"), "DTSTART")!)!
+  assertEquals(winter.date, "2024-12-15")
+  assertEquals(
+    resolveInstant(winter, { root: winterRoot })?.toISOString(),
+    "2024-12-15T15:00:00.000Z",
+  )
 })
 
 Deno.test("resolveInstant leaves a TZID with no VTIMEZONE and no Windows name unresolved, whatever the viewer's zone", async () => {
