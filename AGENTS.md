@@ -14,10 +14,11 @@ deno task check:cold               # the same as CI runs it: CI=true and an empt
 deno task test net/                # one package's unit tests, seconds
 deno task test net/ip.test.ts      # one file
 deno task services:up && deno task test:integration   # the integration tier (Docker)
+deno task test:integration server/outbox/postgres-repository.integration.test.ts   # one integration file
 deno task llms                     # regenerate llms.txt
 ```
 
-A plain `deno test` runs the unit tier only. `deno task check:all` is `check`, then the
+A plain `deno test` runs the integration files too; `deno task test` is the unit tier. `deno task check:all` is `check`, then the
 integration tier.
 
 ## Runtime

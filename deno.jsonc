@@ -53,8 +53,8 @@
     // `kv-store-deno.test.ts` open an in-memory Deno KV database; a member's
     // `unstable` setting does not reach `deno test` run from the root.
     //
-    // `--ignore` replaces both `exclude` lists below for this run, so it names the other tiers
-    // and `.volumes` itself. A package alone: `deno task test net/`.
+    // `--ignore` adds to the `exclude` lists below rather than replacing them. It names the
+    // integration tier, which the root `test.exclude` lets in. A package alone: `deno task test net/`.
     //
     // `platform/universal/core-bundle.test.ts` runs on its own, as `test:bundle`, with
     // `--allow-run=deno` added: it runs `deno bundle` to prove the `money-core` and `color-core`
@@ -77,10 +77,12 @@
     // purpose: a test that needs a real folder (not a fake filesystem) gets one under
     // `.volumes/it/` through `createScratchFolder` (#73), never `Deno.makeTempDir()`, which
     // writes outside this grant and stays refused.
-    // The root `test.exclude` keeps this tier out of a plain `deno test`. `--ignore=.volumes`
-    // replaces that list, and the glob is quoted so that Deno expands it: a path to one file, as
-    // the task shell would pass it, stays excluded (Deno 2.9.7).
-    "test:integration": "deno test --no-prompt --allow-read --allow-env --allow-net --allow-write=.volumes --ignore=.volumes '**/*.integration.test.ts'",
+    // These `deno test` flags (`--no-prompt --allow-read --allow-env --allow-net
+    // --allow-write=.volumes --ignore=.volumes`) live in `infra/scripts/test-integration.ts`
+    // (#927). It adds the glob only when no path is given, because the task shell has no `$@`: a
+    // path is appended after the command, so a glob in the task would run the whole tier anyway.
+    // `deno task test:integration server/outbox/` runs one folder; with no argument, the tier.
+    "test:integration": "deno run --allow-run=deno infra/scripts/test-integration.ts",
     // `@spy4x/server/images` against the real `vips` and `exiftool` (#762), which neither tier
     // installs: CI's `vips` step adds them to the Deno image, and `docs/testing.md` gives the local
     // command. Files named `*.vips.test.ts`; `--ignore=.volumes` as in `test:integration`.
@@ -224,10 +226,11 @@
     "semiColons": false,
     "proseWrap": "preserve"
   },
-  // A plain `deno test` runs the unit tier only. The tier tasks pass `--ignore`, which replaces
-  // this list.
+  // Every `deno test` honours this list, `--ignore` or not, and drops an explicit path it matches,
+  // so the integration tier stays off it: `deno task test:integration <path>` needs that path.
+  // A plain `deno test` therefore runs the integration files too; `deno task test` is the unit tier.
   "test": {
-    "exclude": [".volumes", "**/*.integration.test.ts", "**/*.vips.test.ts"]
+    "exclude": [".volumes", "**/*.vips.test.ts"]
   },
   "lint": {
     "rules": {

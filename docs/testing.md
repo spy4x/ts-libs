@@ -11,8 +11,9 @@ name alone puts a test in a tier.
 | Permissions  | `--allow-read --allow-env` | the unit grants, `--allow-net` and `--allow-write=.volumes`    | the unit grants, `--allow-write=.volumes` and `--allow-run` |
 | Needs Docker | no                         | yes                                                            | no, but the programs (below)                                |
 
-`deno task check` runs the unit tier and formats, lints and type-checks every tier. A plain
-`deno test` runs the unit tier only: the root `test.exclude` leaves the other two out.
+`deno task check` runs the unit tier and formats, lints and type-checks every tier. Use
+`deno task test` for the unit tier: a plain `deno test` runs the integration files too, since the
+root `test.exclude` leaves out only the vips tier.
 
 ## Running the integration tier
 
@@ -20,6 +21,13 @@ name alone puts a test in a tier.
 deno task services:up          # the eight services; returns when all are healthy
 deno task test:integration
 deno task services:down        # stops them and drops their volumes
+```
+
+Paths after the task run only those files or folders, and flags such as `--filter` pass through:
+
+```bash
+deno task test:integration server/outbox/postgres-repository.integration.test.ts
+deno task test:integration --filter "claims" server/outbox/
 ```
 
 `infra/compose.integration.yml` defines the containers under the compose project `ts-libs-it`.
