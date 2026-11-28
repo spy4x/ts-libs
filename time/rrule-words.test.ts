@@ -120,11 +120,12 @@ Deno.test(`describeRrule says "the last Friday of the month" in every language`,
     es: `Mensualmente, el último viernes`,
     de: `Monatlich am letzten Freitag`,
     "pt-BR": `Mensalmente na última sexta-feira`,
-    ar: `شهريًا في يوم الجمعة الأخير`,
+    ar: `\u2068شهريًا\u2069 في \u2068يوم \u2068الجمعة\u2069 الأخير\u2069`,
     fr: `Tous les mois, le dernier vendredi`,
     ja: `毎月、最終金曜日`,
     "zh-CN": `每月的最后一个星期五`,
   }
+  // Arabic wraps each inserted value in U+2068 … U+2069 (platform i18n, right-to-left).
   for (const language of LANGUAGES) {
     assertEquals(say(`FREQ=MONTHLY;BYDAY=-1FR`, language), expected[language], language)
   }
@@ -162,12 +163,12 @@ Deno.test(`describeRrule picks each language's plural form for intervals and cou
     [`ru`, `FREQ=DAILY;COUNT=3`, `Ежедневно, 3 раза`],
     [`ru`, `FREQ=DAILY;COUNT=5`, `Ежедневно, 5 раз`],
     [`ar`, `FREQ=WEEKLY;INTERVAL=2`, `كل أسبوعين`],
-    [`ar`, `FREQ=WEEKLY;INTERVAL=3`, `كل 3 أسابيع`],
-    [`ar`, `FREQ=WEEKLY;INTERVAL=11`, `كل 11 أسبوعًا`],
-    [`ar`, `FREQ=DAILY;COUNT=1`, `يوميًا، مرة واحدة`],
-    [`ar`, `FREQ=DAILY;COUNT=2`, `يوميًا، مرتين`],
-    [`ar`, `FREQ=DAILY;COUNT=3`, `يوميًا، 3 مرات`],
-    [`ar`, `FREQ=DAILY;COUNT=100`, `يوميًا، 100 مرة`],
+    [`ar`, `FREQ=WEEKLY;INTERVAL=3`, `كل \u20683\u2069 أسابيع`],
+    [`ar`, `FREQ=WEEKLY;INTERVAL=11`, `كل \u206811\u2069 أسبوعًا`],
+    [`ar`, `FREQ=DAILY;COUNT=1`, `\u2068يوميًا\u2069، مرة واحدة`],
+    [`ar`, `FREQ=DAILY;COUNT=2`, `\u2068يوميًا\u2069، مرتين`],
+    [`ar`, `FREQ=DAILY;COUNT=3`, `\u2068يوميًا\u2069، \u20683\u2069 مرات`],
+    [`ar`, `FREQ=DAILY;COUNT=100`, `\u2068يوميًا\u2069، \u2068100\u2069 مرة`],
     [`es`, `FREQ=DAILY;COUNT=1`, `Diariamente, 1 vez`],
     [`es`, `FREQ=DAILY;COUNT=2`, `Diariamente, 2 veces`],
     [`zh-CN`, `FREQ=MONTHLY;INTERVAL=3`, `每3个月`],
