@@ -47,6 +47,7 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/server/lockout`](lockout/mod.ts): An escalating lockout for any secret a person can guess. A lock keyed by something a stranger can name (a sign-in name) can be held for as long as the stranger keeps guessing; pass the `devices` option so a browser that passed the check before is counted on its own.
 - [`@spy4x/server/lockout/memory-store`](lockout/memory-store.ts): The in-memory `LockoutStore`, held to the same contract as the Postgres one.
 - [`@spy4x/server/lockout/postgres`](lockout/postgres.ts): The Postgres `LockoutStore`, over a table and columns the caller names.
+- [`@spy4x/server/mcp`](mcp/mod.ts): An MCP server's protocol, with no dependency beyond web standards: tools, the stateless 2026-07-28 revision, the `initialize` handshake for 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05, Streamable HTTP as a `Request` to `Response` function, and a stdio loop over Web Streams.
 - [`@spy4x/server/mcp-oauth`](mcp-oauth/mod.ts): Single-user OAuth 2.1 for remote MCP connectors.
 - [`@spy4x/server/mcp-oauth/memory-store`](mcp-oauth/memory-store.ts): The in-memory `OAuthStore`.
 - [`@spy4x/server/mcp-oauth/kv-store`](mcp-oauth/kv-store.ts): The Deno KV `OAuthStore`.

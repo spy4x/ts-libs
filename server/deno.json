@@ -35,6 +35,7 @@
     "./lockout": "./lockout/mod.ts",
     "./lockout/memory-store": "./lockout/memory-store.ts",
     "./lockout/postgres": "./lockout/postgres.ts",
+    "./mcp": "./mcp/mod.ts",
     "./mcp-oauth": "./mcp-oauth/mod.ts",
     "./mcp-oauth/memory-store": "./mcp-oauth/memory-store.ts",
     "./mcp-oauth/kv-store": "./mcp-oauth/kv-store.ts",
