@@ -211,6 +211,12 @@ describe("batches", () => {
     })
   }
 
+  it("answers a batch of exactly 20", async () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => legacy("ping", {}, i))
+    const answer = await demoServer().handle(twenty, { session: { protocolVersion: "2025-03-26" } })
+    assertEquals((answer as JsonRpcResponse[]).length, 20)
+  })
+
   it("refuses a batch of more than 20 whole, running none", async () => {
     let calls = 0
     const server = createMcpServer({ name: "n", version: "1" })

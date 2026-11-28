@@ -242,6 +242,14 @@ describe("legacy requests", () => {
   })
 })
 
+describe("hostile bodies", () => {
+  it("answers deeply nested JSON under the cap without crashing", async () => {
+    const depth = 200_000
+    const res = await demoHandler()(post("[".repeat(depth) + "]".repeat(depth)))
+    assertEquals([res.status, (await res.json())[0].error.code], [200, -32600])
+  })
+})
+
 describe("invalid JSON", () => {
   it("is answered with 400 and -32700", async () => {
     const res = await demoHandler()(post("{not json"))
