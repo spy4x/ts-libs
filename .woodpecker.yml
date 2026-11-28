@@ -132,7 +132,9 @@ steps:
       # cold script compares the lockfile before and after and fails the run when it changed.
       # `publish:dry` (#190) runs in the same cold cache on every PR: a failure only publishing
       # catches, such as two packages importing each other, then fails the PR instead of the tag.
-      - deno task check:cold check publish:dry
+      # `install:frozen` (#916) runs first: it installs every dependency and fails on a lockfile
+      # entry that no task in `check` resolves, which the before-and-after compare cannot see.
+      - deno task check:cold install:frozen check publish:dry
 
   # Fails when a workspace member does not exist on JSR yet (#914): `deno publish` then fails only
   # in the tag build, which is how v1.119.0 to v1.122.0 never reached JSR. Its own step so the

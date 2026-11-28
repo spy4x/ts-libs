@@ -46,6 +46,10 @@
     // under `.volumes/denodir/`, removed afterwards. A task rather than a shell block so that
     // nobody runs `rm` on a shell variable — see `infra/scripts/cold-check.ts`.
     "check:cold": "deno run --allow-read=.volumes,deno.lock --allow-write=.volumes --allow-run=deno infra/scripts/cold-check.ts",
+    // Installs every dependency without touching `deno.lock`, and fails when the lockfile misses
+    // an entry (#916). Tasks run by `check` may never resolve such an entry, so CI runs this first
+    // in its cold cache: `deno task check:cold install:frozen check publish:dry`.
+    "install:frozen": "deno install --frozen",
     // Every test in the workspace reads its own sources, and a few read env
     // vars. Both grants are as narrow as the tests allow; they are repo-wide
     // only because `deno test` discovers every member's suite in one process.

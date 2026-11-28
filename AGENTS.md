@@ -83,7 +83,7 @@ an interface an app implements (`BillingProvider`, a store, the double an app wr
 tests): a new member is optional, or it waits for 2.0 (#565).
 
 1. One PR sets `version` in every `<dir>/deno.json` to the new version, and passes
-   `deno task check:cold check publish:dry`.
+   `deno task check:cold install:frozen check publish:dry`.
 2. After it merges, tag that merge commit on `main` with `v<version>` and push the tag without
    asking. Woodpecker's `publish` step runs `deno publish` with the `JSR_TOKEN` secret after the
    unit and integration steps pass.
@@ -120,7 +120,8 @@ containers, so a package PR can be verified anywhere.
 `DENO_DIR` under `.volumes/denodir/`, removed afterwards, and fails when the run rewrote
 `deno.lock` (`infra/scripts/cold-check.ts`). Use it instead of a hand-written cache block. A cold
 run that wants to rewrite the lockfile is a failure: run the task that needs the new dependency
-once with network access and commit `deno.lock`.
+once with network access and commit `deno.lock`. CI runs `deno task check:cold install:frozen check
+publish:dry`: `install:frozen` fails on a lockfile entry that no task in `check` resolves.
 
 ## Tests
 
