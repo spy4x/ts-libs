@@ -36,7 +36,9 @@ commands appear only to run the code on those runtimes, in a check or a doc.
 2. Create `<dir>/deno.json` with `name` `@spy4x/<dir>`, the `version` every other package has, and
    `exports` listing exactly the entry points that exist.
 3. Add the package's row to the table in `README.md` and its entry to `infra/jsr-metadata.json`,
-   then run `deno task llms`. Create the package on jsr.io before its first release.
+   then run `deno task llms`. Create the package on jsr.io
+   (`https://jsr.io/new?scope=spy4x&package=<dir>`) before the PR merges: CI's `jsr-exists` step
+   (`deno task jsr:exists`) fails every PR and tag build while a member is missing there.
 
 Rules for a package config:
 
@@ -87,7 +89,8 @@ tests): a new member is optional, or it waits for 2.0 (#565).
 
 A version already on JSR is skipped, so the `publish` step retries a failed or stalled
 `deno publish` itself, three attempts of 10 minutes each; restart the pipeline only after all
-three fail. Releases are cut in batches, never after every merge, at the times the global rule for
+three fail. The `jsr-published` step then checks that every package lists the new version on JSR
+and notifies the owner through ntfy when one does not, even when `publish` failed. Releases are cut in batches, never after every merge, at the times the global rule for
 shared libraries allows.
 
 ## Pull requests

@@ -134,6 +134,14 @@ steps:
       # catches, such as two packages importing each other, then fails the PR instead of the tag.
       - deno task check:cold check publish:dry
 
+  # Fails when a workspace member does not exist on JSR yet (#914): `deno publish` then fails only
+  # in the tag build, which is how v1.119.0 to v1.122.0 never reached JSR. Its own step so the
+  # cause shows in the UI; `on-main` waits for it, so a tag never publishes with a package missing.
+  jsr-exists:
+    image: denoland/deno:2.9.7
+    commands:
+      - deno task jsr:exists
+
   integration:
     image: denoland/deno:2.9.7
     depends_on: [check]
@@ -190,7 +198,7 @@ steps:
   # clone is full but has no `main` ref, which is why the step fetches it.
   on-main:
     image: alpine/git:2.47.2
-    depends_on: [check, integration, integration-postgres-17, vips]
+    depends_on: [check, jsr-exists, integration, integration-postgres-17, vips]
     when:
       event: tag
       ref: refs/tags/v*
@@ -225,3 +233,23 @@ steps:
             if [ "$${rc}" -eq 0 ]; then exit 0; fi
           done
           exit 1
+
+  # Checks that every package lists the tag's version on JSR, and notifies the owner through ntfy
+  # when one does not (#914). It runs on failure too, so a tag build that failed before or in
+  # `publish` still sends the message. `$$` keeps Woodpecker from substituting the variable.
+  jsr-published:
+    image: denoland/deno:2.9.7
+    depends_on: [publish]
+    when:
+      event: tag
+      ref: refs/tags/v*
+      status: [success, failure]
+    environment:
+      NTFY_URL:
+        from_secret: ntfy_url
+      NTFY_TOPIC:
+        from_secret: ntfy_topic
+      NTFY_TOKEN:
+        from_secret: ntfy_token
+    commands:
+      - deno task jsr:published "$${CI_COMMIT_TAG#v}"
