@@ -201,7 +201,7 @@ export function createTranslator<Key extends string = string>(
       if (!Object.hasOwn(values, name)) return whole
       const value = values[name]
       const shown = typeof value === "number" ? numberFormat(numberLocale).format(value) : value
-      return dir === "rtl" ? `⁨${shown}⁩` : shown
+      return dir === "rtl" ? `\u2068${shown}\u2069` : shown
     })
   }
 
