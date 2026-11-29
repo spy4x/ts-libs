@@ -66,7 +66,8 @@
  *   keeps its date and wall clock; a time it repeats (fall back) occurs once, at its first reading.
  * - **Month end as RFC 5545 says.** `monthEnd: RruleMonthEnd.Skip` (in `nextOccurrence` and
  *   `occurrencesBetween`) turns the Tasks.org clipping off: monthly on day 31 then skips February,
- *   April and June. The default is `RruleMonthEnd.Clip`.
+ *   April and June. The default is `RruleMonthEnd.Clip`. `describeRrule` takes the same option, so
+ *   its label says whether day 31 moves to the last day of a shorter month.
  *
  * ## Occurrences in a range
  *
@@ -911,18 +912,33 @@ const WEEKDAY_KEYS = [
 ] as const
 const GENDERS = new Set([`masculine`, `feminine`, `neuter`])
 
+/** Options of {@link describeRrule}. */
+export interface DescribeRruleOptions {
+  /** How the series treats a month shorter than its day. Default {@link RruleMonthEnd.Clip}. */
+  monthEnd?: RruleMonthEnd
+}
+
 /**
  * A label for the rule, such as `Every 2 weeks on Mon, Thu`, `Monthly on the last Friday` or
  * `Daily, 5 times`. It describes the rule only; the start value supplies the time of day and, when
- * the rule names no day, the day. `BYMONTHDAY=31` reads `on day 31` and `BYMONTHDAY=-1` reads
- * `on the last day`, so the two never look alike.
+ * the rule names no day, the day. `BYMONTHDAY=-1` reads `on the last day`, never like day 31.
+ *
+ * A plain monthly rule on day 29, 30 or 31 says what a shorter month does: with the default
+ * `monthEnd` ({@link RruleMonthEnd.Clip}) it reads `Monthly on day 31, or the last day of shorter
+ * months`; with {@link RruleMonthEnd.Skip} it reads `Monthly on day 31`, as the series then skips
+ * a month without that day.
+ * Pass the `monthEnd` the series uses, so the label matches its dates.
  *
  * Without `words` the label is English, worded as it always was. With `words` it is in that
  * translator's language, such as `Ежемесячно, 1-го числа`: weekday and month names come from `Intl`
  * through `./locale.ts`, lists from `Intl.ListFormat`, and `UNTIL` is written as `Intl` writes a
  * date in the language.
  */
-export function describeRrule(rule: Rrule, words: RruleWords = ENGLISH): string {
+export function describeRrule(
+  rule: Rrule,
+  words: RruleWords = ENGLISH,
+  options: DescribeRruleOptions = {},
+): string {
   const { language } = words
   const t = (key: string, values?: { readonly [name: string]: string | number }) =>
     words.t(key as RruleWordKey, values)
@@ -964,16 +980,30 @@ export function describeRrule(rule: Rrule, words: RruleWords = ENGLISH): string 
     })
   }
   if (rule.byMonthDay.length) {
-    const days = fullList.format(
-      [...rule.byMonthDay].sort((a, b) => (a > 0 === b > 0 ? a - b : b - a)).map((n) =>
-        n === -1
-          ? t(`monthDay.last`)
-          : n < 0
-          ? t(`monthDay.fromEnd`, { nth: ordinal(-n) })
-          : t(`monthDay`, { day: n })
-      ),
+    const sorted = [...rule.byMonthDay].sort((a, b) => (a > 0 === b > 0 ? a - b : b - a))
+    const positive = sorted.filter((n) => n > 0)
+    const fromEnd = sorted.filter((n) => n < 0).map((n) =>
+      n === -1 ? t(`monthDay.last`) : t(`monthDay.fromEnd`, { nth: ordinal(-n) })
     )
+    // A language that writes a day shorter in a list (Russian `1-го`, not `1-го числа`) names the
+    // unit once for all the positive days; any other lists every day as it stands alone.
+    const grouped = positive.length > 1 &&
+      t(`monthDay.inList`, { day: positive[0]! }) !== t(`monthDay`, { day: positive[0]! })
+    const items = grouped
+      ? [
+        t(`monthDays.list`, {
+          days: fullList.format(positive.map((day) => t(`monthDay.inList`, { day }))),
+        }),
+        ...fromEnd,
+      ]
+      : [...positive.map((day) => t(`monthDay`, { day })), ...fromEnd]
+    const days = fullList.format(items)
     text = t(rule.byDay.length ? `when.monthDays` : `on.monthDays`, { rule: text, days })
+    const day = rule.byMonthDay[0]!
+    if (
+      (options.monthEnd ?? RruleMonthEnd.Clip) === RruleMonthEnd.Clip && clipsMonthEnd(rule) &&
+      day >= 29
+    ) text = t(`monthEnd.clip`, { rule: text })
   }
   if (rule.byMonth.length) {
     const names = monthLabels(language)
