@@ -4,8 +4,9 @@
  * app keeps its wording, pages and routes.
  *
  * `createSubscriptionCrypto`, `createListSubscriptionCrypto`, `CONFIRM_TTL_MS`, the `SubscriberStore` port, the flows
- * `requestSubscription`, `previewConfirmation`, `confirmSubscription`, `previewUnsubscribe` and
+ * `requestSubscription` (or `queueSubscription` for an outbox), `previewConfirmation`, `confirmSubscription`, `previewUnsubscribe` and
  * `unsubscribe`, `unsubscribeTokenFrom`, `UNSUBSCRIBE_FORM_MAX_BYTES` and `TOKEN_PAGE_HEADERS`;
+ * `redactAddress` and `REDACTED_EMAIL`;
  * `sendIssue` and the `SendLog` port; `createMemorySubscriberStore` and `createMemorySendLog` in
  * `server/subscribers/memory`, `createFileSendLog` in `server/subscribers/file`; `createPostgresSubscriberStore`,
  * `createPostgresSendLog` and `SUBSCRIBERS_POSTGRES_SCHEMA` in `server/subscribers/postgres`.
@@ -51,6 +52,11 @@
  * const result = token ? await unsubscribe(token, deps, { clientKey }) : { state: "not-recognised" }
  * return render(result, { headers: TOKEN_PAGE_HEADERS })
  * ```
+ *
+ * **An outbox.** An app that sends mail from an outbox calls `queueSubscription(field, deps,
+ * request)` instead: the same limits, check and answers, then `deps.queue(email)` with the
+ * lowercased address, where the app writes its outbox row. The worker that drains the outbox builds
+ * the confirm link with `crypto.confirmToken(email)`. A `queue` that throws answers 500.
  *
  * **Links.** A confirm link (version 2) carries the address and its issue time, binds the address as
  * the signed context, and expires after three days. An unsubscribe link (version 2) carries the
@@ -100,7 +106,9 @@
  * address and a new one cost the same and get the same 200 and the same mail. Over the per-recipient
  * limit it still answers 200 and sends nothing. Every log line is free of addresses: a relay's or a
  * store's error is redacted in any letter case before it is logged, and only its name and message are
- * logged, never its stack.
+ * logged, never its stack. An app that logs an error carrying an address itself, such as the worker
+ * that drains its outbox, uses the same `redactAddress(text, email)`, which puts `REDACTED_EMAIL`
+ * in place of every copy.
  *
  * **Rate limits.** `limits.client` counts every subscribe request and every unsubscribe request that
  * carries a version 1 link, the only one that scans the list. A request with no `clientKey` is
@@ -191,7 +199,10 @@
  * - Each link is minted with the row's stored key, so it survives a rotation. Marks are read under the
  *   current and every previous secret, and written under the current one, so a rotation between runs
  *   does not mail anyone twice.
- * - A link that cannot be built and a send that throws each count as one failure, and the run goes
+ * - Each mail carries the one-click `List-Unsubscribe` header only when its link is `https:`, the
+ *   only kind `@spy4x/email` accepts there; with an `http:` link (a dev stack on
+ *   `http://localhost`) the mail goes without the header and the body link still works.
+ * - A link that cannot be built or parsed and a send that throws each count as one failure, and the run goes
  *   on. A row that is not a bare address is logged and counted as skipped, so it cannot keep the issue
  *   open forever. The log names a row by its number, and a relay error is
  *   redacted before it is logged. The send log holds marks, never addresses.
@@ -248,6 +259,9 @@ export {
   type MailOutcome,
   previewConfirmation,
   previewUnsubscribe,
+  queueSubscription,
+  type QueueSubscriptionDeps,
+  type QueueSubscriptionOutcome,
   requestSubscription,
   type SubscribeRequestOutcome,
   type SubscriberLimits,
@@ -263,6 +277,7 @@ export {
   unsubscribeTokenFrom,
   type UnsubscribeTokenOptions,
 } from "./http.ts"
+export { redactAddress, REDACTED_EMAIL } from "./redact.ts"
 export { sendIssue, type SendIssueInput, type SendIssueLog, type SendIssueResult } from "./send.ts"
 export type {
   FinishSendInput,
