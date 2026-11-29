@@ -607,6 +607,94 @@ describe("ConnectionRegistry request frames", () => {
     expect((errors[0] as Error).message).toContain("hunter2")
   })
 
+  it("does not report a typed error of a known code to onRequestError", async () => {
+    const errors: unknown[] = []
+    const { registry, factory } = createHarness(true, {
+      onRequestError: (error) => errors.push(error),
+    })
+    registry.onRequest(() => {
+      throw new RealtimeRequestError("conflict", "stale version", { expected: 3 })
+    })
+    registry.attach("user-1", factory.open("wss://api.example.test/ws"))
+
+    factory.latest.receive(commandFrame("r1"))
+    await drainMicrotasks()
+
+    expect(factory.latest.frames()[0]).toMatchObject({ code: "conflict" })
+    expect(errors).toEqual([])
+  })
+
+  const hiddenTypedErrors: { title: string; dispatch: (error: RealtimeRequestError) => unknown }[] =
+    [
+      {
+        title: "a rejected internal-coded error",
+        dispatch: (error) => Promise.reject(error),
+      },
+      {
+        title: "an internal-coded error thrown synchronously",
+        dispatch: (error) => {
+          throw error
+        },
+      },
+    ]
+  for (const { title, dispatch } of hiddenTypedErrors) {
+    it(`answers ${title} with the generic frame and reports the original`, async () => {
+      const errors: unknown[] = []
+      const { registry, factory } = createHarness(true, {
+        onRequestError: (error) => errors.push(error),
+      })
+      const thrown = new RealtimeRequestError("internal", "secret", { dsn: "secret" })
+      registry.onRequest(() => dispatch(thrown))
+      registry.attach("user-1", factory.open("wss://api.example.test/ws"))
+
+      factory.latest.receive(queryFrame("r1"))
+      await drainMicrotasks()
+
+      expect(factory.latest.sent.join("")).not.toContain("secret")
+      expect(factory.latest.frames()).toEqual([
+        { kind: "server.error", requestId: "r1", code: "internal", message: "internal error" },
+      ])
+      expect(errors).toHaveLength(1)
+      expect(errors[0]).toBe(thrown)
+    })
+  }
+
+  it("answers a typed error of an unknown code with the generic frame and reports the original", async () => {
+    const errors: unknown[] = []
+    const { registry, factory } = createHarness(true, {
+      onRequestError: (error) => errors.push(error),
+    })
+    const thrown = new RealtimeRequestError("teapot" as "conflict", "short and stout", { a: 1 })
+    registry.onRequest(() => Promise.reject(thrown))
+    registry.attach("user-1", factory.open("wss://api.example.test/ws"))
+
+    factory.latest.receive(queryFrame("r1"))
+    await drainMicrotasks()
+
+    expect(factory.latest.sent.join("")).not.toContain("stout")
+    expect(factory.latest.frames()).toEqual([
+      { kind: "server.error", requestId: "r1", code: "internal", message: "internal error" },
+    ])
+    expect(errors[0]).toBe(thrown)
+  })
+
+  it("still answers an internal-coded error when onRequestError throws", async () => {
+    const { registry, factory } = createHarness(true, {
+      onRequestError: () => {
+        throw new Error("hook broke")
+      },
+    })
+    registry.onRequest(() => Promise.reject(new RealtimeRequestError("internal", "secret")))
+    registry.attach("user-1", factory.open("wss://api.example.test/ws"))
+
+    factory.latest.receive(queryFrame("r1"))
+    await drainMicrotasks()
+
+    expect(factory.latest.frames()).toEqual([
+      { kind: "server.error", requestId: "r1", code: "internal", message: "internal error" },
+    ])
+  })
+
   it("refuses a request beyond the in-flight limit with rate_limited and serves it after one finishes", async () => {
     const { registry, factory } = createHarness(true, { maxInFlightRequests: 2 })
     const release: (() => void)[] = []

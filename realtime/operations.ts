@@ -394,13 +394,9 @@ export function createOperationDispatcher<TActor>(
         signal: context.signal,
       })
     } catch (error) {
-      const typed = toClientError(error, options.mapError)
-      if (typed) throw typed
-      // The registry sends any `RealtimeRequestError` as it is, so one the client must not read is
-      // wrapped: its message and details reach `onRequestError`, never the client.
-      throw error instanceof RealtimeRequestError
-        ? new Error("a request failed with an internal error", { cause: error })
-        : error
+      // Anything the client must not read is rethrown as it is: the registry answers it `internal`
+      // and hands it to `onRequestError`.
+      throw toClientError(error, options.mapError) ?? error
     }
   }
 }
