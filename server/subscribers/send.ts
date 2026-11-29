@@ -53,7 +53,9 @@ export type SendIssueResult =
 
 /**
  * Mails one issue to the list, one mail each, with the recipient's own unsubscribe link in the body
- * and in the one-click `List-Unsubscribe` header.
+ * and in the one-click `List-Unsubscribe` header. The header goes only with an `https:` link, the
+ * only kind `@spy4x/email` accepts there; a mail with an `http:` link, such as on a dev stack at
+ * `http://localhost`, goes without it, and the link in the body still works.
  *
  * The first run records the audience, the marks of everyone on the list then. A rerun after a
  * partial failure mails only the audience members the log does not list as reached, and a
@@ -63,7 +65,7 @@ export type SendIssueResult =
  * secret (`SubscriptionCrypto.sentMarks`) and written under the current one.
  *
  * The whole run holds the log's send lock, and a second call that finds it held answers
- * `in-progress` instead of waiting. A link that cannot be built and a send that throws each cost
+ * `in-progress` instead of waiting. A link that cannot be built or parsed and a send that throws each cost
  * that one mail and count as failed; the run goes on. A row that is not a bare address is logged
  * and counted as skipped: no rerun can mail it, so it must not keep the issue open. A log write
  * that fails stops the run and throws, because carrying on could mail someone twice.
@@ -126,7 +128,10 @@ async function sendLocked(input: SendIssueInput, log: SendLog): Promise<SendIssu
         subject: input.subject,
         html,
         text,
-        listUnsubscribe: { url: link, oneClick: true },
+        // `@spy4x/email` refuses a header link that is not https, as on a dev stack.
+        ...(new URL(link).protocol === "https:"
+          ? { listUnsubscribe: { url: link, oneClick: true } }
+          : {}),
       })
       if (!result.ok) {
         failed++

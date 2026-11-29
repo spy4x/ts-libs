@@ -100,6 +100,37 @@ describe("sendIssue", () => {
     expect(relay.messages[0].html).not.toBe(relay.messages[1].html)
   })
 
+  it("mails an http unsubscribe link in the body only, without the one-click header", async () => {
+    const { log, input } = setup()
+    const relay = fakeSender()
+    const result = await sendIssue(
+      input([await row(ONE)], {
+        sender: relay.sender,
+        unsubscribeLink: (token) => `http://localhost:8000/u?t=${token}`,
+      }),
+      log,
+    )
+    expect(result).toEqual({ status: "sent", sent: 1, failed: 0, skipped: 0 })
+    expect(relay.messages[0].text).toContain("http://localhost:8000/u?t=")
+    expect(relay.messages[0]).not.toHaveProperty("listUnsubscribe")
+  })
+
+  it("counts a mail whose unsubscribe link does not parse as failed and goes on", async () => {
+    const { log, input } = setup()
+    const relay = fakeSender()
+    let calls = 0
+    const result = await sendIssue(
+      input([await row(ONE), await row(TWO)], {
+        sender: relay.sender,
+        unsubscribeLink: (token) =>
+          calls++ === 0 ? "not a url" : `https://example.com/u?t=${token}`,
+      }),
+      log,
+    )
+    expect(result).toEqual({ status: "sent", sent: 1, failed: 1, skipped: 0 })
+    expect(relay.recipients()).toEqual([TWO])
+  })
+
   it("mails only the missed recipients on a rerun after a partial failure, then closes the issue", async () => {
     const { log, input } = setup()
     const subscribers = [await row(ONE), await row(TWO), await row(THREE)]
