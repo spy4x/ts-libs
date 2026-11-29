@@ -878,13 +878,21 @@ export function canonicalTimeZoneOr(value: string | undefined, fallback: string)
  * The last path segment of an IANA zone name with underscores as spaces: `America/New_York` is
  * `New York`, `Asia/Ho_Chi_Minh` is `Ho Chi Minh`, `UTC` is `UTC`.
  *
- * It follows IANA's naming convention and needs no data, so it never goes stale. It does not
+ * It follows IANA's naming convention, so a new zone reads right without an update. The few names
+ * that convention cannot spell, because they drop a space or an apostrophe, come from a small map,
+ * written as CLDR writes the city: `Antarctica/DumontDUrville` is `Dumont d’Urville`. It does not
  * validate `tz`; a value that is not a string reads `-`.
  */
 export function zoneCity(tz: string): string {
   if (typeof tz !== "string") return NO_ZONE
-  return tz.slice(tz.lastIndexOf("/") + 1).replaceAll("_", " ")
+  return CITY_SPELLINGS.get(tz) ?? tz.slice(tz.lastIndexOf("/") + 1).replaceAll("_", " ")
 }
+
+/** Cities whose IANA name drops a space or an apostrophe, spelled as CLDR's exemplar city. */
+const CITY_SPELLINGS: ReadonlyMap<string, string> = new Map([
+  ["America/St_Johns", "St. John’s"],
+  ["Antarctica/DumontDUrville", "Dumont d’Urville"],
+])
 
 /**
  * The offset of `tz` at `at` as `UTC+7`, `UTC-4`, `UTC+5:30` or `UTC+0`.

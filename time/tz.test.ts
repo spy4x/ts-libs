@@ -855,6 +855,12 @@ describe("zoneCity", () => {
     expect(zoneCity("Asia/Kolkata")).toBe("Kolkata")
   })
 
+  it("spells a city whose IANA name drops a space or an apostrophe as CLDR does", () => {
+    expect(zoneCity("Antarctica/DumontDUrville")).toBe("Dumont d’Urville")
+    expect(zoneCity("America/St_Johns")).toBe("St. John’s")
+    expect(zoneCity("toString")).toBe("toString")
+  })
+
   it("returns a slash-less name whole", () => {
     expect(zoneCity("UTC")).toBe("UTC")
   })
@@ -974,6 +980,12 @@ describe("timeZoneOptions", () => {
   it("writes the offset against UTC when asked", () => {
     expect(timeZoneOptions(winter, { zones: [UTC_ZONE], prefix: "UTC" })[0]?.label)
       .toBe("UTC, UTC+0")
+  })
+
+  it("finds a respelled city by its IANA name as well", () => {
+    const [option] = timeZoneOptions(winter, { zones: ["Antarctica/DumontDUrville"] })
+    expect(option?.label).toBe("Dumont d’Urville, GMT+10")
+    expect(option?.searchText).toContain("dumontdurville")
   })
 
   it("finds a zone by its offset written against either word", () => {
