@@ -483,9 +483,14 @@ describe("defaults", () => {
 
     try {
       assertEquals(await readBoundedText(response("ok"), { maxBytes: 64, timeoutMs: 30_000 }), "ok")
+      // The total deadline's timer too, after a read that succeeds and one that fails.
+      const limits = { maxBytes: 2, timeoutMs: 30_000, deadlineMs: 30_000 }
+      assertEquals(await readBoundedText(response("ok"), limits), "ok")
+      await assertRejects(() => readBoundedText(response("too long"), limits), PayloadTooLargeError)
       const leaked = [...armedBySpy].filter((handle) => !clearedBySpy.has(handle))
-      // Removing the `.finally(clearTimeout)` in `readNext` leaves the budget
-      // timer armed past the read, so it lands in `leaked` and this reddens.
+      // Removing the `.finally(clearTimeout)` in `readNext`, or the deadline's
+      // `clearTimeout` in `readBoundedChunks`, leaves a timer armed past the
+      // read, so it lands in `leaked` and this reddens.
       assertEquals(leaked.length, 0, `${leaked.length} timer(s) outlived the read`)
     } finally {
       realClear(probe)
