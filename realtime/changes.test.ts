@@ -2,6 +2,7 @@ import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { type } from "arktype"
 import { IDBFactory } from "npm:fake-indexeddb@6.2.5"
+import { createDataCache } from "@spy4x/platform/browser/data-cache"
 import {
   changesAfterSchema,
   type ChangesAnswer,
@@ -415,5 +416,117 @@ describe("createChangesPull", () => {
     expect(await copy.cursor("g1")).toBeUndefined()
     expect(await copy.read("notes", "g1")).toEqual([])
     expect((await pull("g1")).mode).toBe("full")
+  })
+})
+
+describe("createChangesCopy kinds", () => {
+  const notesOnly: ChangesKinds<Pick<Rows, "notes">> = { notes: kinds.notes }
+  const tagsFirst: ChangesKinds<Rows> = { tags: kinds.tags, notes: kinds.notes }
+
+  /** One device's IndexedDB, opened by app versions that know different kinds. */
+  function device() {
+    const server = fakeServer(100)
+    const indexedDB = new IDBFactory() as unknown as IDBFactory
+    const open = <R>(appKinds: ChangesKinds<R>) => {
+      const copy = createChangesCopy<R>({ name: "changes:u1", kinds: appKinds, indexedDB })
+      const pull = createChangesPull<R>({
+        kinds: appKinds,
+        copy,
+        fetch: (g, a) => server.fetch(g, a),
+      })
+      return { copy, pull }
+    }
+    const storeCursor = (value: unknown) =>
+      createDataCache<{ key: string; value: unknown }>({
+        name: "changes:u1",
+        getId: (stored) => stored.key,
+        indexedDB,
+      }).put("cursors", { key: "g1", value })
+    return { server, open, storeCursor }
+  }
+
+  it("has no cursor and reads in full when the device has no copy", async () => {
+    const { server, open } = device()
+    server.write("notes", note("a"))
+    const { copy, pull } = open(notesOnly)
+
+    expect(await copy.cursor("g1")).toBeUndefined()
+    expect((await pull("g1")).mode).toBe("full")
+  })
+
+  it("pulls incrementally when the app knows the same kinds as the copy", async () => {
+    const { server, open } = device()
+    server.write("notes", note("a"))
+    await open(notesOnly).pull("g1")
+    server.write("notes", note("b"))
+    const { copy, pull } = open(notesOnly)
+
+    expect(await copy.cursor("g1")).toBe(1)
+    expect(await pull("g1")).toMatchObject({ mode: "incremental", cursor: 2, upserts: 1 })
+    expect(server.requests).toEqual([0, 1])
+  })
+
+  it("reads in full and gets the old rows of a kind the app added since the last pull", async () => {
+    const { server, open } = device()
+    server.write("notes", note("a"))
+    server.write("tags", { id: "t1", name: "home" })
+    await open(notesOnly).pull("g1")
+    const { copy, pull } = open(kinds)
+
+    expect(await copy.cursor("g1")).toBeUndefined()
+    expect(await pull("g1")).toMatchObject({ mode: "full", cursor: 2 })
+    expect(ids(await copy.read("tags", "g1"))).toEqual(["t1"])
+    expect(ids(await copy.read("notes", "g1"))).toEqual(["a"])
+    expect(await copy.cursor("g1")).toBe(2)
+  })
+
+  it("reads in full when the app removed a kind since the last pull", async () => {
+    const { server, open } = device()
+    server.write("notes", note("a"))
+    await open(kinds).pull("g1")
+    const { copy, pull } = open(notesOnly)
+
+    expect(await copy.cursor("g1")).toBeUndefined()
+    expect((await pull("g1")).mode).toBe("full")
+  })
+
+  it("reads in full once a cursor stored as a plain number before kinds were kept", async () => {
+    const { server, open, storeCursor } = device()
+    server.write("notes", note("a"))
+    await storeCursor(1)
+    const { copy, pull } = open(notesOnly)
+
+    expect(await copy.cursor("g1")).toBeUndefined()
+    expect((await pull("g1")).mode).toBe("full")
+    expect(await copy.cursor("g1")).toBe(1)
+  })
+
+  it("has no cursor, without throwing, for a stored value of any other shape", async () => {
+    const { open, storeCursor } = device()
+    const { copy } = open(notesOnly)
+    const shapes = [
+      null,
+      "5",
+      [],
+      {},
+      { through: "5", kinds: ["notes"] },
+      { through: 5, kinds: "notes" },
+      { through: 5, kinds: [1] },
+    ]
+    for (const value of shapes) {
+      await storeCursor(value)
+      expect(await copy.cursor("g1")).toBeUndefined()
+    }
+  })
+
+  it("keeps the cursor when the app lists the same kinds in another order", async () => {
+    const { server, open } = device()
+    server.write("notes", note("a"))
+    await open(kinds).pull("g1")
+    server.write("tags", { id: "t1", name: "home" })
+    const { copy, pull } = open(tagsFirst)
+
+    expect(await copy.cursor("g1")).toBe(1)
+    expect((await pull("g1")).mode).toBe("incremental")
   })
 })
