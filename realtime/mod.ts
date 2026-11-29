@@ -66,8 +66,9 @@
  * - **Closed, typed failures.** A client switches on `RealtimeRequestError.code`,
  *   one of `bad_request`, `unauthorized`, `forbidden`, `not_found`, `conflict`,
  *   `rate_limited`, `internal`, `timeout`. A dispatcher exception that is not a
- *   `RealtimeRequestError` is answered `internal` with a fixed message; its text
- *   goes to `onRequestError`, never to the client. On the page,
+ *   `RealtimeRequestError`, or is one coded `internal` or with a code outside that
+ *   list, is answered `internal` with a fixed message; its text and details go to
+ *   `onRequestError`, never to the client. On the page,
  *   `describeError(error, fallback)` gives the text to show: the server's message
  *   for a `RealtimeRequestError`, the caller's fallback for anything else.
  * - **Bounded.** One connection may have `maxInFlightRequests` (default 16)
