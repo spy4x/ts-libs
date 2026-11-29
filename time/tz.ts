@@ -324,10 +324,14 @@ function requiredPart(
 /**
  * True when `tz` is a zone this runtime's tzdata knows.
  *
+ * A value that is not a string, such as `undefined` from untyped JSON, is false: `Intl` would read
+ * `undefined` as the host's zone and accept it.
+ *
  * The one home for this probe: `@spy4x/platform/validation/predicates`'s
  * `isValidTimeZoneName` delegates here and is `@deprecated`.
  */
 export function isValidTimeZone(tz: string): boolean {
+  if (typeof tz !== "string") return false
   try {
     new Intl.DateTimeFormat("en", { timeZone: tz })
     return true
@@ -875,9 +879,10 @@ export function canonicalTimeZoneOr(value: string | undefined, fallback: string)
  * `New York`, `Asia/Ho_Chi_Minh` is `Ho Chi Minh`, `UTC` is `UTC`.
  *
  * It follows IANA's naming convention and needs no data, so it never goes stale. It does not
- * validate `tz`.
+ * validate `tz`; a value that is not a string reads `-`.
  */
 export function zoneCity(tz: string): string {
+  if (typeof tz !== "string") return NO_ZONE
   return tz.slice(tz.lastIndexOf("/") + 1).replaceAll("_", " ")
 }
 
@@ -889,14 +894,22 @@ export function zoneCity(tz: string): string {
  * in July. Minute resolution, like {@link tzOffsetMinutes}, which it reads.
  *
  * A name this runtime does not know comes back as it is instead of throwing, so a stored zone from
- * another device cannot break the page that shows it.
+ * another device cannot break the page that shows it. A value that is not a string reads `-`.
  *
  * @param prefix What the offset is written against: `UTC` (default) or `GMT`, the word most
  *   people recognise in a time zone picker (`GMT+2`).
  */
 export function zoneOffsetLabel(tz: string, at: Date, prefix: "UTC" | "GMT" = "UTC"): string {
-  return isValidTimeZone(tz) ? offsetLabel(tzOffsetMinutes(at, tz), prefix) : tz
+  return isValidTimeZone(tz) ? offsetLabel(tzOffsetMinutes(at, tz), prefix) : unknownZone(tz)
 }
+
+/** What a label shows for a zone this runtime does not know: the name itself, or `-`. */
+function unknownZone(tz: unknown): string {
+  return typeof tz === "string" ? tz : NO_ZONE
+}
+
+/** The label of a missing zone, like a missing date in `./format.ts`. */
+const NO_ZONE = "-"
 
 /** The parts {@link zoneLabel} joins, for a caller that writes them in another order. */
 export interface ZoneLabelParts {
@@ -920,10 +933,11 @@ export interface ZoneLabelOptions {
  * A zone as a person reads it, with the offset it has at `at`: `Berlin, Europe · GMT+2`.
  *
  * A name this runtime does not know comes back as it is, because a label is shown while a page
- * renders and a stored zone from another device must not take that page down.
+ * renders and a stored zone from another device must not take that page down. A value that is not a
+ * string, such as `undefined` from untyped JSON, reads `-`.
  */
 export function zoneLabel(tz: string, at: Date, options: ZoneLabelOptions = {}): string {
-  if (!isValidTimeZone(tz)) return tz
+  if (!isValidTimeZone(tz)) return unknownZone(tz)
   const slash = tz.indexOf("/")
   const parts = {
     city: zoneCity(tz),

@@ -43,6 +43,11 @@ describe("isValidTimeZone", () => {
     expect(isValidTimeZone("UTC")).toBe(true)
   })
 
+  it("rejects a missing zone that Intl would read as the host's", () => {
+    expect(isValidTimeZone(undefined as unknown as string)).toBe(false)
+    expect(isValidTimeZone(null as unknown as string)).toBe(false)
+  })
+
   it("rejects garbage and an empty string", () => {
     expect(isValidTimeZone("Not/A_Timezone")).toBe(false)
     expect(isValidTimeZone("")).toBe(false)
@@ -853,6 +858,10 @@ describe("zoneCity", () => {
   it("returns a slash-less name whole", () => {
     expect(zoneCity("UTC")).toBe("UTC")
   })
+
+  it("reads a missing zone from untyped JSON as - instead of throwing", () => {
+    expect(zoneCity(undefined as unknown as string)).toBe("-")
+  })
 })
 
 describe("zoneOffsetLabel", () => {
@@ -886,6 +895,10 @@ describe("zoneOffsetLabel", () => {
   it("returns a zone the runtime does not know as its name instead of throwing", () => {
     expect(zoneOffsetLabel("Mars/Olympus_Mons", winter, "GMT")).toBe("Mars/Olympus_Mons")
   })
+
+  it("reads a missing zone from untyped JSON as - instead of the host's offset", () => {
+    expect(zoneOffsetLabel(undefined as unknown as string, winter)).toBe("-")
+  })
 })
 
 describe("zoneLabel", () => {
@@ -917,6 +930,10 @@ describe("zoneLabel", () => {
 
   it("returns a zone the runtime does not know as its name instead of throwing", () => {
     expect(zoneLabel("Mars/Olympus_Mons", winter)).toBe("Mars/Olympus_Mons")
+  })
+
+  it("reads a missing zone from untyped JSON as - instead of throwing", () => {
+    expect(zoneLabel(undefined as unknown as string, winter)).toBe("-")
   })
 })
 
