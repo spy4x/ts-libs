@@ -1973,6 +1973,7 @@ OperationErrorMapper	type	@spy4x/realtime	Turns an error a handler threw into th
 Operations	type	@spy4x/realtime	The operations an app serves, by name (`note.create`).
 PersistentCursorStore	class	@spy4x/realtime	A CursorTracker whose state survives a reload.
 PongTimeoutError	class	@spy4x/realtime	The peer stopped answering pings.
+PullTimeoutError	class	@spy4x/realtime	A `pull` did not settle inside `pullTimeoutMs`.
 REALTIME_ERROR_CODES	constant	@spy4x/realtime	Every error code a `server.error` frame may carry.
 REALTIME_USER_HEADER	constant	@spy4x/realtime	The header that carries the id of the user the page was started for.
 RealtimeErrorCode	type	@spy4x/realtime	One of REALTIME_ERROR_CODES.
@@ -2076,6 +2077,7 @@ CursorPort	interface	@spy4x/realtime/client	Durable cursors: what to advertise o
 GateResult	interface	@spy4x/realtime/client	Outcome of the reconnect gate — typically `GET /api/auth/me`.
 HandshakeAcknowledgedEvent	interface	@spy4x/realtime/client	Delivered to `onHandshakeAcknowledged` listeners.
 PongTimeoutError	class	@spy4x/realtime/client	The peer stopped answering pings.
+PullTimeoutError	class	@spy4x/realtime/client	A `pull` did not settle inside `pullTimeoutMs`.
 RequestOptions	interface	@spy4x/realtime/client	Options for one ack-tracked ClientTransport.request.
 RequestTimeoutError	class	@spy4x/realtime/client	No answer to a command or query arrived in time.
 TransportStatus	enum	@spy4x/realtime/client	Where the transport is in its lifecycle.
@@ -3316,4 +3318,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 5e489160314151bd9050ae016fa410efcff13565cefd9e19ea88347bdeb01d6f
+# export surface: sha256 a628763b21bf2bfef2e1fa8ebfa8d0927686eaa1c5830af6eefb4c83fb90df1c
