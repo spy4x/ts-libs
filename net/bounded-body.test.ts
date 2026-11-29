@@ -2,6 +2,7 @@ import { assertEquals, assertRejects } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 import {
   BodyReadTimeoutError,
+  BodyReadTimeoutKind,
   DEFAULT_BODY_TIMEOUT_MS,
   DEFAULT_MAX_BYTES,
   parseBoundedFormData,
@@ -39,6 +40,33 @@ function chunkedStream(chunks: Uint8Array[], onCancel?: () => void) {
       onCancel?.()
     },
   })
+}
+
+/**
+ * A body that never ends: one byte every `everyMs`, so a per-chunk stall budget
+ * longer than `everyMs` never fires. Its pending timer is cleared on cancel.
+ */
+function drippingStream(everyMs: number, onCancel?: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      return new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          controller.enqueue(new Uint8Array([0x20]))
+          resolve()
+        }, everyMs)
+      })
+    },
+    cancel() {
+      clearTimeout(timer)
+      onCancel?.()
+    },
+  })
+}
+
+/** Awaits `run`, expecting a `BodyReadTimeoutError`, and returns it. */
+async function timeoutOf(run: () => Promise<unknown>): Promise<BodyReadTimeoutError> {
+  return await assertRejects(run, BodyReadTimeoutError)
 }
 
 function response(body: BodyInit | null, init: ResponseInit = {}): Response {
@@ -460,6 +488,129 @@ describe("defaults", () => {
       Object.defineProperty(globalThis, "setTimeout", setDescriptor!)
       Object.defineProperty(globalThis, "clearTimeout", clearDescriptor!)
     }
+  })
+})
+
+describe("total deadline", () => {
+  it("rejects a non-finite deadline before taking the reader and cancels the body", async () => {
+    for (const deadlineMs of [NaN, Infinity, -Infinity]) {
+      let cancelled = 0
+      const source = response(stalledStream(undefined, () => cancelled++))
+      await assertRejects(
+        () => readBoundedText(source, { deadlineMs }),
+        RangeError,
+        "deadlineMs",
+      )
+      assertEquals(cancelled, 1, String(deadlineMs))
+      assertEquals(source.body?.locked, false, String(deadlineMs))
+    }
+  })
+
+  it("treats a deadline of zero or less as expired, never as off", async () => {
+    for (const deadlineMs of [0, -5]) {
+      let cancelled = 0
+      const source = response(chunkedStream([new TextEncoder().encode("ok")], () => cancelled++))
+      const error = await timeoutOf(() => readBoundedText(source, { deadlineMs }))
+      assertEquals(error.kind, BodyReadTimeoutKind.Deadline, String(deadlineMs))
+      assertEquals(error.timeoutMs, deadlineMs)
+      assertEquals(cancelled, 1, String(deadlineMs))
+      assertEquals(source.body?.locked, false, String(deadlineMs))
+    }
+  })
+
+  it("returns a body that finishes before the deadline", async () => {
+    const encoder = new TextEncoder()
+    const body = chunkedStream([encoder.encode("hello "), encoder.encode("world")])
+    assertEquals(await readBoundedText(response(body), { deadlineMs: 5_000 }), "hello world")
+  })
+
+  it("ends a dripping body at the deadline although each chunk beats the stall budget", async () => {
+    let cancelled = 0
+    const started = performance.now()
+    const error = await timeoutOf(() =>
+      readBoundedText(response(drippingStream(10, () => cancelled++)), {
+        timeoutMs: 50,
+        deadlineMs: 60,
+      })
+    )
+    const elapsed = performance.now() - started
+    assertEquals(error.kind, BodyReadTimeoutKind.Deadline)
+    assertEquals(error.timeoutMs, 60)
+    assertEquals(error.message, "Body read exceeded its 60ms deadline")
+    assertEquals(cancelled, 1, "the dripping body must be cancelled")
+    // Generous for a loaded machine; without the deadline the read never ends.
+    assertEquals(elapsed < 1_000, true, `took ${elapsed}ms`)
+  })
+
+  it("reports a stall when the stall budget runs out first", async () => {
+    const error = await timeoutOf(() =>
+      readBoundedText(response(stalledStream()), { timeoutMs: 5, deadlineMs: 1_000 })
+    )
+    assertEquals(error.kind, BodyReadTimeoutKind.Stall)
+    assertEquals(error.timeoutMs, 5)
+  })
+
+  it("reports the deadline when it runs out before the stall budget", async () => {
+    const error = await timeoutOf(() =>
+      readBoundedText(response(stalledStream()), { timeoutMs: 1_000, deadlineMs: 5 })
+    )
+    assertEquals(error.kind, BodyReadTimeoutKind.Deadline)
+    assertEquals(error.timeoutMs, 5)
+  })
+
+  it("ends a hung body at the deadline when the stall budget is off", async () => {
+    const error = await timeoutOf(() =>
+      readBoundedText(response(stalledStream()), { timeoutMs: 0, deadlineMs: 5 })
+    )
+    assertEquals(error.kind, BodyReadTimeoutKind.Deadline)
+  })
+
+  it("refuses an oversized declared length before an expired deadline", async () => {
+    await assertRejects(
+      () =>
+        readBoundedText(response("abcdef", { headers: { "content-length": "6" } }), {
+          maxBytes: 2,
+          deadlineMs: 0,
+        }),
+      PayloadTooLargeError,
+    )
+  })
+
+  it("returns an empty result for a null body under a deadline", async () => {
+    assertEquals(await readBoundedText(response(null), { deadlineMs: 50 }), "")
+  })
+
+  it("ends a dripping JSON body at the deadline", async () => {
+    const error = await timeoutOf(() =>
+      readBoundedJson(response(drippingStream(10)), { timeoutMs: 50, deadlineMs: 30 })
+    )
+    assertEquals(error.kind, BodyReadTimeoutKind.Deadline)
+  })
+
+  it("ends a dripping byte body at the deadline", async () => {
+    const error = await timeoutOf(() =>
+      readBoundedBody(response(drippingStream(10)), { timeoutMs: 50, deadlineMs: 30 })
+    )
+    assertEquals(error.kind, BodyReadTimeoutKind.Deadline)
+  })
+
+  it("ends a dripping form body at the deadline", async () => {
+    const request = new Request("http://example.test", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: drippingStream(10),
+      duplex: "half",
+    } as RequestInit)
+    const error = await timeoutOf(() =>
+      parseBoundedFormData(request, { timeoutMs: 50, deadlineMs: 30 })
+    )
+    assertEquals(error.kind, BodyReadTimeoutKind.Deadline)
+  })
+
+  it("keeps the stall kind as the constructor default", () => {
+    const error = new BodyReadTimeoutError(7)
+    assertEquals(error.kind, BodyReadTimeoutKind.Stall)
+    assertEquals(error.message, "Body read stalled for 7ms")
   })
 })
 

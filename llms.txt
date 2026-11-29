@@ -749,7 +749,8 @@ ALLOWED_PROTOCOLS	constant	@spy4x/net	Protocols `normalizeUrlShape` accepts; any
 AddressRecordType	type	@spy4x/net	The address record types a lookup asks for.
 BodyReadErrorCode	enum	@spy4x/net	Finite failure kinds a bounded read can raise.
 BodyReadOptions	interface	@spy4x/net	Per-call overrides for a bounded body read.
-BodyReadTimeoutError	class	@spy4x/net	No chunk arrived within the stall budget.
+BodyReadTimeoutError	class	@spy4x/net	A body read ran out of time: no chunk arrived within the stall budget, or the whole read ran past its total deadline.
+BodyReadTimeoutKind	enum	@spy4x/net	Which time limit ended a bounded read: see BodyReadTimeoutError.kind.
 BodySource	interface	@spy4x/net	The read surface shared by `Request` and `Response`.
 CLOUDFLARE_IP_RANGES	constant	@spy4x/net	Cloudflare's published edge ranges, IPv4 then IPv6, from https://www.cloudflare.com/ips-v4 and https://www.cloudflare.com/ips-v6 as of 2026-09-26.
 CREDENTIAL_HEADERS	constant	@spy4x/net	Request headers that must not follow a redirect to another origin.
@@ -805,7 +806,8 @@ safeRedirectPath	function	@spy4x/net	The path to send a person to next: `value` 
 validatePublicUrl	function	@spy4x/net	Validate a URL and return the canonical form.
 BodyReadErrorCode	enum	@spy4x/net/bounded-body	Finite failure kinds a bounded read can raise.
 BodyReadOptions	interface	@spy4x/net/bounded-body	Per-call overrides for a bounded body read.
-BodyReadTimeoutError	class	@spy4x/net/bounded-body	No chunk arrived within the stall budget.
+BodyReadTimeoutError	class	@spy4x/net/bounded-body	A body read ran out of time: no chunk arrived within the stall budget, or the whole read ran past its total deadline.
+BodyReadTimeoutKind	enum	@spy4x/net/bounded-body	Which time limit ended a bounded read: see BodyReadTimeoutError.kind.
 BodySource	interface	@spy4x/net/bounded-body	The read surface shared by `Request` and `Response`.
 DEFAULT_BODY_TIMEOUT_MS	constant	@spy4x/net/bounded-body	Default stall budget: 10s without a chunk.
 DEFAULT_MAX_BYTES	constant	@spy4x/net/bounded-body	Default ceiling for a body read: 5 MiB.
@@ -3318,4 +3320,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 7249fc7442727867866fb1b931d74b335947d5a8cd59fe1b3a0c705226d46f3f
+# export surface: sha256 708cf286d29fc82d7c16f5378018fcee520e22c34dd04abc5d436c56e4fa6b97
