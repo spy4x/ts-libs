@@ -32,7 +32,7 @@ export interface PresignCredentials {
 
 /** Everything SigV4 needs to describe the request being signed. */
 export interface PresignRequest {
-  method: "GET" | "PUT" | "HEAD" | "DELETE"
+  method: "GET" | "PUT" | "POST" | "HEAD" | "DELETE"
   /**
    * Full endpoint origin, e.g. `https://s3.eu-central-1.amazonaws.com`, or
    * `https://bucket.s3.eu-central-1.amazonaws.com` for virtual-hosted

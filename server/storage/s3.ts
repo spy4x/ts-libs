@@ -81,7 +81,32 @@ export interface S3ListOptions {
   continuationToken?: string
 }
 
-type SignedMethod = "GET" | "PUT" | "HEAD" | "DELETE"
+/** Options of `S3Storage.createMultipartUpload`. */
+export interface CreateMultipartUploadOptions {
+  /** `Content-Type` the finished object is stored with, e.g. `video/mp4`. */
+  contentType?: string
+}
+
+/** Options of `S3Storage.presignUploadPart`. */
+export interface PresignUploadPartOptions {
+  /** Lifetime of the URL in seconds. Defaults to the provider's `expiresIn`. */
+  expiresIn?: number
+}
+
+/** One part of a multipart upload, as `S3Storage.listParts` reports it. */
+export interface S3UploadedPart {
+  /** Part number, 1 to 10000. */
+  partNumber: number
+  /** Entity tag, quotes included, as the store sends it; pass it back to complete the upload. */
+  etag: string
+  /** Size in bytes. */
+  size: number
+}
+
+/** The highest part number S3 accepts in one multipart upload. */
+const MAX_PART_NUMBER = 10000
+
+type SignedMethod = "GET" | "PUT" | "POST" | "HEAD" | "DELETE"
 
 export interface S3StorageConfig {
   region: string
@@ -104,7 +129,7 @@ export interface S3StorageConfig {
 
 /**
  * S3-compatible provider and client: presigned PUT and GET URLs for browsers,
- * head, ranged read, copy, delete and list, for AWS, MinIO and Garage.
+ * head, ranged read, copy, delete, list and multipart upload, for AWS, MinIO and Garage.
  *
  * Presigning is pure computation over Web Crypto (`signS3Request`), so the
  * package needs no AWS SDK: only the methods that talk to the store call
@@ -357,6 +382,158 @@ export class S3Storage implements FileStorage {
   }
 
   /**
+   * Start a multipart upload of one object (CreateMultipartUpload) and return its upload id.
+   * The parts then go up through `presignUploadPart` URLs, and `completeMultipartUpload` joins
+   * them; an upload that is never completed keeps its parts until `abortMultipartUpload`.
+   */
+  async createMultipartUpload(
+    bucket: string,
+    path: string,
+    options: CreateMultipartUploadOptions = {},
+  ): Promise<string> {
+    const operation = "createMultipartUpload"
+    const address = this.addressFor(bucket, path)
+    const { contentType } = options
+    if (contentType !== undefined && contentType.trim() === "") {
+      throw new StorageError("invalid_config", "contentType must not be empty")
+    }
+    const headers = contentType === undefined ? undefined : { "content-type": contentType }
+    const url = await this.presign("POST", address, { query: { uploads: "" }, headers })
+    const response = await this.fetchOrFail(
+      url,
+      { method: "POST", headers },
+      operation,
+      bucket,
+      path,
+    )
+    if (!response.ok) throw await this.failure(operation, response, bucket, path)
+    const uploadId = xmlField(await response.text(), "UploadId")
+    if (uploadId === undefined || uploadId === "") {
+      throw new StorageError(
+        "request_failed",
+        `${operation} failed for ${bucket}/${path}: the reply carries no UploadId`,
+        { operation, status: response.status },
+      )
+    }
+    return uploadId
+  }
+
+  /**
+   * Presign a PUT of one part of a multipart upload, so a client sends the bytes straight to
+   * the store. Every part but the last must be at least 5 MiB. A part sent again under the same
+   * number replaces the first.
+   */
+  async presignUploadPart(
+    bucket: string,
+    path: string,
+    uploadId: string,
+    partNumber: number,
+    options: PresignUploadPartOptions = {},
+  ): Promise<string> {
+    const address = this.addressFor(bucket, path)
+    assertUploadId(uploadId)
+    assertPartNumber(partNumber)
+    return await this.presign("PUT", address, {
+      expiresIn: options.expiresIn,
+      query: { partNumber: String(partNumber), uploadId },
+    })
+  }
+
+  /**
+   * Every part already stored for a multipart upload, in part-number order (ListParts), so a
+   * client that lost its connection uploads only what is missing. Reads every page.
+   */
+  async listParts(bucket: string, path: string, uploadId: string): Promise<S3UploadedPart[]> {
+    const operation = "listParts"
+    const address = this.addressFor(bucket, path)
+    assertUploadId(uploadId)
+    const parts: S3UploadedPart[] = []
+    let marker: number | undefined
+    while (true) {
+      const url = await this.presign("GET", address, {
+        query: { uploadId, "part-number-marker": marker === undefined ? undefined : `${marker}` },
+      })
+      const response = await this.fetchOrFail(url, { method: "GET" }, operation, bucket, path)
+      if (!response.ok) throw await this.failure(operation, response, bucket, path)
+      const xml = await response.text()
+      parts.push(...parsePartBlocks(xml))
+      if (xmlField(xml, "IsTruncated") !== "true") return parts
+      // A marker that does not move forward would page forever; part numbers end at 10000.
+      const next = Number(xmlField(xml, "NextPartNumberMarker"))
+      if (!Number.isInteger(next) || next <= (marker ?? 0) || next >= MAX_PART_NUMBER) {
+        throw new StorageError(
+          "request_failed",
+          `${operation} failed for ${bucket}/${path}: a truncated page carries no usable NextPartNumberMarker`,
+          { operation, status: response.status },
+        )
+      }
+      marker = next
+    }
+  }
+
+  /**
+   * Join the uploaded parts into the object (CompleteMultipartUpload). `parts` names each part
+   * with the ETag its PUT returned or `listParts` reports; they are sent in part-number order.
+   * S3 can answer a failed completion with HTTP 200 and an `<Error>` body, so the body is read.
+   */
+  async completeMultipartUpload(
+    bucket: string,
+    path: string,
+    uploadId: string,
+    parts: { partNumber: number; etag: string }[],
+  ): Promise<void> {
+    const operation = "completeMultipartUpload"
+    const address = this.addressFor(bucket, path)
+    assertUploadId(uploadId)
+    if (parts.length === 0) {
+      throw new StorageError("invalid_config", "parts must not be empty")
+    }
+    for (const part of parts) assertPartNumber(part.partNumber)
+    const sorted = [...parts].sort((a, b) => a.partNumber - b.partNumber)
+    if (
+      sorted.some((part, index) => index > 0 && part.partNumber === sorted[index - 1].partNumber)
+    ) {
+      throw new StorageError("invalid_config", "parts must not repeat a part number")
+    }
+    const body = `<CompleteMultipartUpload>${
+      sorted.map((part) =>
+        `<Part><PartNumber>${part.partNumber}</PartNumber><ETag>${
+          escapeXml(part.etag)
+        }</ETag></Part>`
+      ).join("")
+    }</CompleteMultipartUpload>`
+    const url = await this.presign("POST", address, { query: { uploadId } })
+    const response = await this.fetchOrFail(
+      url,
+      { method: "POST", body, headers: { "content-type": "application/xml" } },
+      operation,
+      bucket,
+      path,
+    )
+    if (!response.ok) throw await this.failure(operation, response, bucket, path)
+    const reply = await response.text()
+    if (reply.includes("<Error>")) {
+      throw await this.failure(operation, new Response(reply, { status: 200 }), bucket, path)
+    }
+  }
+
+  /**
+   * Stop a multipart upload and free its stored parts (AbortMultipartUpload). Aborting an
+   * upload that is already gone succeeds, so a retried abort does no harm.
+   */
+  async abortMultipartUpload(bucket: string, path: string, uploadId: string): Promise<void> {
+    const operation = "abortMultipartUpload"
+    const address = this.addressFor(bucket, path)
+    assertUploadId(uploadId)
+    const url = await this.presign("DELETE", address, { query: { uploadId } })
+    const response = await this.fetchOrFail(url, { method: "DELETE" }, operation, bucket, path)
+    if (!response.ok && response.status !== 404) {
+      throw await this.failure(operation, response, bucket, path)
+    }
+    await response.body?.cancel().catch(() => {})
+  }
+
+  /**
    * Resolve the endpoint origin and the canonical URI for one object.
    *
    * Path-style addressing (selected for a loopback endpoint such as MinIO's
@@ -504,6 +681,50 @@ function parseListPage(xml: string): S3ListPage {
   const truncated = xmlField(xml, "IsTruncated") === "true"
   const token = xmlField(xml, "NextContinuationToken")
   return truncated && token !== undefined ? { objects, continuationToken: token } : { objects }
+}
+
+/** Escape the five characters XML text must not carry raw. */
+function escapeXml(text: string): string {
+  const entities: Record<string, string> = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&apos;",
+  }
+  return text.replace(/[&<>"']/g, (char) => entities[char])
+}
+
+/**
+ * Read the `<Part>` blocks of a ListParts reply field by field, as `parseListPage` does. A block
+ * without a part number from 1 to 10000 or an ETag is skipped: the caller re-sends that part.
+ */
+function parsePartBlocks(xml: string): S3UploadedPart[] {
+  const parts: S3UploadedPart[] = []
+  for (const [, block] of xml.matchAll(/<Part>([\s\S]*?)<\/Part>/g)) {
+    const partNumber = Number(xmlField(block, "PartNumber"))
+    const etag = xmlField(block, "ETag")
+    if (!isPartNumber(partNumber) || etag === undefined) continue
+    parts.push({ partNumber, etag, size: Number(xmlField(block, "Size") ?? "0") })
+  }
+  return parts
+}
+
+function isPartNumber(partNumber: number): boolean {
+  return Number.isInteger(partNumber) && partNumber >= 1 && partNumber <= MAX_PART_NUMBER
+}
+
+function assertPartNumber(partNumber: number): void {
+  if (!isPartNumber(partNumber)) {
+    throw new StorageError(
+      "invalid_config",
+      `partNumber must be an integer between 1 and ${MAX_PART_NUMBER}`,
+    )
+  }
+}
+
+function assertUploadId(uploadId: string): void {
+  if (uploadId === "") throw new StorageError("invalid_config", "uploadId must not be empty")
 }
 
 /**
