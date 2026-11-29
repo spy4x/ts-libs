@@ -993,6 +993,43 @@ describe("readLastPayment", () => {
     })
     expect(!result.ok && result.error.code).toBe("malformed_response")
   })
+
+  /** A paid invoice whose only payment did not go through, though it carries an amount. */
+  const unpaidPaymentInvoice = (id: string, status: string) => {
+    const invoice = paidInvoice(id, 2700, { type: "payment_intent", payment_intent: `pi_${id}` })
+    invoice.payments.data[0].status = status
+    return invoice
+  }
+
+  it("skips an invoice whose payment is not paid and reads the older paid one", async () => {
+    const { calls, fetcher } = scripted([
+      json({
+        data: [
+          unpaidPaymentInvoice("in_canceled", "canceled"),
+          paidInvoice("in_older", 1500, { type: "payment_intent", payment_intent: "pi_older" }),
+        ],
+      }),
+      json({
+        id: "pi_older",
+        latest_charge: { id: "ch_1", amount: 1500, amount_refunded: 0, refunded: false },
+      }),
+    ])
+    const result = await billing({ fetch: fetcher }).readLastPayment({
+      subscriptionId: SUBSCRIPTION_ID,
+    })
+    expect(result.ok && result.value).toMatchObject({ id: "pi_older", invoiceId: "in_older" })
+    expect(calls[1].url)
+      .toBe("https://api.stripe.com/v1/payment_intents/pi_older?expand[]=latest_charge")
+  })
+
+  it("answers null when the only invoice's payment is not paid", async () => {
+    const { calls, fetcher } = scripted([json({ data: [unpaidPaymentInvoice("in_open", "open")] })])
+    const result = await billing({ fetch: fetcher }).readLastPayment({
+      subscriptionId: SUBSCRIPTION_ID,
+    })
+    expect(result).toEqual({ ok: true, value: null })
+    expect(calls.length).toBe(1)
+  })
 })
 
 describe("refundPayment", () => {
@@ -1045,6 +1082,37 @@ describe("refundPayment", () => {
       idempotencyKey: "key-1",
     })
     expect(result.ok && result.value.status).toBe(RefundStatus.Pending)
+  })
+
+  it("reports a refund Stripe canceled as failed", async () => {
+    const { fetcher } = scripted([json(refund("canceled"))])
+    const result = await billing({ fetch: fetcher }).refundPayment({
+      paymentId: "pi_paid",
+      idempotencyKey: "key-1",
+    })
+    expect(result.ok && result.value.status).toBe(RefundStatus.Failed)
+  })
+
+  it("reports a refund Stripe failed as failed", async () => {
+    const { fetcher } = scripted([json(refund("failed"))])
+    const result = await billing({ fetch: fetcher }).refundPayment({
+      paymentId: "pi_paid",
+      idempotencyKey: "key-1",
+    })
+    expect(result.ok && result.value.status).toBe(RefundStatus.Failed)
+  })
+
+  it("reports a successful answer that is no refund as malformed", async () => {
+    const { id: _id, ...noId } = refund()
+    for (const body of [noId, { ...refund(), amount: "2700" }]) {
+      const { fetcher } = scripted([json(body)])
+      const result = await billing({ fetch: fetcher }).refundPayment({
+        paymentId: "pi_paid",
+        idempotencyKey: "key-1",
+      })
+      expect({ body, code: !result.ok && result.error.code })
+        .toEqual({ body, code: "malformed_response" })
+    }
   })
 
   it("refuses a missing idempotency key or an ID that is no payment's, without calling Stripe", async () => {
