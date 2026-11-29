@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/validation",
-  "version": "1.130.0",
+  "version": "1.130.1",
   "exports": {
     ".": "./mod.ts",
     "./validate": "./validate.ts",
