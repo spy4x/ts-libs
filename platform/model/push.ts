@@ -15,7 +15,7 @@
  * schema as another object's *property* (as `keys` sits inside `pushSubscriptionSchema`) rejects an
  * extra key inside `keys` without affecting the parent, unlike intersecting one in with `.and()`.
  */
-import { type Type, type } from "arktype"
+import { type Traversal, type Type, type } from "arktype"
 import type { Default } from "./default.ts"
 
 import { hasUnstorableTextCharacters } from "../universal/text.ts"
@@ -42,11 +42,22 @@ export const PUSH_SUBSCRIPTION_LIMITS: {
  */
 function storableText(max: number): Type<string> {
   return type("string").narrow((value, ctx) => {
-    if (value.length === 0) return ctx.mustBe("non-empty")
-    if (value.length > max) return ctx.mustBe(`at most ${max} characters`)
-    if (hasUnstorableTextCharacters(value)) return ctx.mustBe("free of NUL and lone surrogates")
+    if (value.length === 0) return refuse(ctx, "non-empty", value)
+    if (value.length > max) return refuse(ctx, `at most ${max} characters`, value)
+    if (hasUnstorableTextCharacters(value)) {
+      return refuse(ctx, "free of NUL and lone surrogates", value)
+    }
     return true
   })
+}
+
+/**
+ * Rejects `value` as not `expected`, naming its length instead of the value. arktype's `mustBe`
+ * would quote the whole value (up to 2 KB here, or a key), so the reply would grow with the request
+ * and a log of it would keep what was sent. Reads `… must be at most 2048 characters (was 2049)`.
+ */
+function refuse(ctx: Traversal, expected: string, value: string): false {
+  return ctx.reject({ expected, actual: String(value.length) })
 }
 
 /**
@@ -60,7 +71,7 @@ function isHttpsUrl(value: string): boolean {
 
 /** The push endpoint: storable text, at most {@link PUSH_SUBSCRIPTION_LIMITS}`.endpoint`, https. */
 const endpointSchema: Type<string> = storableText(PUSH_SUBSCRIPTION_LIMITS.endpoint).narrow(
-  (value, ctx) => isHttpsUrl(value) || ctx.mustBe("an https: URL"),
+  (value, ctx) => isHttpsUrl(value) || refuse(ctx, "an https: URL", value),
 )
 
 /** The device id a request names: storable text, at most {@link PUSH_SUBSCRIPTION_LIMITS}`.deviceId`. */
