@@ -950,7 +950,7 @@ describe("timeZoneOptions", () => {
       offsetMinutes: 120,
       offset: "GMT+2",
       label: "Berlin, GMT+2",
-      searchText: "europe/berlin berlin europe gmt+2",
+      searchText: "europe/berlin berlin europe gmt+2 utc+2",
     })
     expect(timeZoneOptions(winter, { zones: [BERLIN] })[0]?.label).toBe("Berlin, GMT+1")
   })
@@ -974,6 +974,13 @@ describe("timeZoneOptions", () => {
   it("writes the offset against UTC when asked", () => {
     expect(timeZoneOptions(winter, { zones: [UTC_ZONE], prefix: "UTC" })[0]?.label)
       .toBe("UTC, UTC+0")
+  })
+
+  it("finds a zone by its offset written against either word", () => {
+    const [gmtLabel] = timeZoneOptions(summer, { zones: [BERLIN] })
+    const [utcLabel] = timeZoneOptions(summer, { zones: [BERLIN], prefix: "UTC" })
+    expect(gmtLabel?.searchText).toContain("utc+2")
+    expect(utcLabel?.searchText).toContain("gmt+2")
   })
 
   it("lists every zone the runtime knows, UTC included, by default", () => {

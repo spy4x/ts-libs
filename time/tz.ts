@@ -975,7 +975,10 @@ export interface TimeZoneOption {
   offset: string
   /** What the option shows: `Berlin, GMT+2`. */
   label: string
-  /** Lower-case text to match a search against: the name, city, area and offset. */
+  /**
+   * Lower-case text to match a search against: the name, city, area and offset, the offset written
+   * against both GMT and UTC, so `utc+2` and `gmt+2` both find `Europe/Berlin` in summer.
+   */
   searchText: string
 }
 
@@ -993,7 +996,8 @@ export interface TimeZoneOptionsOptions {
  * The list comes from the runtime's own tzdata through `Intl.supportedValuesOf("timeZone")`, so it
  * never goes stale; a runtime without that method lists only `UTC`. Offsets are read at `at`,
  * because they move with daylight saving time: build the list with the current instant when the
- * picker opens. A name the runtime does not know is left out.
+ * picker opens. A name the runtime does not know is left out. The search text holds the offset
+ * against both words, whichever `prefix` the label shows.
  */
 export function timeZoneOptions(at: Date, options: TimeZoneOptionsOptions = {}): TimeZoneOption[] {
   const prefix = options.prefix ?? "GMT"
@@ -1004,7 +1008,9 @@ export function timeZoneOptions(at: Date, options: TimeZoneOptionsOptions = {}):
     const area = slash === -1 ? "" : value.slice(0, slash)
     const offsetMinutes = tzOffsetMinutes(at, value)
     const offset = offsetLabel(offsetMinutes, prefix)
-    const searchText = [value.replaceAll("_", " "), city, area, offset].join(" ").toLowerCase()
+    const otherOffset = offsetLabel(offsetMinutes, prefix === "GMT" ? "UTC" : "GMT")
+    const searchText = [value.replaceAll("_", " "), city, area, offset, otherOffset].join(" ")
+      .toLowerCase()
     return { value, city, area, offsetMinutes, offset, label: `${city}, ${offset}`, searchText }
   }).sort((a, b) => a.offsetMinutes - b.offsetMinutes || a.city.localeCompare(b.city, "en"))
 }
