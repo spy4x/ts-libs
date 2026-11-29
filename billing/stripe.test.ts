@@ -887,6 +887,84 @@ const paidInvoice = (
   },
 })
 
+describe("readSubscription", () => {
+  it("reads the subscription with a plain GET and answers what parseEvent gives for it", async () => {
+    const { calls, fetcher } = scripted([json(await recordedSubscription())])
+    const result = await billing({ fetch: fetcher }).readSubscription({
+      subscriptionId: SUBSCRIPTION_ID,
+    })
+    const { body, headers } = await signedFixture("customer.subscription.created")
+    const event = parsedEvent(await billing().parseEvent(body, headers))
+    if (event?.type !== BillingEventType.SubscriptionCreated) throw new Error("expected an event")
+    expect(result).toEqual({ ok: true, value: event.subscription })
+    expect(calls.map((call) => [call.init.method, call.url])).toEqual([[
+      "GET",
+      `https://api.stripe.com/v1/subscriptions/${SUBSCRIPTION_ID}`,
+    ]])
+    expect(calls[0].init.body).toBe(undefined)
+    expect(calls[0].init.headers).toEqual(READ_HEADERS)
+  })
+
+  it("refuses an ID that could leave the URL path, or none, without calling Stripe", async () => {
+    const { calls, fetcher } = fakeFetch(() => json({}))
+    const provider = billing({ fetch: fetcher })
+    for (const subscriptionId of ["sub_1/cancel", "sub_1?expand[]=customer", "..", ""]) {
+      const result = await provider.readSubscription({ subscriptionId })
+      expect(!result.ok && result.error.code).toBe("invalid_request")
+    }
+    expect(calls.length).toBe(0)
+  })
+
+  it("reports Stripe's 404 for an unknown subscription as a provider error", async () => {
+    const { fetcher } = scripted([
+      json({ error: { message: "No such subscription: 'sub_missing'" } }, 404),
+    ])
+    const result = await billing({ fetch: fetcher }).readSubscription({
+      subscriptionId: "sub_missing",
+    })
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "provider_error",
+        message: "Stripe answered 404: No such subscription: 'sub_missing'",
+        status: 404,
+      },
+    })
+  })
+
+  it("refuses an answer that is not a subscription as malformed", async () => {
+    const { fetcher } = scripted([json({})])
+    const result = await billing({ fetch: fetcher }).readSubscription({
+      subscriptionId: SUBSCRIPTION_ID,
+    })
+    expect(!result.ok && result.error.code).toBe("malformed_response")
+  })
+
+  it("refuses a subscription with a status it does not know rather than guess", async () => {
+    const { fetcher } = scripted([
+      json(await recordedSubscription((object) => (object.status = "frozen"))),
+    ])
+    const result = await billing({ fetch: fetcher }).readSubscription({
+      subscriptionId: SUBSCRIPTION_ID,
+    })
+    expect(!result.ok && result.error.code).toBe("malformed_response")
+  })
+
+  it("reports a failed connection as a network error", async () => {
+    const result = await billing({
+      fetch: (() => Promise.reject(new TypeError("connection refused"))) as typeof fetch,
+    }).readSubscription({ subscriptionId: SUBSCRIPTION_ID })
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "request to Stripe failed: connection refused",
+        status: null,
+      },
+    })
+  })
+})
+
 describe("readLastPayment", () => {
   const LIST_URL = "https://api.stripe.com/v1/invoices?subscription=sub_1MowQVLkdIwHu7ixeRlqHVzs" +
     "&status=paid&limit=10&expand%5B%5D=data.payments"
