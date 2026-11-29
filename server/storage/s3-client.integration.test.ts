@@ -148,6 +148,85 @@ for (const [name, settingsOf] of STORES) {
       }
     })
 
+    it("uploads a file in three presigned parts, lists them, completes and reads it back", async () => {
+      const settings = settingsOf()
+      const storage = await connect(settings)
+      const key = `${uniqueKeyPrefix("s3client")}/video.mp4`
+      // S3 refuses a part below 5 MiB unless it is the last one.
+      const MIB = 1024 * 1024
+      const parts = [5 * MIB, 5 * MIB, 123].map((size, index) =>
+        new Uint8Array(size).fill(index + 1)
+      )
+      let uploadId: string | undefined
+
+      try {
+        uploadId = await storage.createMultipartUpload(settings.bucket, key, {
+          contentType: "video/mp4",
+        })
+        const etags: string[] = []
+        for (const [index, body] of parts.entries()) {
+          const url = await storage.presignUploadPart(settings.bucket, key, uploadId, index + 1)
+          const put = await fetch(url, { method: "PUT", body })
+          await put.body?.cancel()
+          assertEquals(put.status, 200)
+          etags.push(put.headers.get("etag") ?? "")
+        }
+
+        const listed = await storage.listParts(settings.bucket, key, uploadId)
+        assertEquals(
+          listed.map((part) => [part.partNumber, part.size]),
+          parts.map((body, index) => [index + 1, body.length]),
+        )
+        assertEquals(listed.map((part) => part.etag), etags)
+
+        await storage.completeMultipartUpload(
+          settings.bucket,
+          key,
+          uploadId,
+          listed.map(({ partNumber, etag }) => ({ partNumber, etag })).reverse(),
+        )
+        uploadId = undefined
+
+        const info = await storage.head(settings.bucket, key)
+        assertEquals([info?.size, info?.contentType], [10 * MIB + 123, "video/mp4"])
+        const get = await fetch(await storage.presignGet(settings.bucket, key))
+        const expected = new Uint8Array(10 * MIB + 123)
+        parts.reduce((offset, body) => (expected.set(body, offset), offset + body.length), 0)
+        // Digests, since a byte-by-byte diff of 10 MiB is slow and unreadable when it fails.
+        const digest = async (bytes: BufferSource) =>
+          new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
+        assertEquals(await digest(await get.arrayBuffer()), await digest(expected))
+      } finally {
+        if (uploadId !== undefined) {
+          await storage.abortMultipartUpload(settings.bucket, key, uploadId).catch(() => {})
+        }
+        await deleteObject(settings, key)
+      }
+    })
+
+    it("aborts a multipart upload, after which its parts are gone", async () => {
+      const settings = settingsOf()
+      const storage = await connect(settings)
+      const key = `${uniqueKeyPrefix("s3client")}/aborted.mp4`
+      const uploadId = await storage.createMultipartUpload(settings.bucket, key)
+
+      try {
+        const put = await fetch(
+          await storage.presignUploadPart(settings.bucket, key, uploadId, 1),
+          { method: "PUT", body: new Uint8Array(10) },
+        )
+        await put.body?.cancel()
+        assertEquals(put.status, 200)
+        assertEquals((await storage.listParts(settings.bucket, key, uploadId)).length, 1)
+
+        await storage.abortMultipartUpload(settings.bucket, key, uploadId)
+        await assertRejects(() => storage.listParts(settings.bucket, key, uploadId))
+        assertEquals(await storage.head(settings.bucket, key), null)
+      } finally {
+        await deleteObject(settings, key)
+      }
+    })
+
     it("pages through a prefix with the continuation token", async () => {
       const settings = settingsOf()
       const storage = await connect(settings)
