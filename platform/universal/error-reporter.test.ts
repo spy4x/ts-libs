@@ -481,6 +481,12 @@ describe("scrubText", () => {
     expect(performance.now() - started).toBeLessThan(200)
   })
 
+  it("masks a secret value whose name holds more than 40 characters before the secret word", () => {
+    expect(scrubText(`${"A".repeat(41)}_PASSWORD=hunter2 next`)).toBe(
+      `${"A".repeat(41)}_PASSWORD=<REDACTED> next`,
+    )
+  })
+
   for (const separator of [",", ";", "&", "}", '"', "'"]) {
     it(`masks an unquoted secret value to the end of its word, past a ${separator}`, () => {
       expect(scrubText(`host=db password=a${separator}REST dbname=app`)).toBe(
