@@ -109,7 +109,9 @@
  *   `{ ok: true, value }` or `{ ok: false, error: { code, message, status } }`. `code` is
  *   `unknown_plan`, `invalid_request` (nothing was changed), `provider_error`, `network_error` or
  *   `malformed_response`. The secret key is cut out of every message. Only `createStripeBilling`
- *   throws, on a missing secret or a broken plan list, so a misconfiguration fails at start-up.
+ *   throws, on a missing secret key, a blank webhook secret or a broken plan list, so a
+ *   misconfiguration fails at start-up. A process that never receives webhooks, such as a worker,
+ *   may leave `webhookSecret` out; its `parseEvent` then answers `invalid_secret`.
  * - **Webhooks.** `parseEvent` checks `Stripe-Signature` with `verifyWebhookRequest` from
  *   `@spy4x/integrations/webhooks` (constant-time, five-minute window) before it reads the body. A
  *   tampered, expired, replayed-after-the-window or unsigned delivery is refused with the verifier's

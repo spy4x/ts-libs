@@ -92,11 +92,9 @@ const parsedEvent = (result: ParseEventResult) => {
 }
 
 describe("createStripeBilling", () => {
-  it("refuses to start without a secret key, a webhook secret or a usable plan list", () => {
+  it("refuses to start without a secret key or a usable plan list", () => {
     const base = { secretKey: SECRET_KEY, webhookSecret: WEBHOOK_SECRET, plans: PLANS }
     expect(() => createStripeBilling({ ...base, secretKey: " " })).toThrow("secretKey is required")
-    expect(() => createStripeBilling({ ...base, webhookSecret: undefined as unknown as string }))
-      .toThrow("webhookSecret is required")
     expect(() => createStripeBilling({ ...base, plans: [] })).toThrow("at least one plan")
     expect(() =>
       createStripeBilling({ ...base, plans: [PLANS[0], { ...PLANS[1], planId: "pro" }] })
@@ -108,6 +106,46 @@ describe("createStripeBilling", () => {
         plans: [PLANS[0], { ...PLANS[1], priceId: PLANS[0].priceId }],
       })
     ).toThrow("mapped to two plans")
+  })
+
+  it("starts without a webhook secret, left out or undefined", () => {
+    expect(() => createStripeBilling({ secretKey: SECRET_KEY, plans: PLANS })).not.toThrow()
+    expect(() => billing({ webhookSecret: undefined })).not.toThrow()
+  })
+
+  it("refuses to start with an empty webhook secret", () => {
+    expect(() => billing({ webhookSecret: "" })).toThrow("webhookSecret is required")
+  })
+
+  it("refuses to start with a whitespace-only webhook secret", () => {
+    expect(() => billing({ webhookSecret: "   " })).toThrow("webhookSecret is required")
+  })
+
+  it("refuses to start with a webhook secret that is not a string", () => {
+    expect(() => billing({ webhookSecret: 42 as unknown as string }))
+      .toThrow("webhookSecret is required")
+  })
+
+  it("answers invalid_secret to a validly signed delivery when started without a webhook secret", async () => {
+    const { body, headers } = await signedFixture("invoice.paid")
+    const result = await billing({ webhookSecret: undefined }).parseEvent(body, headers)
+    expect(result).toEqual({
+      ok: false,
+      reason: "invalid_secret",
+      message: "this provider was created without a webhook secret",
+    })
+  })
+
+  it("still calls Stripe for a portal session when started without a webhook secret", async () => {
+    const { calls, fetcher } = fakeFetch(() =>
+      json({ id: "bps_1", url: "https://billing.stripe.com/p/session/test_1" })
+    )
+    const result = await billing({ webhookSecret: undefined, fetch: fetcher }).createPortalSession({
+      customerId: "cus_Na6dX7aXxi11N4",
+      returnUrl: "https://app.example.com/account",
+    })
+    expect(result.ok).toBe(true)
+    expect(calls.length).toBe(1)
   })
 
   it("refuses a webhook window that is not a finite number above 0, which would accept replays", () => {
