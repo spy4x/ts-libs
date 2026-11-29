@@ -262,6 +262,16 @@ describe("a report's free text", () => {
     ])
   })
 
+  it("sends nothing of a password with a slash in a message line that reads as a stack frame", async () => {
+    const { sent, reporter } = setup()
+
+    await reporter.report(new Error("boom\n    at f (postgres://app:12/REST@db:5432/app:1:1)"))
+
+    const body = String(sent[0].init.body)
+    expect(body).toContain("postgres://<REDACTED>")
+    expect(body).not.toContain("REST")
+  })
+
   it("masks a secret in the name of the thrown error type", async () => {
     const { sent, reporter } = setup()
     const error = new Error("x")
@@ -413,6 +423,18 @@ describe("scrubUrl", () => {
     expect(scrubUrl("https://user:p#HASHX@host/x")).toBe("https://host/x")
   })
 
+  it("shows nothing of an address whose password holds a slash or a backslash", () => {
+    expect(scrubUrl("postgres://app:12/REST@db:5432/app")).toBe("postgres://<REDACTED>")
+    expect(scrubUrl("https://u:12\\REST@h/p")).toBe("https://<REDACTED>")
+    expect(scrubUrl("postgres://ap/p:12@db/app")).toBe("postgres://<REDACTED>")
+  })
+
+  it("keeps an address with an at sign in its path and no colon before it", () => {
+    expect(scrubUrl("https://jsr.io/@std/http/1.0.0/server.ts")).toBe(
+      "https://jsr.io/@std/http/1.0.0/server.ts",
+    )
+  })
+
   it("cuts a relative address at its query or fragment", () => {
     expect(scrubUrl("/assets/a.js?v=SECRETX")).toBe("/assets/a.js")
     expect(scrubUrl("a.js#SECRETX")).toBe("a.js")
@@ -451,6 +473,49 @@ describe("scrubText", () => {
       expect(scrubText(text)).toBe("connect postgres://<REDACTED> failed")
     })
   }
+
+  it("masks 4,000 characters of repeated secret names in under 200 ms", () => {
+    const started = performance.now()
+    scrubText("otp-".repeat(1000))
+
+    expect(performance.now() - started).toBeLessThan(200)
+  })
+
+  it("masks a secret value whose name holds more than 40 characters before the secret word", () => {
+    expect(scrubText(`${"A".repeat(41)}_PASSWORD=hunter2 next`)).toBe(
+      `${"A".repeat(41)}_PASSWORD=<REDACTED> next`,
+    )
+  })
+
+  for (const separator of [",", ";", "&", "}", '"', "'"]) {
+    it(`masks an unquoted secret value to the end of its word, past a ${separator}`, () => {
+      expect(scrubText(`host=db password=a${separator}REST dbname=app`)).toBe(
+        "host=db password=<REDACTED> dbname=app",
+      )
+    })
+  }
+
+  it("masks an unquoted secret value that holds a semicolon, at the end of the text", () => {
+    expect(scrubText("PGPASSWORD=a;REST")).toBe("PGPASSWORD=<REDACTED>")
+  })
+
+  it("masks a quoted secret value past its escaped quotes, and stops at its closing quote", () => {
+    expect(scrubText(String.raw`{"password":"a\"REST"}`)).toBe(`{"password":<REDACTED>}`)
+    expect(scrubText(String.raw`{'password':'a\'REST'}`)).toBe(`{'password':<REDACTED>}`)
+    expect(scrubText(`{"password":"x","user":"bob"}`)).toBe(`{"password":<REDACTED>,"user":"bob"}`)
+  })
+
+  it("shows nothing of an unsure address that follows the name of a secret", () => {
+    expect(scrubText("token: postgres://app:12/a,REST@db/app")).toBe("token: <REDACTED>")
+    expect(scrubText("auth_url: postgres://app:12/a&REST@db/app")).toBe("auth_url: <REDACTED>")
+    expect(scrubText(`"password": "postgres://app:12"REST@db.example.com"`)).toBe(
+      `"password": <REDACTED>://<REDACTED>`,
+    )
+  })
+
+  it("shows nothing of an unsure address in the query of a relative path", () => {
+    expect(scrubText(`GET /x?u=postgres://app:12/a"REST@h failed`)).toBe("GET /x<REDACTED> failed")
+  })
 
   it("shows nothing of the address in the issue, with a slash in its password", () => {
     expect(scrubText("postgres://app:12/rest@db.example.com:5432/app")).toBe(
@@ -598,7 +663,7 @@ describe("scrubText", () => {
     })
   }
 
-  // The mask comes after every other pattern: the name of the secret sits in the masked text, and
+  // The mask comes after the secret names and `Bearer` values are masked: the name of the secret sits in the masked text, and
   // its value in the next word.
   it("masks a secret whose name sits in the text that an address mask covers", () => {
     expect(scrubText("see https://a.example/x@b.example/password: VALUE")).toBe(
