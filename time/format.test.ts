@@ -157,6 +157,14 @@ describe("regionHourCycle", () => {
     expect(regionHourCycle("en-GB")).toBe("h23")
   })
 
+  it("reads a 0-11 clock as the 12-hour clock", () => {
+    expect(
+      new Intl.DateTimeFormat("en-US-u-hc-h11", { hour: "numeric" }).resolvedOptions().hourCycle,
+    )
+      .toBe("h11")
+    expect(regionHourCycle("en-US-u-hc-h11")).toBe("h12")
+  })
+
   it("reads a malformed tag as en-GB instead of throwing", () => {
     expect(regionHourCycle("not a tag!!")).toBe("h23")
   })
