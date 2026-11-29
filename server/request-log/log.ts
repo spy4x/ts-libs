@@ -12,8 +12,9 @@
  * request or response body is read.
  *
  * **One request, one line each way.** Hono decodes the pathname, so `%0A` arrives as a real line
- * break. A line break or any other control character in the path is written escaped, as `\n` or
- * `\x1b`, so a caller cannot start a second, forged log line.
+ * break. A line break, a space, a direction control or any other control character in the path is
+ * written escaped, as `\n`, `\x20` or `\x1b`, and a backslash as `\\`, so a caller can neither
+ * start a second, forged log line nor put a forged status in front of the real one.
  *
  * `requestLog`, `RequestLogOptions`, `RequestLogWriter`.
  *
@@ -28,10 +29,13 @@
  * request header`).
  *
  * **One request, one line each way.** Hono decodes the pathname, so `%0A` arrives as a real line
- * break. A line break or any other control character in the method or the path is written escaped
- * (`\n`, `\r`, `\t`, `\x1b`, `\u2028`), so a caller cannot start a second, forged log line or send a
- * terminal an escape sequence. The `error: unhandled exception on …` line of `applyBaseMiddleware`
- * is escaped the same way. A backslash is kept as it is.
+ * break. A line break, a space, a direction control (U+200E, U+200F, U+202A–U+202E,
+ * U+2066–U+2069) or any other control character in the method or the path is written escaped
+ * (`\n`, `\r`, `\t`, `\x20`, `\x1b`, `\u202e`,`\u2028`), and a backslash as `\\`. So a caller cannot start a second, forged log
+ * line, send a terminal an escape sequence, reorder what it shows, or put a forged status in front
+ * of the real one: the status is always the first token after the path. A real backslash and `n`
+ * log as `\\n`, distinct from an escaped line break `\n`. The `error: unhandled exception on …`
+ * line of `applyBaseMiddleware` is escaped the same way.
  *
  * **Arrows: `<--` on the way in, `-->` on the way out**, matching Hono's own built-in `hono/logger`.
  * `log.test.ts` pins the direction instead of only checking each line's other fields.
@@ -58,7 +62,7 @@
  */
 import { getColorEnabled } from "hono/utils/color"
 import type { Env, MiddlewareHandler } from "hono/types"
-import { escapeControlCharacters } from "./escape.ts"
+import { escapeLogText } from "./escape.ts"
 
 /** Called once per logged line. The line carries no newline of its own. */
 export type RequestLogWriter = (line: string) => void
@@ -133,7 +137,7 @@ function formatLine(
   elapsed?: string,
 ): string {
   // Hono decodes the path, so `%0A` arrives here as a real line break.
-  const request = `${escapeControlCharacters(method)} ${escapeControlCharacters(path)}`
+  const request = `${escapeLogText(method)} ${escapeLogText(path)}`
   return prefix === RequestLogPrefix.Incoming
     ? `${prefix} ${request}`
     : `${prefix} ${request} ${colorStatus(status ?? 0)} ${elapsed}`
