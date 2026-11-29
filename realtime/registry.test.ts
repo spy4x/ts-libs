@@ -627,11 +627,11 @@ describe("ConnectionRegistry request frames", () => {
   const hiddenTypedErrors: { title: string; dispatch: (error: RealtimeRequestError) => unknown }[] =
     [
       {
-        title: "an internal-coded error a dispatcher rejects with",
+        title: "a rejected internal-coded error",
         dispatch: (error) => Promise.reject(error),
       },
       {
-        title: "an internal-coded error a dispatcher throws synchronously",
+        title: "an internal-coded error thrown synchronously",
         dispatch: (error) => {
           throw error
         },
