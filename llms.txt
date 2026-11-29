@@ -2352,7 +2352,7 @@ DEFAULT_MIGRATION_LOCK_RETRY_MS	constant	@spy4x/server/db	How long a runner wait
 DEFAULT_MIGRATION_LOCK_WAIT_MS	constant	@spy4x/server/db	How long a runner waits for another runner's lock before giving up, in milliseconds.
 DEFAULT_POOL_OPTIONS	constant	@spy4x/server/db	Pool defaults.
 DEFAULT_SQLITE_FILE	constant	@spy4x/server/db	Default file name, used when no path option and no environment variable are set.
-DEFAULT_TRANSACTION_STATEMENTS	constant	@spy4x/server/db	SQLite's own `BEGIN`/`COMMIT`/`ROLLBACK`, which both drivers accept.
+DEFAULT_TRANSACTION_STATEMENTS	constant	@spy4x/server/db	`BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK`, which both drivers accept.
 DEFAULT_TRANSACTION_WAIT_MS	constant	@spy4x/server/db	How long a statement waits for an open transaction before it gives up.
 DbServiceBase	class	@spy4x/server/db	
 ENV_NAME	constant	@spy4x/server/db	The environment variable that names the deployment.
@@ -2439,7 +2439,7 @@ createSqlFromEnv	function	@spy4x/server/db/postgres	Build a client from an envir
 parsePostgresEnv	function	@spy4x/server/db/postgres	Parse the Postgres connection settings from an explicit environment record.
 DEFAULT_MIGRATIONS_TABLE	constant	@spy4x/server/db/sqlite	Default history table name, matching the Postgres adapter's.
 DEFAULT_SQLITE_FILE	constant	@spy4x/server/db/sqlite	Default file name, used when no path option and no environment variable are set.
-DEFAULT_TRANSACTION_STATEMENTS	constant	@spy4x/server/db/sqlite	SQLite's own `BEGIN`/`COMMIT`/`ROLLBACK`, which both drivers accept.
+DEFAULT_TRANSACTION_STATEMENTS	constant	@spy4x/server/db/sqlite	`BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK`, which both drivers accept.
 DEFAULT_TRANSACTION_WAIT_MS	constant	@spy4x/server/db/sqlite	How long a statement waits for an open transaction before it gives up.
 MEMORY_PATH	constant	@spy4x/server/db/sqlite	The SQLite path that names an in-memory database.
 SqliteDb	class	@spy4x/server/db/sqlite	A SQLite connection with the pragmas applied and statements prepared on demand.
@@ -3305,4 +3305,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 598754bd3db18722b2cc1966ea659eda2a7db1257cb9589d64ad2db985c114c4
+# export surface: sha256 bb65a518c83924e69802eefec06dc023fa21d6909cfdaa725b279e0e7bcd1d7e
