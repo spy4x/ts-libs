@@ -296,8 +296,16 @@ export interface ClientTransportOptions {
    * both go through it, with the range the client still needs — and once after every reconnect,
    * for each group the client already holds a cursor for. Hints tell the transport *when* to
    * pull; this is what confirms the client actually has the data.
+   *
+   * A pull that has not settled after `pullTimeoutMs` is reported as {@link PullTimeoutError} and
+   * treated as failed, and `signal` aborts: forward it to `fetch` so the request stops too.
    */
-  pull: (gap: GapReport) => void | Promise<void>
+  pull: (gap: GapReport, options: { signal: AbortSignal }) => void | Promise<void>
+  /**
+   * Time a `pull` may take before it counts as failed (default 30 s). Pulls run one at a time, so
+   * without this a pull that never settles would hold every later hint and reconnect pull.
+   */
+  pullTimeoutMs?: number
   /** Checked before every reconnect attempt. A refusal stops reconnecting. */
   gate?: () => GateResult | Promise<GateResult>
   codec?: MessageCodec
@@ -395,6 +403,19 @@ export class ConnectTimeoutError extends Error {
   }
 }
 
+/** A `pull` did not settle inside `pullTimeoutMs`. Its signal was aborted and its cursor kept. */
+export class PullTimeoutError extends Error {
+  readonly groupId: string
+  readonly timeoutMs: number
+
+  constructor(groupId: string, timeoutMs: number) {
+    super(`pull for group "${groupId}" did not settle within ${timeoutMs}ms`)
+    this.name = "PullTimeoutError"
+    this.groupId = groupId
+    this.timeoutMs = timeoutMs
+  }
+}
+
 /** The reconnect gate refused. Reconnecting stops until `connect()` is called again. */
 export class AuthGateError extends Error {
   constructor(reason: string) {
@@ -435,6 +456,7 @@ const DEFAULT_ACK_TIMEOUT_MS = 5_000
 /** Longer than the server's default, so the server's typed `timeout` normally arrives first. */
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 const DEFAULT_HANDSHAKE_ATTEMPTS = 2
+const DEFAULT_PULL_TIMEOUT_MS = 30_000
 
 /**
  * A reconnecting client transport over an injected socket factory.
@@ -458,6 +480,7 @@ export class ClientTransport {
   readonly #backoff: BackoffConfig
   readonly #minHealthyMs: number
   readonly #random: () => number
+  readonly #pullTimeoutMs: number
   readonly #pending = new Map<string, PendingRequest>()
   readonly #calls = new Map<string, PendingCall>()
   readonly #requestTimeoutMs: number
@@ -497,6 +520,8 @@ export class ClientTransport {
   /** Fires once `minHealthyMs` after open, to catch a message that arrived before that deadline. */
   #healthyTimer: TimerHandle | null = null
   #hintChain: Promise<void> = Promise.resolve()
+  /** Ends the pull in flight as failed, silently; set while one runs. Called by `stop()`. */
+  #abandonPull: (() => void) | null = null
 
   constructor(options: ClientTransportOptions) {
     this.#options = options
@@ -518,6 +543,7 @@ export class ClientTransport {
     this.#backoff = { ...DEFAULT_BACKOFF, ...options.backoff }
     this.#minHealthyMs = options.minHealthyMs ?? this.#backoff.baseMs
     this.#random = options.random ?? Math.random
+    this.#pullTimeoutMs = options.pullTimeoutMs ?? DEFAULT_PULL_TIMEOUT_MS
   }
 
   /** Current lifecycle state. */
@@ -601,6 +627,7 @@ export class ClientTransport {
     this.#stops += 1
     this.#reconnects += 1
     this.#clearTimers()
+    this.#abandonPull?.()
     const socket = this.#socket
     this.#rejectAllPending(new ConnectionLostError("transport stopped"))
     if (socket) {
@@ -985,15 +1012,38 @@ export class ClientTransport {
   /**
    * Run the app's REST pull, surfacing a failure instead of swallowing it. Returns whether it
    * succeeded; the caller decides what — if anything — may be persisted as a result.
+   *
+   * Pulls run one at a time on the cursor chain, so each gets a deadline on the injected clock: a
+   * pull that has not settled by then is aborted, reported as {@link PullTimeoutError} and counts
+   * as failed, so its cursor stays and the next hint or reconnect pulls the same range again.
+   * Whatever it does after that is ignored. `stop()` abandons the pull in flight without a report,
+   * and a stopped transport starts none, so it leaves no timer behind.
    */
-  async #runPull(gap: GapReport): Promise<boolean> {
-    try {
-      await this.#options.pull(gap)
-      return true
-    } catch (error) {
-      this.#report(toError(error))
-      return false
-    }
+  #runPull(gap: GapReport): Promise<boolean> {
+    if (this.#stopped) return Promise.resolve(false)
+    const controller = new AbortController()
+    return new Promise<boolean>((resolve) => {
+      let done = false
+      const finish = (ok: boolean, error?: Error) => {
+        if (done) return
+        done = true
+        this.#clock.clearTimeout(timer)
+        this.#abandonPull = null
+        if (error) this.#report(error)
+        resolve(ok)
+      }
+      const timer = this.#clock.setTimeout(() => {
+        const error = new PullTimeoutError(gap.groupId, this.#pullTimeoutMs)
+        controller.abort(error)
+        finish(false, error)
+      }, this.#pullTimeoutMs)
+      this.#abandonPull = () => {
+        controller.abort()
+        finish(false)
+      }
+      new Promise<void>((pulled) => pulled(this.#options.pull(gap, { signal: controller.signal })))
+        .then(() => finish(true), (error: unknown) => finish(false, toError(error)))
+    })
   }
 
   /**

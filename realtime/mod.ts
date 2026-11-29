@@ -330,6 +330,7 @@ export {
   type GateResult,
   type HandshakeAcknowledgedEvent,
   PongTimeoutError,
+  PullTimeoutError,
   type RequestOptions,
   RequestTimeoutError,
   TransportStatus,
