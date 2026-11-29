@@ -64,6 +64,8 @@ function fakeServer() {
       | ((name: string, payload: Record<string, unknown>) => Error | undefined),
     /** What a query for an entity answers with. */
     tags: new Map<string, Tag>(),
+    /** Refuses every query with this error instead. */
+    refuseQuery: undefined as Error | undefined,
   }
   const port: CallPort = {
     command(name, payload, options) {
@@ -79,6 +81,7 @@ function fakeServer() {
       )
     },
     query(_name, payload) {
+      if (state.refuseQuery) return Promise.reject(state.refuseQuery)
       const tag = state.tags.get((payload as { id: string }).id)
       return tag ? Promise.resolve({ tag }) : Promise.reject(refusal(`NOT_FOUND`))
     },
@@ -324,6 +327,28 @@ describe(`collections sent through one ordered flush`, () => {
     await layer.flush()
 
     expect(server.names()).toEqual([`tag.create`, `note.create`])
+  })
+
+  it(`files a stale write as a conflict when the read of the server's copy is forbidden`, async () => {
+    const { server, tags, layer } = setup()
+    server.state.offline = true
+    await tags.outbox.submit({
+      kind: `update`,
+      entityId: `t1`,
+      payload: { name: `Mine` },
+      version: 2,
+    })
+    await tags.outbox.submit({ kind: `create`, entityId: `t-new`, payload: { name: `Tag` } })
+    server.state.offline = false
+    server.state.refuse = (name) => name === `tag.update` ? refusal(VERSION_CONFLICT) : undefined
+    server.state.refuseQuery = new RealtimeRequestError(`forbidden`, `no access`, { code: `NO` })
+
+    await layer.flush()
+
+    expect(server.names()).toEqual([`tag.update`, `tag.create`])
+    expect(tags.outbox.entries().map((e) => [e.entityId, e.status, e.conflict?.reason])).toEqual([
+      [`t1`, `conflict`, `rejected`],
+    ])
   })
 
   it(`holds a note made online back while a tag it names is still queued`, async () => {

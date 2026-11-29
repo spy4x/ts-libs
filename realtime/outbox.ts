@@ -309,7 +309,11 @@ export interface OutboxPorts<P, S extends { version: number }> {
    * `submit` in every tab that shares the lock.
    */
   send(command: OutboxCommand<P>, idempotencyKey: string): Promise<S | undefined | void>
-  /** The server's entity as it is now, or `null` when it is gone. Rejects when unreachable. */
+  /**
+   * The server's entity as it is now, or `null` when it is gone. Rejects when unreachable: the
+   * entry stays pending and the flush stops. A rejection `classify` reads as a final refusal makes
+   * the entry a `rejected` conflict (`gone` for `not-found`), and the flush goes on.
+   */
   fetchServer(entityId: string): Promise<S | null>
   /** Reads a thrown error: retry later, or the server's refusal. */
   classify(error: unknown): SendFailure
@@ -711,23 +715,29 @@ export function createOutbox<P, S extends { version: number }>(
     }
     let reason: ConflictReason = "rejected"
     let server: S | null = null
+    // The refusal whose message a `rejected` conflict shows: the write's, or the read's below.
+    let refusal: SendFailure = failure
     const stale = failure.kind === "version" ||
       (failure.kind === "already-exists" && entry.kind === "create")
     if (stale || failure.kind === "not-found") {
       try {
         server = await ports.fetchServer(entry.entityId)
-      } catch (_unreachable) {
-        return false
+        reason = server ? "version" : "gone"
+      } catch (readError) {
+        refusal = ports.classify(readError)
+        if (refusal.kind === "unreachable") return false
+        // A read the server refuses for good would be refused on every flush and block every
+        // later write of the queue: the entry waits as a conflict instead.
+        reason = refusal.kind === "not-found" ? "gone" : "rejected"
       }
       // The answer took a round trip: an edit made meanwhile has a new key and must stay queued.
       if (!await unchanged(entry)) return true
-      reason = server ? "version" : "gone"
     }
     await markConflict(
       entry,
       reason,
       server,
-      reason === "rejected" && failure.kind === "rejected" ? failure.message : undefined,
+      reason === "rejected" && refusal.kind === "rejected" ? refusal.message : undefined,
     )
     if (wants) settle(entry.seq!, { kind: "conflict", reason })
     return true
