@@ -43,16 +43,20 @@ function chunkedStream(chunks: Uint8Array[], onCancel?: () => void) {
 }
 
 /**
- * A body that never ends: one byte every `everyMs`, so a per-chunk stall budget
- * longer than `everyMs` never fires. Its pending timer is cleared on cancel.
+ * A body that drips one byte every `everyMs`, so a per-chunk stall budget longer
+ * than `everyMs` never fires. It closes after 200 bytes (at least 2s at 10ms),
+ * far past any deadline the tests set, so a read whose deadline is broken ends
+ * as a red test instead of a hung run. Its pending timer is cleared on cancel.
  */
 function drippingStream(everyMs: number, onCancel?: () => void) {
   let timer: ReturnType<typeof setTimeout> | undefined
+  let sent = 0
   return new ReadableStream<Uint8Array>({
     pull(controller) {
       return new Promise<void>((resolve) => {
         timer = setTimeout(() => {
-          controller.enqueue(new Uint8Array([0x20]))
+          if (sent++ < 200) controller.enqueue(new Uint8Array([0x20]))
+          else controller.close()
           resolve()
         }, everyMs)
       })
@@ -538,7 +542,7 @@ describe("total deadline", () => {
     assertEquals(error.timeoutMs, 60)
     assertEquals(error.message, "Body read exceeded its 60ms deadline")
     assertEquals(cancelled, 1, "the dripping body must be cancelled")
-    // Generous for a loaded machine; without the deadline the read never ends.
+    // Generous for a loaded machine; the deadline is 60ms.
     assertEquals(elapsed < 1_000, true, `took ${elapsed}ms`)
   })
 
