@@ -34,8 +34,8 @@ describe("requestLog", () => {
     await app.request("/api/x%0Afake%20line")
 
     expect(lines).toHaveLength(2)
-    expect(lines[0]).toBe(String.raw`<-- GET /api/x\nfake line`)
-    expect(lines[1].startsWith(String.raw`--> GET /api/x\nfake line `)).toBe(true)
+    expect(lines[0]).toBe(String.raw`<-- GET /api/x\nfake\x20line`)
+    expect(lines[1].startsWith(String.raw`--> GET /api/x\nfake\x20line `)).toBe(true)
   })
 
   it("escapes every other control character of a path, the escape character included", async () => {
@@ -122,5 +122,39 @@ describe("requestLog", () => {
 
     expect(response.status).toBe(200)
     expect(await response.text()).toBe("ok")
+  })
+})
+
+describe("requestLog with path text that fakes a log field", () => {
+  /** The outgoing line of one request to a 404 path, with the status color stripped. */
+  async function outgoingLine(path: string): Promise<string> {
+    const lines: string[] = []
+    const app = new Hono()
+    app.use(requestLog({ write: (line) => lines.push(line) }))
+    await app.request(path)
+    expect(lines).toHaveLength(2)
+    // deno-lint-ignore no-control-regex
+    return lines[1].replace(/\x1b\[[0-9;]*m/g, "")
+  }
+
+  it("escapes a space, so a forged status cannot stand before the real one", async () => {
+    const line = await outgoingLine("/admin%20200%2012ms")
+
+    expect(line).toMatch(/^--> GET \/admin\\x20200\\x2012ms 404 \d+m?s$/)
+    expect(line.split(" ")[3]).toBe("404")
+  })
+
+  it("escapes a backslash, so a real backslash and n differ from a line break", async () => {
+    const line = await outgoingLine("/a%5Cn")
+
+    expect(line).toMatch(/^--> GET \/a\\\\n 404 \d+m?s$/)
+    expect(line.split(" ")[3]).toBe("404")
+  })
+
+  it("escapes a right-to-left override, so it cannot reorder the line", async () => {
+    const line = await outgoingLine("/x%E2%80%AEtxt")
+
+    expect(line).toMatch(/^--> GET \/x\\u202etxt 404 \d+m?s$/)
+    expect(line.split(" ")[3]).toBe("404")
   })
 })
