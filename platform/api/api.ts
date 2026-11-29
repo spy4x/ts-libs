@@ -7,8 +7,10 @@
  *
  * The default `content-type` header and the caller's headers are merged into one `Headers`
  * instance (accepting every `HeadersInit` form), so a caller who adds `Authorization` keeps
- * `content-type`, and the caller's own `content-type` wins. Every other `init` field
- * (`credentials`, `signal`, `method`, `body`, …) reaches `fetch` exactly as the caller set it. The
+ * `content-type`, and the caller's own `content-type` wins. The caller's `signal` is joined with
+ * the timeout signal (`timeoutMs`, which never reaches `fetch`; `0` passes the `signal` through
+ * unchanged). Every other `init` field (`credentials`, `method`, `body`, …) reaches `fetch`
+ * exactly as the caller set it. The
  * default `application/json` applies only when `body` is a string or absent; any other body shape
  * (`FormData`, `URLSearchParams`, `Blob`, `ArrayBuffer`/typed array, a stream) gets no default, so
  * `fetch` sets its own `content-type` and a multipart boundary.
@@ -35,6 +37,20 @@ export interface ApiError {
    * `unknown`, so the caller validates its shape before reading it.
    */
   details?: unknown
+}
+
+/** How long {@link apiFetch} waits for an answer by default, in milliseconds: 30 seconds. */
+export const DEFAULT_TIMEOUT_MS = 30_000
+
+/** The options {@link apiFetch} takes: every `fetch` option plus a timeout. */
+export interface ApiFetchInit extends RequestInit {
+  /**
+   * Milliseconds to wait before the request is aborted with a `TimeoutError` `DOMException`.
+   * Defaults to {@link DEFAULT_TIMEOUT_MS}; `0` means no timeout. The timer covers reading the
+   * body too, because `fetch` ties the body to the same signal. It joins the caller's own
+   * `signal`, so either one aborts the request. Never reaches `fetch` itself.
+   */
+  timeoutMs?: number
 }
 
 /** Outcome of {@link apiFetch}: the parsed body on success, or a typed error on failure. */
@@ -66,8 +82,10 @@ export type ApiResult<T> =
  * same rule.
  *
  * Only an HTTP answer resolves. A network failure (no connection, DNS, CORS, an aborted `signal`)
- * still rejects with whatever `fetch` threw, so a caller that must not throw wraps the call in
- * `try`/`catch`.
+ * still rejects with whatever `fetch` threw, and so does a request that gets no answer within
+ * `init.timeoutMs` (default {@link DEFAULT_TIMEOUT_MS}): it rejects with the `TimeoutError`
+ * `DOMException`, while the caller's own abort rejects with the caller's reason. A caller that must
+ * not throw wraps the call in `try`/`catch`.
  *
  * @example
  * ```ts
@@ -78,9 +96,13 @@ export type ApiResult<T> =
  */
 export async function apiFetch<T>(
   path: string,
-  init: RequestInit = {},
+  init: ApiFetchInit = {},
 ): Promise<ApiResult<T>> {
-  const { headers: callerHeaders, body, ...rest } = init
+  const { headers: callerHeaders, body, timeoutMs = DEFAULT_TIMEOUT_MS, ...rest } = init
+  if (timeoutMs > 0) {
+    const timeout = AbortSignal.timeout(timeoutMs)
+    rest.signal = rest.signal ? AbortSignal.any([rest.signal, timeout]) : timeout
+  }
   const headers = new Headers()
   if (body === undefined || typeof body === "string") {
     headers.set("content-type", "application/json")
