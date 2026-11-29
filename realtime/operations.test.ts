@@ -1161,6 +1161,19 @@ describe("parsePayload", () => {
     })
     expect(error.message).toBe((schema({ title: "long" }) as { summary: string }).summary)
   })
+
+  it("never repeats a rejected string in the message or the details", () => {
+    const error = (() => {
+      try {
+        parsePayload(type({ pw: "'a' | 'b'" }), { pw: "hunter2" })
+      } catch (error) {
+        return error
+      }
+    })() as RealtimeRequestError
+    expect(error.message).toBe(`pw must be "a" or "b" (was 7 characters)`)
+    expect(JSON.stringify(error.details)).not.toContain("hunter2")
+    expect(JSON.stringify(error.details)).toContain("was 7 characters")
+  })
 })
 
 describe("expectNoPayload", () => {
