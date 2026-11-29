@@ -925,7 +925,8 @@ export interface DescribeRruleOptions {
  *
  * A plain monthly rule on day 29, 30 or 31 says what a shorter month does: with the default
  * `monthEnd` ({@link RruleMonthEnd.Clip}) it reads `Monthly on day 31, or the last day of shorter
- * months`; with {@link RruleMonthEnd.Skip} it reads `Monthly on day 31`, as such a month has none.
+ * months`; with {@link RruleMonthEnd.Skip} it reads `Monthly on day 31`, as the series then skips
+ * a month without that day.
  * Pass the `monthEnd` the series uses, so the label matches its dates.
  *
  * Without `words` the label is English, worded as it always was. With `words` it is in that
