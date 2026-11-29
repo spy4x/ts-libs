@@ -4,10 +4,15 @@
  */
 
 import type { ArkError, ArkErrors } from "arktype"
+import type { FieldErrors } from "./fields.ts"
+import { valuesOf } from "./flat-issues.ts"
 import { FORM_FIELD } from "./model.ts"
 import type { ValidationIssues } from "./validate.ts"
 
-/** Longest path segment, in characters, a redacted message keeps; a longer one is cut and ends in `…`. */
+/**
+ * Longest path segment, in characters, a redacted message keeps; a longer one is cut and ends
+ * in `…`.
+ */
 export const REDACTED_SEGMENT_MAX = 32
 
 /** Most issues a redacted rejection lists; the summary counts the rest in one last line. */
@@ -17,8 +22,16 @@ export const REDACTED_ISSUES_MAX = 20
 export interface RedactedIssues {
   /** One issue per line, path first, like arktype's `summary`, ending in `and N more` when cut. */
   summary: string
-  /** The listed issues keyed by path, the shape `toValidationError` gives; no path → `FORM_FIELD`. */
+  /**
+   * The listed issues keyed by path, the shape `toValidationError` gives; no path →
+   * `FORM_FIELD`.
+   */
   errors: ValidationIssues
+  /**
+   * The listed issues in the shape `fieldErrors` gives, one per path (the first arktype reports),
+   * under the same keys as {@link RedactedIssues.errors}.
+   */
+  fields: FieldErrors
 }
 
 /**
@@ -30,8 +43,10 @@ export interface RedactedIssues {
  * `missing`, a length bound's length (`(was 7)`), or a rejected string's length
  * (`(was 7 characters)`). Any other actual is left out. A path segment, which can be a key the
  * sender chose, is cut to {@link REDACTED_SEGMENT_MAX} characters, and at most
- * {@link REDACTED_ISSUES_MAX} issues are listed. A rejection built with `ctx.reject({ message })`
- * keeps that message, since its author wrote it.
+ * {@link REDACTED_ISSUES_MAX} issues are listed. The same cut keys and the same limit hold for
+ * `errors` and for `fields`, the per-field codes `fieldErrors` would give, so a client can match
+ * the two. A rejection built with `ctx.reject({ message })` keeps that message, since its author
+ * wrote it.
  *
  * Linear in the number of issues and the length of their paths; the output is bounded by the two
  * limits above.
@@ -45,6 +60,7 @@ export interface RedactedIssues {
 export function redactIssues(rejection: ArkErrors): RedactedIssues {
   const lines: string[] = []
   const errors: ValidationIssues = {}
+  const fields: FieldErrors = {}
   let count = 0
   for (const list of Object.values(rejection.flatByPath)) {
     for (const issue of list) {
@@ -55,10 +71,16 @@ export function redactIssues(rejection: ArkErrors): RedactedIssues {
       lines.push(messageOf(path, problem, issue))
       const key = path === "" ? FORM_FIELD : path
       errors[key] = [...(errors[key] ?? []), { code: issue.code, path, message: problem }]
+      if (!Object.hasOwn(fields, key)) {
+        const values = valuesOf(issue)
+        fields[key] = Object.keys(values).length > 0
+          ? { code: issue.code, values }
+          : { code: issue.code }
+      }
     }
   }
   if (count > REDACTED_ISSUES_MAX) lines.push(`and ${count - REDACTED_ISSUES_MAX} more`)
-  return { summary: lines.join("\n"), errors }
+  return { summary: lines.join("\n"), errors, fields }
 }
 
 /** The branches of a union issue, each failed for its own reason. */

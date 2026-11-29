@@ -94,6 +94,30 @@ describe("redactIssues", () => {
     expect(Object.keys(errors)).toHaveLength(REDACTED_ISSUES_MAX)
   })
 
+  it("keys the field codes like the errors, with the sender's key cut", () => {
+    const key = "SECRET".repeat(200)
+    const { errors, fields } = redactIssues(
+      rejection(type({ "[string]": "number" }), { [key]: "x" }),
+    )
+    expect(Object.keys(fields)).toEqual(Object.keys(errors))
+    expect(Object.keys(fields).every((name) => name.length <= REDACTED_SEGMENT_MAX + 1)).toBe(true)
+    expect(Object.values(fields)).toEqual([{ code: "domain" }])
+  })
+
+  it("lists at most the issue limit of field codes", () => {
+    const input = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`k${i}`, "x"]))
+    const { fields } = redactIssues(rejection(type({ "[string]": "number" }), input))
+    expect(Object.keys(fields)).toHaveLength(REDACTED_ISSUES_MAX)
+  })
+
+  it("gives the first issue of a path its code and rule, as fieldErrors does", () => {
+    const schema = type({ title: "string <= 3", tag: "string" })
+    expect(redactIssues(rejection(schema, { title: "long" })).fields).toEqual({
+      title: { code: "maxLength", values: { rule: 3 } },
+      tag: { code: "required" },
+    })
+  })
+
   it("files an issue with no path under the form key and keeps a message-only rejection", () => {
     expect(redactIssues(rejection(type("string"), 1)).errors).toEqual({
       [FORM_FIELD]: [{ code: "domain", path: "", message: "must be a string (was a number)" }],
