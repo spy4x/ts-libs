@@ -53,7 +53,13 @@ export interface CreateFormattersOptions {
 /** A value a formatter accepts: a `Date`, epoch milliseconds or a string `Date` can parse. */
 export type DateInput = Date | number | string | null | undefined
 
-/** The formatters for one person's settings. A missing or unreadable date formats as `-`. */
+/**
+ * The formatters for one person's settings. A missing or unreadable date formats as `-`.
+ *
+ * Only {@link createFormatters} produces it; no app implements it. It may gain members in a minor
+ * release, so build a test double from `createFormatters(...)`, spreading it and overriding what
+ * the test needs, never by writing the interface out by hand.
+ */
 export interface Formatters {
   /** The locale in use, after "automatic" and an unknown tag fell back to the device's. */
   readonly locale: string
