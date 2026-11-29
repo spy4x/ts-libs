@@ -92,8 +92,9 @@ RefundRequest	interface	@spy4x/billing	What BillingProvider.refundPayment needs 
 RefundStatus	enum	@spy4x/billing	Where a refund stands.
 STRIPE_API_VERSION	constant	@spy4x/billing	The Stripe API version every request is pinned to.
 STRIPE_SIGNATURE_HEADER	constant	@spy4x/billing	Stripe's `Stripe-Signature: t=<seconds>,v1=<hex>[,v1=<hex>][,v0=<hex>]` header layout.
-Subscription	interface	@spy4x/billing	A subscription as an event reports it.
+Subscription	interface	@spy4x/billing	A subscription as an event or BillingProvider.readSubscription reports it.
 SubscriptionEvent	interface	@spy4x/billing	A subscription created, changed or ended.
+SubscriptionRequest	interface	@spy4x/billing	What BillingProvider.readSubscription needs.
 SubscriptionStatus	enum	@spy4x/billing	Where a subscription stands, as every provider reports it.
 TrialEndRequest	interface	@spy4x/billing	What BillingProvider.setTrialEnd needs to give a subscription time at no charge.
 createStripeBilling	function	@spy4x/billing	A Stripe BillingProvider.
@@ -3309,4 +3310,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 28bc4a00e08f3c576434900e39663a9c940b945d4ba97e331e7d146ecb7e1550
+# export surface: sha256 e5fbaa0fc94ce273fb4e20854d821e686ea6644a550737046fb018667f78c889
