@@ -24,7 +24,7 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/server/export`](export.ts): Versioned data-export envelopes and download responses.
 - [`@spy4x/server/static`](static.ts): Static-file serving for a single root directory.
 - [`@spy4x/server/healthcheck`](healthcheck.ts): Loopback healthcheck for containers with no shell and no HTTP client.
-- [`@spy4x/server/storage`](storage/index.ts): A `FileStorage` port with a local-disk and an S3 provider, plus a bucket-bound wrapper and the env-driven constructors that pick and build one.
+- [`@spy4x/server/storage`](storage/index.ts): A `FileStorage` port with a local-disk and an S3 provider (with multipart upload through presigned parts), plus a bucket-bound wrapper and the env-driven constructors that pick and build one.
 - [`@spy4x/server/images`](images/mod.ts): Turns an uploaded photo into images a public page can show.
 - [`@spy4x/server/auth`](auth/mod.ts): The sign-in account model and its store.
 - [`@spy4x/server/auth/postgres`](auth/postgres.ts): The Postgres `AuthStore` and `SessionStore`, and the tables they need.
