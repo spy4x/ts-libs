@@ -1,0 +1,20 @@
+{
+  "bump": ["deno", "task", "release:bump", "{version}"],
+  "checks": [["deno", "task", "check:cold", "install:frozen", "check", "publish:dry"]],
+  "tag": "v{version}",
+  "jsr": [
+    "@spy4x/bank-statements",
+    "@spy4x/billing",
+    "@spy4x/caldav",
+    "@spy4x/email",
+    "@spy4x/integrations",
+    "@spy4x/net",
+    "@spy4x/platform",
+    "@spy4x/realtime",
+    "@spy4x/search",
+    "@spy4x/server",
+    "@spy4x/tasks",
+    "@spy4x/time",
+    "@spy4x/validation"
+  ]
+}
