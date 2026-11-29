@@ -2864,6 +2864,8 @@ FinishSendInput	interface	@spy4x/server/subscribers	The input of SendLog.finish.
 FlowDeps	interface	@spy4x/server/subscribers	Everything the flows need.
 FlowRequest	interface	@spy4x/server/subscribers	What the app knows about the request.
 MailOutcome	type	@spy4x/server/subscribers	What a mail callback may answer: nothing (it throws on failure) or a sender's result, such as `@spy4x/email`'s `SendResult`.
+QueueSubscriptionOutcome	interface	@spy4x/server/subscribers	The answer to a queued subscribe request.
+REDACTED_EMAIL	constant	@spy4x/server/subscribers	What stands in for an address in a log line.
 RemoveSubscriberInput	interface	@spy4x/server/subscribers	The input of SubscriberStore.remove.
 SendIssueLog	interface	@spy4x/server/subscribers	Where a send writes.
 SendIssueResult	type	@spy4x/server/subscribers	What a sendIssue run did.
@@ -2889,6 +2891,8 @@ createListSubscriptionCrypto	function	@spy4x/server/subscribers	createSubscripti
 createSubscriptionCrypto	function	@spy4x/server/subscribers	Creates the tokens and keyed hashes of one mailing list over one secret.
 previewConfirmation	function	@spy4x/server/subscribers	Checks a confirm token without storing anything: the page a link opens shows this and asks for a click, so a mail scanner that follows links subscribes no one.
 previewUnsubscribe	function	@spy4x/server/subscribers	Finds whom an unsubscribe token names without removing anything: the page a link opens shows this and asks for a click.
+queueSubscription	function	@spy4x/server/subscribers	requestSubscription for an app that sends its mail through an outbox: the same client limit, bare-address check and recipient limit, then `deps.queue(email)` with the lowercased address instead of a mail.
+redactAddress	function	@spy4x/server/subscribers	`text` with every copy of `email` replaced by REDACTED_EMAIL, in any letter case (a mail server may echo `Jane@Example.com` for a stored `jane@example.com`) and URL-encoded as well (an HTTP API's error may quote a URL that carries `jane%40example.com`).
 requestSubscription	function	@spy4x/server/subscribers	Mails a confirm link to the address in `field` (a form's raw email field).
 sendIssue	function	@spy4x/server/subscribers	Mails one issue to the list, one mail each, with the recipient's own unsubscribe link in the body and in the one-click `List-Unsubscribe` header.
 unsubscribe	function	@spy4x/server/subscribers	Removes the address an unsubscribe token names and records the unsubscribe, so a confirm link issued earlier cannot bring it back.
@@ -3309,4 +3313,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 28bc4a00e08f3c576434900e39663a9c940b945d4ba97e331e7d146ecb7e1550
+# export surface: sha256 1955c53852732fcdb1e6ada60826321de4e3efe48059d9de76a362ee6a33d5a7
