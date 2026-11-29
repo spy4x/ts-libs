@@ -356,7 +356,7 @@ Deno.test("applying a schema to a legacy table runs the upgrade inside a transac
     },
   })
 
-  assertEquals(issued[0], "BEGIN")
+  assertEquals(issued[0], "BEGIN IMMEDIATE")
   assertEquals(issued[issued.length - 1], "COMMIT")
   assertEquals(await logging.queryAll<{ label: string }>("SELECT label FROM entries"), [
     { label: "legacy" },
@@ -644,9 +644,9 @@ Deno.test("the connection is claimed before BEGIN, so two callers never both sen
   ])
 
   const boundaries = issued.filter((sql) =>
-    sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK"
+    sql === "BEGIN IMMEDIATE" || sql === "COMMIT" || sql === "ROLLBACK"
   )
-  assertEquals(boundaries, ["BEGIN", "COMMIT", "BEGIN", "COMMIT"])
+  assertEquals(boundaries, ["BEGIN IMMEDIATE", "COMMIT", "BEGIN IMMEDIATE", "COMMIT"])
   assertEquals(await db.queryAll<{ id: number }>("SELECT id FROM rows ORDER BY id"), [
     { id: 1 },
     { id: 2 },
@@ -659,7 +659,7 @@ Deno.test("a transaction whose BEGIN fails leaves the connection open for the ne
   let failNextBegin = true
   const db = new SqliteDb({
     exec: (sql: string) => {
-      if (sql === "BEGIN" && failNextBegin) {
+      if (sql === "BEGIN IMMEDIATE" && failNextBegin) {
         failNextBegin = false
         throw new Error(`near "BOGUS": syntax error`)
       }
@@ -679,6 +679,28 @@ Deno.test("a transaction whose BEGIN fails leaves the connection open for the ne
   })
 
   assertEquals(await db.queryAll<{ id: number }>("SELECT id FROM rows"), [{ id: 1 }])
+  await db.close()
+})
+
+Deno.test("a caller's own transaction statements replace the BEGIN IMMEDIATE default", async () => {
+  const real = await createNodeSqliteDriver({ path: ":memory:" })
+  const issued: string[] = []
+  const db = new SqliteDb(
+    {
+      exec: (sql: string) => {
+        issued.push(sql)
+        return real.exec(sql)
+      },
+      prepare: (sql: string) => real.prepare(sql),
+      close: () => real.close(),
+    },
+    ":memory:",
+    { begin: "BEGIN DEFERRED", commit: "END", rollback: "ROLLBACK" },
+  )
+
+  await db.transaction(() => Promise.resolve(undefined))
+
+  assertEquals(issued, ["BEGIN DEFERRED", "END"])
   await db.close()
 })
 
@@ -982,7 +1004,7 @@ Deno.test("a legitimate history table name is quoted in every statement", async 
   // migration. The second migration runs bare, which is the `.no_transaction` contract.
   assertMatch(issued[0], /^\s*CREATE TABLE IF NOT EXISTS "migrations_v2"/)
   assertEquals(issued.slice(1), [
-    "BEGIN",
+    "BEGIN IMMEDIATE",
     "CREATE TABLE one (id INTEGER)",
     "COMMIT",
     "SELECT 1",
