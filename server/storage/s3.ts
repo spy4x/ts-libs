@@ -698,10 +698,12 @@ function escapeXml(text: string): string {
 /**
  * Read the `<Part>` blocks of a ListParts reply field by field, as `parseListPage` does. A block
  * without a part number from 1 to 10000 or an ETag is skipped: the caller re-sends that part.
+ * Split on the tags rather than matched with a lazy pattern, so a reply full of unclosed
+ * `<Part>` tags costs linear time, not a scan to the end of the body per tag.
  */
 function parsePartBlocks(xml: string): S3UploadedPart[] {
   const parts: S3UploadedPart[] = []
-  for (const [, block] of xml.matchAll(/<Part>([\s\S]*?)<\/Part>/g)) {
+  for (const block of xml.split("<Part>").slice(1).map((rest) => rest.split("</Part>")[0])) {
     const partNumber = Number(xmlField(block, "PartNumber"))
     const etag = xmlField(block, "ETag")
     if (!isPartNumber(partNumber) || etag === undefined) continue
