@@ -106,6 +106,9 @@
  * - An answer that does not match the wire shape, a row its kind's type rejects, or a page that does
  *   not move forward rejects the pull and applies nothing of that page. Rows and tombstones of a kind
  *   the app does not know are ignored.
+ * - The copy stores its kinds beside the cursor. A copy kept for other kinds (the app added or
+ *   removed one since) has no cursor, so the next pull reads the group in full once and gets the
+ *   rows of a new kind that earlier pulls skipped.
  * - One pull at a time under `lock` (default: one lock for this tab).
  * - `fetch` rejecting (a refusal, no network) rejects the pull. When the person may no longer read
  *   the group, `copy.drop(groupId)` removes its rows and cursor; `copy.clear()` at sign-out removes
@@ -250,7 +253,10 @@ export interface ChangesApply<Rows> {
 
 /** The device's copy of each group's rows and the sequence they are complete through. */
 export interface ChangesCopy<Rows> {
-  /** The sequence the copy of the group is complete through, or `undefined` when there is none. */
+  /**
+   * The sequence the copy of the group is complete through, or `undefined` when there is none. A
+   * copy kept for a different set of kinds counts as none.
+   */
   cursor(groupId: string): Promise<number | undefined>
   /** Every row of one kind of the group. Order: a full read's, then rows added since. */
   read<K extends keyof Rows & string>(kind: K, groupId: string): Promise<Rows[K][]>
@@ -295,16 +301,25 @@ export function createChangesCopy<Rows>(options: ChangesCopyOptions<Rows>): Chan
   const scope = (kind: string, groupId: string) => JSON.stringify([kind, groupId])
   const idOf = (kind: keyof Rows, row: unknown) =>
     (options.kinds[kind] as ChangesKind<unknown>).id(row)
+  // The cursor is stored with the kinds it covers: a copy kept for other kinds counts as none.
+  const sorted = [...kinds].sort()
   const putCursor = (groupId: string, through: number) => ({
     op: "put" as const,
     scope: CURSORS,
-    item: { key: groupId, value: through },
+    item: { key: groupId, value: { through, kinds: sorted } },
   })
 
   return {
     async cursor(groupId) {
-      const stored = await store.get(CURSORS, groupId)
-      return typeof stored?.value === "number" ? stored.value : undefined
+      const value = (await store.get(CURSORS, groupId))?.value as
+        | { through?: unknown; kinds?: unknown }
+        | null
+        | undefined
+      const held = value?.kinds
+      if (typeof value?.through !== "number" || !Array.isArray(held)) return undefined
+      const same = held.length === sorted.length &&
+        [...held].sort().every((kind, i) => kind === sorted[i])
+      return same ? value.through : undefined
     },
     async read(kind, groupId) {
       return (await store.read(scope(kind, groupId))).map((stored) => stored.value) as never
