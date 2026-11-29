@@ -262,6 +262,16 @@ describe("a report's free text", () => {
     ])
   })
 
+  it("sends nothing of a password with a slash in a message line that reads as a stack frame", async () => {
+    const { sent, reporter } = setup()
+
+    await reporter.report(new Error("boom\n    at f (postgres://app:12/REST@db:5432/app:1:1)"))
+
+    const body = String(sent[0].init.body)
+    expect(body).toContain("postgres://<REDACTED>")
+    expect(body).not.toContain("REST")
+  })
+
   it("masks a secret in the name of the thrown error type", async () => {
     const { sent, reporter } = setup()
     const error = new Error("x")
@@ -411,6 +421,18 @@ describe("scrubUrl", () => {
     expect(scrubUrl("postgres://user:PASSX@host:port/db")).toBe("postgres://host:port/db")
     expect(scrubUrl("postgres://user:pa/SSX@host/db")).toBe("postgres://host/db")
     expect(scrubUrl("https://user:p#HASHX@host/x")).toBe("https://host/x")
+  })
+
+  it("shows nothing of an address whose password holds a slash or a backslash", () => {
+    expect(scrubUrl("postgres://app:12/REST@db:5432/app")).toBe("postgres://<REDACTED>")
+    expect(scrubUrl("https://u:12\\REST@h/p")).toBe("https://<REDACTED>")
+    expect(scrubUrl("postgres://ap/p:12@db/app")).toBe("postgres://<REDACTED>")
+  })
+
+  it("keeps an address with an at sign in its path and no colon before it", () => {
+    expect(scrubUrl("https://jsr.io/@std/http/1.0.0/server.ts")).toBe(
+      "https://jsr.io/@std/http/1.0.0/server.ts",
+    )
   })
 
   it("cuts a relative address at its query or fragment", () => {

@@ -109,10 +109,19 @@ const MAX_FRAME_LINE = 1000
 const SECRET_NAME = String
   .raw`(?:pass(?:word|wd)?|pwd|token|secret|api[_-]?key|auth(?:orization)?|cookie|session|otp)`
 
-/** `url` as origin and path only, with credentials, query and fragment dropped. */
+/**
+ * `url` as origin and path only, with credentials, query and fragment dropped.
+ *
+ * A password that holds a `/`, `?`, `#` or `\` ends the host early, so the platform reads the rest
+ * of it as the path. So an address with a `:` and one of those characters between its `://` and
+ * its last `@` is masked whole, as `scheme://<REDACTED>`: `postgres://app:12/a@db/app` shows
+ * nothing. An `@` in a path without a `:` before it, as in `https://jsr.io/@std/…`, stays.
+ */
 export function scrubUrl(url: string, redactPathAfter: string[] = []): string {
   try {
     const parsed = new URL(url)
+    const beforeAt = /^[a-z][a-z\d+.-]*:\/\/(.*)@/is.exec(url)?.[1] ?? ""
+    if (beforeAt.includes(":") && /[/?#\\]/.test(beforeAt)) return `${parsed.protocol}//${MASK}`
     const segments = parsed.pathname.split("/")
     for (let i = 1; i < segments.length; i++) {
       if (redactPathAfter.includes(segments[i - 1]) && segments[i]) segments[i] = MASK
