@@ -189,7 +189,7 @@ export function scrubText(text: string, redactPathAfter: string[] = []): string 
     .replace(
       new RegExp(
         String
-          .raw`(["']?\b[\w-]*${SECRET_NAME}[\w-]*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"'}]+)`,
+          .raw`(["']?\b[\w-]{0,40}${SECRET_NAME}[\w-]{0,40}["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"'}]+)`,
         "gi",
       ),
       `$1${MASK}`,

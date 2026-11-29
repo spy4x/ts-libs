@@ -452,6 +452,13 @@ describe("scrubText", () => {
     })
   }
 
+  it("masks 4,000 characters of repeated secret names in under 200 ms", () => {
+    const started = performance.now()
+    scrubText("otp-".repeat(1000))
+
+    expect(performance.now() - started).toBeLessThan(200)
+  })
+
   it("shows nothing of the address in the issue, with a slash in its password", () => {
     expect(scrubText("postgres://app:12/rest@db.example.com:5432/app")).toBe(
       "postgres://<REDACTED>",
