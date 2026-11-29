@@ -3263,6 +3263,9 @@ FieldError	interface	@spy4x/validation	Why one field failed: arktype's code, and
 FieldErrors	type	@spy4x/validation	Failed fields keyed by path as arktype prints it (`"title"`, `"address.city"`, `"items[1]"`).
 FieldIssue	interface	@spy4x/validation	One issue on one field.
 FieldValidation	type	@spy4x/validation	Issues of one field, keyed by issue type.
+REDACTED_ISSUES_MAX	constant	@spy4x/validation	Most issues a redacted rejection lists; the summary counts the rest in one last line.
+REDACTED_SEGMENT_MAX	constant	@spy4x/validation	Longest path segment, in characters, a redacted message keeps; a longer one is cut and ends in `…`.
+RedactedIssues	interface	@spy4x/validation	A rejection as redactIssues renders it.
 SchemaInput	type	@spy4x/validation	Value a schema accepts as input, before parsing.
 SchemaOutput	type	@spy4x/validation	Value a schema produces after parsing, morphs applied.
 VALIDATION_MESSAGE	constant	@spy4x/validation	The sentence every ValidationError shows the user, whatever the fields said.
@@ -3277,6 +3280,7 @@ fieldErrorsSchema	constant	@spy4x/validation	The arktype type of FieldErrors, fo
 firstIssueMessage	function	@spy4x/validation	First issue message in a validation error, in the order arktype reports them.
 isArkErrors	function	@spy4x/validation	Whether a value is an arktype rejection, without relying on `instanceof`.
 isValid	function	@spy4x/validation	Whether no field carries an issue.
+redactIssues	function	@spy4x/validation	arktype's messages for a rejection, minus anything the sender typed.
 sameValidation	function	@spy4x/validation	Whether two validation models carry the same issues.
 schemaIssues	function	@spy4x/validation	The issues arktype reported for a value, keyed by the model field they belong to.
 setFieldIssue	function	@spy4x/validation	Set or clear one issue on one field, leaving that field's other issue types alone.
@@ -3305,4 +3309,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 bb65a518c83924e69802eefec06dc023fa21d6909cfdaa725b279e0e7bcd1d7e
+# export surface: sha256 0380d40dc21d70ad1ee4f173f418f0ff25b900ef7fc03af1117bd732c5436e57
