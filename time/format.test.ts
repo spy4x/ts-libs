@@ -185,6 +185,19 @@ describe("relative", () => {
     expect(ago(800 * 86_400_000)).toBe("2 years ago")
   })
 
+  it("takes the next unit when rounding reaches it, never 60 seconds", () => {
+    expect(ago(59_600)).toBe("1 minute ago")
+    expect(ago(59.6 * 60_000)).toBe("1 hour ago")
+    expect(ago(23.6 * 3_600_000)).toBe("yesterday")
+    expect(format.relative(AT + 23.6 * 3_600_000)).toBe("tomorrow")
+    expect(ago(6.6 * 86_400_000)).toBe("last week")
+  })
+
+  it("rounds the past and the future alike", () => {
+    expect(ago(36 * 3_600_000)).toBe("2 days ago")
+    expect(format.relative(AT + 36 * 3_600_000)).toBe("in 2 days")
+  })
+
   it("speaks of the future too", () => {
     expect(format.relative(AT + 2 * 3_600_000)).toBe("in 2 hours")
   })
