@@ -597,7 +597,7 @@ Deno.test("the SQLite migrator wraps a transactional migration in BEGIN and COMM
   // The history table is created first; everything after it is the transaction around the
   // migration and its history insert.
   assertEquals(statements.slice(1), [
-    "BEGIN",
+    "BEGIN IMMEDIATE",
     "CREATE TABLE one (id INTEGER)",
     "COMMIT",
   ])
@@ -616,7 +616,7 @@ Deno.test("the SQLite migrator runs a no_transaction migration with no BEGIN and
 
   assertEquals(report.applied, ["0002_vacuum"])
   assertEquals(statements.slice(1), ["CREATE TABLE two (id INTEGER)"])
-  assertEquals(statements.filter((sql) => sql === "BEGIN" || sql === "COMMIT"), [])
+  assertEquals(statements.filter((sql) => sql.startsWith("BEGIN") || sql === "COMMIT"), [])
   assertEquals(await appliedNames(migrations()), ["0002_vacuum"])
   await db.close()
 })
@@ -787,7 +787,7 @@ Deno.test("the SQLite migrator is idempotent across two runs", async () => {
     "      )\n" +
     "    ",
   ])
-  assertEquals(statements.includes("BEGIN"), true)
+  assertEquals(statements.includes("BEGIN IMMEDIATE"), true)
   assertEquals(await appliedNames(migrations()), ["0001_one"])
   await db.close()
 })
