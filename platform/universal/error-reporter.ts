@@ -172,7 +172,7 @@ const SECRET_VALUE = new RegExp(
  * field of a logged body, a second address, a query with an e-mail address. The two cannot be told
  * apart. So an address is unsure when such a character stands after its `://` and an `@` stands
  * later in the word. It gets an `@` after its `://` here, and `scrubText` masks it with the rest of
- * its word once every other pattern has run.
+ * its word once the values of secret names are masked.
  */
 function scrubAddresses(word: string, redactPathAfter: string[]): string {
   const upToAt = word.slice(0, word.lastIndexOf("@") + 1)

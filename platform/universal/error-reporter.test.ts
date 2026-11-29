@@ -657,7 +657,7 @@ describe("scrubText", () => {
     })
   }
 
-  // The mask comes after every other pattern: the name of the secret sits in the masked text, and
+  // The mask comes after the secret names and `Bearer` values are masked: the name of the secret sits in the masked text, and
   // its value in the next word.
   it("masks a secret whose name sits in the text that an address mask covers", () => {
     expect(scrubText("see https://a.example/x@b.example/password: VALUE")).toBe(
