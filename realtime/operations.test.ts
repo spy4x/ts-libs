@@ -1021,7 +1021,7 @@ describe("createOperationDispatcher", () => {
     expect(socket.calls).toHaveLength(0)
   })
 
-  it("answers internal, and reports the error, when authentication throws an internal error", async () => {
+  it("answers internal, and reports the original error, when authentication throws an internal error", async () => {
     const socket = createSocket(() => {
       throw new RealtimeRequestError("internal", "password=hunter2", { dsn: "hunter2" })
     })
@@ -1035,6 +1035,8 @@ describe("createOperationDispatcher", () => {
       message: "internal error",
     })
     expect(socket.errors).toHaveLength(1)
+    expect(socket.errors[0]).toBeInstanceOf(RealtimeRequestError)
+    expect((socket.errors[0] as RealtimeRequestError).details).toEqual({ dsn: "hunter2" })
     expect(socket.calls).toHaveLength(0)
   })
 
