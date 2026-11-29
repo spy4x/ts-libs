@@ -150,9 +150,10 @@
  *
  * `parsePayload(schema, payload)` checks a socket payload with an arktype schema, the one the REST
  * route checks the same body with, and returns the parsed value. A mismatch throws
- * `RealtimeRequestError("bad_request", summary)` with arktype's English summary as the message and
- * each failed field in `fields` (`fieldErrors` from `@spy4x/validation`). `expectNoPayload(payload)` throws the same for a
- * request that takes none and was sent one.
+ * `RealtimeRequestError("bad_request", summary)` with arktype's English summary, minus the
+ * submitted value, as the message and each failed field in `fields` (`redactIssues` from
+ * `@spy4x/validation`: keys cut, at most 20 fields). `expectNoPayload(payload)` throws the same
+ * for a request that takes none and was sent one.
  *
  * @module
  */
@@ -164,7 +165,7 @@ import {
 } from "@spy4x/net/bounded-body"
 
 import type { Type } from "arktype"
-import { fieldErrors, isArkErrors, toValidationError } from "@spy4x/validation"
+import { isArkErrors, redactIssues } from "@spy4x/validation"
 import { uuidV7 } from "@spy4x/platform/universal/uuid"
 
 import {
@@ -604,21 +605,22 @@ export function createCallHandler<TActor>(
 
 /**
  * Checks a request payload with an arktype schema and returns the parsed value. A payload that
- * does not match throws `RealtimeRequestError("bad_request", …)` with arktype's English summary,
- * which a client may show, `fields` with each failed field's code and rule (`fieldErrors` from
- * `@spy4x/validation`), so a screen can say it in its own language, and `details` of `{ errors }`:
- * the issues keyed by field path, the shape `toValidationError` gives, kept for older clients. Use the same
- * schema as the REST route that checks the same body, so the two ways in cannot drift. A rejection
+ * does not match throws `RealtimeRequestError("bad_request", …)` with arktype's English summary
+ * minus the submitted value (`redactIssues`: a length or a type, never a quoted string), which a
+ * client may show, `fields` with each failed field's code and rule (the shape `fieldErrors` from
+ * `@spy4x/validation` gives), so a screen can say it in its own language, and `details` of
+ * `{ errors }`: the issues keyed by field path, the shape `toValidationError` gives, kept for older
+ * clients. `fields` and `errors` share their keys, each path segment cut to 32 characters, and list
+ * at most 20 issues, so the reply never grows with the payload. Use the same schema as the REST
+ * route that checks the same body, so the two ways in cannot drift. A rejection
  * is recognised by its shape (`isArkErrors`), so a schema built by another loaded copy of arktype
  * is still refused.
  */
 export function parsePayload<T extends Type>(schema: T, payload: unknown): T["infer"] {
   const result = schema(payload)
   if (isArkErrors(result)) {
-    const { errors } = toValidationError(result)
-    throw new RealtimeRequestError("bad_request", result.summary, { errors }, {
-      fields: fieldErrors(result),
-    })
+    const { summary, errors, fields } = redactIssues(result)
+    throw new RealtimeRequestError("bad_request", summary, { errors }, { fields })
   }
   return result as T["infer"]
 }

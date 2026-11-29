@@ -15,8 +15,8 @@
  *   for the user and clear it at sign-out, and at a start that finds no session.
  * - {@link createLocalReads} puts the rules a screen needs on top: a proxy's answer is treated as
  *   an unreachable server, a refusal ({@link isRefusal}) deletes the copy, and a copy painted early
- *   is taken back when the server then refuses the read. REST readers throw {@link ReadRefused}
- *   for an answer that is not `ok`, so these rules can tell the answers apart.
+ *   is taken back when the read then rejects and no copy answers it. REST readers throw
+ *   {@link ReadRefused} for an answer that is not `ok`, so these rules can tell the answers apart.
  *
  * The cache holds server state only. Values must be structured-cloneable. Writes made offline wait
  * in the outbox (`@spy4x/realtime/outbox`), and the app layers them on top of what a read returns.
