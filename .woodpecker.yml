@@ -166,11 +166,11 @@ steps:
     commands:
       - deno task test:integration
 
-  # `@spy4x/server/images` against the real `vips` and `exiftool` (#762): `deno task test:vips`.
-  # Neither is in the Deno image, so the step runs the Deno image with them baked in (#962), built
+  # `@spy4x/server/images` against the real `vips`, `exiftool` and `heif-enc` (#762):
+  # `deno task test:vips`. None is in the Deno image, so the step runs the Deno image with them baked in (#962), built
   # from `infra/ci/vips.dockerfile`, whose header says how to rebuild it and move this pin.
   vips:
-    image: antonshubin/ts-libs-ci:vips-deno2.9.7-1@sha256:99d79a322c6ee67665e6c6e1bade016cc096f63c0ce2711b41d20dc968a8600e
+    image: antonshubin/ts-libs-ci:vips-deno2.9.7-2@sha256:72ab46b42057738014f758eff6cc109aa3cdfd0ea305870e6a87a7db75ec9458
     depends_on: [check]
     commands:
       - deno task test:vips

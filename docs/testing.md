@@ -85,5 +85,5 @@ the programs baked in (`infra/ci/vips.dockerfile`); locally, run the tier in the
 
 ```bash
 podman run --rm --name ts-libs-vips --pids-limit=500 --memory=8g -v "$PWD:/w:Z" -w /w \
-  antonshubin/ts-libs-ci:vips-deno2.9.7-1 deno task test:vips
+  antonshubin/ts-libs-ci:vips-deno2.9.7-2 deno task test:vips
 ```
