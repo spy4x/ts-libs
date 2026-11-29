@@ -480,6 +480,11 @@ export class ClientTransport {
   #stopped = false
   /** How many times `stop()` ran. `connect()` resets `#stopped`, so a handshake compares this. */
   #stops = 0
+  /**
+   * Which reconnect attempt is current. Every new attempt, `connect()` and `stop()` bump it, so an
+   * attempt whose gate answers after a newer intent leaves the transport alone.
+   */
+  #reconnects = 0
   #frameCounter = 0
   /** Whether the current socket has produced any inbound message yet. */
   #messageReceived = false
@@ -550,6 +555,7 @@ export class ClientTransport {
     }
     this.#stopped = false
     this.#attempt = 0
+    this.#reconnects += 1
     this.#clearReconnectTimer()
     this.#openSocket()
   }
@@ -568,7 +574,7 @@ export class ClientTransport {
   resume(): void {
     if (this.#status === TransportStatus.Reconnecting) {
       this.#clearReconnectTimer()
-      this.#enqueue(() => this.#attemptReconnect())
+      this.#reconnect()
     } else if (this.#status === TransportStatus.Connecting) {
       // An attempt started while the app was away may never finish: the system can leave a socket
       // half-open until the connect timeout. Abandon it and try again at once.
@@ -583,7 +589,7 @@ export class ClientTransport {
         }
       }
       this.#setStatus(TransportStatus.Reconnecting)
-      this.#enqueue(() => this.#attemptReconnect())
+      this.#reconnect()
     } else if (this.#status === TransportStatus.Open) {
       this.#ping()
     }
@@ -593,6 +599,7 @@ export class ClientTransport {
   stop(): void {
     this.#stopped = true
     this.#stops += 1
+    this.#reconnects += 1
     this.#clearTimers()
     const socket = this.#socket
     this.#rejectAllPending(new ConnectionLostError("transport stopped"))
@@ -1092,33 +1099,51 @@ export class ClientTransport {
     this.#setStatus(TransportStatus.Reconnecting)
     this.#reconnectTimer = this.#clock.setTimeout(() => {
       this.#reconnectTimer = null
-      this.#enqueue(() => this.#attemptReconnect())
+      this.#reconnect()
     }, delay)
+  }
+
+  /**
+   * Starts a reconnect attempt that replaces any attempt still waiting on the gate.
+   *
+   * It is not put on {@link #enqueue}'s chain: an attempt touches no cursor, and a pull that never
+   * settles would hold it there for ever. The pull after the open stays on the chain. The attempt
+   * starts a microtask later, so several calls in one tick (two `resume()`s) make one attempt.
+   */
+  #reconnect(): void {
+    const id = ++this.#reconnects
+    Promise.resolve()
+      .then(() => this.#attemptReconnect(id))
+      .catch((error: unknown) => this.#report(toError(error)))
   }
 
   /**
    * One reconnect attempt.
    *
-   * The gate is asked first. A refusal stops the loop — a signed-out client retrying forever is how
-   * a server ends up with a reconnect storm. A gate that *throws* has not answered, so the attempt
-   * is deferred to the next backoff step rather than being treated as permission.
+   * The gate is asked first. A refusal stops the transport, as `stop()` does — a signed-out client
+   * retrying forever is how a server ends up with a reconnect storm. A gate that *throws* has not
+   * answered, so the attempt is deferred to the next backoff step rather than being treated as
+   * permission. An attempt that `stop()`, `connect()` or a newer attempt replaced while the gate
+   * was answering does nothing.
    */
-  async #attemptReconnect(): Promise<void> {
-    if (this.#stopped) return
+  async #attemptReconnect(id: number): Promise<void> {
+    const current = () => !this.#stopped && this.#reconnects === id
+    if (!current()) return
     const gate = this.#options.gate
     if (gate) {
       let result: GateResult
       try {
         result = await gate()
       } catch (error) {
+        if (!current()) return
         this.#report(toError(error))
         this.#scheduleReconnect()
         return
       }
+      if (!current()) return
       if (!result.allowed) {
-        this.#stopped = true
+        this.stop()
         this.#report(new AuthGateError(result.reason ?? "not authenticated"))
-        this.#setStatus(TransportStatus.Stopped)
         return
       }
     }

@@ -37,6 +37,7 @@ import {
   MemoryKeyValueStore,
   sequenceRandom,
 } from "./testing.ts"
+import { SocketState } from "./socket-port.ts"
 
 const URL = "wss://api.example.test/ws"
 
@@ -94,7 +95,7 @@ function createHarness(options: HarnessOptions = {}): Harness {
     cursors: options.cursorsPort ? options.cursorsPort(store) : store,
     pull: (gap) => {
       gaps.push(gap)
-      options.pull?.(gap)
+      return options.pull?.(gap)
     },
     heartbeatIntervalMs: options.heartbeatIntervalMs ?? 1_000,
     pongTimeoutMs: options.pongTimeoutMs ?? 500,
@@ -1689,5 +1690,182 @@ describe("ClientTransport stopped during the first handshake", () => {
 
     expect(harness.degraded).toEqual([])
     expect(harness.errors).toEqual([])
+  })
+})
+
+/**
+ * A transport whose gate answers only when the test says so: each call waits in `answers`. The
+ * socket has dropped and the first reconnect attempt is waiting on the gate.
+ */
+async function gateAnswering(options: HarnessOptions = {}) {
+  const answers: ((result: GateResult) => void)[] = []
+  const harness = createHarness({
+    backoff: { baseMs: 100, factor: 2, maxMs: 400, jitterRatio: 0 },
+    gate: () => new Promise<GateResult>((resolve) => answers.push(resolve)),
+    ...options,
+  })
+  await harness.open()
+  harness.factory.latest.dropFromPeer()
+  await harness.clock.advance(100)
+  expect(answers.length).toBe(1)
+  /** Sockets not closed or closing. */
+  const live = () =>
+    harness.factory.sockets.filter((socket) =>
+      socket.state !== SocketState.Closed && socket.state !== SocketState.Closing
+    ).length
+  return { harness, answers, live }
+}
+
+describe("ClientTransport reconnect gate answering late", () => {
+  it("opens one socket when the gate allows the current attempt", async () => {
+    const { harness, answers, live } = await gateAnswering()
+
+    answers[0]({ allowed: true })
+    await drainMicrotasks()
+
+    expect(harness.factory.sockets.length).toBe(2)
+    expect(live()).toBe(1)
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+  })
+
+  it("stops with no socket open when the gate refuses the current attempt", async () => {
+    const { harness, answers, live } = await gateAnswering()
+
+    answers[0]({ allowed: false, reason: "signed out" })
+    await drainMicrotasks()
+
+    expect(harness.transport.status).toBe(TransportStatus.Stopped)
+    expect(harness.errors.at(-1)).toBeInstanceOf(AuthGateError)
+    expect(live()).toBe(0)
+    await harness.clock.advance(10_000)
+    expect(harness.factory.sockets.length).toBe(1)
+  })
+
+  it("stays stopped with no new socket when stop() ran before the gate allowed", async () => {
+    const { harness, answers } = await gateAnswering()
+
+    harness.transport.stop()
+    answers[0]({ allowed: true })
+    await drainMicrotasks()
+
+    expect(harness.transport.status).toBe(TransportStatus.Stopped)
+    expect(harness.factory.sockets.length).toBe(1)
+    await harness.clock.advance(10_000)
+    expect(harness.factory.sockets.length).toBe(1)
+  })
+
+  it("stays stopped with no new socket when stop() ran before the gate refused", async () => {
+    const { harness, answers } = await gateAnswering()
+
+    harness.transport.stop()
+    answers[0]({ allowed: false })
+    await drainMicrotasks()
+
+    expect(harness.transport.status).toBe(TransportStatus.Stopped)
+    expect(harness.factory.sockets.length).toBe(1)
+  })
+
+  it("keeps the one socket connect() opened when the gate allows afterwards", async () => {
+    const { harness, answers, live } = await gateAnswering()
+
+    harness.transport.connect()
+    await drainMicrotasks()
+    answers[0]({ allowed: true })
+    await drainMicrotasks()
+
+    expect(harness.factory.sockets.length).toBe(2)
+    expect(live()).toBe(1)
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+  })
+
+  it("keeps the socket connect() opened open when the gate refuses afterwards", async () => {
+    // connect() is the newer intent: the attempt it replaced must not stop the transport, and
+    // must never leave it Stopped with a socket still open.
+    const { harness, answers, live } = await gateAnswering()
+
+    harness.transport.connect()
+    await drainMicrotasks()
+    answers[0]({ allowed: false })
+    await drainMicrotasks()
+
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+    expect(live()).toBe(1)
+    expect(harness.errors.some((error) => error instanceof AuthGateError)).toBe(false)
+  })
+
+  it("opens one socket when resume() starts a second attempt and the first gate allows later", async () => {
+    const { harness, answers, live } = await gateAnswering()
+
+    harness.transport.resume()
+    await drainMicrotasks()
+    expect(answers.length).toBe(2)
+    answers[1]({ allowed: true })
+    await drainMicrotasks()
+    expect(harness.factory.sockets.length).toBe(2)
+
+    answers[0]({ allowed: true })
+    await drainMicrotasks()
+
+    expect(harness.factory.sockets.length).toBe(2)
+    expect(live()).toBe(1)
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+  })
+
+  it("stays open when the first gate refuses after resume()'s attempt connected", async () => {
+    const { harness, answers, live } = await gateAnswering()
+
+    harness.transport.resume()
+    await drainMicrotasks()
+    answers[1]({ allowed: true })
+    await drainMicrotasks()
+    answers[0]({ allowed: false })
+    await drainMicrotasks()
+
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+    expect(live()).toBe(1)
+    expect(harness.errors.some((error) => error instanceof AuthGateError)).toBe(false)
+  })
+})
+
+describe("ClientTransport with a pull that never settles", () => {
+  /** A transport whose pulls hang from the next hint on, so the hint chain never moves again. */
+  async function hungPull(options: HarnessOptions = {}) {
+    let hang = false
+    const harness = createHarness({
+      cursors: { "group-1": 4 },
+      pull: () => hang ? new Promise<void>(() => {}) : undefined,
+      ...options,
+    })
+    await harness.open()
+    hang = true
+    harness.factory.latest.receive(hintFrame("group-1", 5))
+    await drainMicrotasks()
+    harness.factory.latest.dropFromPeer(1006, "network lost")
+    await drainMicrotasks()
+    expect(harness.transport.status).toBe(TransportStatus.Reconnecting)
+    return harness
+  }
+
+  it("still reconnects a dropped socket within the backoff", async () => {
+    const harness = await hungPull({
+      backoff: { baseMs: 100, factor: 2, maxMs: 400, jitterRatio: 0 },
+    })
+
+    await harness.clock.advance(100)
+
+    expect(harness.factory.sockets.length).toBe(2)
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+  })
+
+  it("reconnects at once on resume()", async () => {
+    const harness = await hungPull({
+      backoff: { baseMs: 60_000, factor: 2, maxMs: 60_000, jitterRatio: 0 },
+    })
+
+    harness.transport.resume()
+    await drainMicrotasks()
+
+    expect(harness.factory.sockets.length).toBe(2)
+    expect(harness.transport.status).toBe(TransportStatus.Open)
   })
 })
