@@ -143,6 +143,16 @@ const UP_TO_BREAK = /^\S*[/?#&=,;\\"'<>()[\]{}]/
 const UNSURE = "://@"
 /** An address marked `UNSURE`, with the rest of its word. */
 const UNSURE_TO_END = /:\/\/@\S*/g
+/**
+ * Anything named like a secret, then its value: quoted, with escaped quotes inside, or else up to
+ * the end of its word. The runs around the name are bounded, so that a long run of names such as
+ * `otp-otp-…` takes linear time.
+ */
+const SECRET_VALUE = new RegExp(
+  String
+    .raw`(["']?\b[\w-]{0,40}${SECRET_NAME}[\w-]{0,40}["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)`,
+  "gi",
+)
 
 /**
  * One word of free text with its addresses scrubbed by `scrubUrl`, and the unsure ones marked.
@@ -170,6 +180,11 @@ function scrubAddresses(word: string, redactPathAfter: string[]): string {
  * Free text with the secrets it may carry masked: URLs lose their query, `Bearer` values, and the
  * value of anything named like a password, token, cookie or key.
  *
+ * Such a value is masked up to its closing quote when quoted, past any escaped quote (`\"`), and
+ * otherwise up to the end of its word, past a `,`, `;`, `&` or brace: `password=a,b` loses `a,b`.
+ * An unquoted value at the end of a JSON object written without spaces takes the closing brace
+ * with it.
+ *
  * A URL's credentials go too. Where they end cannot always be told, so a URL is masked with the
  * rest of its word, as `scheme://<REDACTED>`, when a `/`, `?`, `#`, `&`, `=`, `,`, `;`, `\`, quote
  * or bracket stands after its `://` and an `@` stands later in the same word. That is a password
@@ -182,21 +197,23 @@ export function scrubText(text: string, redactPathAfter: string[] = []): string 
     // A header line is secret to its end: `Cookie: a=1; b=2`, `Authorization: Basic …`.
     .replace(/\b(authorization|proxy-authorization|set-cookie|cookie)\s*:[^\n]*/gi, `$1: ${MASK}`)
     .replace(/\S+/g, (word) => scrubAddresses(word, redactPathAfter))
-    // A relative path loses its query and fragment: `GET /reset?code=…`.
-    .replace(/(^|[\s"'(=:[])(\/[^\s"'<>)?#]*)[?#][^\s"'<>)]*/g, "$1$2")
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]*/g, MASK)
     .replace(/\bBearer\s+[\w.~+/=-]+/gi, `Bearer ${MASK}`)
     .replace(
-      new RegExp(
-        String
-          .raw`(["']?\b[\w-]{0,40}${SECRET_NAME}[\w-]{0,40}["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"'}]+)`,
-        "gi",
-      ),
-      `$1${MASK}`,
+      SECRET_VALUE,
+      (found: string, name: string, value: string, at: number, all: string) => {
+        // A quoted value may close inside an unsure address, before the end of its word: the
+        // marker stays for the next step to mask the rest of the word.
+        const wordGoesOn = /\S/.test(all[at + found.length] ?? "")
+        return `${name}${MASK}${wordGoesOn && value.includes(UNSURE) ? UNSURE : ""}`
+      },
     )
-    // Last: masked any earlier, an unsure address would take the name of a secret out of the text
-    // before the pattern above masks the value that follows the name.
+    // After the names: masked earlier, an unsure address would take the name of a secret out of
+    // the text before the step above masks the value in the next word.
     .replace(UNSURE_TO_END, `://${MASK}`)
+    // A relative path loses its query and fragment: `GET /reset?code=…`. After the unsure
+    // addresses: a query ends at a quote, which would cut their marker off.
+    .replace(/(^|[\s"'(=:[])(\/[^\s"'<>)?#]*)[?#][^\s"'<>)]*/g, "$1$2")
 }
 
 /** One frame of Sentry's stack trace. */

@@ -459,6 +459,36 @@ describe("scrubText", () => {
     expect(performance.now() - started).toBeLessThan(200)
   })
 
+  for (const separator of [",", ";", "&", "}", '"', "'"]) {
+    it(`masks an unquoted secret value to the end of its word, past a ${separator}`, () => {
+      expect(scrubText(`host=db password=a${separator}REST dbname=app`)).toBe(
+        "host=db password=<REDACTED> dbname=app",
+      )
+    })
+  }
+
+  it("masks an unquoted secret value that holds a semicolon, at the end of the text", () => {
+    expect(scrubText("PGPASSWORD=a;REST")).toBe("PGPASSWORD=<REDACTED>")
+  })
+
+  it("masks a quoted secret value past its escaped quotes, and stops at its closing quote", () => {
+    expect(scrubText(String.raw`{"password":"a\"REST"}`)).toBe(`{"password":<REDACTED>}`)
+    expect(scrubText(String.raw`{'password':'a\'REST'}`)).toBe(`{'password':<REDACTED>}`)
+    expect(scrubText(`{"password":"x","user":"bob"}`)).toBe(`{"password":<REDACTED>,"user":"bob"}`)
+  })
+
+  it("shows nothing of an unsure address that follows the name of a secret", () => {
+    expect(scrubText("token: postgres://app:12/a,REST@db/app")).toBe("token: <REDACTED>")
+    expect(scrubText("auth_url: postgres://app:12/a&REST@db/app")).toBe("auth_url: <REDACTED>")
+    expect(scrubText(`"password": "postgres://app:12"REST@db.example.com"`)).toBe(
+      `"password": <REDACTED>://<REDACTED>`,
+    )
+  })
+
+  it("shows nothing of an unsure address in the query of a relative path", () => {
+    expect(scrubText(`GET /x?u=postgres://app:12/a"REST@h failed`)).toBe("GET /x<REDACTED> failed")
+  })
+
   it("shows nothing of the address in the issue, with a slash in its password", () => {
     expect(scrubText("postgres://app:12/rest@db.example.com:5432/app")).toBe(
       "postgres://<REDACTED>",
