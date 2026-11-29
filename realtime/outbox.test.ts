@@ -968,6 +968,64 @@ describe("outbox conflicts found after a reconnect", () => {
     expect((await h.store.readOutbox()).map((e) => e.status)).toEqual(["pending"])
   })
 
+  it("stops the flush at a stale write whose server copy is unreachable", async () => {
+    const h = harness()
+    h.offline()
+    await h.outbox.submit({ kind: "update", entityId: "x", payload: text("X"), version: 1 })
+    await h.outbox.submit({ kind: "create", entityId: "y", payload: text("Y") })
+    h.state.online = true
+    h.state.server = ({ command }) => {
+      if (command.entityId === "x") throw refused("VERSION_CONFLICT")
+      return item(command.entityId)
+    }
+    h.state.fetchFails = true
+    await h.outbox.flush()
+    expect(h.sent.map((s) => s.command.entityId)).toEqual(["x"])
+    expect((await h.store.readOutbox()).map((e) => [e.entityId, e.status])).toEqual([
+      ["x", "pending"],
+      ["y", "pending"],
+    ])
+  })
+
+  it("files a stale write whose server copy is refused as a conflict and sends the next", async () => {
+    const h = harness()
+    h.offline()
+    await h.outbox.submit({ kind: "update", entityId: "x", payload: text("X"), version: 1 })
+    await h.outbox.submit({ kind: "create", entityId: "y", payload: text("Y") })
+    const outbox = createOutbox<Text, Item>({
+      store: h.store,
+      lock: createPromiseLock(),
+      canSend: () => true,
+      classify,
+      send: (command) =>
+        command.entityId === "x"
+          ? Promise.reject(refused("VERSION_CONFLICT"))
+          : Promise.resolve(item(command.entityId)),
+      fetchServer: () =>
+        Promise.reject(new RealtimeRequestError("forbidden", "no read", { code: "NO_READ" })),
+    })
+    await outbox.flush()
+    const queue = await h.store.readOutbox()
+    expect(queue.map((e) => [e.entityId, e.status])).toEqual([["x", "conflict"]])
+    expect(queue[0].conflict).toMatchObject({ reason: "rejected", message: "no read" })
+  })
+
+  it("files a stale write whose server copy is refused as not found as gone", async () => {
+    const h = harness()
+    h.offline()
+    await h.outbox.submit({ kind: "update", entityId: "x", payload: text("X"), version: 1 })
+    const outbox = createOutbox<Text, Item>({
+      store: h.store,
+      lock: createPromiseLock(),
+      canSend: () => true,
+      classify,
+      send: () => Promise.reject(refused("VERSION_CONFLICT")),
+      fetchServer: () => Promise.reject(refused("NOTE_NOT_FOUND")),
+    })
+    await outbox.flush()
+    expect((await h.store.readOutbox()).map((e) => e.conflict?.reason)).toEqual(["gone"])
+  })
+
   it("keeps a write the server refuses for another reason, with the server's message", async () => {
     const h = harness()
     h.offline()
