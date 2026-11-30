@@ -1024,6 +1024,7 @@ removeSortRule	function	@spy4x/platform	Removes one sort priority while preservi
 responseError	function	@spy4x/platform	Turn a failed response into a structured error.
 round	function	@spy4x/platform	Round to the nearest 10^-`decimals`.
 rssXml	function	@spy4x/platform	The text of an RSS 2.0 feed of `items`, in the order given.
+scrubCommand	function	@spy4x/platform	A shell command with the secrets it may carry masked: everything scrubText masks, then what only a command says: `NAME=value` whose name holds a secret word, flags that name a secret (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of `sshpass` and the registry logins, and the secret `aws configure set` writes.
 scrubText	function	@spy4x/platform	Free text with the secrets it may carry masked: URLs lose their query, `Bearer` values, and the value of anything named like a password, token, cookie or key.
 scrubUrl	function	@spy4x/platform	`url` as origin and path only, with credentials, query and fragment dropped.
 search	function	@spy4x/platform	Whether one search word occurs in one value.
@@ -1618,6 +1619,7 @@ ParsedDsn	interface	@spy4x/platform/universal/error-reporter	Where a report goes
 ReportContext	interface	@spy4x/platform/universal/error-reporter	Extra facts one report may carry.
 createErrorReporter	function	@spy4x/platform/universal/error-reporter	Creates the reporter.
 parseDsn	function	@spy4x/platform/universal/error-reporter	The DSN's endpoint and key, or `null` when `dsn` is not a valid `https://key@host/project`.
+scrubCommand	function	@spy4x/platform/universal/error-reporter	A shell command with the secrets it may carry masked: everything scrubText masks, then what only a command says: `NAME=value` whose name holds a secret word, flags that name a secret (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of `sshpass` and the registry logins, and the secret `aws configure set` writes.
 scrubText	function	@spy4x/platform/universal/error-reporter	Free text with the secrets it may carry masked: URLs lose their query, `Bearer` values, and the value of anything named like a password, token, cookie or key.
 scrubUrl	function	@spy4x/platform/universal/error-reporter	`url` as origin and path only, with credentials, query and fragment dropped.
 AnyError	type	@spy4x/platform/universal/errors	Every error Result can carry.
@@ -3320,4 +3322,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 44c1a2747b1a72cd1d9922e53f1b69df890450a8b1427894b0a3562b23d00d06
+# export surface: sha256 a34b6a2deb1c0ba4a31e45d37e70695a0b86b0630666015382cfd57c747746f5
