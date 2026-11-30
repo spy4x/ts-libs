@@ -81,7 +81,7 @@ export interface SearchHit<E extends SearchEntry = SearchEntry> {
   detailParts: TextPart[]
   /** About 90 characters of the body around its first matched word, when the body matched. */
   snippet?: TextPart[]
-  /** The first alias that matched, when an alias matched. */
+  /** The first alias that matched a query word the label does not hold, when one did. */
   alias?: string
 }
 
@@ -106,7 +106,8 @@ export interface SearchIndexJSON<E extends SearchEntry = SearchEntry> {
 export interface SearchOptions {
   /**
    * The most hits to return, best first; all of them by default. Marking text costs more than
-   * finding it, so a search box passes the number of rows it shows.
+   * finding it, so a search box passes the number of rows it shows. Anything but a whole number
+   * of zero or more throws a `RangeError`.
    */
   limit?: number
 }
@@ -126,7 +127,8 @@ const MIN_TYPO_LENGTH = 4
 const SNIPPET_LENGTH = 90
 /** How much of the snippet comes before its first matched word. */
 const SNIPPET_LEAD = 30
-const WORD = /[\p{L}\p{N}]+/gu
+/** Letters, digits and the combining marks inside them, so Hindi or Thai words stay whole. */
+const WORD = /[\p{L}\p{M}\p{N}]+/gu
 
 /** What MiniSearch indexes: the entry and its position in the input, which is its id. */
 interface Indexed {
@@ -167,9 +169,7 @@ const TYPO = {
  * @throws When an entry has no `label` string.
  */
 export function createIndex<E extends SearchEntry>(entries: E[]): SearchIndex<E> {
-  entries.forEach((entry, order) => {
-    if (typeof entry?.label !== "string") throw new Error(`Search entry ${order} has no label`)
-  })
+  requireLabels(entries)
   const mini = new MiniSearch<Indexed>(OPTIONS)
   mini.addAll(entries.map((entry, order) => ({ order, entry })))
   return new Index(entries, mini)
@@ -178,7 +178,8 @@ export function createIndex<E extends SearchEntry>(entries: E[]): SearchIndex<E>
 /**
  * Loads an index that {@link createIndex} built, from its JSON text or the parsed object.
  *
- * @throws When `json` is not a serialised index.
+ * @throws When `json` is not a serialised index, when its entries and its index disagree on how
+ * many documents there are (a stale or mismatched file), or when an entry has no `label` string.
  */
 export function loadIndex<E extends SearchEntry = SearchEntry>(
   json: string | SearchIndexJSON<E>,
@@ -187,7 +188,20 @@ export function loadIndex<E extends SearchEntry = SearchEntry>(
   if (!Array.isArray(data?.entries) || typeof data.index !== "object" || data.index === null) {
     throw new Error("Not a serialised search index: expected { entries, index }")
   }
+  if (data.entries.length !== data.index.documentCount) {
+    throw new Error(
+      `Not a serialised search index: ${data.entries.length} entries for ${data.index.documentCount} indexed documents`,
+    )
+  }
+  requireLabels(data.entries)
   return new Index(data.entries, MiniSearch.loadJS<Indexed>(data.index, OPTIONS))
+}
+
+/** Throws when an entry has no `label` string, naming its position. */
+function requireLabels(entries: SearchEntry[]): void {
+  entries.forEach((entry, order) => {
+    if (typeof entry?.label !== "string") throw new Error(`Search entry ${order} has no label`)
+  })
 }
 
 class Index<E extends SearchEntry> implements SearchIndex<E> {
@@ -195,6 +209,9 @@ class Index<E extends SearchEntry> implements SearchIndex<E> {
 
   search(query: string, options?: SearchOptions): SearchResults<E> {
     const limit = options?.limit ?? Infinity
+    if (limit !== Infinity && !(Number.isInteger(limit) && limit >= 0)) {
+      throw new RangeError(`Search limit ${limit} is not a whole number of zero or more`)
+    }
     let found = this.mini.search(query)
     if (found.length) return { hits: this.hits(found, limit) }
     found = this.mini.search(swapLayout(query))
@@ -223,8 +240,14 @@ class Index<E extends SearchEntry> implements SearchIndex<E> {
         }
         const snippet = entry.text && snippetOf(entry.text, terms)
         if (snippet) hit.snippet = snippet
+        // A term the label holds already explains the hit; name an alias only for the others.
+        const aliasTerms = new Set(
+          Object.entries(result.match)
+            .filter(([, fields]) => fields.includes("aliases") && !fields.includes("label"))
+            .map(([term]) => term),
+        )
         const alias = entry.aliases?.find((alias) =>
-          wordsOf(alias).some((word) => terms.has(foldWord(word)))
+          wordsOf(alias).some((word) => aliasTerms.has(foldWord(word)))
         )
         if (alias) hit.alias = alias
         return hit
