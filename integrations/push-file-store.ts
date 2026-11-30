@@ -22,8 +22,9 @@
  *    one saved longest ago, so a signed-in script cannot grow the file without bound.
  *  - Saving an endpoint the user already has replaces that entry, and counts as the newest.
  *  - `save` checks the subscription against `pushSubscriptionSchema` and takes an `https:`
- *    endpoint only: the browser chose it, not the app. The sender checks again that the address
- *    is public before it connects.
+ *    endpoint only, whose host is not a loopback, private, link-local or local name
+ *    (`localhost`, `*.local`) or address: the browser chose it, not the app. A host name is not
+ *    resolved here; the sender checks every address it resolves to before it connects.
  *  - No error message carries an endpoint, a key or any content of the file.
  *
  * The store has no `Deno.*`: file access goes through a `FileSystemPort`, such as
@@ -40,6 +41,8 @@
  * @module
  */
 import { type } from "arktype"
+import { parseIp } from "@spy4x/net/ip"
+import { isLocalHostname, isPublicAddress } from "@spy4x/net/url-policy"
 import type { PushSubscriptionJson } from "@spy4x/platform/model"
 import { pushSubscriptionSchema } from "@spy4x/platform/model"
 import { atomicWriteJson, readJsonFile } from "@spy4x/platform/server/atomic-json"
@@ -116,7 +119,8 @@ export interface FilePushSubscriptionStore extends PushSubscriptionStore {
    * Adds this device's subscription to `userId`, or replaces the entry with the same endpoint.
    *
    * @throws {PushFileStoreError} `invalid-subscription` when it is not a subscription with an
-   * `https:` endpoint, `invalid-user` for an empty or oversized id, `corrupt` for a bad file.
+   * `https:` endpoint on a public host, `invalid-user` for an empty or oversized id, `corrupt` for a
+   * bad file.
    */
   save(userId: string | number, subscription: PushSubscriptionJson): Promise<void>
   /**
@@ -174,16 +178,24 @@ function checkedSubscription(value: unknown): PushSubscriptionJson {
   if (parsed instanceof type.errors) {
     throw new PushFileStoreError("invalid-subscription", "not a push subscription")
   }
-  let protocol = ""
+  let url: URL | null = null
   try {
-    protocol = new URL(parsed.endpoint).protocol
+    url = new URL(parsed.endpoint)
   } catch {
     // Not a URL: refused below.
   }
-  if (protocol !== "https:") {
+  if (url?.protocol !== "https:") {
     throw new PushFileStoreError(
       "invalid-subscription",
       "a push subscription needs an https endpoint",
+    )
+  }
+  // `URL` has already turned every spelling of an IPv4 address (`0x7f000001`) into dotted form.
+  const host = url.hostname.replace(/^\[|\]$/g, "")
+  if (isLocalHostname(host) || (parseIp(host) !== null && !isPublicAddress(host))) {
+    throw new PushFileStoreError(
+      "invalid-subscription",
+      "a push subscription needs a public endpoint",
     )
   }
   return parsed

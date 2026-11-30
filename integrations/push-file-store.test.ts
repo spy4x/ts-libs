@@ -369,6 +369,17 @@ describe("file push store: what save refuses", () => {
     ["a subscription with no keys", { endpoint: subscription("x").endpoint }],
     ["a subscription with an extra field", { ...subscription("x"), userId: "owner" }],
     ["a value that is not an object", "capability-path"],
+    ["a loopback endpoint", { ...subscription("x"), endpoint: "https://127.0.0.1/send/x" }],
+    ["a private-network endpoint", { ...subscription("x"), endpoint: "https://10.1.2.3/send/x" }],
+    ["a link-local endpoint", { ...subscription("x"), endpoint: "https://169.254.169.254/x" }],
+    ["an IPv6 loopback endpoint", { ...subscription("x"), endpoint: "https://[::1]/send/x" }],
+    ["an IPv6 unique-local endpoint", { ...subscription("x"), endpoint: "https://[fd00::1]/x" }],
+    ["a localhost endpoint", { ...subscription("x"), endpoint: "https://localhost/send/x" }],
+    ["a .local endpoint", { ...subscription("x"), endpoint: "https://printer.local/send/x" }],
+    ["a loopback endpoint written in hex", {
+      ...subscription("x"),
+      endpoint: "https://0x7f000001/send/x",
+    }],
   ]
 
   for (const [label, value] of refused) {
@@ -383,6 +394,13 @@ describe("file push store: what save refuses", () => {
       expect(fs.files.size).toBe(0)
     })
   }
+
+  it("saves an endpoint whose host is a public address", async () => {
+    const { store } = setup()
+    const literal = { ...subscription("x"), endpoint: "https://93.184.216.34/send/x" }
+    await store.save(USER, literal)
+    expect(await store.listByUser(USER)).toEqual([literal])
+  })
 
   it("saves and lists an endpoint as long as Edge on Windows issues", async () => {
     const { store } = setup()
