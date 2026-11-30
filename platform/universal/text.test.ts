@@ -154,6 +154,15 @@ describe("slugify", () => {
     expect(slugify("שָׁלוֹם עולם")).toBe("שלום-עולם")
   })
 
+  it("keeps the Cyrillic letters й, ў and ї, which are letters of their own, not accented ones", () => {
+    expect(slugify("Офлайн и реалтайм")).toBe("офлайн-и-реалтайм")
+    expect(slugify("ЙОД")).toBe("йод")
+    expect(slugify("Беларусь ў")).toBe("беларусь-ў")
+    expect(slugify("Україна Її")).toBe("україна-її")
+    expect(slugify("и\u0306")).toBe("й")
+    expect(slugify("Ёлка")).toBe("елка")
+  })
+
   it("returns an empty string for text with no letter or digit", () => {
     expect(slugify("!!! ???")).toBe("")
   })

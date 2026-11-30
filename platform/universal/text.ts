@@ -124,6 +124,9 @@ export function convertToKebabCase(str: string): string {
     .toLowerCase()
 }
 
+/** Cyrillic letters written with a mark that is part of the letter, which a slug keeps whole. */
+const OWN_LETTERS = /([йЙўЎїЇ])/
+
 /**
  * A URL- and `id`-safe slug of a title or heading, in any script.
  *
@@ -132,9 +135,13 @@ export function convertToKebabCase(str: string): string {
  * characters that is not a letter, a combining mark or a digit becomes one dash, and dashes at
  * either end are dropped. Text with no letter or digit gives `""`; the caller picks a fallback.
  * Arabic and Hebrew lose their vowel marks, so `"كَتَبَ"` is `"كتب"` and `"أحمد"` is `"احمد"`.
+ * Unlike {@link fold}, the Cyrillic letters `й`, `ў` and `ї` stay, because a reader sees `и`, `у`
+ * or `і` in their place as a misspelling: `"Офлайн"` is `"офлайн"`. `ё` still becomes `е`.
  */
 export function slugify(text: string): string {
-  return fold(text).replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "")
+  const folded = text.normalize("NFC").split(OWN_LETTERS)
+    .map((part, index) => index % 2 ? part.toLowerCase() : fold(part)).join("")
+  return folded.replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "")
 }
 
 // Han, Hiragana and Katakana, with the marks and punctuation they share (ー, 、, 。, 「」).
