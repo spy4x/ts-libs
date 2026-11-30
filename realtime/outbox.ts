@@ -86,7 +86,8 @@
  *
  * `submit` answers how the change ended: `sent` (with the server's entity), `queued` (it goes out
  * later), `dropped` (created and deleted before any send, or deleted after the server refused the
- * create), `failed` or `conflict`. A refusal of a
+ * create), `failed` or `conflict`. When a create and its delete cancel out, both submits answer
+ * `dropped`, also when the create's submit was still waiting. A refusal of a
  * change that stands alone answers `failed` and queues nothing, because the person is looking at the
  * screen and the app shows the refusal itself. A change that joined a write still queued from earlier
  * (an edit made offline, then another made right after the connection came back) is never dropped
@@ -604,6 +605,8 @@ export function createOutbox<P, S extends { version: number }>(
       if (!mayHaveReachedServer(existing)) {
         await drop(existing.seq!)
         abandoned.push({ entry: existing, reason: "dropped" })
+        // A submit of the create still waiting (made without awaiting) is told it was dropped too.
+        settle(existing.seq!, { kind: "dropped" })
         return null
       }
       // The create may have reached the server, so the entity may exist there: delete version 1.
