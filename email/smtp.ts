@@ -21,7 +21,9 @@
  *    never set — nodemailer's `debug` passes the whole SMTP conversation,
  *    AUTH exchange included, to the logger — and every string that leaves this
  *    module through `error` is scrubbed of the password, the `user:pass` pair,
- *    and their base64 AUTH-LOGIN encodings.
+ *    and their base64 AUTH-LOGIN encodings. A send error counts the recipients
+ *    and masks any address of theirs the server echoes; the addresses
+ *    themselves come back only in `accepted` and `rejected`.
  *
  * The repo dependency policy is _own the small, keep the huge_ — and it names an
  * SMTP lib among the things to keep rather than write, because SMTP is a tarpit:
@@ -234,8 +236,8 @@ export function createSmtpSender(
             rejected,
             duplicates: recipients.duplicates,
             error: redact(
-              `SMTP send failed (${options.host}, to=${envelope.join(",")}): server rejected ` +
-                `${rejected.length} recipient(s): ${rejected.join(", ")}`,
+              `SMTP send failed (${options.host}): server rejected ${rejected.length} of ` +
+                `${envelope.length} recipient(s)`,
               matcher,
             ),
           }
@@ -254,7 +256,8 @@ export function createSmtpSender(
           rejected: [],
           duplicates: recipients.duplicates,
           error: redact(
-            `SMTP send failed (${options.host}, to=${envelope.join(",")}): ${describeError(error)}`,
+            `SMTP send failed (${options.host}, ${envelope.length} recipient(s)): ` +
+              hideAddresses(describeError(error), envelope),
             matcher,
           ),
         }
@@ -542,6 +545,19 @@ function tryDecodePercent(value: string): string | undefined {
   } catch {
     return undefined
   }
+}
+
+/** Placeholder for a recipient address in an error: callers log that text. */
+const REDACTED_EMAIL = "<REDACTED:EMAIL>"
+
+/** `text` with every address of `addresses` replaced, in any letter case, as a server echoes it. */
+function hideAddresses(text: string, addresses: readonly string[]): string {
+  let hidden = text
+  for (const address of addresses) {
+    const pattern = new RegExp(address.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi")
+    hidden = hidden.replace(pattern, REDACTED_EMAIL)
+  }
+  return hidden
 }
 
 /** A message for a thrown value that may not be an `Error`. */

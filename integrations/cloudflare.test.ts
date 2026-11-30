@@ -75,6 +75,21 @@ Deno.test("skips the zone lookup when a zone id is given", async () => {
   assertEquals(calls[0].url, "https://api.cloudflare.com/client/v4/zones/abc123/purge_cache")
 })
 
+Deno.test("encodes a given zone id so it cannot leave its path segment", async () => {
+  const { calls, fetcher } = stub(zoneThenOk)
+  const result = await purgeUrls({
+    token: TOKEN,
+    zoneId: "abc/../accounts?x=1#y",
+    urls: urlsOf(1),
+    fetch: fetcher,
+  })
+  assert(result.success)
+  assertEquals(
+    calls[0].url,
+    "https://api.cloudflare.com/client/v4/zones/abc%2F..%2Faccounts%3Fx%3D1%23y/purge_cache",
+  )
+})
+
 Deno.test("fails naming the zone when no zone matches", async () => {
   const { calls, fetcher } = stub(() => json({ success: true, result: [] }))
   const result = await purgeUrls({

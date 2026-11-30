@@ -27,9 +27,10 @@
  *  - Fail-closed: every rejection path returns a reason and none of them
  *    accept. Nothing here logs, so a secret or a body cannot leak from it.
  *
- * The module verifies; it does not route. It returns the parsed JSON only
- * after the signature has been accepted, because a 200 from an unverified
- * body is how a forged event reaches a handler.
+ * The module verifies; it does not route or parse. It returns the raw body
+ * bytes only after the signature has been accepted, so the caller parses
+ * nothing unverified: a 200 from an unverified body is how a forged event
+ * reaches a handler.
  *
  * ```ts
  * const raw = new Uint8Array(await request.arrayBuffer())

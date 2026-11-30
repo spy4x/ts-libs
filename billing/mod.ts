@@ -136,7 +136,10 @@
  *   (`payment_method_collection=if_required`), and a trial that ends without one is cancelled, so it
  *   arrives as `SubscriptionCanceled`.
  * - **API version.** Requests send `STRIPE_API_VERSION` (`2026-09-30.endive`). A webhook payload
- *   follows the webhook endpoint's version, so set the endpoint to the same version in Stripe.
+ *   follows the webhook endpoint's version, so the endpoint must be on the same major release (any
+ *   `….endive` version). The dashboard offers only the default or the latest version; for an older
+ *   exact one, create the endpoint through Stripe's API with `api_version` set. A subscription or
+ *   payment event on another major release, or with no version, parses to `malformed_payload`.
  *
  * | Stripe event                    | `BillingEventType`     |
  * | ------------------------------- | ---------------------- |

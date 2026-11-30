@@ -388,6 +388,14 @@ describe("web push sender", () => {
     expect(requests).toEqual([])
   })
 
+  it("keeps a message for an offline device for four weeks unless told otherwise", async () => {
+    const { sender, requests } = await build([await subscription("a")], answering(201))
+    await sender.send(USER, MESSAGE)
+    await sender.sendTo(await subscription("b"), MESSAGE)
+    const ttls = requests.map((r) => (r.init.headers as Record<string, string>)["TTL"])
+    expect(ttls).toEqual([String(28 * 24 * 60 * 60), String(28 * 24 * 60 * 60)])
+  })
+
   it("sends a TTL header of whole, non-negative seconds", async () => {
     const { sender, requests } = await build([await subscription("a")], answering(201))
     await sender.send(USER, MESSAGE, { ttl: 59.7 })

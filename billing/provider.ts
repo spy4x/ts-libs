@@ -93,6 +93,13 @@ export interface Subscription {
   currentPeriodEnd: Date | null
   /** `true` when the subscription ends at {@link currentPeriodEnd} instead of renewing. */
   cancelAtPeriodEnd: boolean
+  /**
+   * The date the subscription is scheduled to end on, or `null` when none is set. Set even while
+   * {@link cancelAtPeriodEnd} is `false`, as when an operator picks a custom end date. Optional
+   * so that an app's existing doubles of this type still compile; the Stripe adapter always sets
+   * it.
+   */
+  cancelAt?: Date | null
   /** End of the trial, or `null` when there is none. */
   trialEnd: Date | null
   /**

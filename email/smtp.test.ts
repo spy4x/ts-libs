@@ -455,7 +455,7 @@ Deno.test("reports a per-recipient rejection as a failure, never a silent partia
   const failed = failure(result)
   assertEquals(failed.accepted, ["a@example.com"])
   assertEquals(failed.rejected, ["b@example.com"])
-  assertStringIncludes(failed.error, "server rejected 1 recipient(s): b@example.com")
+  assertStringIncludes(failed.error, "server rejected 1 of 2 recipient(s)")
 })
 
 // ---------- credential redaction ----------
@@ -643,7 +643,42 @@ Deno.test("keeps the diagnostic usable when nothing needs redacting", async () =
 
   assertStringIncludes(failed.error, "550 mailbox unavailable")
   assertStringIncludes(failed.error, "smtp.example.com")
-  assertStringIncludes(failed.error, "to=guest@example.com")
+  assertStringIncludes(failed.error, "1 recipient(s)")
+})
+
+// Callers log the error text, so it names how many recipients there were, never who.
+Deno.test("keeps recipient addresses out of a transport error", async () => {
+  const { sender } = makeSender({}, {
+    fail: new Error("550 5.1.1 <b@example.com>: mailbox unavailable"),
+  })
+  const failed = failure(await sender.send({ ...MESSAGE, to: ["a@example.com", "b@example.com"] }))
+
+  assertFalse(failed.error.includes("a@example.com"), failed.error)
+  assertFalse(failed.error.includes("b@example.com"), failed.error)
+  assertStringIncludes(failed.error, "2 recipient(s)")
+  assertStringIncludes(failed.error, "<<REDACTED:EMAIL>>: mailbox unavailable")
+})
+
+Deno.test("masks a recipient address the server echoes in another letter case", async () => {
+  const { sender } = makeSender({}, {
+    fail: new Error("550 5.1.1 <Guest@EXAMPLE.com>: mailbox unavailable"),
+  })
+  const failed = failure(await sender.send(MESSAGE))
+
+  assertFalse(failed.error.toLowerCase().includes("guest@example.com"), failed.error)
+  assertStringIncludes(failed.error, "<<REDACTED:EMAIL>>: mailbox unavailable")
+})
+
+Deno.test("keeps recipient addresses out of a rejection error, but returns them in rejected", async () => {
+  const { sender } = makeSender({}, {
+    info: { accepted: ["a@example.com"], rejected: ["b@example.com"] },
+  })
+  const failed = failure(await sender.send({ ...MESSAGE, to: ["a@example.com", "b@example.com"] }))
+
+  assertFalse(failed.error.includes("a@example.com"), failed.error)
+  assertFalse(failed.error.includes("b@example.com"), failed.error)
+  assertStringIncludes(failed.error, "server rejected 1 of 2 recipient(s)")
+  assertEquals(failed.rejected, ["b@example.com"])
 })
 
 // ---------- configuration errors ----------

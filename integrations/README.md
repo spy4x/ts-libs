@@ -16,6 +16,8 @@ Runs on: server (Deno).
 Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 
 - [`@spy4x/integrations`](mod.ts): Outbound integration clients and inbound webhook verification.
+  It leaves out the Web Push modules (`push`, `push-file-store`, `push-reminders`), which load
+  `@negrel/webpush` and a file store, and `telegram`: import those by their own path.
 - [`@spy4x/integrations/webhooks`](webhooks.ts): Inbound webhook verification.
 - [`@spy4x/integrations/ntfy`](ntfy.ts): Ntfy push client — failure-only, retrying, header-safe.
 - [`@spy4x/integrations/healthchecks`](healthchecks.ts): Healthchecks.io dead-man's-switch client.
