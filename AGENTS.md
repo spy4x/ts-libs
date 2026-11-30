@@ -93,7 +93,9 @@ tests): a new member is optional, or it waits for 2.0 (#565).
 A version already on JSR is skipped, so the `publish` step retries a failed or stalled
 `deno publish` itself, three attempts of 10 minutes each; restart the pipeline only after all
 three fail. The `jsr-published` step then checks that every package lists the new version on JSR
-and notifies the owner through ntfy when one does not, even when `publish` failed. Releases are cut in batches, never after every merge, at the times the global rule for
+and notifies the owner through ntfy when one does not, even when `publish` failed. Every Deno
+step downloads its dependencies through `deno task install:retry` (`check` through `check:cold`),
+three attempts each, so a dropped download does not fail the tag build (#392). Releases are cut in batches, never after every merge, at the times the global rule for
 shared libraries allows.
 
 ## Pull requests
