@@ -3322,4 +3322,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 a34b6a2deb1c0ba4a31e45d37e70695a0b86b0630666015382cfd57c747746f5
+# export surface: sha256 b659f37e202f978cc1baeeba3b856d9bda77c1e7d6478b35d923c5ac24ebff80
