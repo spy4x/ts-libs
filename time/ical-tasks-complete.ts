@@ -165,7 +165,7 @@ function addToDate(date: string, ms: number): string | undefined {
   }
 }
 
-const OUT_OF_RANGE = `the date would move past the year 9999`
+const OUT_OF_RANGE = "the date would move outside the years 0000 to 9999"
 
 /**
  * `value` moved by the offset between two due values, the way Tasks.org adds the due offset to

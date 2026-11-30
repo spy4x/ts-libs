@@ -365,9 +365,9 @@ export interface OutboxPorts<P, S extends { version: number }> {
  * - `withdrawn`: the person took it back (`withdraw`);
  * - `dropped`: the entity was deleted before any send, so the two cancelled out;
  * - `discarded`: the server refused it and the person chose the server's side (`useTheirs`) or
- *   deleted the entity while the server holds no such entity, or a change that stood alone was refused (`submit` answered
- *   `failed`). When the refusal carried the server's entity (the id is taken), the entity exists
- *   and nothing is reported.
+ *   deleted the entity while the server holds no such entity, or a change that stood alone was
+ *   refused (`submit` answered `failed`). When the refusal carried the server's entity (the id is
+ *   taken), the entity exists and nothing is reported.
  */
 export type AbandonReason = "withdrawn" | "dropped" | "discarded"
 

@@ -260,7 +260,7 @@ describe("create", () => {
     expect(objects.size).toBe(1)
   })
 
-  it("never counts a repeated create as done when the server's copy is not readable iCalendar", async () => {
+  it("refuses a repeated create as unreadable when the server's copy is not readable iCalendar", async () => {
     const { send, state, objects, seen, failureOf } = setup()
     state.dropAnswerOnce = true
     await failureOf(send("create", "e1", "milk", 0))
@@ -269,7 +269,10 @@ describe("create", () => {
     expect(broken).not.toBe(stored.ics)
     stored.ics = broken
     const failure = await failureOf(send("create", "e1", "milk", 0))
-    expect(failure.kind).toBe("rejected")
+    expect(failure).toEqual({
+      kind: "rejected",
+      message: "This task cannot be saved: the server's copy at its file name cannot be read.",
+    })
     expect(stored.ics).toBe(broken)
     expect(seen.map((s) => s.method)).toEqual(["PUT", "PUT", "GET"])
   })
@@ -279,7 +282,10 @@ describe("create", () => {
     const path = new URL(`${CALENDAR}e1.ics`).pathname
     objects.set(path, { ics: ics("milk", "other"), etag: 7 })
     const failure = await failureOf(send("create", "e1", "milk", 0))
-    expect(failure.kind).toBe("rejected")
+    expect(failure).toEqual({
+      kind: "rejected",
+      message: "This task cannot be saved: its file name is already used by a different task.",
+    })
     expect(objects.get(path)).toEqual({ ics: ics("milk", "other"), etag: 7 })
     expect(seen.map((s) => s.method)).toEqual(["PUT", "GET"])
   })
