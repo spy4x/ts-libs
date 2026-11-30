@@ -46,7 +46,14 @@ export function readDuration(text: string): Duration | undefined {
   return { negative: read.negative, units: read.units }
 }
 
-/** A read duration in milliseconds. */
+/**
+ * A read duration in milliseconds, counting a day as 24 hours and a week as 168 hours.
+ *
+ * RFC 5545 counts days and weeks as calendar time, so across a daylight-saving change `P1D`
+ * lasts 23 or 25 hours. This function knows no zone and stays exact only for hours, minutes and
+ * seconds; a calendar-correct length needs the start's zone: add the days to the start's date in
+ * that zone and measure from there.
+ */
 export function durationMs(duration: Duration): number {
   const total = UNIT_MS.reduce((sum, unit, index) => sum + (duration.units[index] ?? 0) * unit, 0)
   return duration.negative ? -total : total

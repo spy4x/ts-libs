@@ -3104,7 +3104,7 @@ writeDate	function	@spy4x/time/ical	Write `value` to the property `name` of `com
 writeList	function	@spy4x/time/ical	Replace every property named `name` with one line listing `items`, each escaped as TEXT.
 writeText	function	@spy4x/time/ical	Escape `text` as TEXT and set it with setProperty, keeping existing parameters.
 Duration	interface	@spy4x/time/ical-duration	A duration split into its parts.
-durationMs	function	@spy4x/time/ical-duration	A read duration in milliseconds.
+durationMs	function	@spy4x/time/ical-duration	A read duration in milliseconds, counting a day as 24 hours and a week as 168 hours.
 readDuration	function	@spy4x/time/ical-duration	A duration as written by another app, or `undefined` when it is not one.
 Alarm	interface	@spy4x/time/ical-tasks	A reminder (VALARM) as read.
 AlarmInput	interface	@spy4x/time/ical-tasks	A reminder (VALARM) to write.
@@ -3335,4 +3335,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 ecef1136e3a3073d5ba4d5255c5413031f4d966e2023a389d3cf5a3b6157e929
+# export surface: sha256 1b034271beaf0d50061d6d363b0750f51c26e754c6df8b809ffbeecdd95915ae
