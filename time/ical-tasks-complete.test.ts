@@ -317,3 +317,18 @@ Deno.test(`an absolute reminder before the year 1000 moves with four year digits
   assert(result.success, result.error?.message)
   assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:09990102T080000Z\r\n`), after)
 })
+
+Deno.test(`an absolute reminder that would move past the year 9999 keeps its time, not thrown`, () => {
+  const text = vtodo(
+    `DUE:20261010T080000Z`,
+    `RRULE:FREQ=DAILY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:99991231T120000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text)
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:99991231T120000Z\r\n`), after)
+})

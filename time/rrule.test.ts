@@ -774,6 +774,23 @@ Deno.test(`nextOccurrence refuses a start or zone it cannot use`, () => {
   }
 })
 
+Deno.test("nextOccurrence refuses an after before year 1 instead of reading it as a year AD", () => {
+  // 6 BC is ISO year -5; Intl prints its year without the era, as 0006.
+  for (const after of [`-000005-06-01T00:00:00Z`, `0001-01-01T00:00:00Z`]) {
+    const result = nextOccurrence(rule(`FREQ=DAILY`), {
+      start: { kind: IcalDateKind.Date, date: `2026-01-05` },
+      after: new Date(after),
+    })
+    assert(!result.success, after)
+    assertEquals(result.error.code, RruleErrorCode.InvalidStart)
+  }
+  const fine = nextOccurrence(rule(`FREQ=DAILY`), {
+    start: { kind: IcalDateKind.Date, date: `2026-01-05` },
+    after: new Date(`0001-01-02T00:00:00Z`),
+  })
+  assert(fine.success)
+})
+
 const descriptions: [string, string][] = [
   [`FREQ=DAILY`, `Daily`],
   [`FREQ=DAILY;INTERVAL=1`, `Daily`],

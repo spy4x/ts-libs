@@ -82,13 +82,19 @@ export function startIntervalRunner(options: IntervalRunnerOptions): () => void 
     const work = new Promise((resolve) => resolve(task()))
     if (tickTimeoutMs === undefined) return work
     return new Promise((resolve, reject) => {
-      timeoutHandle = timers.set(() => {
-        timeoutHandle = undefined
+      // Each tick owns its timeout: an abandoned tick that settles late must not clear the next
+      // tick's. `timeoutHandle` only tracks the newest one, for `stop`.
+      let own: number | undefined = timers.set(() => {
+        if (timeoutHandle === own) timeoutHandle = undefined
+        own = undefined
         reject(new Error(`interval task did not settle within ${tickTimeoutMs} ms`))
       }, tickTimeoutMs)
+      timeoutHandle = own
       const settle = () => {
-        if (timeoutHandle !== undefined) timers.clear(timeoutHandle)
-        timeoutHandle = undefined
+        if (own === undefined) return
+        timers.clear(own)
+        if (timeoutHandle === own) timeoutHandle = undefined
+        own = undefined
       }
       work.then((value) => {
         settle()

@@ -203,10 +203,14 @@ export const isPermanentStatus = (status: number): boolean => status >= 400 && s
  * non-string falls back to the plain description instead of becoming
  * `"null: …"` or `"42: …"`, and a `Symbol` cannot throw out of the template
  * literal. See `readErrorName`.
+ *
+ * Even a string `name` is caller text, and a writable one can carry a token, so
+ * only a name in {@link TRANSPORT_ERROR_NAMES} (platform and runtime error
+ * classes) is interpolated; any other falls back to the plain description.
  */
 export const describeTransportError = (cause: unknown): string => {
   const name = readErrorName(cause)
-  if (name !== undefined && name !== "Error") {
+  if (name !== undefined && TRANSPORT_ERROR_NAMES.has(name)) {
     return `${name}: transport failure (url withheld)`
   }
   return "transport failure (url withheld)"
@@ -235,6 +239,27 @@ export const describeTransportError = (cause: unknown): string => {
  * `"null: transport failure (url withheld)"` or `"42: …"`. The only name the
  * caller interpolates is one that was a string to begin with.
  */
+/**
+ * Error names `describeTransportError` may print: the platform's (`fetch`,
+ * `AbortSignal`, `DOMException`) and Deno's network errors. Fixed code, never
+ * caller text.
+ */
+const TRANSPORT_ERROR_NAMES: ReadonlySet<string> = new Set([
+  "TypeError",
+  "SyntaxError",
+  "RangeError",
+  "AbortError",
+  "TimeoutError",
+  "NetworkError",
+  "ConnectionRefused",
+  "ConnectionReset",
+  "ConnectionAborted",
+  "NotConnected",
+  "TimedOut",
+  "Http",
+  "Interrupted",
+])
+
 const readErrorName = (cause: unknown): string | undefined => {
   try {
     if (!(cause instanceof Error)) {

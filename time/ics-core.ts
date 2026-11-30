@@ -171,10 +171,17 @@ export function icsUnescapeParameter(value: string): string {
  * Callers must convert wall-clock times to the correct instant before calling
  * (see `time/tz.ts`); this helper only serialises, so it never consults the
  * host timezone and never applies an offset of its own.
+ *
+ * @throws {TypeError} When `instant` is an invalid Date.
+ * @throws {RangeError} When its UTC year is outside 0000-9999, which `YYYY` cannot hold.
  */
 export function formatIcsUtc(instant: Date): string {
   if (Number.isNaN(instant.getTime())) {
     throw new TypeError("formatIcsUtc requires a valid Date")
+  }
+  const year = instant.getUTCFullYear()
+  if (year < 0 || year > 9999) {
+    throw new RangeError(`formatIcsUtc cannot write the year ${year}: it must be 0000-9999`)
   }
   const pad = (value: number, width = 2) => String(value).padStart(width, "0")
   return `${pad(instant.getUTCFullYear(), 4)}${pad(instant.getUTCMonth() + 1)}${

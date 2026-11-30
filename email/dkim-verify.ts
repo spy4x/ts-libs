@@ -319,7 +319,8 @@
  *   ordinary forwarded mail: every hop prepends its own `Received:`, so a signature
  *   covering `Received` broke the moment the mail was forwarded. The names in
  *   `TRANSIT_ADDED_HEADER_NAMES` — `received`, `x-received`, `return-path`,
- *   `delivered-to`, `authentication-results`, `resent-*` and `arc-*` — are therefore
+ *   `delivered-to`, `authentication-results`, `dkim-signature` (a mailing list or ESP
+ *   adds its own signature on the way), `resent-*` and `arc-*` — are therefore
  *   exempt, and no others. What makes a name belong there is that a later hop
  *   prepends it by design, so a message that carries one more of it than the signer
  *   signed is ordinary mail and not a forgery. It is **not** that a person never sees

@@ -68,7 +68,8 @@ export function mapReadyState(readyState: number): SocketState {
 export interface AdaptWebSocketOptions {
   /**
    * Called with the data of every binary frame, which the adapter drops: the protocol is text
-   * only, so a binary frame is a peer's mistake worth seeing. Defaults to `console.warn`.
+   * only, so a binary frame is a peer's mistake worth seeing. Defaults to one `console.warn` per
+   * socket, so a peer that sends many binary frames cannot flood the log.
    */
   onBinaryFrame?: (data: unknown) => void
 }
@@ -86,8 +87,12 @@ export function adaptWebSocket(
   ws: NativeSocketLike,
   options: AdaptWebSocketOptions = {},
 ): ManagedSocket {
-  const onBinaryFrame = options.onBinaryFrame ??
-    (() => console.warn("realtime: dropped a binary frame; this protocol is text only"))
+  let warned = false
+  const onBinaryFrame = options.onBinaryFrame ?? (() => {
+    if (warned) return
+    warned = true
+    console.warn("realtime: dropped a binary frame; this protocol is text only")
+  })
   return {
     get state(): SocketState {
       return mapReadyState(ws.readyState)

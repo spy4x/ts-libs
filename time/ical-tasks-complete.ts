@@ -210,6 +210,9 @@ function moveReminders(todo: IcalComponent, deltaMs: number) {
       const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(trigger.value)
       if (!m) continue
       const at = new Date(Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!, +m[6]!) + deltaMs)
+      // A reminder moved past 9999 has no `YYYY` to write: it keeps its old time.
+      const year = at.getUTCFullYear()
+      if (year < 0 || year > 9999) continue
       trigger.value = formatIcsUtc(at)
     }
   }

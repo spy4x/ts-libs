@@ -74,6 +74,18 @@ describe("denoFileSystem.readBytes and readStream", () => {
   })
 })
 
+describe("denoFileSystem.writeStream", () => {
+  it("cancels the source when the file cannot be opened", async () => {
+    const cancelled: unknown[] = []
+    const source = new ReadableStream<Uint8Array>({
+      cancel: (reason) => void cancelled.push(reason),
+    })
+    // A path under a regular file never opens, and nothing is created.
+    await expect(denoFileSystem.writeStream!(`${THIS_FILE}/nested.bin`, source)).rejects.toThrow()
+    expect(cancelled.length).toBe(1)
+  })
+})
+
 describe("denoFileSystem.readDir", () => {
   it("lists the entries of a directory", async () => {
     const entries = await denoFileSystem.readDir(SERVER_DIR_PATH)

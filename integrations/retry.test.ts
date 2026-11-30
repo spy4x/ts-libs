@@ -452,6 +452,21 @@ describe("describeTransportError", () => {
     expect(describeTransportError(errorWithRawName(42))).toBe("transport failure (url withheld)")
   })
 
+  it("withholds a caller-set string name that is not a known error class", () => {
+    const described = describeTransportError(errorWithRawName("Bearer sk-live-REALTOKENISH"))
+    expect(described).toBe("transport failure (url withheld)")
+    expect(described).not.toContain("REALTOKENISH")
+  })
+
+  it("names an AbortError and a TimeoutError from the platform", () => {
+    expect(describeTransportError(new DOMException("aborted", "AbortError"))).toBe(
+      "AbortError: transport failure (url withheld)",
+    )
+    expect(describeTransportError(new DOMException("late", "TimeoutError"))).toBe(
+      "TimeoutError: transport failure (url withheld)",
+    )
+  })
+
   it("still names a real platform error, so the refusal is not unconditional", () => {
     expect(describeTransportError(errorWithRawName("TypeError"))).toBe(
       "TypeError: transport failure (url withheld)",

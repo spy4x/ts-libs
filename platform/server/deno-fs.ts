@@ -137,12 +137,19 @@ export const denoFileSystem: FileSystemPort = {
   },
 
   async writeStream(path, source, options) {
-    const file = await Deno.open(path, {
-      write: true,
-      create: true,
-      truncate: true,
-      ...modeOption(options?.mode),
-    })
+    let file: Deno.FsFile
+    try {
+      file = await Deno.open(path, {
+        write: true,
+        create: true,
+        truncate: true,
+        ...modeOption(options?.mode),
+      })
+    } catch (error) {
+      // Nothing will read the source now: cancel it, so its producer stops and frees what it holds.
+      await source.cancel(error).catch(() => {})
+      throw error
+    }
     let written = 0
     const counter = new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
