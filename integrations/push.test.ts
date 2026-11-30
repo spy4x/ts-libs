@@ -305,6 +305,50 @@ describe("web push sender", () => {
     expect(requests).toEqual([])
   })
 
+  it("ends the send at once when the caller's signal aborts and keeps the subscription", async () => {
+    const caller = new AbortController()
+    const { sender, calls } = await build([await subscription("a")], (request) => {
+      const signal = request.init.signal
+      setTimeout(() => caller.abort(), 0)
+      return new Promise<Response>((_, reject) =>
+        signal?.addEventListener("abort", () => reject(new DOMException("x", "AbortError")))
+      ) as unknown as Response
+    })
+    const result = await within(sender.send(USER, MESSAGE, { signal: caller.signal }), 2_000)
+    expect(result.deliveries[0]).toMatchObject({ status: "failed", deleted: false })
+    expect(result.error).toBe("request cancelled by the caller")
+    expect(calls.filter((c) => c.op === "delete")).toEqual([])
+  })
+
+  it("ends a stalled DNS lookup when the caller's signal aborts, without sending", async () => {
+    const caller = new AbortController()
+    const stalled: DnsResolver = {
+      resolve: () => {
+        setTimeout(() => caller.abort(), 0)
+        return new Promise(() => {})
+      },
+    }
+    const { sender, requests } = await build([await subscription("a")], answering(201), {
+      resolver: stalled,
+    })
+    const result = await within(sender.send(USER, MESSAGE, { signal: caller.signal }), 2_000)
+    expect(result.error).toBe("request cancelled by the caller")
+    expect(requests).toEqual([])
+  })
+
+  it("sends nothing when the caller's signal is already aborted", async () => {
+    const { sender, requests, calls } = await build([await subscription("a")], answering(201))
+    const signal = AbortSignal.abort()
+    const sent = await sender.send(USER, MESSAGE, { signal })
+    const sentTo = await sender.sendTo(await subscription("b"), MESSAGE, { signal })
+    expect(requests).toEqual([])
+    expect([sent.error, sentTo.error]).toEqual([
+      "request cancelled by the caller",
+      "request cancelled by the caller",
+    ])
+    expect(calls.filter((c) => c.op === "delete")).toEqual([])
+  })
+
   it("closes the response body so the connection is released", async () => {
     let cancelled = false
     const body = new ReadableStream({
