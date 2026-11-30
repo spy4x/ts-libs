@@ -285,6 +285,19 @@ function vtodo(...lines: string[]): string {
   ].join(`\r\n`)
 }
 
+Deno.test(`a zoned start keeps its wall clock and its seconds across a clock change`, () => {
+  // Berlin springs forward on 2026-03-29: the due date moves 23 hours, and so does the start.
+  const text = vtodo(
+    `DTSTART;TZID=Europe/Berlin:20260328T080030`,
+    `DUE;TZID=Europe/Berlin:20260328T100000`,
+    `RRULE:FREQ=DAILY`,
+  )
+  const { result, text: after } = complete(text)
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;TZID=Europe/Berlin:20260329T100000\r\n`), after)
+  assert(after.includes(`\r\nDTSTART;TZID=Europe/Berlin:20260329T080030\r\n`), after)
+})
+
 Deno.test(`a date-only start that would move past the year 9999 is refused, not thrown`, () => {
   const text = vtodo(`DTSTART;VALUE=DATE:99991231`, `DUE;VALUE=DATE:99990101`, `RRULE:FREQ=DAILY`)
   assertRefused(text, CompleteTodoErrorCode.UnusableDate)

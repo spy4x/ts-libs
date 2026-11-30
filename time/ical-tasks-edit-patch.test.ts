@@ -180,6 +180,12 @@ Deno.test(`empty notes on a task without notes write no empty DESCRIPTION line`,
   expect(lines(after)).not.toContain(`DESCRIPTION:`)
 })
 
+Deno.test(`an empty title removes SUMMARY instead of writing an empty SUMMARY line`, () => {
+  const { ics: after, task: read } = edited(task(`1`, `Named`), { title: `` })
+  expect(after).not.toContain(`SUMMARY`)
+  expect(read.title).toBe(``)
+})
+
 Deno.test(`an edit keeps the href, the etag and the identity of the task`, () => {
   const source = fixtureTask(task(`77`, `Same`))
   const result = editTask(source, { title: `Other` }, NOW)

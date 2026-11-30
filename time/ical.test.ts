@@ -295,6 +295,15 @@ Deno.test("readDate tells the four date kinds apart", async () => {
   })
 })
 
+Deno.test("readDate reads a trailing Z as UTC even when a TZID is present", () => {
+  const root = parse("BEGIN:VTODO\r\nDUE;TZID=Europe/Berlin:20261012T090000Z\r\nEND:VTODO\r\n")
+  assertEquals(readDate(getProperty(root, "DUE")!), {
+    kind: IcalDateKind.Utc,
+    date: "2026-10-12",
+    time: "09:00:00",
+  })
+})
+
 Deno.test("readDate rejects an impossible date or time", () => {
   for (const line of ["DUE:20260230", "DUE:20261301T000000Z", "DUE:20260101T240000", "DUE:2026"]) {
     const root = parse(`BEGIN:VTODO\r\n${line}\r\nEND:VTODO\r\n`)

@@ -184,8 +184,10 @@ function toReminder(alarm: Todo[`alarms`][number]): TaskReminder[] {
   if (trigger.kind === AlarmTriggerKind.Relative) {
     return [{ trigger: trigger.duration, alarm: trigger }]
   }
-  const { date, time = `00:00:00` } = trigger.at
-  return [{ trigger: `${date.replace(/-/g, ``)}T${time.replace(/:/g, ``)}Z`, alarm: trigger }]
+  const { kind, date, time = `00:00:00` } = trigger.at
+  // Only a UTC value carries the `Z`; a floating or zoned one is a wall clock as written.
+  const z = kind === IcalDateKind.Utc ? `Z` : ``
+  return [{ trigger: `${date.replace(/-/g, ``)}T${time.replace(/:/g, ``)}${z}`, alarm: trigger }]
 }
 
 /** Tasks.org's grouping of the iCalendar priority: 1 to 4 high, 5 medium, 6 to 9 low, 0 none. */

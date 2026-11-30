@@ -93,12 +93,6 @@ function checkUnit(unit: PeriodUnit): void {
   }
 }
 
-function checkFirstWeekday(firstWeekday: number): void {
-  if (!Number.isInteger(firstWeekday) || firstWeekday < 1 || firstWeekday > 7) {
-    throw new RangeError(`firstWeekday must be a whole number from 1 to 7, got ${firstWeekday}`)
-  }
-}
-
 /**
  * The week or month that contains a calendar date.
  *
@@ -116,9 +110,8 @@ export function periodOf(unit: PeriodUnit, date: string, options: PeriodOptions 
   if (unit === PeriodUnit.Month) {
     return { unit, from: startOfMonth(date), to: endOfMonth(date) }
   }
-  const firstWeekday = options.firstWeekday ?? 1
-  checkFirstWeekday(firstWeekday)
-  const from = startOfWeek(date, firstWeekday)
+  // `startOfWeek` refuses a `firstWeekday` outside 1–7 with a RangeError.
+  const from = startOfWeek(date, options.firstWeekday ?? 1)
   return { unit, from, to: addDays(from, 6) }
 }
 

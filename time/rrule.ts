@@ -656,7 +656,9 @@ function openSeries(rule: Rrule, options: SeriesOptions): RruleResult<Series> {
   const dateOnly = start.kind === IcalDateKind.Date
   if (
     !Object.values(IcalDateKind).includes(start.kind) || !/^\d{4}-\d{2}-\d{2}$/.test(start.date) ||
-    (dateOnly ? start.time !== undefined : !/^\d{2}:\d{2}:\d{2}$/.test(start.time ?? ``)) ||
+    (dateOnly
+      ? start.time !== undefined
+      : !/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(start.time ?? ``)) ||
     (start.kind === IcalDateKind.Zoned) !== (start.tzid !== undefined)
   ) return fail(RruleErrorCode.InvalidStart, `start is not a well-formed value`)
   if (!zone || !isValidTimeZone(zone)) {
@@ -751,8 +753,8 @@ export interface NextOccurrenceOptions {
  * A `start` that does not match the rule is not itself an
  * occurrence; the series begins at the first day the rule selects on or after it.
  *
- * Fails with {@link RruleErrorCode.InvalidStart} when `start` is malformed, a zone is unknown
- * (its time is checked for the `hh:mm:ss` shape only, not for a real clock time) or `after` is
+ * Fails with {@link RruleErrorCode.InvalidStart} when `start` is malformed (a time past
+ * `23:59:59` included), a zone is unknown or `after` is
  * invalid or before 0001-01-02T00:00Z, and with
  * {@link RruleErrorCode.SearchLimit} when the rule selects nothing within the search limit (such
  * as `FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30`).

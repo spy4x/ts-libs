@@ -105,7 +105,10 @@ export interface CreateOutput {
   uid: string
   /** The list the task goes into: the parent's for a subtask. */
   listHref: string
-  /** Where to create the resource: the list plus `<uid>.ics`. */
+  /**
+   * Where to create the resource: the list plus `<uid>.ics`. Only the characters a path segment
+   * cannot hold are percent-encoded, such as a space, `?`, `#`, `/` and `%`; `@` stays.
+   */
   href: string
   ics: string
 }
@@ -122,7 +125,13 @@ export function createTask(fields: NewTaskFields, context: NewTaskContext): Crea
   const built = newTodo(patch, { uid: context.uid, now: context.now, prodid: context.prodid })
   if (!built.success) return { success: false, output: null, error: built.error.message }
   const listHref = context.parent?.listHref ?? context.listHref
-  const href = `${listHref.endsWith(`/`) ? listHref : `${listHref}/`}${context.uid}.ics`
+  if (!context.uid.isWellFormed()) {
+    return { success: false, output: null, error: "UID must be valid Unicode text" }
+  }
+  // Only what a path segment cannot hold is encoded (RFC 3986 `pchar`), so `abc@example.com`
+  // stays as servers and other clients write it.
+  const name = context.uid.replace(/[^\w\-.~!$&'()*+,;=:@]/gu, encodeURIComponent)
+  const href = `${listHref.endsWith(`/`) ? listHref : `${listHref}/`}${name}.ics`
   return {
     success: true,
     output: { uid: context.uid, listHref, href, ics: serializeIcal(built.output) },
@@ -297,8 +306,9 @@ export function editTask(task: Task, edit: TaskEdit, now: Date): EditResult {
 function toPatch(task: Task, edit: TaskEdit): TodoPatch {
   const patch: TodoPatch = {}
   // Unchanged fields stay out of the patch, so lines another client wrote keep their bytes.
-  if (edit.title !== undefined) patch.summary = edit.title
-  // Empty notes remove the line; an empty `DESCRIPTION:` would be left otherwise.
+  // An empty title or empty notes remove the line; an empty `SUMMARY:` or `DESCRIPTION:` would be
+  // left otherwise. A task with no SUMMARY reads with an empty title.
+  if (edit.title !== undefined) patch.summary = edit.title === `` ? null : edit.title
   if (edit.notes !== undefined && edit.notes !== task.notes) {
     patch.description = edit.notes === `` ? null : edit.notes
   }

@@ -3,8 +3,8 @@
  * not an entry point.
  *
  * One pattern holds the grammar. Reading is lenient, as for any text from another app: any case,
- * weeks next to days, and a time that skips a unit. Writing is checked by the caller's own rule,
- * {@link isRfcDuration} or {@link isIsoDuration}, both stated on the same parts.
+ * weeks next to days, and a time that skips a unit. Writing is checked by {@link isRfcDuration},
+ * stated on the same parts.
  * @module
  */
 
@@ -59,35 +59,19 @@ export function durationMs(duration: Duration): number {
   return duration.negative ? -total : total
 }
 
-/** Upper-case parts with weeks alone, as both write rules want. */
-function writable(text: string): (Duration & { time: boolean }) | undefined {
-  const read = parts(text)
-  if (!read || /[a-z]/.test(text)) return undefined
-  const [weeks, ...rest] = read.units
-  if (weeks !== undefined && (read.time || rest.some((unit) => unit !== undefined))) {
-    return undefined
-  }
-  return read
-}
-
 /**
- * Whether `text` is an RFC 5545 `dur-value`: weeks alone, or days with an optional time, or a
- * time. A time runs hours, minutes, seconds without a gap, so `PT1H1S` is refused.
+ * Whether `text` is an RFC 5545 `dur-value`, upper-case: weeks alone, or days with an optional
+ * time, or a time. A time runs hours, minutes, seconds without a gap, so `PT1H1S` is refused.
+ * Every duration this package writes passes it.
  */
 export function isRfcDuration(text: string): boolean {
-  const read = writable(text)
-  if (!read) return false
+  const read = parts(text)
+  if (!read || /[a-z]/.test(text)) return false
   const [weeks, days, hours, minutes, seconds] = read.units
-  if (weeks !== undefined) return true
+  if (weeks !== undefined) {
+    return !read.time && [days, hours, minutes, seconds].every((unit) => unit === undefined)
+  }
   if (!read.time) return days !== undefined
   if (hours === undefined && minutes === undefined && seconds === undefined) return false
   return !(hours !== undefined && seconds !== undefined && minutes === undefined)
-}
-
-/**
- * Whether `text` is an ISO 8601 duration as an event's `DURATION` takes it: weeks alone, or any
- * of days, hours, minutes and seconds, `P` and `PT` included.
- */
-export function isIsoDuration(text: string): boolean {
-  return writable(text) !== undefined
 }

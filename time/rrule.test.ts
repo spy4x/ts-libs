@@ -291,6 +291,8 @@ const rows: Row[] = [
       [`2026-01-30T09:00:00Z`, `2026-02-27T09:00:00Z`],
       [`2026-02-27T09:00:00Z`, `2026-03-27T09:00:00Z`],
       [`2026-03-27T09:00:00Z`, `2026-04-24T09:00:00Z`],
+      // July ends on a Friday: the 31st is the last one, the 24th is not.
+      [`2026-06-26T09:00:00Z`, `2026-07-31T09:00:00Z`],
     ],
   },
   {
@@ -772,6 +774,27 @@ Deno.test(`nextOccurrence refuses a start or zone it cannot use`, () => {
     assert(!result.success, JSON.stringify(start))
     assertEquals(result.error.code, RruleErrorCode.InvalidStart)
   }
+})
+
+Deno.test(`nextOccurrence refuses an impossible clock time at once instead of searching`, () => {
+  const bad = [
+    utc(`2026-01-05`, `24:00:00`),
+    utc(`2026-01-05`, `10:60:00`),
+    utc(`2026-01-05`, `10:00:60`),
+    berlin(`2026-01-05`, `25:00:00`),
+  ]
+  for (const start of bad) {
+    const result = nextOccurrence(rule(`FREQ=DAILY`), {
+      start,
+      after: new Date(`2026-01-01T00:00:00Z`),
+    })
+    assert(!result.success, label(start))
+    assertEquals(result.error.code, RruleErrorCode.InvalidStart)
+  }
+  assertEquals(
+    next(`FREQ=DAILY`, utc(`2026-01-05`, `23:59:59`), `2026-01-01T00:00:00Z`),
+    `2026-01-05T23:59:59Z`,
+  )
 })
 
 Deno.test("nextOccurrence refuses an after before year 1 instead of reading it as a year AD", () => {
