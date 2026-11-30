@@ -118,6 +118,56 @@ Deno.test("reports the create's failure when nothing exists under the id", async
   })
 })
 
+Deno.test("fails when the id is taken by a link with the same slug but another url", async () => {
+  const { fetcher } = stub((call) =>
+    call.method === "POST"
+      ? json({}, 500)
+      : json({ ...stored, url: "https://shop.example/shirts/silk" })
+  )
+  const result = await createUmamiLink({ baseUrl: BASE, token: TOKEN, ...LINK, fetch: fetcher })
+  assertEquals(result.success, false)
+  assertStringIncludes(result.error, "another slug or url")
+})
+
+Deno.test("reports the create's failure when the read-back answers a link under another id", async () => {
+  const { fetcher } = stub((call) =>
+    call.method === "POST"
+      ? json({}, 500)
+      : json({ ...stored, id: "019a3b1c-7d2e-7f00-8a00-ffffffffffff" })
+  )
+  const result = await createUmamiLink({ baseUrl: BASE, token: TOKEN, ...LINK, fetch: fetcher })
+  assertEquals(result, { success: false, output: null, error: "create failed (HTTP 500)" })
+})
+
+Deno.test("reports only the create's failure when an admin's read-back answers null", async () => {
+  const { fetcher } = stub((call) =>
+    call.method === "POST"
+      ? json({ error: { message: "That slug is already taken." } }, 400)
+      : json(null)
+  )
+  const result = await createUmamiLink({ baseUrl: BASE, token: TOKEN, ...LINK, fetch: fetcher })
+  assertEquals(result, {
+    success: false,
+    output: null,
+    error: "create failed (HTTP 400: That slug is already taken.)",
+  })
+})
+
+Deno.test("does not read the link back after a refused token", async () => {
+  for (const status of [401, 403]) {
+    const { calls, fetcher } = stub(() => json({ error: { message: "Unauthorized" } }, status))
+    const result = await createUmamiLink({ baseUrl: BASE, token: TOKEN, ...LINK, fetch: fetcher })
+    assertEquals(result.error, `create failed (HTTP ${status}: Unauthorized)`)
+    assertEquals(calls.length, 1, `HTTP ${status}`)
+  }
+})
+
+Deno.test("cuts Umami's message to 200 characters", async () => {
+  const { fetcher } = stub(() => json({ error: { message: "x".repeat(250) } }, 400))
+  const result = await createUmamiLink({ baseUrl: BASE, token: TOKEN, ...LINK, fetch: fetcher })
+  assertEquals(result.error, `create failed (HTTP 400: ${"x".repeat(200)}...)`)
+})
+
 Deno.test("does not look for an existing link when no id was given", async () => {
   const { calls, fetcher } = stub(() => json({ error: { message: "Unauthorized" } }, 401))
   const { id: _id, ...withoutId } = LINK
@@ -181,6 +231,8 @@ Deno.test("refuses bad options before sending anything", async () => {
   const cases: [Record<string, unknown>, string][] = [
     [{ baseUrl: "ftp://stats.example.com" }, "baseUrl"],
     [{ baseUrl: "https://stats.example.com/?x=1" }, "baseUrl"],
+    [{ baseUrl: "https://admin@stats.example.com" }, "baseUrl"],
+    [{ baseUrl: "https://:secret@stats.example.com" }, "baseUrl"],
     [{ token: " " }, "token"],
     [{ id: "not-a-uuid" }, "id"],
     [{ name: "" }, "name"],

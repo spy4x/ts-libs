@@ -13,6 +13,8 @@
  *  - {@link createUmamiLink} with an `id` is idempotent: when the create fails over HTTP (Umami
  *    refuses an id it already has), it reads the link by that id, and a link with the same slug
  *    and url counts as created. A retry after a lost answer, or two presses at once, make one link.
+ *    A refused token (401, 403) is not read back, and a read-back that is no link with that id
+ *    (an administrator gets `200 null` for an unknown id) reports the create's own failure.
  *  - No error or output contains the token or a request header: transport failures are reported
  *    by class name only (`describeTransportError`), and API failures by the status and Umami's
  *    message, with control characters removed, the token replaced by `<REDACTED:TOKEN>` and the
@@ -312,7 +314,10 @@ export const createUmamiLink = async (
         : { success: true, output: link, error: "" }
     }
     const why = describeApiFailure(body, response.status, token)
-    if (id === undefined) return linkFailure(`create failed (${why})`)
+    // A refused token cannot read the link either, so only another failure is worth a read-back.
+    if (id === undefined || response.status === 401 || response.status === 403) {
+      return linkFailure(`create failed (${why})`)
+    }
 
     // Umami refuses an id it already has. Read it: the same link means an earlier create landed.
     const existing = await doFetch(`${base}/api/links/${id}`, {
@@ -323,10 +328,10 @@ export const createUmamiLink = async (
       await releaseResponseBody(existing)
       return linkFailure(`create failed (${why})`)
     }
+    // An administrator's read of an unknown id answers `200 null`: no link, so nothing conflicts.
     const link = parseLink(await readJson(existing))
-    if (link !== undefined && link.id === id && link.slug === slug && link.url === url) {
-      return { success: true, output: link, error: "" }
-    }
+    if (link === undefined || link.id !== id) return linkFailure(`create failed (${why})`)
+    if (link.slug === slug && link.url === url) return { success: true, output: link, error: "" }
     return linkFailure(`create failed (${why}); link ${id} exists with another slug or url`)
   } catch (cause) {
     return linkFailure(`request failed (${describeThrown(cause, requestTimeoutMs)})`)
