@@ -25,14 +25,14 @@ when:
 # app that imports these libraries still runs a server older than 18.
 services:
   postgres:
-    image: postgres:18.6-alpine
+    image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
     environment:
       POSTGRES_USER: integration-test-only
       POSTGRES_PASSWORD: integration-test-only
       POSTGRES_DB: integration-test-only
 
   postgres-17:
-    image: postgres:17.11-alpine
+    image: postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
     environment:
       POSTGRES_USER: integration-test-only
       POSTGRES_PASSWORD: integration-test-only
@@ -41,7 +41,7 @@ services:
   minio:
     # Upstream MinIO images are no longer anonymously pullable; see the note in
     # `infra/compose.integration.yml`.
-    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
     environment:
       MINIO_ROOT_USER: integration-test-only
       MINIO_ROOT_PASSWORD: integration-test-only
@@ -61,18 +61,18 @@ services:
       GARAGE_DEFAULT_BUCKET: ts-libs-integration
 
   mailpit:
-    image: axllent/mailpit:v1.31.2
+    image: axllent/mailpit:v1.31.2@sha256:74d609a42ec279aa63c6b4622a6fa9b5408d1ad5b1d76a1c4be40a265ce0863d
     environment:
       MP_SMTP_AUTH_ACCEPT_ANY: "true"
       MP_SMTP_AUTH_ALLOW_INSECURE: "true"
       MP_DISABLE_VERSION_CHECK: "true"
 
   redis:
-    image: redis:8.10.2-alpine
+    image: redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b
 
   # Password-protected twin of `redis`, for the AUTH tests (#360).
   redis-auth:
-    image: redis:8.10.2-alpine
+    image: redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b
     commands:
       - redis-server --requirepass integration-test-only
 
@@ -80,10 +80,10 @@ services:
   # setup script. Woodpecker services take no pids or memory limit, so only the
   # compose file caps them. `$$` keeps Woodpecker from substituting the variables.
   radicale:
-    image: tomsquest/docker-radicale:3.8.3.0
+    image: tomsquest/docker-radicale:3.8.3.0@sha256:a3b1b452f4bc3d1aee43015b85bc2d9ee5de0ff7e96d5d2b47f1d889aa682409
 
   stalwart:
-    image: stalwartlabs/stalwart:v0.16.25
+    image: stalwartlabs/stalwart:v0.16.25@sha256:74e5a7d55303ba525d939c6bf97ed4e010df7521f52d80afc22a815b66bd53f3
     environment:
       STALWART_RECOVERY_ADMIN: admin:integration-test-only
       HTTPS_PROXY: http://127.0.0.1:9
@@ -106,7 +106,7 @@ services:
 # after `check` names what it waits for.
 steps:
   check:
-    image: denoland/deno:2.9.7
+    image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
     commands:
       - deno --version
       # `check:cold` (#112), not `check`: `CI=true` alone does not freeze `deno.lock` — a task
@@ -122,12 +122,12 @@ steps:
   # in the tag build, which is how v1.119.0 to v1.122.0 never reached JSR. Its own step so the
   # cause shows in the UI; `on-main` waits for it, so a tag never publishes with a package missing.
   jsr-exists:
-    image: denoland/deno:2.9.7
+    image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
     commands:
       - deno task jsr:exists
 
   integration:
-    image: denoland/deno:2.9.7
+    image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
     depends_on: [check]
     environment:
       TS_LIBS_IT_POSTGRES_URL: postgres://integration-test-only:integration-test-only@postgres:5432/integration-test-only
@@ -148,7 +148,7 @@ steps:
   # The same tier against Postgres 17 (#556). Only the Postgres address differs, so every
   # test that talks to Postgres runs on both versions and no list of them has to be kept.
   integration-postgres-17:
-    image: denoland/deno:2.9.7
+    image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
     depends_on: [check]
     environment:
       TS_LIBS_IT_POSTGRES_URL: postgres://integration-test-only:integration-test-only@postgres-17:5432/integration-test-only
@@ -166,11 +166,11 @@ steps:
     commands:
       - deno task test:integration
 
-  # `@spy4x/server/images` against the real `vips` and `exiftool` (#762): `deno task test:vips`.
-  # Neither is in the Deno image, so the step runs the Deno image with them baked in (#962), built
+  # `@spy4x/server/images` against the real `vips`, `exiftool` and `heif-enc` (#762):
+  # `deno task test:vips`. None is in the Deno image, so the step runs the Deno image with them baked in (#962), built
   # from `infra/ci/vips.dockerfile`, whose header says how to rebuild it and move this pin.
   vips:
-    image: antonshubin/ts-libs-ci:vips-deno2.9.7-1@sha256:99d79a322c6ee67665e6c6e1bade016cc096f63c0ce2711b41d20dc968a8600e
+    image: antonshubin/ts-libs-ci:vips-deno2.9.7-2@sha256:72ab46b42057738014f758eff6cc109aa3cdfd0ea305870e6a87a7db75ec9458
     depends_on: [check]
     commands:
       - deno task test:vips
@@ -181,7 +181,7 @@ steps:
   # on a branch that predates this step, or one that removes it, still publishes. A tag build's
   # clone is full but has no `main` ref, which is why the step fetches it.
   on-main:
-    image: alpine/git:2.47.2
+    image: alpine/git:2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c
     depends_on: [check, jsr-exists, integration, integration-postgres-17, vips]
     when:
       event: tag
@@ -196,7 +196,7 @@ steps:
   # on JSR is skipped, so re-running a tag build that failed part-way publishes only what is missing.
   # `$$` stops Woodpecker substituting the variable itself; the shell reads the secret.
   publish:
-    image: denoland/deno:2.9.7
+    image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
     depends_on: [on-main]
     when:
       event: tag
@@ -222,7 +222,7 @@ steps:
   # when one does not (#914). It runs on failure too, so a tag build that failed before or in
   # `publish` still sends the message. `$$` keeps Woodpecker from substituting the variable.
   jsr-published:
-    image: denoland/deno:2.9.7
+    image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
     depends_on: [publish]
     when:
       event: tag

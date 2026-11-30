@@ -30,7 +30,7 @@ export interface Hotkey {
 /** The part of a `KeyboardEvent` that {@link matchesHotkey} reads. */
 export interface HotkeyEvent {
   key: string
-  /** The physical key (`"KeyK"`). Used for letters and digits when `key` does not match. */
+  /** The physical key (`"KeyK"`). Used when `key` does not match; see {@link matchesHotkey}. */
   code?: string
   ctrlKey: boolean
   metaKey: boolean
@@ -198,6 +198,13 @@ export function parseHotkey(combo: string): Hotkey {
  * with AltGr never matches by its physical key, because AltGr picks another character on purpose:
  * on a German keyboard, AltGr+Q types `@` and does not fire `"q"`.
  *
+ * The symbols `[`, `]`, `,`, `.`, `/`, `;`, `'`, `` ` ``, `-` and `=` match by their physical key
+ * too, but only when the press typed one letter of a non-Latin script, such as Cyrillic, Greek or
+ * Hebrew: on a Russian layout, the key where QWERTY has `[` types `х` and fires `"["`. A press that
+ * typed a Latin letter (`ü` on German) or any other character means that layout types the symbol
+ * on another key, so it does not fire: the Russian key where QWERTY has `/` types `.` and fires
+ * `"."`, never `"/"`. The AltGr rule above applies to symbols as well.
+ *
  * An event with no `key`, such as the plain `Event` some browsers send when they autofill a
  * field, matches nothing.
  *
@@ -220,7 +227,23 @@ export function matchesHotkey(hotkey: Hotkey, event: HotkeyEvent, apple: boolean
   if (typed === hotkey.key) return true
   if (/^[a-z0-9]$/.test(typed)) return false
   if (!apple && isAltGraphHeld(event)) return false
-  return physicalCode(hotkey.key) !== undefined && event.code === physicalCode(hotkey.key)
+  const code = physicalCode(hotkey.key)
+  if (code === undefined || event.code !== code) return false
+  return !symbol || (/^\p{L}$/u.test(typed) && !/\p{Script=Latin}/u.test(typed))
+}
+
+/** `event.code` of each symbol key that matches by its physical key. */
+const SYMBOL_CODES: Readonly<Record<string, string>> = {
+  "[": "BracketLeft",
+  "]": "BracketRight",
+  ",": "Comma",
+  ".": "Period",
+  "/": "Slash",
+  ";": "Semicolon",
+  "'": "Quote",
+  "`": "Backquote",
+  "-": "Minus",
+  "=": "Equal",
 }
 
 /**
@@ -232,11 +255,14 @@ function isAltGraphHeld(event: HotkeyEvent): boolean {
   return event.ctrlKey && event.altKey
 }
 
-/** `event.code` of a letter or digit key (`"KeyK"`, `"Digit1"`), or `undefined` for any other. */
+/**
+ * `event.code` of a letter, digit or {@link SYMBOL_CODES} key (`"KeyK"`, `"Digit1"`,
+ * `"BracketLeft"`), or `undefined` for any other.
+ */
 function physicalCode(key: string): string | undefined {
   if (/^[a-z]$/.test(key)) return `Key${key.toUpperCase()}`
   if (/^[0-9]$/.test(key)) return `Digit${key}`
-  return undefined
+  return SYMBOL_CODES[key]
 }
 
 /** The part of `navigator` that {@link isApplePlatform} reads. */

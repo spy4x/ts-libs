@@ -15,11 +15,17 @@ type Fields = Record<string, string>
  * A fake `vips`. `vipsheader -f <name>` answers `fields[name]`, or fails like a missing field;
  * `vipsheader -a` prints `exifText` and then the fields, as the real one prints EXIF text before
  * `orientation`. `thumbnail` writes nothing and answers `thumbnailCode`. `vipsheader <outputs>`
- * reports each output at `madeWidth` of the width in its name, with a 4:3 ratio.
+ * reports each output at `madeWidth` of the width in its name, with a 4:3 ratio. A field read on
+ * `<input>[unlimited]` answers from `lifted` instead, when given.
  */
 function fakeVips(
-  fields: Fields,
-  { thumbnailCode = 0, exifText = "", madeWidth = (width: number) => width } = {},
+  plain: Fields,
+  {
+    thumbnailCode = 0,
+    exifText = "",
+    madeWidth = (width: number) => width,
+    lifted = undefined as Fields | undefined,
+  } = {},
 ) {
   const calls: Call[] = []
   const answer = (code: number, stdout = "") => ({
@@ -33,7 +39,8 @@ function fakeVips(
   })
   const spawn: CommandSpawner = (command, options) => {
     calls.push({ command, options })
-    const [flag, name] = options.args
+    const [flag, name, path] = options.args
+    const fields = lifted && path?.endsWith("[unlimited]") ? lifted : plain
     if (command === "vips") return answer(thumbnailCode)
     if (flag === "-f") return name in fields ? answer(0, `${fields[name]}\n`) : answer(1)
     if (flag === "-a") {
@@ -143,6 +150,72 @@ describe("processImage", () => {
     const vips = fakeVips(header(20_001, 5_000))
     const result = await processImage("/in", "/out", { spawn: vips.spawn })
     assertEquals(result.error, ImageRefusal.TooLarge)
+    assertEquals(vips.thumbnails().length, 0)
+  })
+
+  it("refuses a HEIC over the pixel limit without decoding it, though libheif's limits are lifted", async () => {
+    const vips = fakeVips(header(20_001, 5_000, "heifload"))
+    const result = await processImage("/in", "/out", { spawn: vips.spawn })
+    assertEquals(result.error, ImageRefusal.TooLarge)
+    assertEquals(vips.thumbnails().length, 0)
+  })
+
+  it("reads a JPEG as it is, never with libheif's limits lifted", async () => {
+    const vips = fakeVips(header(1000, 750))
+    const result = await processImage("/in", "/out", { widths: [480], spawn: vips.spawn })
+    assertEquals(result.output?.length, 2)
+    const lifted = vips.calls.filter(({ options }) =>
+      options.args.some((arg) => arg.endsWith("[unlimited]"))
+    )
+    assertEquals(lifted, [])
+  })
+
+  it("accepts an Ultra HDR JPEG from an Android phone", async () => {
+    const vips = fakeVips(header(4000, 3000, "uhdrload"))
+    const result = await processImage("/in", "/out", { widths: [480], spawn: vips.spawn })
+    assertEquals(result.output?.map(({ path }) => path), ["/out/480.avif", "/out/480.webp"])
+  })
+
+  it("reads and decodes a HEIC with libheif's limits lifted, so a tiled iPhone photo opens", async () => {
+    const vips = fakeVips(header(4032, 3024, "heifload"))
+    const result = await processImage("/in", "/out", { widths: [480], spawn: vips.spawn })
+    assertEquals(result.output?.length, 2)
+    const reads = vips.calls.filter(({ options }) => options.args[0] === "-f")
+    assertEquals(reads.map(({ options }) => options.args.slice(1)), [
+      ["vips-loader", "/in"],
+      ["width", "/in[unlimited]"],
+      ["height", "/in[unlimited]"],
+      ["orientation", "/in[unlimited]"],
+    ])
+    assertEquals(vips.thumbnails().map(({ options }) => options.args[1]), [
+      "/in[unlimited]",
+      "/in[unlimited]",
+    ])
+  })
+
+  it("opens a HEIC that libvips refuses to read until libheif's limits are lifted", async () => {
+    const vips = fakeVips({}, { lifted: header(4032, 3024, "heifload") })
+    const result = await processImage("/in", "/out", { widths: [480], spawn: vips.spawn })
+    assertEquals(result.output?.map(({ path }) => path), ["/out/480.avif", "/out/480.webp"])
+    assertEquals(vips.thumbnails().map(({ options }) => options.args[1]), [
+      "/in[unlimited]",
+      "/in[unlimited]",
+    ])
+  })
+
+  it("refuses a file vips cannot read even with libheif's limits lifted", async () => {
+    const vips = fakeVips({}, { lifted: {} })
+    assertEquals(await processImage("/in", "/out", { spawn: vips.spawn }), {
+      success: false,
+      error: ImageRefusal.Unreadable,
+    })
+    assertEquals(vips.calls.map(({ options }) => options.args.at(-1)), ["/in", "/in[unlimited]"])
+  })
+
+  it("refuses an unreadable file that reads as anything but HEIC with libheif's limits lifted", async () => {
+    const vips = fakeVips({}, { lifted: header(100, 100, "pngload") })
+    const result = await processImage("/in", "/out", { spawn: vips.spawn })
+    assertEquals(result.error, ImageRefusal.Unreadable)
     assertEquals(vips.thumbnails().length, 0)
   })
 

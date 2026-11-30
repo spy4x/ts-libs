@@ -85,11 +85,11 @@
     // replaces that list, and the glob is quoted so that Deno expands it: a path to one file, as
     // the task shell would pass it, stays excluded (Deno 2.9.7).
     "test:integration": "deno test --no-prompt --allow-read --allow-env --allow-net --allow-write=.volumes --ignore=.volumes '**/*.integration.test.ts'",
-    // `@spy4x/server/images` against the real `vips` and `exiftool` (#762), which neither tier
+    // `@spy4x/server/images` against the real `vips`, `exiftool` and `heif-enc` (#762), which neither tier
     // installs: CI's `vips` step adds them to the Deno image, and `docs/testing.md` gives the local
     // command. Files named `*.vips.test.ts`; `--ignore=.volumes` as in `test:integration`.
     // Folders come from `createScratchFolder`, under `.volumes`.
-    "test:vips": "deno test --no-prompt --allow-read --allow-env --allow-write=.volumes --allow-run=vips,vipsheader,exiftool --ignore=.volumes '**/*.vips.test.ts'",
+    "test:vips": "deno test --no-prompt --allow-read --allow-env --allow-write=.volumes --allow-run=vips,vipsheader,exiftool,heif-enc --ignore=.volumes '**/*.vips.test.ts'",
     "services:up": "docker compose -f infra/compose.integration.yml up -d --wait",
     "services:down": "docker compose -f infra/compose.integration.yml down -v",
     "services:logs": "docker compose -f infra/compose.integration.yml logs",
