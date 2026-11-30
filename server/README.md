@@ -42,7 +42,7 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/server/request-log`](request-log/log.ts): Request-logging middleware for Hono.
 - [`@spy4x/server/request-log/base-middleware`](request-log/base-middleware.ts): The middleware every Hono API passes first.
 - [`@spy4x/server/kv`](kv/mod.ts): A Redis-backed key-value store, scoped to a caller-supplied key prefix.
-- [`@spy4x/server/outbox`](outbox/mod.ts): Transactional outbox drain.
+- [`@spy4x/server/outbox`](outbox/mod.ts): Transactional outbox drain. `removeProcessed(days)` deletes the rows processed more than `days` days ago, the rows that gave up included (`giveUp` marks a row processed).
 - [`@spy4x/server/idempotency`](idempotency/mod.ts): Commands that are safe to send twice.
 - [`@spy4x/server/lockout`](lockout/mod.ts): An escalating lockout for any secret a person can guess. A lock keyed by something a stranger can name (a sign-in name) can be held for as long as the stranger keeps guessing; pass the `devices` option so a browser that passed the check before is counted on its own.
 - [`@spy4x/server/lockout/memory-store`](lockout/memory-store.ts): The in-memory `LockoutStore`, held to the same contract as the Postgres one.

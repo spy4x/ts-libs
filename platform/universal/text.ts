@@ -425,6 +425,32 @@ export function hasUnsafeTextCharacters(value: string, options?: UnsafeTextOptio
   return pattern.test(value)
 }
 
+const ALL_UNSAFE_IN_SINGLE_LINE_TEXT = new RegExp(UNSAFE_IN_SINGLE_LINE_TEXT.source, "gu")
+/** A lone surrogate, matched without the `u` flag: Bun's engine misses some under `\p{Cs}`. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
+
+/**
+ * `value` without every character {@link hasUnsafeTextCharacters} refuses in one-line text:
+ * control characters (tab and the line breaks among them), the line and paragraph separators, the
+ * bidirectional controls, the listed invisible characters and lone surrogates. Nothing is put in
+ * their place, and nothing else changes: no trimming, no cut.
+ *
+ * Use it for a one-line label that comes from someone else and is shown or stored as it is, such
+ * as a name an OAuth provider sends or a device name: a refused label would fail a sign-in, and a
+ * right-to-left override left in would reorder the text around it on screen. For text a person
+ * types into a form, refuse with {@link hasUnsafeTextCharacters} instead, so they see why.
+ *
+ * @example
+ * ```ts
+ * removeUnsafeTextCharacters("Ann‮ Lee\u0000") // "Ann Lee"
+ * removeUnsafeTextCharacters("Zoë \u{1F680}") // "Zoë 🚀": an emoji is a whole surrogate pair
+ * ```
+ */
+export function removeUnsafeTextCharacters(value: string): string {
+  // Lone surrogates first: removing a character between two halves must not join them into a pair.
+  return value.replace(LONE_SURROGATE, "").replace(ALL_UNSAFE_IN_SINGLE_LINE_TEXT, "")
+}
+
 /**
  * Whether text holds a character that no database text column can store and give back unchanged:
  * NUL (U+0000) or a lone surrogate, which is half of a surrogate pair without its other half.

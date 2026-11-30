@@ -14,6 +14,7 @@ import {
   MAX_MASKED_EMAIL_LENGTH,
   pluralize,
   readingMinutes,
+  removeUnsafeTextCharacters,
   search,
   searchWords,
   similarity,
@@ -668,6 +669,46 @@ describe("hasUnsafeTextCharacters", () => {
       const text = `a\n${String.fromCharCode(codePoint)}b`
       expect([label(codePoint), hasUnsafeTextCharacters(text, { multiline: true })])
         .toEqual([label(codePoint), true])
+    }
+  })
+})
+
+describe("removeUnsafeTextCharacters", () => {
+  it("removes every character hasUnsafeTextCharacters refuses, so the rest passes it", () => {
+    const unsafe = [
+      ...Array.from({ length: 0x20 }, (_, index) => index),
+      ...Array.from({ length: 0x21 }, (_, index) => 0x7f + index),
+      0x00ad,
+      0x061c,
+      0x200b,
+      0x200e,
+      0x200f,
+      ...Array.from({ length: 7 }, (_, index) => 0x2028 + index),
+      0x2060,
+      0x2066,
+      0x2067,
+      0x2068,
+      0x2069,
+      0xfeff,
+    ]
+    const text = unsafe.map((codePoint) => `a${String.fromCharCode(codePoint)}`).join("")
+    expect(hasUnsafeTextCharacters(text)).toBe(true)
+    expect(removeUnsafeTextCharacters(text)).toBe("a".repeat(unsafe.length))
+  })
+
+  it("removes a right-to-left override and the isolates around a name", () => {
+    expect(removeUnsafeTextCharacters("⁧Ann‮ Lee⁩")).toBe("Ann Lee")
+  })
+
+  it("removes lone surrogates, also two halves with an unsafe character between them", () => {
+    expect(removeUnsafeTextCharacters("a\ud83d b\ude00 \ud83d‮\ude00")).toBe("a b ")
+    expect(removeUnsafeTextCharacters("😀")).toBe("\u{1F600}")
+  })
+
+  it("keeps names in every script, emoji families, ZWJ and ZWNJ, spaces and the empty string", () => {
+    const family = "\u{1F468}‍\u{1F469}‍\u{1F467}"
+    for (const text of ["", "  Zoë  ", "工作笔记", "עבודה", "می‌خواهم", family, "a b"]) {
+      expect([text, removeUnsafeTextCharacters(text)]).toEqual([text, text])
     }
   })
 })

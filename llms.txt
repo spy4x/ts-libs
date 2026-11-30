@@ -1024,6 +1024,7 @@ pluralize	function	@spy4x/platform	Naive English pluraliser for UI copy.
 productJsonLd	function	@spy4x/platform	The schema.org node Google reads for an item page: a `Product` for an item with no variants, or a `ProductGroup` whose `hasVariant` lists one `Product` per variant.
 readingMinutes	function	@spy4x/platform	Whole minutes a reader needs for `text`, at least 1.
 removeSortRule	function	@spy4x/platform	Removes one sort priority while preserving all remaining priorities.
+removeUnsafeTextCharacters	function	@spy4x/platform	`value` without every character hasUnsafeTextCharacters refuses in one-line text: control characters (tab and the line breaks among them), the line and paragraph separators, the bidirectional controls, the listed invisible characters and lone surrogates.
 responseError	function	@spy4x/platform	Turn a failed response into a structured error.
 round	function	@spy4x/platform	Round to the nearest 10^-`decimals`.
 rssXml	function	@spy4x/platform	The text of an RSS 2.0 feed of `items`, in the order given.
@@ -1865,6 +1866,7 @@ maskEmail	function	@spy4x/platform/universal/text	An email address with its loca
 matchEntry	function	@spy4x/platform/universal/text	How well `query` matches one entry, or `null` when it does not.
 pluralize	function	@spy4x/platform/universal/text	Naive English pluraliser for UI copy.
 readingMinutes	function	@spy4x/platform/universal/text	Whole minutes a reader needs for `text`, at least 1.
+removeUnsafeTextCharacters	function	@spy4x/platform/universal/text	`value` without every character hasUnsafeTextCharacters refuses in one-line text: control characters (tab and the line breaks among them), the line and paragraph separators, the bidirectional controls, the listed invisible characters and lone surrogates.
 search	function	@spy4x/platform/universal/text	Whether one search word occurs in one value.
 searchEntries	function	@spy4x/platform/universal/text	The entries that `query` matches, the best first (see matchEntry for what matches).
 searchWords	function	@spy4x/platform/universal/text	Split a search box's value into words.
@@ -2795,7 +2797,7 @@ TotpEnrolment	interface	@spy4x/server/sign-in	What a user needs to add the accou
 TotpVerifyOptions	interface	@spy4x/server/sign-in	Options for verifyTotp.
 USER_ID_COOKIE_NAME	constant	@spy4x/server/sign-in	Default name of the readable user-id cookie, as in the template.
 ValidSession	interface	@spy4x/server/sign-in	A session that passed SessionManager.validate.
-cleanSessionDevice	function	@spy4x/server/sign-in	A SessionDevice that any store can hold, from whatever the app passed: control characters removed, lone surrogates replaced, the name cut to MAX_DEVICE_NAME_LENGTH and the hint to MAX_IP_HINT_LENGTH.
+cleanSessionDevice	function	@spy4x/server/sign-in	A SessionDevice that any store can hold, from whatever the app passed: control, text-direction and invisible characters and lone surrogates removed (`removeUnsafeTextCharacters` from `@spy4x/platform`), the name cut to MAX_DEVICE_NAME_LENGTH and the hint to MAX_IP_HINT_LENGTH.
 createAuth	function	@spy4x/server/sign-in	Builds the session middleware and guards over one SessionManager and SessionCookie.
 createPasswordHasher	function	@spy4x/server/sign-in	Creates a PasswordHasher.
 generateTotpSecret	function	@spy4x/server/sign-in	A new random secret: 20 bytes, base32 without padding (32 characters).
@@ -3333,4 +3335,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 e1a5829af727118db6a967093e98defb972744eeaa9c6529e6a9e66ba3c4741b
+# export surface: sha256 da2037f7ae19716fafb3d585ad137276fdeff4076203949bfa8782508e03f9c5
