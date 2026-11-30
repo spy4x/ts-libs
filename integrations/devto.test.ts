@@ -140,6 +140,36 @@ Deno.test("does not post again after a dropped connection", async () => {
   assertStringIncludes(result.error, "may exist")
 })
 
+Deno.test("does not post again after an unreadable 2xx answer, and says the article may exist", async () => {
+  const { calls, fetcher } = stub(() => new Response("<html>", { status: 201 }))
+  const { waits, sleep } = recorder()
+  const result = await createDevtoArticle({ apiKey: KEY, article: ARTICLE, fetch: fetcher, sleep })
+  assertEquals(calls.length, 1)
+  assertEquals(waits, [])
+  assertEquals(result.success, false)
+  assertStringIncludes(result.error, "dev.to answer unreadable (not JSON)")
+  assertStringIncludes(result.error, "may exist")
+})
+
+Deno.test("does not post again after a timeout, and says it timed out and the article may exist", async () => {
+  const { calls, fetcher } = stub(() =>
+    Promise.reject(new DOMException("The signal has been aborted", "TimeoutError"))
+  )
+  const { waits, sleep } = recorder()
+  const result = await createDevtoArticle({
+    apiKey: KEY,
+    article: ARTICLE,
+    fetch: fetcher,
+    requestTimeoutMs: 5_000,
+    sleep,
+  })
+  assertEquals(calls.length, 1)
+  assertEquals(waits, [])
+  assertEquals(result.success, false)
+  assertStringIncludes(result.error, "dev.to request timed out after 5000 ms")
+  assertStringIncludes(result.error, "may exist")
+})
+
 Deno.test("reports Forem's 422 message without claiming the article may exist", async () => {
   const { fetcher } = stub(() =>
     json({ error: "Canonical url has already been taken", status: 422 }, 422)

@@ -148,7 +148,9 @@ const MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 
 async function loadNodeModules(): Promise<NodeModules> {
   // Computed specifiers keep `deno check` from pulling in `@types/node`. `ws` is a literal, so a
-  // `deno bundle` of the app carries it.
+  // `deno bundle` of the app carries it. `deno publish` warns that it cannot analyze the two
+  // computed imports; that is expected and harmless, since a `node:` specifier needs no rewriting,
+  // and Deno has no comment that silences the warning.
   const [http, stream, ws] = await Promise.all([
     import(["node", "http"].join(":")),
     import(["node", "stream"].join(":")),

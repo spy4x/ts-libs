@@ -112,7 +112,10 @@ export interface DevtoClientOptions {
   fetch?: typeof fetch
   /** Limit for each request, body included; 30 s by default. */
   requestTimeoutMs?: number
-  /** Waits between attempts; injected by tests so nothing sleeps. */
+  /**
+   * Waits between attempts; injected by tests so nothing sleeps. A `Retry-After` above 30 s is
+   * waited as 30 s, without a warning.
+   */
   sleep?: Sleeper
 }
 

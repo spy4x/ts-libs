@@ -46,7 +46,9 @@ export interface NodeNet {
 }
 
 async function loadNodeNet(): Promise<NodeNet> {
-  // A computed specifier keeps `deno check` from pulling in `@types/node`.
+  // A computed specifier keeps `deno check` from pulling in `@types/node`. `deno publish` warns that
+  // it cannot analyze this import; that is expected and harmless, since a `node:` specifier needs
+  // no rewriting, and Deno has no comment that silences the warning.
   return await import(["node", "net"].join(":")) as NodeNet
 }
 

@@ -481,6 +481,8 @@ let nodeFsModule: Promise<NodeFs> | undefined
 /**
  * Load `node:fs/promises` on the first call, with a specifier the type checker does not resolve,
  * as `@spy4x/platform/server/runtime-fs` does, so a Deno program never pulls in Node's types.
+ * `deno publish` warns that it cannot analyze this import; that is expected and harmless, since a
+ * `node:` specifier needs no rewriting, and Deno has no comment that silences the warning.
  */
 const nodeFs = (): Promise<NodeFs> =>
   nodeFsModule ??= import(["node", "fs/promises"].join(":")) as Promise<NodeFs>
