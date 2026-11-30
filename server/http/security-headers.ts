@@ -313,6 +313,11 @@ export interface NginxAddHeadersOptions {
 const NGINX_HEADER_NAME = /^[A-Za-z0-9_-]+$/
 /** An nginx variable as a value names it: `$` and the longest run of name characters. */
 const NGINX_VARIABLE = /^\$[A-Za-z0-9_]+$/
+/**
+ * The longest value nginx loads in `add_header <name> "<value>" always;`: its 4096-byte
+ * configuration buffer must hold the value, the closing quote and the space after it.
+ */
+const NGINX_VALUE_MAX_BYTES = 4093
 /** What ends a quoted nginx string or its line: `"`, `\` and every control character. */
 // deno-lint-ignore no-control-regex
 const NGINX_UNSAFE = /["\\\x00-\x1f\x7f]/
@@ -329,6 +334,12 @@ const NGINX_UNSAFE = /["\\\x00-\x1f\x7f]/
  * - a newline, a carriage return or any other control character;
  * - a `$` that does not start one of `allowedVariables` exactly: another variable, a longer name
  *   that starts with an allowed one, `${name}` or a lone `$`.
+ *
+ * It also throws on a value longer than 4093 bytes in UTF-8, naming the header and the length.
+ * nginx reads its configuration through a 4096-byte buffer, and a parameter must fit in it
+ * together with what nginx reads before the next word starts: the closing quote and the space
+ * before `always`. A longer value makes nginx refuse to start with "too long parameter" (checked
+ * with nginx 1.30 and 1.31).
  *
  * It also throws on a header name that is not letters, digits, `-` and `_`, and on an entry of
  * `allowedVariables` that is not `$` and a variable name.
@@ -368,6 +379,13 @@ export function nginxAddHeaders(
             `starts no allowed variable`,
         )
       }
+    }
+    const bytes = new TextEncoder().encode(value).length
+    if (bytes > NGINX_VALUE_MAX_BYTES) {
+      throw new Error(
+        `The value of ${name} cannot be written into nginx configuration: it is ${bytes} bytes, ` +
+          `and nginx refuses to start on a value longer than ${NGINX_VALUE_MAX_BYTES} bytes`,
+      )
     }
     text += `add_header ${name} "${value}" always;\n`
   }
