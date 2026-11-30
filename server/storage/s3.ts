@@ -73,8 +73,17 @@ export interface S3ListPage {
   continuationToken?: string
 }
 
+/** Per-call options of every `S3Storage` method that talks to the store. */
+export interface S3CallOptions {
+  /**
+   * Cancels the call. It joins the client's `timeoutMs` deadline: whichever ends first stops
+   * the request and the read of its body, and an abort rejects with the signal's reason.
+   */
+  signal?: AbortSignal
+}
+
 /** Options of `S3Storage.list`. */
-export interface S3ListOptions {
+export interface S3ListOptions extends S3CallOptions {
   /** At most this many keys per page, 1 to 1000. The store's default is 1000. */
   maxKeys?: number
   /** `continuationToken` of the previous page. */
@@ -82,7 +91,7 @@ export interface S3ListOptions {
 }
 
 /** Options of `S3Storage.createMultipartUpload`. */
-export interface CreateMultipartUploadOptions {
+export interface CreateMultipartUploadOptions extends S3CallOptions {
   /** `Content-Type` the finished object is stored with, e.g. `video/mp4`. */
   contentType?: string
 }
@@ -102,6 +111,12 @@ export interface S3UploadedPart {
   /** Size in bytes. */
   size: number
 }
+
+/** Deadline of one call when `S3StorageConfig.timeoutMs` is not set. */
+const DEFAULT_TIMEOUT_MS = 30_000
+
+/** At most this many characters of an error body that is not S3 XML reach a message. */
+const ERROR_EXCERPT_LENGTH = 200
 
 /** The highest part number S3 accepts in one multipart upload. */
 const MAX_PART_NUMBER = 10000
@@ -123,6 +138,13 @@ export interface S3StorageConfig {
   clock?: () => Date
   /** Fetch used for data transfer. Injected so tests never touch the network. */
   fetch?: typeof fetch
+  /**
+   * Deadline of one whole call in milliseconds, the read of the reply's body included, so a
+   * store that never answers cannot hang the caller. Defaults to 30000. Raise it for a
+   * `download` or `upload` of a file too large to move in that time, and for a `copy` or
+   * `completeMultipartUpload` of a large object, which a store can take minutes to finish.
+   */
+  timeoutMs?: number
   /** Filesystem destination for `download`. Defaults to the running runtime's files: Deno, Node or Bun. */
   fs?: ObjectFs
 }
@@ -143,6 +165,7 @@ export class S3Storage implements FileStorage {
   private readonly clock: () => Date
   private readonly fs: ObjectFs
   private readonly expiresIn: number
+  private readonly timeoutMs: number
 
   constructor(config: S3StorageConfig) {
     if (config.region.length === 0) {
@@ -161,6 +184,12 @@ export class S3Storage implements FileStorage {
         `expiresIn must be an integer between 1 and ${MAX_PRESIGN_EXPIRES_IN_SECONDS}`,
       )
     }
+    const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    // A timer longer than 2^31 - 1 ms fires at once on every runtime.
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2 ** 31 - 1) {
+      throw new StorageError("invalid_config", "timeoutMs must be an integer between 1 and 2^31-1")
+    }
+    this.timeoutMs = timeoutMs
     this.config = config
     this.fetcher = config.fetch ?? fetch
     this.clock = config.clock ?? (() => new Date())
@@ -186,23 +215,27 @@ export class S3Storage implements FileStorage {
     return await this.presign("GET", address, { expiresIn: options?.expiresIn })
   }
 
-  async upload(bucket: string, path: string, body: UploadBody): Promise<void> {
-    const url = await this.getUploadURL(bucket, path)
-    const payload = body instanceof Uint8Array ? body : new TextEncoder().encode(body)
-    const response = await this.fetchOrFail(
-      url,
-      {
-        method: "PUT",
-        body: new Uint8Array(payload).slice(),
-      },
-      "upload",
-      bucket,
-      path,
-    )
-    if (!response.ok) {
-      throw await this.failure("upload", response, bucket, path)
-    }
-    await response.body?.cancel().catch(() => {})
+  async upload(
+    bucket: string,
+    path: string,
+    body: UploadBody,
+    options?: S3CallOptions,
+  ): Promise<void> {
+    await this.withDeadline("upload", bucket, path, options, async (signal) => {
+      const url = await this.getUploadURL(bucket, path)
+      const payload = body instanceof Uint8Array ? body : new TextEncoder().encode(body)
+      const response = await this.fetchOrFail(
+        url,
+        { method: "PUT", body: new Uint8Array(payload).slice(), signal },
+        "upload",
+        bucket,
+        path,
+      )
+      if (!response.ok) {
+        throw await this.failure("upload", response, bucket, path)
+      }
+      await response.body?.cancel().catch(() => {})
+    })
   }
 
   /**
@@ -213,14 +246,27 @@ export class S3Storage implements FileStorage {
    * directory; what is rejected is a `..` segment or a NUL byte, because a
    * filename that can climb is still a filename that can climb.
    */
-  async download(bucket: string, fromPath: string, toPath: string): Promise<number> {
+  async download(
+    bucket: string,
+    fromPath: string,
+    toPath: string,
+    options?: S3CallOptions,
+  ): Promise<number> {
     const destination = assertDestinationPath(toPath)
-    const url = await this.getDownloadURL(bucket, fromPath)
-    const response = await this.fetchOrFail(url, { method: "GET" }, "download", bucket, fromPath)
-    if (!response.ok || response.body === null) {
-      throw await this.failure("download", response, bucket, fromPath)
-    }
-    return await this.fs.writeObject(destination, response.body)
+    return await this.withDeadline("download", bucket, fromPath, options, async (signal) => {
+      const url = await this.getDownloadURL(bucket, fromPath)
+      const response = await this.fetchOrFail(
+        url,
+        { method: "GET", signal },
+        "download",
+        bucket,
+        fromPath,
+      )
+      if (!response.ok || response.body === null) {
+        throw await this.failure("download", response, bucket, fromPath)
+      }
+      return await this.fs.writeObject(destination, response.body)
+    })
   }
 
   /**
@@ -231,13 +277,22 @@ export class S3Storage implements FileStorage {
    * the method, so a HEAD sent against a GET-signed URL is rejected by a real
    * bucket even though nothing in this package's own tests noticed.
    */
-  async doesExist(bucket: string, path: string): Promise<boolean> {
-    const address = await Promise.resolve().then(() => this.addressFor(bucket, path))
-    const url = await this.presign("HEAD", address)
-    const response = await this.fetchOrFail(url, { method: "HEAD" }, "doesExist", bucket, path)
-    if (response.ok) return true
-    if (response.status === 404) return false
-    throw await this.failure("doesExist", response, bucket, path)
+  async doesExist(bucket: string, path: string, options?: S3CallOptions): Promise<boolean> {
+    const operation = "doesExist"
+    return await this.withDeadline(operation, bucket, path, options, async (signal) => {
+      const address = this.addressFor(bucket, path)
+      const url = await this.presign("HEAD", address)
+      const response = await this.fetchOrFail(
+        url,
+        { method: "HEAD", signal },
+        operation,
+        bucket,
+        path,
+      )
+      if (response.ok) return true
+      if (response.status === 404) return false
+      throw await this.failure(operation, response, bucket, path)
+    })
   }
 
   /**
@@ -277,20 +332,22 @@ export class S3Storage implements FileStorage {
   }
 
   /** Size, type, entity tag and date of one object, or `null` when it does not exist. */
-  async head(bucket: string, path: string): Promise<S3ObjectInfo | null> {
-    const address = await Promise.resolve().then(() => this.addressFor(bucket, path))
-    const url = await this.presign("HEAD", address)
-    const response = await this.fetchOrFail(url, { method: "HEAD" }, "head", bucket, path)
-    if (response.status === 404) return null
-    if (!response.ok) throw await this.failure("head", response, bucket, path)
-    const info: S3ObjectInfo = { size: Number(response.headers.get("content-length") ?? "0") }
-    const contentType = response.headers.get("content-type")
-    const etag = response.headers.get("etag")
-    const lastModified = response.headers.get("last-modified")
-    if (contentType !== null) info.contentType = contentType
-    if (etag !== null) info.etag = etag
-    if (lastModified !== null) info.lastModified = new Date(lastModified)
-    return info
+  async head(bucket: string, path: string, options?: S3CallOptions): Promise<S3ObjectInfo | null> {
+    return await this.withDeadline("head", bucket, path, options, async (signal) => {
+      const address = this.addressFor(bucket, path)
+      const url = await this.presign("HEAD", address)
+      const response = await this.fetchOrFail(url, { method: "HEAD", signal }, "head", bucket, path)
+      if (response.status === 404) return null
+      if (!response.ok) throw await this.failure("head", response, bucket, path)
+      const info: S3ObjectInfo = { size: Number(response.headers.get("content-length") ?? "0") }
+      const contentType = response.headers.get("content-type")
+      const etag = response.headers.get("etag")
+      const lastModified = response.headers.get("last-modified")
+      if (contentType !== null) info.contentType = contentType
+      if (etag !== null) info.etag = etag
+      if (lastModified !== null) info.lastModified = new Date(lastModified)
+      return info
+    })
   }
 
   /**
@@ -299,28 +356,36 @@ export class S3Storage implements FileStorage {
    * starts past the end of the object reads as no bytes, and never more than
    * the range is kept, even from a store that ignores `Range`.
    */
-  async getRange(bucket: string, path: string, start: number, end: number): Promise<Uint8Array> {
+  async getRange(
+    bucket: string,
+    path: string,
+    start: number,
+    end: number,
+    options?: S3CallOptions,
+  ): Promise<Uint8Array> {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) {
       throw new StorageError("invalid_config", "range must be integers with 0 <= start <= end")
     }
-    const address = await Promise.resolve().then(() => this.addressFor(bucket, path))
-    const url = await this.presign("GET", address)
-    const response = await this.fetchOrFail(
-      url,
-      { method: "GET", headers: { range: `bytes=${start}-${end}` } },
-      "getRange",
-      bucket,
-      path,
-    )
-    if (response.status === 416) {
-      await response.body?.cancel().catch(() => {})
-      return new Uint8Array(0)
-    }
-    if (!response.ok || response.body === null) {
-      throw await this.failure("getRange", response, bucket, path)
-    }
-    const skip = response.status === 206 ? 0 : start
-    return await readBounded(response.body, skip, end - start + 1)
+    return await this.withDeadline("getRange", bucket, path, options, async (signal) => {
+      const address = this.addressFor(bucket, path)
+      const url = await this.presign("GET", address)
+      const response = await this.fetchOrFail(
+        url,
+        { method: "GET", headers: { range: `bytes=${start}-${end}` }, signal },
+        "getRange",
+        bucket,
+        path,
+      )
+      if (response.status === 416) {
+        await response.body?.cancel().catch(() => {})
+        return new Uint8Array(0)
+      }
+      if (!response.ok || response.body === null) {
+        throw await this.failure("getRange", response, bucket, path)
+      }
+      const skip = response.status === 206 ? 0 : start
+      return await readBounded(response.body, skip, end - start + 1)
+    })
   }
 
   /**
@@ -328,34 +393,50 @@ export class S3Storage implements FileStorage {
    * type and metadata, without the bytes passing through this process. A missing source throws.
    * S3 can answer a failed copy with HTTP 200 and an `<Error>` body, so the body is read too.
    */
-  async copy(bucket: string, fromPath: string, toPath: string): Promise<void> {
-    const source = await Promise.resolve().then(() => resolveObjectKey(bucket, fromPath))
-    const address = this.addressFor(bucket, toPath)
-    const copySource = `/${encodeS3Path(source)}`
-    const url = await this.presign("PUT", address, { headers: { "x-amz-copy-source": copySource } })
-    const response = await this.fetchOrFail(
-      url,
-      { method: "PUT", headers: { "x-amz-copy-source": copySource } },
-      "copy",
-      bucket,
-      fromPath,
-    )
-    if (!response.ok) throw await this.failure("copy", response, bucket, fromPath)
-    const body = await response.text()
-    if (body.includes("<Error>")) {
-      throw await this.failure("copy", new Response(body, { status: 200 }), bucket, fromPath)
-    }
+  async copy(
+    bucket: string,
+    fromPath: string,
+    toPath: string,
+    options?: S3CallOptions,
+  ): Promise<void> {
+    await this.withDeadline("copy", bucket, fromPath, options, async (signal) => {
+      const source = resolveObjectKey(bucket, fromPath)
+      const address = this.addressFor(bucket, toPath)
+      const copySource = `/${encodeS3Path(source)}`
+      const headers = { "x-amz-copy-source": copySource }
+      const url = await this.presign("PUT", address, { headers })
+      const response = await this.fetchOrFail(
+        url,
+        { method: "PUT", headers, signal },
+        "copy",
+        bucket,
+        fromPath,
+      )
+      if (!response.ok) throw await this.failure("copy", response, bucket, fromPath)
+      const body = await response.text()
+      if (body.includes("<Error>")) {
+        throw await this.failure("copy", new Response(body, { status: 200 }), bucket, fromPath)
+      }
+    })
   }
 
   /** Delete one object. Deleting an object that is not there succeeds. */
-  async delete(bucket: string, path: string): Promise<void> {
-    const address = await Promise.resolve().then(() => this.addressFor(bucket, path))
-    const url = await this.presign("DELETE", address)
-    const response = await this.fetchOrFail(url, { method: "DELETE" }, "delete", bucket, path)
-    if (!response.ok && response.status !== 404) {
-      throw await this.failure("delete", response, bucket, path)
-    }
-    await response.body?.cancel().catch(() => {})
+  async delete(bucket: string, path: string, options?: S3CallOptions): Promise<void> {
+    await this.withDeadline("delete", bucket, path, options, async (signal) => {
+      const address = this.addressFor(bucket, path)
+      const url = await this.presign("DELETE", address)
+      const response = await this.fetchOrFail(
+        url,
+        { method: "DELETE", signal },
+        "delete",
+        bucket,
+        path,
+      )
+      if (!response.ok && response.status !== 404) {
+        throw await this.failure("delete", response, bucket, path)
+      }
+      await response.body?.cancel().catch(() => {})
+    })
   }
 
   /**
@@ -363,22 +444,30 @@ export class S3Storage implements FileStorage {
    * (ListObjectsV2). Pass the page's `continuationToken` back to read the next.
    */
   async list(bucket: string, prefix: string, options: S3ListOptions = {}): Promise<S3ListPage> {
-    const address = await Promise.resolve().then(() => this.bucketAddress(bucket))
-    const { maxKeys } = options
-    if (maxKeys !== undefined && (!Number.isInteger(maxKeys) || maxKeys < 1 || maxKeys > 1000)) {
-      throw new StorageError("invalid_config", "maxKeys must be an integer between 1 and 1000")
-    }
-    const url = await this.presign("GET", address, {
-      query: {
-        "list-type": "2",
+    return await this.withDeadline("list", bucket, prefix, options, async (signal) => {
+      const address = this.bucketAddress(bucket)
+      const { maxKeys } = options
+      if (maxKeys !== undefined && (!Number.isInteger(maxKeys) || maxKeys < 1 || maxKeys > 1000)) {
+        throw new StorageError("invalid_config", "maxKeys must be an integer between 1 and 1000")
+      }
+      const url = await this.presign("GET", address, {
+        query: {
+          "list-type": "2",
+          prefix,
+          "max-keys": maxKeys === undefined ? undefined : String(maxKeys),
+          "continuation-token": options.continuationToken,
+        },
+      })
+      const response = await this.fetchOrFail(
+        url,
+        { method: "GET", signal },
+        "list",
+        bucket,
         prefix,
-        "max-keys": maxKeys === undefined ? undefined : String(maxKeys),
-        "continuation-token": options.continuationToken,
-      },
+      )
+      if (!response.ok) throw await this.failure("list", response, bucket, prefix)
+      return parseListPage(await response.text())
     })
-    const response = await this.fetchOrFail(url, { method: "GET" }, "list", bucket, prefix)
-    if (!response.ok) throw await this.failure("list", response, bucket, prefix)
-    return parseListPage(await response.text())
   }
 
   /**
@@ -392,30 +481,32 @@ export class S3Storage implements FileStorage {
     options: CreateMultipartUploadOptions = {},
   ): Promise<string> {
     const operation = "createMultipartUpload"
-    const address = this.addressFor(bucket, path)
-    const { contentType } = options
-    if (contentType !== undefined && contentType.trim() === "") {
-      throw new StorageError("invalid_config", "contentType must not be empty")
-    }
-    const headers = contentType === undefined ? undefined : { "content-type": contentType }
-    const url = await this.presign("POST", address, { query: { uploads: "" }, headers })
-    const response = await this.fetchOrFail(
-      url,
-      { method: "POST", headers },
-      operation,
-      bucket,
-      path,
-    )
-    if (!response.ok) throw await this.failure(operation, response, bucket, path)
-    const uploadId = xmlField(await response.text(), "UploadId")
-    if (uploadId === undefined || uploadId === "") {
-      throw new StorageError(
-        "request_failed",
-        `${operation} failed for ${bucket}/${path}: the reply carries no UploadId`,
-        { operation, status: response.status },
+    return await this.withDeadline(operation, bucket, path, options, async (signal) => {
+      const address = this.addressFor(bucket, path)
+      const { contentType } = options
+      if (contentType !== undefined && contentType.trim() === "") {
+        throw new StorageError("invalid_config", "contentType must not be empty")
+      }
+      const headers = contentType === undefined ? undefined : { "content-type": contentType }
+      const url = await this.presign("POST", address, { query: { uploads: "" }, headers })
+      const response = await this.fetchOrFail(
+        url,
+        { method: "POST", headers, signal },
+        operation,
+        bucket,
+        path,
       )
-    }
-    return uploadId
+      if (!response.ok) throw await this.failure(operation, response, bucket, path)
+      const uploadId = xmlField(await response.text(), "UploadId")
+      if (uploadId === undefined || uploadId === "") {
+        throw new StorageError(
+          "request_failed",
+          `${operation} failed for ${bucket}/${path}: the reply carries no UploadId`,
+          { operation, status: response.status },
+        )
+      }
+      return uploadId
+    })
   }
 
   /**
@@ -443,32 +534,45 @@ export class S3Storage implements FileStorage {
    * Every part already stored for a multipart upload, in part-number order (ListParts), so a
    * client that lost its connection uploads only what is missing. Reads every page.
    */
-  async listParts(bucket: string, path: string, uploadId: string): Promise<S3UploadedPart[]> {
+  async listParts(
+    bucket: string,
+    path: string,
+    uploadId: string,
+    options?: S3CallOptions,
+  ): Promise<S3UploadedPart[]> {
     const operation = "listParts"
-    const address = this.addressFor(bucket, path)
-    assertUploadId(uploadId)
-    const parts: S3UploadedPart[] = []
-    let marker: number | undefined
-    while (true) {
-      const url = await this.presign("GET", address, {
-        query: { uploadId, "part-number-marker": marker === undefined ? undefined : `${marker}` },
-      })
-      const response = await this.fetchOrFail(url, { method: "GET" }, operation, bucket, path)
-      if (!response.ok) throw await this.failure(operation, response, bucket, path)
-      const xml = await response.text()
-      parts.push(...parsePartBlocks(xml))
-      if (xmlField(xml, "IsTruncated") !== "true") return parts
-      // A marker that does not move forward would page forever; part numbers end at 10000.
-      const next = Number(xmlField(xml, "NextPartNumberMarker"))
-      if (!Number.isInteger(next) || next <= (marker ?? 0) || next >= MAX_PART_NUMBER) {
-        throw new StorageError(
-          "request_failed",
-          `${operation} failed for ${bucket}/${path}: a truncated page carries no usable NextPartNumberMarker`,
-          { operation, status: response.status },
+    return await this.withDeadline(operation, bucket, path, options, async (signal) => {
+      const address = this.addressFor(bucket, path)
+      assertUploadId(uploadId)
+      const parts: S3UploadedPart[] = []
+      let marker: number | undefined
+      while (true) {
+        const url = await this.presign("GET", address, {
+          query: { uploadId, "part-number-marker": marker === undefined ? undefined : `${marker}` },
+        })
+        const response = await this.fetchOrFail(
+          url,
+          { method: "GET", signal },
+          operation,
+          bucket,
+          path,
         )
+        if (!response.ok) throw await this.failure(operation, response, bucket, path)
+        const xml = await response.text()
+        parts.push(...parsePartBlocks(xml))
+        if (xmlField(xml, "IsTruncated") !== "true") return parts
+        // A marker that does not move forward would page forever; part numbers end at 10000.
+        const next = Number(xmlField(xml, "NextPartNumberMarker"))
+        if (!Number.isInteger(next) || next <= (marker ?? 0) || next >= MAX_PART_NUMBER) {
+          throw new StorageError(
+            "request_failed",
+            `${operation} failed for ${bucket}/${path}: a truncated page carries no usable NextPartNumberMarker`,
+            { operation, status: response.status },
+          )
+        }
+        marker = next
       }
-      marker = next
-    }
+    })
   }
 
   /**
@@ -481,6 +585,7 @@ export class S3Storage implements FileStorage {
     path: string,
     uploadId: string,
     parts: { partNumber: number; etag: string }[],
+    options?: S3CallOptions,
   ): Promise<void> {
     const operation = "completeMultipartUpload"
     const address = this.addressFor(bucket, path)
@@ -502,35 +607,50 @@ export class S3Storage implements FileStorage {
         }</ETag></Part>`
       ).join("")
     }</CompleteMultipartUpload>`
-    const url = await this.presign("POST", address, { query: { uploadId } })
-    const response = await this.fetchOrFail(
-      url,
-      { method: "POST", body, headers: { "content-type": "application/xml" } },
-      operation,
-      bucket,
-      path,
-    )
-    if (!response.ok) throw await this.failure(operation, response, bucket, path)
-    const reply = await response.text()
-    if (reply.includes("<Error>")) {
-      throw await this.failure(operation, new Response(reply, { status: 200 }), bucket, path)
-    }
+    await this.withDeadline(operation, bucket, path, options, async (signal) => {
+      const url = await this.presign("POST", address, { query: { uploadId } })
+      const response = await this.fetchOrFail(
+        url,
+        { method: "POST", body, headers: { "content-type": "application/xml" }, signal },
+        operation,
+        bucket,
+        path,
+      )
+      if (!response.ok) throw await this.failure(operation, response, bucket, path)
+      const reply = await response.text()
+      if (reply.includes("<Error>")) {
+        throw await this.failure(operation, new Response(reply, { status: 200 }), bucket, path)
+      }
+    })
   }
 
   /**
    * Stop a multipart upload and free its stored parts (AbortMultipartUpload). Aborting an
    * upload that is already gone succeeds, so a retried abort does no harm.
    */
-  async abortMultipartUpload(bucket: string, path: string, uploadId: string): Promise<void> {
+  async abortMultipartUpload(
+    bucket: string,
+    path: string,
+    uploadId: string,
+    options?: S3CallOptions,
+  ): Promise<void> {
     const operation = "abortMultipartUpload"
     const address = this.addressFor(bucket, path)
     assertUploadId(uploadId)
-    const url = await this.presign("DELETE", address, { query: { uploadId } })
-    const response = await this.fetchOrFail(url, { method: "DELETE" }, operation, bucket, path)
-    if (!response.ok && response.status !== 404) {
-      throw await this.failure(operation, response, bucket, path)
-    }
-    await response.body?.cancel().catch(() => {})
+    await this.withDeadline(operation, bucket, path, options, async (signal) => {
+      const url = await this.presign("DELETE", address, { query: { uploadId } })
+      const response = await this.fetchOrFail(
+        url,
+        { method: "DELETE", signal },
+        operation,
+        bucket,
+        path,
+      )
+      if (!response.ok && response.status !== 404) {
+        throw await this.failure(operation, response, bucket, path)
+      }
+      await response.body?.cancel().catch(() => {})
+    })
   }
 
   /**
@@ -593,6 +713,48 @@ export class S3Storage implements FileStorage {
   }
 
   /**
+   * Run one call under the client's `timeoutMs` deadline joined with the caller's signal.
+   *
+   * `call` gets the joined signal for its `fetch`, which also cancels a real reply's body. The
+   * race against that signal ends the call even when an injected `fetch` or a body ignores it.
+   * A timeout rejects with a `StorageError` naming the operation; the caller's abort rejects with
+   * the signal's reason. The timer and the listener go when the call settles.
+   */
+  private async withDeadline<T>(
+    operation: string,
+    bucket: string,
+    path: string,
+    options: S3CallOptions | undefined,
+    call: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const caller = options?.signal
+    if (caller?.aborted) throw caller.reason
+    const deadline = new AbortController()
+    const timer = setTimeout(() => deadline.abort(), this.timeoutMs)
+    const signal = caller === undefined
+      ? deadline.signal
+      : AbortSignal.any([caller, deadline.signal])
+    let onAbort = () => {}
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () =>
+        reject(
+          caller?.aborted ? caller.reason : new StorageError(
+            "request_failed",
+            `${operation} timed out after ${this.timeoutMs} ms for ${bucket}/${path}`,
+            { operation },
+          ),
+        )
+    })
+    signal.addEventListener("abort", onAbort, { once: true })
+    try {
+      return await Promise.race([call(signal), aborted])
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", onAbort)
+    }
+  }
+
+  /**
    * Call `fetcher` and turn a network failure into a `StorageError`.
    *
    * The original error is not kept as the message or the `cause`: on Deno 2.9.7
@@ -624,7 +786,9 @@ export class S3Storage implements FileStorage {
    *
    * Only the S3 error `<Code>` and `<Message>` reach the message: the rest of
    * an error body can echo the access key id, the string to sign and the
-   * signature (`SignatureDoesNotMatch` does), which a log must not carry.
+   * signature (`SignatureDoesNotMatch` does), which a log must not carry. A
+   * body without them (a proxy's HTML page, a plain-text error) gives its first
+   * characters instead, with every credential and `X-Amz-*` parameter masked.
    */
   private async failure(
     operation: string,
@@ -633,14 +797,39 @@ export class S3Storage implements FileStorage {
     path: string,
   ): Promise<StorageError> {
     const body = await response.text().catch(() => "")
-    const detail = [xmlField(body, "Code"), xmlField(body, "Message")]
-      .filter((part) => part !== undefined).join(": ")
-    const suffix = detail === "" ? "" : `: ${detail.slice(0, 200)}`
+    const fields = [xmlField(body, "Code"), xmlField(body, "Message")]
+      .filter((part) => part !== undefined)
+    // An S3 `<Error>` without the two fields still carries the string to sign: no excerpt of it.
+    const detail = fields.length > 0
+      ? fields.join(": ")
+      : body.includes("<Error>")
+      ? ""
+      : this.excerpt(body)
+    const suffix = detail === "" ? "" : `: ${detail.slice(0, ERROR_EXCERPT_LENGTH)}`
     return new StorageError(
       "request_failed",
       `${operation} failed for ${bucket}/${path} with HTTP ${response.status}${suffix}`,
       { operation, status: response.status },
     )
+  }
+
+  /**
+   * The start of an error body for a message: whitespace collapsed, every `X-Amz-*` query
+   * parameter's value and each configured credential replaced by `<REDACTED>`, so a body that
+   * echoes the presigned URL or the keys cannot carry them into a log.
+   */
+  private excerpt(body: string): string {
+    // Masked before the cut, so a secret split by the length cap cannot leave a readable half.
+    let text = body.replace(/\s+/g, " ").trim()
+      .replace(/(X-Amz-[A-Za-z-]+=)[^&\s"'<>]*/gi, "$1<REDACTED>")
+    const { accessKeyId, secretAccessKey, sessionToken } = this.config
+    for (const secret of [accessKeyId, secretAccessKey, sessionToken]) {
+      if (secret === undefined || secret === "") continue
+      text = text.replaceAll(secret, "<REDACTED>")
+      // A secret echoed from a URL arrives percent-encoded (`/` and `+` in a secret key).
+      text = text.replaceAll(encodeURIComponent(secret), "<REDACTED>")
+    }
+    return text
   }
 }
 
@@ -732,13 +921,15 @@ function assertUploadId(uploadId: string): void {
 /**
  * Read `length` bytes of `body` after skipping `skip`, then cancel the rest,
  * so a store that ignores `Range` cannot make the caller download a whole file.
+ * `length` is a limit, not an allocation: memory grows with the bytes that
+ * arrive, so a range ending far past a small object costs only that object.
  */
 async function readBounded(
   body: ReadableStream<Uint8Array>,
   skip: number,
   length: number,
 ): Promise<Uint8Array> {
-  const out = new Uint8Array(length)
+  const chunks: Uint8Array[] = []
   let offset = 0
   let skipped = 0
   const reader = body.getReader()
@@ -753,11 +944,17 @@ async function readBounded(
         chunk = chunk.subarray(drop)
       }
       const take = Math.min(length - offset, chunk.length)
-      out.set(chunk.subarray(0, take), offset)
+      if (take > 0) chunks.push(chunk.subarray(0, take))
       offset += take
     }
   } finally {
     await reader.cancel().catch(() => {})
   }
-  return out.slice(0, offset)
+  const out = new Uint8Array(offset)
+  let at = 0
+  for (const chunk of chunks) {
+    out.set(chunk, at)
+    at += chunk.length
+  }
+  return out
 }
