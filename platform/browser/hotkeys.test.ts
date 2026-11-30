@@ -143,6 +143,50 @@ describe("matchesHotkey", () => {
     expect(fires("mod+k", press("л", { ctrlKey: true, code: "KeyL" }))).toBe(false)
   })
 
+  it("matches a bracket by its physical key when the press typed a Cyrillic letter", () => {
+    expect(fires("[", press("х", { code: "BracketLeft" }))).toBe(true)
+  })
+
+  it("matches the right bracket by its physical key on a Russian layout", () => {
+    expect(fires("]", press("ъ", { code: "BracketRight" }))).toBe(true)
+  })
+
+  it("ignores Shift when a symbol matches by its physical key", () => {
+    expect(fires("[", press("Х", { shiftKey: true, code: "BracketLeft" }))).toBe(true)
+  })
+
+  it("matches a comma by its physical key on a Russian layout", () => {
+    expect(fires(",", press("б", { code: "Comma" }))).toBe(true)
+  })
+
+  it("never matches a symbol by physical key when the press typed a Latin letter", () => {
+    // German: the key where QWERTY has "[" types "ü"; "[" is AltGr+8 there.
+    expect(fires("[", press("ü", { code: "BracketLeft" }))).toBe(false)
+  })
+
+  it("never matches a symbol on another physical key", () => {
+    expect(fires("[", press("х", { code: "BracketRight" }))).toBe(false)
+  })
+
+  it("matches a symbol by the typed character, never by physical key, when it typed another symbol", () => {
+    // Russian: the key where QWERTY has "/" types ".".
+    expect(fires("/", press(".", { code: "Slash" }))).toBe(false)
+    expect(fires(".", press(".", { code: "Slash" }))).toBe(true)
+  })
+
+  it("never matches a symbol by physical key while AltGr is held", () => {
+    const event = press("х", { code: "BracketLeft", getModifierState: altGraph(true) })
+    expect(fires("[", event)).toBe(false)
+  })
+
+  it("matches a symbol with a modifier by its physical key", () => {
+    expect(fires("mod+[", press("х", { ctrlKey: true, code: "BracketLeft" }))).toBe(true)
+  })
+
+  it("never matches a symbol by physical key when the press typed a dead key", () => {
+    expect(fires("[", press("Dead", { code: "BracketLeft" }))).toBe(false)
+  })
+
   it("never matches by physical key when the press typed another Latin letter or digit", () => {
     // AZERTY: the key where QWERTY has Q types "a".
     expect(fires("q", press("a", { code: "KeyQ" }))).toBe(false)
