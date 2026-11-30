@@ -112,6 +112,19 @@ export function checkSecret(value: string): string {
   return data
 }
 
+/**
+ * Refuses to release the address of a key named by it (its subject is its address: a password or
+ * e-mail-code key). Such a key stays findable by the address without it, so an unproven one would no
+ * longer lose to the address's holder and would block their sign-up.
+ *
+ * @throws {TypeError} When the key's subject is its address.
+ */
+export function checkReleasable(key: { subject: string; email: string | null }): void {
+  if (key.email !== null && key.subject === key.email) {
+    throw new TypeError("a key named by its address cannot release it; delete the key instead")
+  }
+}
+
 /** @throws {TypeError} When the value is not a valid `Date`; `name` goes into the message. */
 export function checkDate(value: Date, name: string): Date {
   const { error, data } = validate(validDate, value)

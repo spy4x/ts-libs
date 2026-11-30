@@ -43,6 +43,7 @@ import {
   checkDeleteChallenges,
   checkIssueChallenge,
   checkNewKey,
+  checkReleasable,
   checkSecret,
   isStoreId,
   isStoreText,
@@ -346,19 +347,20 @@ class PostgresAuthStore implements AuthStore {
   async releaseKeyEmail(userId: number, keyId: number): Promise<boolean> {
     if (!isStoreId(userId) || !isStoreId(keyId)) return false
     return await inTransaction(this.#sql, async (tx) => {
-      // The address the key held proven, read under the row lock the update takes anyway.
-      const [released] = await tx<{ provenEmail: string | null }[]>`
-        WITH old AS (
-          SELECT id, proven_email FROM auth_keys
-          WHERE id = ${keyId} AND user_id = ${userId}
-          FOR UPDATE
-        )
-        UPDATE auth_keys SET email = NULL, proven_at = NULL, updated_at = now()
-        FROM old WHERE auth_keys.id = old.id
-        RETURNING old.proven_email AS "provenEmail"
+      // The key as it is, read under the row lock the update then takes anyway.
+      const [key] = await tx<
+        { subject: string; email: string | null; provenEmail: string | null }[]
+      >`
+        SELECT subject, email, proven_email AS "provenEmail" FROM auth_keys
+        WHERE id = ${keyId} AND user_id = ${userId}
+        FOR UPDATE
       `
-      if (!released) return false
-      if (released.provenEmail !== null) await releaseIfUnproven(tx, userId, released.provenEmail)
+      if (!key) return false
+      checkReleasable(key)
+      await tx`
+        UPDATE auth_keys SET email = NULL, proven_at = NULL, updated_at = now() WHERE id = ${keyId}
+      `
+      if (key.provenEmail !== null) await releaseIfUnproven(tx, userId, key.provenEmail)
       return true
     })
   }

@@ -30,6 +30,7 @@ import {
   checkDeleteChallenges,
   checkIssueChallenge,
   checkNewKey,
+  checkReleasable,
   checkSecret,
   isStoreId,
 } from "./input.ts"
@@ -157,6 +158,7 @@ export class MemoryAuthStore implements AuthStore {
     return settle(() => {
       const key = isStoreId(keyId) ? this.#keys.get(keyId) : undefined
       if (!key || key.userId !== userId) return false
+      checkReleasable(key)
       const released = key.provenAt === null ? null : key.email
       key.email = null
       key.provenAt = null
