@@ -63,6 +63,7 @@ import {
   readTodo,
   reopenTodo,
   RepeatFrom,
+  type Todo,
   type TodoPatch,
   TodoStatus,
 } from "./ical-tasks.ts"
@@ -268,9 +269,14 @@ export function editTask(task: Task, edit: TaskEdit, now: Date): EditResult {
       patch.alarms = wanted.length ? wanted : null
     }
   }
+  const before = setAside.length ? readTodo(root) : undefined
   const patched = patchTodo(root, patch, { now })
   if (!patched.success) return { success: false, output: null, error: patched.error.message }
-  if (setAside.length) findMaster(root, `VTODO`)!.components.push(...setAside)
+  if (before) {
+    findMaster(root, `VTODO`)!.components.push(...setAside)
+    const orphaned = orphanedReminder(before, readTodo(root)!)
+    if (orphaned) return { success: false, output: null, error: orphaned }
+  }
   const ics = serializeIcal(parsed.output)
   // The list is where the task lives, not a property of the text, so it is carried over as given.
   const listHref = edit.listHref ?? task.listHref
@@ -321,6 +327,26 @@ function alarmsOf(root: IcalComponent): Alarm[] {
 function alarmsOfTask(task: Task): Alarm[] {
   const parsed = parseIcal(task.ics)
   return parsed.success ? alarmsOf(parsed.output) : []
+}
+
+/**
+ * The refusal for a reminder that counts from a date the edit removed. `patchTodo` refuses this
+ * for the reminders it sees, but not for the ones `editTask` set aside and put back after it, such
+ * as an EMAIL one. A reminder whose date was already missing before the edit is left alone, as
+ * `patchTodo` leaves it.
+ */
+function orphanedReminder(before: Todo, after: Todo): string | undefined {
+  for (const { trigger } of after.alarms) {
+    if (trigger?.kind !== AlarmTriggerKind.Relative) continue
+    const end = trigger.related === AlarmRelated.End
+    if (end ? !before.due || after.due : !before.start || after.start) continue
+    return `a reminder counted from the ${end ? `end` : `start`} (${trigger.duration}) needs ${
+      end ? `DUE` : `DTSTART`
+    } on the todo; to clear ${
+      end ? `DUE` : `DTSTART`
+    }, change or remove the reminder in the same edit`
+  }
+  return undefined
 }
 
 /** A reminder the editor can write: DISPLAY or AUDIO, with a trigger. */

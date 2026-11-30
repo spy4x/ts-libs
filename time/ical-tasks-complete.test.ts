@@ -195,6 +195,27 @@ Deno.test(`a repeating task whose due zone has no VTIMEZONE in the document is c
   assert(after.includes(`\r\nDUE;TZID=Asia/Ho_Chi_Minh:20260815T110001\r\n`), after)
 })
 
+Deno.test(`a weekly task due in a Windows zone name moves a week at the same wall clock, as in its IANA zone`, () => {
+  for (const zone of [`W. Europe Standard Time`, `Europe/Berlin`]) {
+    const text = vtodo(`DUE;TZID=${zone}:20261012T090000`, `RRULE:FREQ=WEEKLY`)
+    const { result, text: after } = complete(text)
+    assert(result.success, `${zone}: ${result.error?.message}`)
+    assertEquals(result.output.kind, CompleteTodoKind.Advanced)
+    assert(after.includes(`\r\nDUE;TZID=${zone}:20261019T090000\r\n`), after)
+  }
+})
+
+Deno.test(`a task counted from completion and due in a Windows zone name restarts on that zone's day`, () => {
+  const text = vtodo(
+    `DUE;TZID=W. Europe Standard Time:20261012T090000`,
+    `RRULE:FREQ=DAILY`,
+    `X-REPEAT-FROM:COMPLETION`,
+  )
+  const { result, text: after } = complete(text)
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;TZID=W. Europe Standard Time:20261009T090000\r\n`), after)
+})
+
 Deno.test(`a due date in a vendor time zone is refused as unusable`, async () => {
   const text = await withLine(`daily-overdue`, /DUE;TZID=[^:]*:/, `DUE;TZID=Vendor Standard Time:`)
   assertRefused(text, CompleteTodoErrorCode.UnusableDate)

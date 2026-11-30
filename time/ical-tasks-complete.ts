@@ -67,6 +67,7 @@ import { formatIsoDate, parseIsoDate } from "./date.ts"
 import { formatIcsUtc } from "./ics-core.ts"
 import { nextOccurrence, parseRrule, type Rrule, RruleFreq } from "./rrule.ts"
 import { hhmmInTz, isoDateInTz, isValidTimeZone } from "./tz.ts"
+import { WINDOWS_ZONES } from "./windows-zones.ts"
 
 /** What {@link completeTodo} did. */
 export enum CompleteTodoKind {
@@ -146,13 +147,13 @@ function rejected(result: IcalResult<unknown>) {
   )
 }
 
-/** The wall-clock zone of a value, or `undefined` when it has none we can read. */
+/**
+ * The IANA wall-clock zone of a value, or `undefined` when it has none we can read. A Windows
+ * name such as `W. Europe Standard Time` gives its IANA zone, as `resolveInstant` reads it.
+ */
 function zoneOf(value: IcalDateValue): string | undefined {
-  const zone = value.kind === IcalDateKind.Utc
-    ? `UTC`
-    : value.kind === IcalDateKind.Zoned
-    ? value.tzid
-    : `UTC`
+  const named = value.kind === IcalDateKind.Zoned ? value.tzid : `UTC`
+  const zone = named && Object.hasOwn(WINDOWS_ZONES, named) ? WINDOWS_ZONES[named] : named
   return zone && isValidTimeZone(zone) ? zone : undefined
 }
 

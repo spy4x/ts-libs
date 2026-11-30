@@ -743,13 +743,24 @@ Deno.test(`nextOccurrence reports a rule that never matches`, () => {
   assertEquals(result.error.code, RruleErrorCode.SearchLimit)
 })
 
+Deno.test(`nextOccurrence steps a Windows zone name as its IANA zone and keeps the name`, () => {
+  const start = { ...berlin(`2026-03-23`), tzid: `W. Europe Standard Time` }
+  // 29 March is the change to summer time in Berlin: 08:00Z on the 28th is 09:00 local.
+  const result = nextOccurrence(rule(`FREQ=DAILY`), {
+    start,
+    after: new Date(`2026-03-28T08:00:00Z`),
+  })
+  assert(result.success, result.error?.message)
+  assertEquals(result.output, { ...start, date: `2026-03-29` })
+})
+
 Deno.test(`nextOccurrence refuses a start or zone it cannot use`, () => {
   const bad: [IcalDateValue, string | undefined][] = [
     [{ kind: IcalDateKind.Date, date: `2026-02-30` }, undefined],
     [{ kind: IcalDateKind.Date, date: `2026-01-05`, time: `09:00:00` }, undefined],
     [{ kind: IcalDateKind.Utc, date: `2026-01-05` }, undefined],
     [{ kind: IcalDateKind.Zoned, date: `2026-01-05`, time: `09:00:00` }, undefined],
-    [{ ...berlin(`2026-01-05`), tzid: `W. Europe Standard Time` }, undefined],
+    [{ ...berlin(`2026-01-05`), tzid: `Vendor Standard Time` }, undefined],
     [{ kind: IcalDateKind.Floating, date: `2026-01-05`, time: `09:00:00` }, `Mars/Olympus`],
   ]
   for (const [start, timeZone] of bad) {

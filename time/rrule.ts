@@ -112,6 +112,7 @@ import { IcalDateKind, type IcalDateValue, resolveInstant } from "./ical.ts"
 import { formatIsoDate, parseIsoDate } from "./date.ts"
 import { wallMs } from "./ical-timezone.ts"
 import { isoDateInTz, isValidTimeZone } from "./tz.ts"
+import { WINDOWS_ZONES } from "./windows-zones.ts"
 import { dayLabel, localeFirstWeekday, monthLabels, weekdayLabels } from "./locale.ts"
 import en from "./rrule-words/en.ts"
 
@@ -646,7 +647,12 @@ interface Series {
 
 function openSeries(rule: Rrule, options: SeriesOptions): RruleResult<Series> {
   const { start } = options
-  const zone = start.kind === IcalDateKind.Zoned ? start.tzid : options.timeZone ?? `UTC`
+  const named = start.kind === IcalDateKind.Zoned ? start.tzid : options.timeZone ?? `UTC`
+  // A Windows name (Outlook's `W. Europe Standard Time`) steps as its IANA zone, as
+  // `resolveInstant` reads it; the occurrences keep the name the start has.
+  const zone = start.kind === IcalDateKind.Zoned && named && Object.hasOwn(WINDOWS_ZONES, named)
+    ? WINDOWS_ZONES[named]
+    : named
   const dateOnly = start.kind === IcalDateKind.Date
   if (
     !Object.values(IcalDateKind).includes(start.kind) || !/^\d{4}-\d{2}-\d{2}$/.test(start.date) ||
