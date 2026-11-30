@@ -30,7 +30,7 @@ import { requestId } from "hono/request-id"
 import type { ReportContext } from "@spy4x/platform"
 import { randomBase64Url } from "@spy4x/platform/tokens"
 import { uuidV7 } from "@spy4x/platform/universal/uuid"
-import { escapeControlCharacters } from "./escape.ts"
+import { escapeLogText } from "./escape.ts"
 import { requestLog } from "./log.ts"
 
 /** Longest `X-Request-Id` kept when {@link BaseMiddlewareOptions.requestIdMaxLength} is unset. */
@@ -103,9 +103,7 @@ export function applyBaseMiddleware<E extends Env>(
     if (!error || c.res.status < 500) return
     // The decoded path may hold a line break; escaped, it cannot forge a second line.
     write(
-      `error: unhandled exception on ${escapeControlCharacters(c.req.method)} ${
-        escapeControlCharacters(c.req.path)
-      }`,
+      `error: unhandled exception on ${escapeLogText(c.req.method)} ${escapeLogText(c.req.path)}`,
       error,
     )
     try {

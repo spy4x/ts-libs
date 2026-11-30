@@ -84,7 +84,7 @@
  *
  * ### Browser uploads and object management (S3 only)
  *
- * `S3Storage` has seven more methods that the port does not, because a local folder
+ * `S3Storage` has twelve more methods that the port does not, because a local folder
  * cannot honour them. The integration tier runs them against MinIO and Garage; they should work
  * against AWS too, but no test runs there.
  *
@@ -97,6 +97,11 @@
  * | `copy(bucket, fromPath, toPath)`                              | Copies one object to another key inside the store, with its type; a missing source throws.                                                                                                    |
  * | `delete(bucket, path)`                                        | Deletes one object; a missing one is not an error.                                                                                                                                            |
  * | `list(bucket, prefix, { maxKeys, continuationToken })`        | One page of keys under `prefix`, with the token for the next page.                                                                                                                            |
+ * | `createMultipartUpload(bucket, path, { contentType })` | Starts an upload in parts and returns its upload id. |
+ * | `presignUploadPart(bucket, path, uploadId, partNumber, { expiresIn })` | URL for one PUT of part 1 to 10000; every part but the last is at least 5 MiB. |
+ * | `listParts(bucket, path, uploadId)` | Every part stored so far, `{ partNumber, etag, size }`, so a client resumes after a drop. |
+ * | `completeMultipartUpload(bucket, path, uploadId, parts)` | Joins the parts, named by number and ETag, into the object. |
+ * | `abortMultipartUpload(bucket, path, uploadId)` | Stops the upload and frees its parts; an upload already gone is not an error. |
  *
  * ```ts
  * const url = await provider.presignPut("uploads", `${userId}/${fileId}`, {
@@ -275,16 +280,19 @@ export {
   signS3Request,
 } from "./sigv4.ts"
 export {
+  type CreateMultipartUploadOptions,
   DEFAULT_S3_REGION,
   defaultS3Endpoint,
   type PresignGetOptions,
   type PresignPutOptions,
+  type PresignUploadPartOptions,
   type S3ListedObject,
   type S3ListOptions,
   type S3ListPage,
   type S3ObjectInfo,
   S3Storage,
   type S3StorageConfig,
+  type S3UploadedPart,
 } from "./s3.ts"
 
 /** A `FileStorage` provider bound to one bucket, with the bucket argument removed. */

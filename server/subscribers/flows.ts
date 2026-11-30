@@ -115,24 +115,15 @@ export async function requestSubscription(
   request: FlowRequest = {},
 ): Promise<SubscribeRequestOutcome> {
   const log = deps.log ?? console
-  try {
-    const client = await checkClientLimit(deps, request, log)
-    if (client !== 0) return { status: 429, retryAfterMs: client, mails: settled }
-  } catch (error) {
-    log.error(`${TAG} client rate limit failed:`, describe(error))
-    return { status: 500, mails: settled }
-  }
-
-  const email = parseBareAddress(field)
-  if (email === null) return { status: 400, mails: settled }
+  const admitted = await admit(field, deps, request, log, {
+    failure: "cannot build the confirm link",
+    limited: "confirm mail not sent",
+  })
+  if (!("email" in admitted)) return { ...admitted, mails: settled }
+  const { email } = admitted
 
   let confirmLink: string
   try {
-    const key = await deps.crypto.subscriberKey(email)
-    if (await checkLimit(deps.limits?.recipient, key) !== 0) {
-      log.warn(`${TAG} recipient limit reached, confirm mail not sent: key ${key.slice(0, 8)}`)
-      return { status: 200, mails: settled }
-    }
     confirmLink = deps.links.confirm(await deps.crypto.confirmToken(email))
   } catch (error) {
     log.error(`${TAG} cannot build the confirm link:`, describe(error, email))
@@ -140,6 +131,59 @@ export async function requestSubscription(
   }
   const mails = send(deps, { kind: "confirm", email, confirmLink }, log)
   return { status: 200, mails }
+}
+
+/** Everything {@link queueSubscription} needs. Built once per app; nothing in it is per request. */
+export interface QueueSubscriptionDeps {
+  crypto: Pick<SubscriptionCrypto, "subscriberKey">
+  /** Stores the request for the confirm mail, such as an outbox row, and resolves once it is
+   * stored. A throw answers 500. */
+  queue(email: string): Promise<void>
+  /** Defaults to `console`. */
+  log?: SubscriberLog
+  limits?: SubscriberLimits
+}
+
+/**
+ * The answer to a queued subscribe request. 200 is the same for a new address, a listed one and
+ * one over the recipient limit. 400: not a bare address. 429: over the client limit. 500: a limiter
+ * failed or the request could not be queued.
+ */
+export interface QueueSubscriptionOutcome {
+  status: 200 | 400 | 429 | 500
+  /** Set with 429: how long until the client may try again. */
+  retryAfterMs?: number
+}
+
+/**
+ * {@link requestSubscription} for an app that sends its mail through an outbox: the same client
+ * limit, bare-address check and recipient limit, then `deps.queue(email)` with the lowercased
+ * address instead of a mail. Nothing is read from the store, so the answer reveals nothing about
+ * the list. A `queue` that throws is logged with the address redacted and answers 500, because the
+ * request is lost otherwise.
+ *
+ * The worker that drains the outbox builds the confirm mail itself, with the link from
+ * `crypto.confirmToken(email)` and the app's confirm URL, such as
+ * `links.confirm(await crypto.confirmToken(email))`.
+ */
+export async function queueSubscription(
+  field: unknown,
+  deps: QueueSubscriptionDeps,
+  request: FlowRequest = {},
+): Promise<QueueSubscriptionOutcome> {
+  const log = deps.log ?? console
+  const admitted = await admit(field, deps, request, log, {
+    failure: "cannot check the recipient limit",
+    limited: "confirm mail not queued",
+  })
+  if (!("email" in admitted)) return admitted
+  try {
+    await deps.queue(admitted.email)
+  } catch (error) {
+    log.error(`${TAG} cannot queue the confirm mail:`, describe(error, admitted.email))
+    return { status: 500 }
+  }
+  return { status: 200 }
 }
 
 /** Checks a confirm token without storing anything: the page a link opens shows this and asks for
@@ -257,8 +301,12 @@ async function checkLimit(limiter: RateLimiter | undefined, key: string | undefi
  * {@link NO_CLIENT_KEY}, shared by every such request, so a route that forgot to pass the key is
  * limited as a whole instead of not at all.
  */
-function checkClientLimit(deps: FlowDeps, request: FlowRequest, log: SubscriberLog) {
-  const limiter = deps.limits?.client
+function checkClientLimit(
+  limits: SubscriberLimits | undefined,
+  request: FlowRequest,
+  log: SubscriberLog,
+) {
+  const limiter = limits?.client
   if (limiter === undefined) return Promise.resolve(0)
   if (request.clientKey) return checkLimit(limiter, request.clientKey)
   log.warn(`${TAG} no client key passed, counting the request under a shared key`)
@@ -273,7 +321,44 @@ function limitScan(
   log: SubscriberLog,
 ): Promise<number> {
   if (unsubscribeTokenVersion(token) !== 1) return Promise.resolve(0)
-  return checkClientLimit(deps, request, log)
+  return checkClientLimit(deps.limits, request, log)
+}
+
+/**
+ * The steps every subscribe request shares: the client limit, the bare-address check and the
+ * recipient limit. Answers the lowercased address to go on with, or the status to stop with. A
+ * failed recipient check is logged under `wording.failure`, a reached recipient limit as a warning
+ * that ends with `wording.limited`.
+ */
+async function admit(
+  field: unknown,
+  deps: Pick<QueueSubscriptionDeps, "crypto" | "limits">,
+  request: FlowRequest,
+  log: SubscriberLog,
+  wording: { failure: string; limited: string },
+): Promise<{ email: string } | QueueSubscriptionOutcome> {
+  try {
+    const client = await checkClientLimit(deps.limits, request, log)
+    if (client !== 0) return { status: 429, retryAfterMs: client }
+  } catch (error) {
+    log.error(`${TAG} client rate limit failed:`, describe(error))
+    return { status: 500 }
+  }
+
+  const email = parseBareAddress(field)
+  if (email === null) return { status: 400 }
+
+  try {
+    const key = await deps.crypto.subscriberKey(email)
+    if (await checkLimit(deps.limits?.recipient, key) !== 0) {
+      log.warn(`${TAG} recipient limit reached, ${wording.limited}: key ${key.slice(0, 8)}`)
+      return { status: 200 }
+    }
+  } catch (error) {
+    log.error(`${TAG} ${wording.failure}:`, describe(error, email))
+    return { status: 500 }
+  }
+  return { email }
 }
 
 /** Hands one mail to the app and logs a failure with the address redacted. Never rejects. */

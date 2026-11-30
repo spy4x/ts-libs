@@ -146,14 +146,15 @@ const checkoutRequestSchema = type({
   "idempotencyKey?": "0 < string <= 255",
 })
 
+/** A Stripe ID that goes into a URL path: letters, digits and `_` only, so it cannot leave it. */
+const STRIPE_ID = /^[A-Za-z0-9_]+$/
+
 const quantityRequestSchema = type({
-  subscriptionId: /^[A-Za-z0-9_]+$/,
+  subscriptionId: STRIPE_ID,
   quantity: "number.integer > 0",
   "idempotencyKey?": "0 < string <= 255",
 })
 
-/** A Stripe ID that goes into a URL path: letters, digits and `_` only, so it cannot leave it. */
-const STRIPE_ID = /^[A-Za-z0-9_]+$/
 /** Stripe's limit for an `Idempotency-Key`. Required on every operator action. */
 const IDEMPOTENCY_KEY = "0 < string <= 255"
 

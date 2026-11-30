@@ -324,10 +324,14 @@ function requiredPart(
 /**
  * True when `tz` is a zone this runtime's tzdata knows.
  *
+ * A value that is not a string, such as `undefined` from untyped JSON, is false: `Intl` would read
+ * `undefined` as the host's zone and accept it.
+ *
  * The one home for this probe: `@spy4x/platform/validation/predicates`'s
  * `isValidTimeZoneName` delegates here and is `@deprecated`.
  */
 export function isValidTimeZone(tz: string): boolean {
+  if (typeof tz !== "string") return false
   try {
     new Intl.DateTimeFormat("en", { timeZone: tz })
     return true
@@ -874,12 +878,21 @@ export function canonicalTimeZoneOr(value: string | undefined, fallback: string)
  * The last path segment of an IANA zone name with underscores as spaces: `America/New_York` is
  * `New York`, `Asia/Ho_Chi_Minh` is `Ho Chi Minh`, `UTC` is `UTC`.
  *
- * It follows IANA's naming convention and needs no data, so it never goes stale. It does not
- * validate `tz`.
+ * It follows IANA's naming convention, so a new zone reads right without an update. The few names
+ * that convention cannot spell, because they drop a space or an apostrophe, come from a small map,
+ * written as CLDR writes the city: `Antarctica/DumontDUrville` is `Dumont d’Urville`. It does not
+ * validate `tz`; a value that is not a string reads `-`.
  */
 export function zoneCity(tz: string): string {
-  return tz.slice(tz.lastIndexOf("/") + 1).replaceAll("_", " ")
+  if (typeof tz !== "string") return NO_ZONE
+  return CITY_SPELLINGS.get(tz) ?? tz.slice(tz.lastIndexOf("/") + 1).replaceAll("_", " ")
 }
+
+/** Cities whose IANA name drops a space or an apostrophe, spelled as CLDR's exemplar city. */
+const CITY_SPELLINGS: ReadonlyMap<string, string> = new Map([
+  ["America/St_Johns", "St. John’s"],
+  ["Antarctica/DumontDUrville", "Dumont d’Urville"],
+])
 
 /**
  * The offset of `tz` at `at` as `UTC+7`, `UTC-4`, `UTC+5:30` or `UTC+0`.
@@ -889,14 +902,22 @@ export function zoneCity(tz: string): string {
  * in July. Minute resolution, like {@link tzOffsetMinutes}, which it reads.
  *
  * A name this runtime does not know comes back as it is instead of throwing, so a stored zone from
- * another device cannot break the page that shows it.
+ * another device cannot break the page that shows it. A value that is not a string reads `-`.
  *
  * @param prefix What the offset is written against: `UTC` (default) or `GMT`, the word most
  *   people recognise in a time zone picker (`GMT+2`).
  */
 export function zoneOffsetLabel(tz: string, at: Date, prefix: "UTC" | "GMT" = "UTC"): string {
-  return isValidTimeZone(tz) ? offsetLabel(tzOffsetMinutes(at, tz), prefix) : tz
+  return isValidTimeZone(tz) ? offsetLabel(tzOffsetMinutes(at, tz), prefix) : unknownZone(tz)
 }
+
+/** What a label shows for a zone this runtime does not know: the name itself, or `-`. */
+function unknownZone(tz: unknown): string {
+  return typeof tz === "string" ? tz : NO_ZONE
+}
+
+/** The label of a missing zone, like a missing date in `./format.ts`. */
+const NO_ZONE = "-"
 
 /** The parts {@link zoneLabel} joins, for a caller that writes them in another order. */
 export interface ZoneLabelParts {
@@ -920,10 +941,11 @@ export interface ZoneLabelOptions {
  * A zone as a person reads it, with the offset it has at `at`: `Berlin, Europe · GMT+2`.
  *
  * A name this runtime does not know comes back as it is, because a label is shown while a page
- * renders and a stored zone from another device must not take that page down.
+ * renders and a stored zone from another device must not take that page down. A value that is not a
+ * string, such as `undefined` from untyped JSON, reads `-`.
  */
 export function zoneLabel(tz: string, at: Date, options: ZoneLabelOptions = {}): string {
-  if (!isValidTimeZone(tz)) return tz
+  if (!isValidTimeZone(tz)) return unknownZone(tz)
   const slash = tz.indexOf("/")
   const parts = {
     city: zoneCity(tz),
@@ -961,7 +983,10 @@ export interface TimeZoneOption {
   offset: string
   /** What the option shows: `Berlin, GMT+2`. */
   label: string
-  /** Lower-case text to match a search against: the name, city, area and offset. */
+  /**
+   * Lower-case text to match a search against: the name, city, area and offset, the offset written
+   * against both GMT and UTC, so `utc+2` and `gmt+2` both find `Europe/Berlin` in summer.
+   */
   searchText: string
 }
 
@@ -979,7 +1004,8 @@ export interface TimeZoneOptionsOptions {
  * The list comes from the runtime's own tzdata through `Intl.supportedValuesOf("timeZone")`, so it
  * never goes stale; a runtime without that method lists only `UTC`. Offsets are read at `at`,
  * because they move with daylight saving time: build the list with the current instant when the
- * picker opens. A name the runtime does not know is left out.
+ * picker opens. A name the runtime does not know is left out. The search text holds the offset
+ * against both words, whichever `prefix` the label shows.
  */
 export function timeZoneOptions(at: Date, options: TimeZoneOptionsOptions = {}): TimeZoneOption[] {
   const prefix = options.prefix ?? "GMT"
@@ -990,7 +1016,9 @@ export function timeZoneOptions(at: Date, options: TimeZoneOptionsOptions = {}):
     const area = slash === -1 ? "" : value.slice(0, slash)
     const offsetMinutes = tzOffsetMinutes(at, value)
     const offset = offsetLabel(offsetMinutes, prefix)
-    const searchText = [value.replaceAll("_", " "), city, area, offset].join(" ").toLowerCase()
+    const otherOffset = offsetLabel(offsetMinutes, prefix === "GMT" ? "UTC" : "GMT")
+    const searchText = [value.replaceAll("_", " "), city, area, offset, otherOffset].join(" ")
+      .toLowerCase()
     return { value, city, area, offsetMinutes, offset, label: `${city}, ${offset}`, searchText }
   }).sort((a, b) => a.offsetMinutes - b.offsetMinutes || a.city.localeCompare(b.city, "en"))
 }

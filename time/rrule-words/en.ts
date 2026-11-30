@@ -13,6 +13,13 @@
  * - `gender.<weekday>` is not shown: it names the grammatical gender of the weekday's name
  *   (`masculine`, `feminine` or `neuter`), and picks the `nth.<ordinal>.<gender>` message for it.
  *   A language without gender writes `masculine` and repeats the same text for every gender.
+ * - `monthDay` is one day of the month standing alone. `monthDay.inList` is the same day inside a
+ *   list of two or more such days; write it exactly as `monthDay` unless your language names the
+ *   unit once for the whole list (Russian `1-го и 15-го числа`, not `1-го числа и 15-го числа`).
+ *   Only then is `monthDays.list` used: `{days}` is the joined list, and the message adds the unit.
+ * - `monthEnd.clip` follows a monthly rule on day 29, 30 or 31 whose series moves to the month's
+ *   last day when a month has no such day, as in `Monthly on day 31, or the last day of shorter
+ *   months`.
  * - `nth.<n>` is the n-th such weekday of the month, `nth.-<n>` the n-th from its end, and
  *   `nth.every` every such weekday.
  *
@@ -51,6 +58,9 @@ export default {
   },
   "until": "{rule}, until {date}",
   "monthDay": "day {day}",
+  "monthDay.inList": "day {day}",
+  "monthDays.list": "{days}",
+  "monthEnd.clip": "{rule}, or the last day of shorter months",
   "monthDay.last": "the last day",
   "monthDay.fromEnd": "the {nth} to last day",
   "ordinalNumber.one": "{number}st",

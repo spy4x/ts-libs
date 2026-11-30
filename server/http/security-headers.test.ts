@@ -361,6 +361,73 @@ Deno.test(`a copied response has the same headers as the middleware sends for th
   expect(copy.headers.get(`x-own`)).toBe(`kept`)
 })
 
+const SANDBOX = `sandbox; default-src 'none'`
+
+/** Each way the library adds its headers to a route's response, by the name a test title uses. */
+const APPLIERS: [way: string, apply: (route: () => Response) => Promise<Response>][] = [
+  [`the middleware`, async (route) => {
+    const app = new Hono()
+    app.use(await securityHeaders())
+    app.get(`/`, route)
+    const sent = await app.request(`/`)
+    await sent.body?.cancel()
+    return sent
+  }],
+  [`a copied response`, async (route) => {
+    const copy = withSecurityHeaders(route(), await securityHeaderList())
+    await copy.body?.cancel()
+    return copy
+  }],
+]
+
+for (const [way, apply] of APPLIERS) {
+  Deno.test(`${way} keeps the Content-Security-Policy a route set itself`, async () => {
+    const sent = await apply(() =>
+      new Response(`ok`, { headers: { "Content-Security-Policy": SANDBOX } })
+    )
+    expect(sent.headers.get(`content-security-policy`)).toBe(SANDBOX)
+  })
+
+  Deno.test(`${way} sends the library policy when the route set none`, async () => {
+    const policy = new Map(await securityHeaderList()).get(`content-security-policy`)
+    const sent = await apply(() => new Response(`ok`))
+    expect(sent.headers.get(`content-security-policy`)).toBe(policy)
+  })
+
+  Deno.test(`${way} keeps a route's policy set under a lower-case header name`, async () => {
+    const sent = await apply(() =>
+      new Response(`ok`, { headers: [[`content-security-policy`, SANDBOX]] })
+    )
+    expect(sent.headers.get(`Content-Security-Policy`)).toBe(SANDBOX)
+  })
+
+  Deno.test(`${way} keeps a route's policy but still replaces its other headers`, async () => {
+    const sent = await apply(() =>
+      new Response(`ok`, {
+        headers: {
+          "Content-Security-Policy": SANDBOX,
+          "X-Frame-Options": `ALLOWALL`,
+          "X-Powered-By": `Hono`,
+        },
+      })
+    )
+    expect(sent.headers.get(`content-security-policy`)).toBe(SANDBOX)
+    expect(sent.headers.get(`x-frame-options`)).toBe(`DENY`)
+    expect(sent.headers.has(`x-powered-by`)).toBe(false)
+  })
+}
+
+Deno.test(`a copied response has the same headers as the middleware for a route with its own policy`, async () => {
+  const route = () =>
+    new Response(`ok`, {
+      headers: { "Content-Security-Policy": SANDBOX, "X-Frame-Options": `ALLOWALL` },
+    })
+  const [[, middleware], [, copy]] = APPLIERS
+  const sent = await middleware(route)
+  const copied = await copy(route)
+  expect([...copied.headers].sort()).toEqual([...sent.headers].sort())
+})
+
 Deno.test(`a response with immutable headers is copied, not changed`, async () => {
   const redirect = Response.redirect(`https://example.com/next`, 303)
   expect(() => redirect.headers.set(`x-frame-options`, `DENY`)).toThrow(TypeError)
