@@ -1068,6 +1068,19 @@ describe("secrets known by their shape", () => {
     expect(scrubText(`x -----BEGIN ${"RSA PRIVATE"} KEY-----\nS3CRabc`)).toBe("x <REDACTED>")
   })
 
+  it("masks a PGP private key block to its end line", () => {
+    const kind = "PGP PRIVATE"
+    const block =
+      `-----BEGIN ${kind} KEY BLOCK-----\n\nS3CRabc\n=S3CR\n-----END ${kind} KEY BLOCK-----`
+    expect(scrubText(`echo '${block}' > k`)).toBe(`echo '<REDACTED>' > k`)
+  })
+
+  it("masks a PEM key whose end line adds BLOCK to the end of the text", () => {
+    const kind = "RSA PRIVATE"
+    const pem = `-----BEGIN ${kind} KEY-----\nS3CRabc\n-----END ${kind} KEY BLOCK-----\nS3CRdef`
+    expect(scrubText(`x ${pem}`)).toBe("x <REDACTED>")
+  })
+
   it("keeps words that only look like a prefix", () => {
     const text = "task-runner ask_live_x ghp_short sk-learn AKIA"
     expect(scrubText(text)).toBe(text)
@@ -1112,6 +1125,65 @@ describe("scrubCommand", () => {
       "aws configure set aws_secret_access_key S3CR15",
       "aws configure set aws_secret_access_key <REDACTED>",
     ],
+    ["-u user:password right after a double quote", `sh -c "-u a:S3CR16"`, `sh -c "-u <REDACTED>`],
+    ["-u user:password right after a single quote", "echo 'x'-u a:S3CR17", "echo 'x'-u <REDACTED>"],
+    [
+      "a secret flag after a flag that takes no value",
+      "x --password-stdin --token S3CR18",
+      "x --password-stdin --token <REDACTED>",
+    ],
+    [
+      "a value attached to a stdin flag",
+      "x --password-stdin=S3CR19",
+      "x --password-stdin=<REDACTED>",
+    ],
+    [
+      "an Authentication setting that is no yes or no",
+      "x PasswordAuthentication=S3CR20",
+      "x PasswordAuthentication=<REDACTED>",
+    ],
+    ["a secret name whose value is no", "DB_PASS=no x", "DB_PASS=<REDACTED> x"],
+    ["curl's numeric user:password", "curl -u 1000:31337 h", "curl -u <REDACTED> h"],
+    [
+      "curl's numeric user:password run by docker",
+      "docker run i curl -u 1:31337 h",
+      "docker run i curl -u <REDACTED> h",
+    ],
+    [
+      "curl's numeric user:password after a file named docker",
+      "curl -o docker.tgz -u 1000:31337 https://h/",
+      "curl -o docker.tgz -u <REDACTED> https://h/",
+    ],
+    [
+      "curl's numeric user:password after an address naming docker",
+      "curl https://download.docker.com/x.tgz -u 1000:31337",
+      "curl https://download.docker.com/x.tgz -u <REDACTED>",
+    ],
+    [
+      "curl's numeric user:password after a header naming docker",
+      "curl -H 'X-Tool: docker' -u 1000:31337 h",
+      "curl -H 'X-Tool: docker' -u <REDACTED> h",
+    ],
+    [
+      "curl's numeric user:password after a docker substitution",
+      "curl $(docker inspect x) -u 1000:31337 h",
+      "curl $(docker inspect x) -u <REDACTED> h",
+    ],
+    [
+      "a numeric user:password of another tool run by docker",
+      "docker run i ftp -u 1:31337 h",
+      "docker run i ftp -u <REDACTED> h",
+    ],
+    [
+      "curl's numeric user:password in a container whose entry point is curl",
+      "docker run --entrypoint=curl i -u 1:31337 h && docker run --entrypoint=curl -u 1:31337 i h",
+      "docker run --entrypoint=curl i -u <REDACTED> h && docker run --entrypoint=curl -u <REDACTED> i h",
+    ],
+    [
+      "a numeric user:password of a tool whose arguments name docker run",
+      "upload --via docker run -u 1:31337 h",
+      "upload --via docker run -u <REDACTED> h",
+    ],
   ]
   for (const [name, command, masked] of leaks) {
     it(`masks ${name}`, () => {
@@ -1123,6 +1195,24 @@ describe("scrubCommand", () => {
     const command =
       "git push -u origin main && mkdir -p d && docker run -p 8080:80 x && mysql -P 3306"
     expect(scrubCommand(command)).toBe(command)
+  })
+
+  it("keeps the word after --password-stdin and --with-token, which take no value", () => {
+    const command =
+      "echo x | docker login -u a --password-stdin r && gh auth login --with-token < t"
+    expect(scrubCommand(command)).toBe(command)
+  })
+
+  it("keeps the yes or no of an ssh Authentication option", () => {
+    const command = `ssh -o PasswordAuthentication=no -o "PubkeyAuthentication=yes" h`
+    expect(scrubCommand(command)).toBe(command)
+  })
+
+  it("keeps the uid:gid of docker's and podman's -u and --user", () => {
+    const command = "docker run -u 1000:1000 i && podman exec --user 0:0 c ls"
+    expect(scrubCommand(command)).toBe(command)
+    const prefixed = "sudo DOCKER_HOST=x docker run --rm -it -u 1000:1000 i"
+    expect(scrubCommand(prefixed)).toBe(prefixed)
   })
 
   it("matches a secret flag only at the start of a word", () => {

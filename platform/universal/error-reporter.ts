@@ -232,9 +232,25 @@ function cutAtWord(text: string): string {
     : cut
 }
 
-/** A PEM private key block, to its end line or, cut short, to the end of the text. */
+/**
+ * A PEM private key block or a PGP private key block, to its end line or, cut short, to the end of
+ * the text: a key cut before its end line never shows its rest, even past a blank line or a header
+ * line such as `Proc-Type:`, which an encrypted key holds before its body.
+ */
 const PEM_PRIVATE_KEY =
-  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g
+  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY( BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY\1-----|$)/g
+/** The name of an on-off setting, such as ssh's `PasswordAuthentication`, up to its `=` or `:`. */
+const SETTING_NAME = /authentication["']?\s*[=:]\s*$/i
+/** The value of an on-off setting, with the quote that may close it. */
+const SETTING_VALUE = /^(?:yes|no)["']?$/i
+
+/**
+ * Whether `name` and `value` are an on-off setting whose name only looks secret:
+ * `PasswordAuthentication=no`. Any other value of such a name is still masked.
+ */
+function isOnOffSetting(name: string, value: string): boolean {
+  return SETTING_NAME.test(name) && SETTING_VALUE.test(value)
+}
 /** An age secret key, as `age-keygen` prints it. */
 const AGE_SECRET_KEY = /\bAGE-SECRET-KEY-1[0-9A-Z]+/gi
 /**
@@ -265,8 +281,8 @@ const PREFIXED_TOKEN = new RegExp(
 
 /** A value in a command: quoted, past escaped quotes, or else up to the next space. */
 const COMMAND_VALUE = String.raw`("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`
-/** Where a command word starts: the text's start, a space or a shell separator. */
-const WORD_START = String.raw`(^|[\s;&|(])`
+/** Where a command word starts: the text's start, a space, a quote or a shell separator. */
+const WORD_START = String.raw`(^|[\s;&|("'])`
 /** Words that make a name secret in a command, wider than `SECRET_NAME`: `KEY`, `PASS`, `AUTH`. */
 const COMMAND_SECRET_NAME = String
   .raw`(?:key|token|secret|pass(?:word|wd)?|pwd|credentials?|auth|cookie|session|otp)`
@@ -276,10 +292,15 @@ const SECRET_ASSIGNMENT = new RegExp(
     .raw`${WORD_START}((?:[A-Za-z_][\w.-]{0,60}?)?${COMMAND_SECRET_NAME}[\w.-]{0,60}=)${COMMAND_VALUE}`,
   "gi",
 )
+/**
+ * Flags that read their secret from standard input and take no value: `--password-stdin`,
+ * `--with-token`, followed by a space, a quote or the end. With `=` attached, the value is masked.
+ */
+const NO_VALUE_FLAG = String.raw`(?!--?[\w-]{0,80}-stdin(?=[\s"']|$)|--with-token(?=[\s"']|$))`
 /** A flag that names a secret and its value, after `=` or a space: `--token x`, `--api-key=x`. */
 const SECRET_FLAG = new RegExp(
   String
-    .raw`${WORD_START}(--?[\w-]{0,40}(?:password|passwd|token|secret|api-key|auth-token)[\w-]{0,40}(?:=|\s+))${COMMAND_VALUE}`,
+    .raw`${WORD_START}${NO_VALUE_FLAG}(--?[\w-]{0,40}(?:password|passwd|token|secret|api-key|auth-token)[\w-]{0,40}(?:=|\s+))${COMMAND_VALUE}`,
   "gi",
 )
 /** `-u user:password`, `-uuser:password`, `--user user:password` and `--user=…`, as curl takes them. */
@@ -287,6 +308,31 @@ const USER_FLAG = new RegExp(
   String.raw`${WORD_START}(-u\s*|--user(?:=|\s+))("[^"]*"|'[^']*'|[^\s:]+:\S+)`,
   "g",
 )
+/**
+ * A command up to its `-u` or `--user`, when that flag belongs to a container tool: the command
+ * word, after an optional `sudo` and `NAME=value` prefixes, is `docker`, `podman` or `nerdctl`,
+ * then `run`, `exec` or `create` (after `container` or `compose`), then only flags, with any value
+ * attached by `=`. A word that is no flag may be a flag's value or the image, after which the flags
+ * belong to the command run inside it, so it ends the match.
+ */
+const CONTAINER_USER_FLAG =
+  /^[\s(]*(?:sudo\s+)?(?:[A-Za-z_]\w*=\S*\s+)*(?:docker|podman|nerdctl)\s+(?:(?:container|compose)\s+)?(?:run|exec|create)(?:\s+-\S+)*\s*$/
+/** Tools whose `-u user:password` a container command may carry inside it. */
+const USER_PASSWORD_TOOL = /\b(?:curl|wget)\b/
+
+/**
+ * Whether `value`, given to the `-u` or `--user` that starts at `flagAt` in `command`, is a
+ * uid:gid of a container tool rather than a user:password: digits on both sides, the flag comes
+ * before the image of `docker`, `podman` or `nerdctl` (`CONTAINER_USER_FLAG`), and neither curl
+ * nor wget stands anywhere in the same command, up to a `|`, `;`, `&` or line break. When in doubt,
+ * the value is masked.
+ */
+function isUidGid(value: string, flagAt: number, command: string): boolean {
+  if (!/^\d+:\d+$/.test(value)) return false
+  const before = command.slice(0, flagAt).split(/[|;&\n]/).at(-1) ?? ""
+  const after = command.slice(flagAt).split(/[|;&\n]/)[0]
+  return CONTAINER_USER_FLAG.test(before) && !USER_PASSWORD_TOOL.test(before + after)
+}
 /** The password MySQL's tools take attached to `-p`: `mysql -pX`, `mysqldump -u a -pX`. */
 const MYSQL_PASSWORD = /(\bmysql\w*\b[^|;&\n]*?\s-p)([^\s-]\S*)/g
 /** The password after `-p` or attached to it, for the tools whose `-p` is one: `sshpass`, `docker login`. */
@@ -306,14 +352,28 @@ const AWS_CONFIGURE_SECRET = new RegExp(
  * A shell command with the secrets it may carry masked: everything {@link scrubText} masks, then
  * what only a command says: `NAME=value` whose name holds a secret word, flags that name a secret
  * (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of
- * `sshpass` and the registry logins, and the secret `aws configure set` writes. Kept apart from `scrubText`, which masks error text: there a
- * `-p` or a `key=` means something else, and masking it would hide what the error says.
+ * `sshpass` and the registry logins, and the secret `aws configure set` writes. Kept apart from
+ * `scrubText`, which masks error text: there a `-p` or a `key=` means something else, and masking
+ * it would hide what the error says.
+ *
+ * Three values stay, as they hold no secret: the word after `--password-stdin` and
+ * `--with-token`, which take no value; the `yes` or `no` of an ssh option such as
+ * `PasswordAuthentication=no`; and a numeric uid:gid given to `-u` or `--user` of `docker`,
+ * `podman` or `nerdctl`.
  */
 export function scrubCommand(command: string): string {
   return scrubText(command)
-    .replace(SECRET_ASSIGNMENT, `$1$2${MASK}`)
+    .replace(
+      SECRET_ASSIGNMENT,
+      (found: string, start: string, name: string, value: string) =>
+        isOnOffSetting(name, value) ? found : `${start}${name}${MASK}`,
+    )
     .replace(SECRET_FLAG, `$1$2${MASK}`)
-    .replace(USER_FLAG, `$1$2${MASK}`)
+    .replace(
+      USER_FLAG,
+      (found: string, start: string, flag: string, value: string, at: number, all: string) =>
+        isUidGid(value, at + start.length, all) ? found : `${start}${flag}${MASK}`,
+    )
     .replace(MYSQL_PASSWORD, `$1${MASK}`)
     .replace(PASSWORD_P_FLAG, `$1${MASK}`)
     .replace(AWS_CONFIGURE_SECRET, `$1${MASK}`)
@@ -361,6 +421,7 @@ export function scrubText(text: string, redactPathAfter: string[] = []): string 
     .replace(
       SECRET_VALUE,
       (found: string, name: string, value: string, at: number, all: string) => {
+        if (isOnOffSetting(name, value)) return found
         // A quoted value may close inside an unsure address, before the end of its word: the
         // marker stays for the next step to mask the rest of the word.
         const wordGoesOn = /\S/.test(all[at + found.length] ?? "")
