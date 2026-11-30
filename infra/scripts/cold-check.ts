@@ -11,9 +11,8 @@
  * `deno.lock` before and after, and a run that changed it fails.
  *
  * The cache lives under `.volumes/denodir/`, which is gitignored, excluded from formatting and
- * linting by the root `exclude`, skipped by `type-check.ts`, and ignored by the `test` task's own
- * `--ignore` list (that flag replaces `exclude` rather than adding to it, so it names `.volumes`
- * itself). The write grant therefore stays as narrow as the integration tier's. The cache is
+ * linting by the root `exclude`, skipped by `type-check.ts`, and kept out of every test run by the
+ * root `test.exclude`. The write grant therefore stays as narrow as the integration tier's. The cache is
  * removed in a `finally`, whether the tasks pass or fail; a run killed by a signal leaves it
  * behind, inside the gitignored folder.
  *

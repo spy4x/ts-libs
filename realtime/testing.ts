@@ -9,13 +9,7 @@
  * ```bash
  * deno task test realtime/      # unit tier, this package (docs/testing.md has the tiers)
  * deno task test:integration   # integration tier, the whole workspace
- * ```
- *
- * Scoped to just this package:
- *
- * ```bash
- * deno test --no-prompt --allow-read --allow-env --ignore='**\/*.integration.test.ts' realtime/
- * deno test --no-prompt --allow-read --allow-env --allow-net realtime/*.integration.test.ts
+ * deno task test:integration realtime/   # integration tier, this package
  * ```
  *
  * Almost all of the unit tier has no sleeps, no network, no extra permissions: `FakeClock`
