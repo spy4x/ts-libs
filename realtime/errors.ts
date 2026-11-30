@@ -46,15 +46,30 @@ export interface RealtimeRequestErrorOptions {
   fields?: FieldErrors
 }
 
+/** The longest `reason` a frame may carry, in UTF-16 code units; the codec's schema says the same. */
+const REASON_MAX_LENGTH = 128
+
 /**
  * The `reason` and `fields` of `options` that are set, and nothing else, so a frame or body built
- * by spreading it carries no `undefined` keys.
+ * by spreading it carries no `undefined` keys. An empty `reason` counts as unset, and a longer one
+ * is cut to 128 characters without splitting a surrogate pair, so a long host reason never makes
+ * the codec refuse the frame and answer `internal` instead.
  */
 export function errorExtras(options: RealtimeRequestErrorOptions): RealtimeRequestErrorOptions {
+  const reason = options.reason === undefined ? undefined : capReason(options.reason)
   return {
-    ...(options.reason !== undefined ? { reason: options.reason } : {}),
+    ...(reason !== undefined ? { reason } : {}),
     ...(options.fields !== undefined ? { fields: options.fields } : {}),
   }
+}
+
+/** `reason` cut to {@link REASON_MAX_LENGTH}, never inside a surrogate pair; `undefined` when empty. */
+function capReason(reason: string): string | undefined {
+  if (reason === "") return undefined
+  if (reason.length <= REASON_MAX_LENGTH) return reason
+  const last = reason.charCodeAt(REASON_MAX_LENGTH - 1)
+  const isHighSurrogate = last >= 0xd800 && last <= 0xdbff
+  return reason.slice(0, isHighSurrogate ? REASON_MAX_LENGTH - 1 : REASON_MAX_LENGTH)
 }
 
 /**

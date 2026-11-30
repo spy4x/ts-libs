@@ -613,6 +613,11 @@ describe("apiFetch — error body shapes", () => {
     expect(error).toEqual({ status: 502, message: "m", code: "bad_request" })
   })
 
+  it("treats an empty reason as missing", async () => {
+    const error = await errorFor({ error: { code: "forbidden", message: "m", reason: "" } }, 403)
+    expect(error).toEqual({ status: 403, message: "m", code: "forbidden" })
+  })
+
   it("prefers the nested code and message over the top-level ones", async () => {
     expect(
       await errorFor({

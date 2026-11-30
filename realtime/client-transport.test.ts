@@ -1364,6 +1364,28 @@ describe("ClientTransport requests", () => {
     expect(call.error).toMatchObject({ code: "bad_request", reason: "validation", fields })
   })
 
+  it("rejects at once with the code when the reason and fields are malformed", async () => {
+    const harness = createHarness()
+    await harness.open()
+    const call = track(harness.transport.command("note.create"))
+    const [frame] = requestFrames(harness)
+
+    harness.factory.latest.receive(JSON.stringify({
+      kind: "server.error",
+      requestId: frame.id,
+      code: "bad_request",
+      message: "title is missing",
+      reason: 7,
+      fields: { title: "required" },
+    }))
+    await drainMicrotasks()
+
+    expect(call.error).toBeInstanceOf(RealtimeRequestError)
+    expect(call.error).toMatchObject({ code: "bad_request", message: "title is missing" })
+    expect((call.error as RealtimeRequestError).reason).toBeUndefined()
+    expect((call.error as RealtimeRequestError).fields).toBeUndefined()
+  })
+
   it("rejects with RequestTimeoutError when no answer arrives, and ignores the late answer", async () => {
     const harness = createHarness()
     await harness.open()

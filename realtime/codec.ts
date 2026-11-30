@@ -454,7 +454,7 @@ export function createJsonCodec(): MessageCodec {
       } catch (error) {
         return { ok: false, reason: `frame is not JSON: ${describeError(error)}` }
       }
-      const parsed = wireMessageSchema(json)
+      const parsed = wireMessageSchema(withoutBadErrorExtras(json))
       if (parsed instanceof type.errors) {
         return { ok: false, reason: redactIssues(parsed).summary }
       }
@@ -465,6 +465,22 @@ export function createJsonCodec(): MessageCodec {
       return { ok: true, message: parsed }
     },
   }
+}
+
+const errorReasonSchema = type("0 < string <= 128")
+
+/**
+ * A received `server.error` frame without the `reason` or `fields` that break the protocol (an
+ * empty `reason` included), so a malformed detail costs only that detail: dropping the whole frame
+ * would leave the call waiting for its timeout. Any other value comes back as it is.
+ */
+function withoutBadErrorExtras(json: unknown): unknown {
+  if (typeof json !== "object" || json === null || Array.isArray(json)) return json
+  const frame: Record<string, unknown> = { ...json }
+  if (frame.kind !== "server.error") return json
+  if ("reason" in frame && !errorReasonSchema.allows(frame.reason)) delete frame.reason
+  if ("fields" in frame && !fieldErrorsSchema.allows(frame.fields)) delete frame.fields
+  return frame
 }
 
 /** Snapshot of the cursors a handshake advertises, in wire form. */
