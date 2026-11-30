@@ -65,8 +65,9 @@
  *
  * - **Block Kit payloads, event-bus wiring and any other domain-bound glue.** This package ships
  *   clients, not the wiring around them.
- * - **A webhook router.** `verifyWebhookRequest` verifies. Routing, idempotency and retry queues are
- *   the caller's job.
+ * - **A generic router for any provider's webhooks.** `verifyWebhookRequest` verifies. Routing,
+ *   idempotency and retry queues are the caller's job; only Telegram's bot updates have their own
+ *   router, `TelegramBot`.
  * - **Backup, deploy, env tooling.** A project built from the template has them in its own
  *   `infra/scripts/`.
  * - **Email and SMTP**, `server/email`.

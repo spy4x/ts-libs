@@ -15,6 +15,7 @@ import type { ICacheStorage } from "@spy4x/platform/cache"
 import { constantTimeEqualsText } from "@spy4x/platform/tokens"
 import { PayloadTooLargeError, readBoundedJson } from "@spy4x/net/bounded-body"
 import {
+  abortableSleep,
   parseTelegramUpdate,
   type TelegramCallbackQuery,
   type TelegramClient,
@@ -138,6 +139,8 @@ export class TelegramBot {
   readonly #callbacks = new Map<string, TelegramHandler>()
   readonly #flows = new Map<string, Record<string, TelegramStepHandler>>()
   #text: TelegramHandler | undefined
+  /** The last queued update of each person in each chat, by state key. */
+  readonly #queues = new Map<string, Promise<void>>()
 
   constructor(options: TelegramBotOptions) {
     this.#client = options.client
@@ -184,6 +187,10 @@ export class TelegramBot {
    * Routes one update. A handler's error is not caught here, only passed on after the button
    * press is answered; the webhook handler and the polling loop pass it to their `onError`.
    *
+   * Updates from one person in one chat run one at a time, in the order they arrived, so two
+   * answers sent at once each get their own conversation step. This holds within one bot
+   * instance; two processes sharing the store are not ordered.
+   *
    * @returns Whether a handler took the update.
    */
   async handleUpdate(update: TelegramUpdate): Promise<boolean> {
@@ -194,6 +201,25 @@ export class TelegramBot {
       return false
     }
     const key = this.#stateKey(message.chat.id, update.message?.from?.id ?? query?.from.id)
+    // One person's updates run one after another, so two answers sent at once cannot both read
+    // the same step and overwrite each other's next one. This holds inside one process only: two
+    // processes sharing the store can still race, which the store interface cannot prevent.
+    const run = (this.#queues.get(key) ?? Promise.resolve())
+      .then(() => this.#handle(update, message, query, key))
+    const tail = run.then(() => undefined, () => undefined)
+    this.#queues.set(key, tail)
+    tail.then(() => {
+      if (this.#queues.get(key) === tail) this.#queues.delete(key)
+    })
+    return run
+  }
+
+  async #handle(
+    update: TelegramUpdate,
+    message: TelegramMessage,
+    query: TelegramCallbackQuery | undefined,
+    key: string,
+  ): Promise<boolean> {
     let state = await this.#load(key)
     const ctx = this.#context(update, message, query, () => state, (next) => (state = next), key)
 
@@ -251,7 +277,8 @@ export class TelegramBot {
       await ctx.conversation.end()
       return
     }
-    if (!(result.step in this.#flows.get(state.name)!)) {
+    // `in` would also accept a name every object inherits, such as `constructor`.
+    if (!Object.hasOwn(this.#flows.get(state.name)!, result.step)) {
       throw new Error(`Conversation "${state.name}" has no step "${result.step}"`)
     }
     await this.#save(key, { name: state.name, step: result.step, data: result.data ?? state.data })
@@ -319,7 +346,9 @@ export class TelegramBot {
       parsed = undefined
     }
     const state = savedState(parsed)
-    if (state instanceof type.errors || !(state.step in (this.#flows.get(state.name) ?? {}))) {
+    if (
+      state instanceof type.errors || !Object.hasOwn(this.#flows.get(state.name) ?? {}, state.step)
+    ) {
       // A step renamed in a deploy, or a corrupt value: drop it rather than trap the person.
       await this.#conversations.store.del(key)
       return null
@@ -420,7 +449,7 @@ export interface TelegramPollingOptions {
 export async function pollTelegramUpdates(options: TelegramPollingOptions): Promise<void> {
   const { client, signal } = options
   const timeoutSec = options.timeoutSec ?? 30
-  const sleep = options.sleep ?? abortableSleep
+  const sleep = options.sleep ?? ((ms: number, stop: AbortSignal) => abortableSleep(ms, stop))
   let offset: number | undefined
   let failures = 0
   while (!signal.aborted) {
@@ -461,18 +490,4 @@ export async function pollTelegramUpdates(options: TelegramPollingOptions): Prom
       if (signal.aborted) return
     }
   }
-}
-
-/** Waits `ms`, or less when `signal` aborts first. */
-function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) return resolve()
-    const done = () => {
-      clearTimeout(timer)
-      signal.removeEventListener(`abort`, done)
-      resolve()
-    }
-    const timer = setTimeout(done, ms)
-    signal.addEventListener(`abort`, done, { once: true })
-  })
 }

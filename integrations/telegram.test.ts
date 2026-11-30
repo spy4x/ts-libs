@@ -160,6 +160,74 @@ describe(`TelegramClient`, () => {
     expect(calls.length).toBe(1)
   })
 
+  it(`names the method it refuses to call`, async () => {
+    const { client, calls } = fakeTelegram()
+    const result = await client.call(`send message`)
+    expect(result).toEqual({
+      ok: false,
+      code: `invalid_response`,
+      message: `"send message" is not a Bot API method name`,
+      attempts: 0,
+    })
+    expect(calls.length).toBe(0)
+  })
+
+  /** A 429 asking for a 30s wait, so a call that is not cut short would take that long. */
+  const tooManyRequests = () =>
+    Promise.resolve(Response.json(
+      {
+        ok: false,
+        error_code: 429,
+        description: `Too Many Requests`,
+        parameters: { retry_after: 30 },
+      },
+      { status: 429 },
+    ))
+
+  it(`ends at once when aborted while it waits to retry, leaving no timer behind`, async () => {
+    const controller = new AbortController()
+    let requests = 0
+    const client = new TelegramClient({ token: TOKEN }, {
+      fetcher: () => (requests++, tooManyRequests()),
+      // Runs once the wait has started, the way a person cancels during it.
+      onDelay: () => queueMicrotask(() => controller.abort()),
+    })
+    // Tracks the retry wait's timer: the test runner does not report one left pending.
+    const pendingWaits = new Set<number>()
+    const { setTimeout: realSet, clearTimeout: realClear } = globalThis
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      const id = realSet(fn, ms)
+      if ((ms ?? 0) >= 20_000) pendingWaits.add(id)
+      return id
+    }) as typeof setTimeout
+    globalThis.clearTimeout = (id?: number) => {
+      pendingWaits.delete(id!)
+      realClear(id)
+    }
+    try {
+      const startedAt = Date.now()
+      const result = await client.call(`getMe`, {}, { signal: controller.signal })
+      expect(result).toMatchObject({ ok: false, code: `aborted` })
+      expect(requests).toBe(1)
+      expect(Date.now() - startedAt).toBeLessThan(1_000)
+      expect(pendingWaits.size).toBe(0)
+    } finally {
+      globalThis.setTimeout = realSet
+      globalThis.clearTimeout = realClear
+    }
+  })
+
+  it(`ends when aborted during an injected retry wait that never finishes`, async () => {
+    const controller = new AbortController()
+    const client = new TelegramClient({ token: TOKEN }, {
+      fetcher: tooManyRequests,
+      sleep: () => new Promise(() => {}),
+      onDelay: () => queueMicrotask(() => controller.abort()),
+    })
+    const result = await client.call(`getMe`, {}, { signal: controller.signal })
+    expect(result).toMatchObject({ ok: false, code: `aborted` })
+  })
+
   it(`throws on a malformed token without quoting it`, () => {
     expect(() => new TelegramClient({ token: `secret-without-colon` })).toThrow(
       /malformed; expected <digits>:<letters>$/,
@@ -395,6 +463,58 @@ describe(`TelegramBot conversations`, () => {
     const { bot } = renameBot(store)
     expect(await bot.handleUpdate(textUpdate(`hello`))).toBe(false)
     expect(values.size).toBe(0)
+  })
+
+  it(`drops a saved state whose step is a name every object inherits, such as constructor`, async () => {
+    const { store, values } = memoryStore()
+    values.set(
+      `telegram:conversation:42:7`,
+      JSON.stringify({ name: `rename`, step: `constructor`, data: {} }),
+    )
+    const { bot } = renameBot(store)
+    expect(await bot.handleUpdate(textUpdate(`hello`))).toBe(false)
+    expect(values.size).toBe(0)
+  })
+
+  it(`refuses a next step named constructor`, async () => {
+    const { store } = memoryStore()
+    const bot = new TelegramBot({ client: fakeTelegram().client, conversations: { store } })
+      .command(`go`, (ctx) => ctx.conversation.start(`flow`))
+      .conversation(`flow`, { first: () => ({ step: `constructor` }) })
+    await bot.handleUpdate(textUpdate(`/go`))
+    await expect(bot.handleUpdate(textUpdate(`answer`))).rejects.toThrow(
+      `Conversation "flow" has no step "constructor"`,
+    )
+  })
+
+  it(`gives two answers sent at once each their own step`, async () => {
+    const { store } = memoryStore()
+    const { bot, calls } = renameBot(store)
+    await bot.handleUpdate(textUpdate(`/rename`))
+    await Promise.all([
+      bot.handleUpdate(textUpdate(`Budget`)),
+      bot.handleUpdate(textUpdate(`yes`)),
+    ])
+    expect(calls.map((call) => call.params.text)).toEqual([
+      `New name?`,
+      `Sure? yes or no`,
+      `Renamed to Budget`,
+    ])
+  })
+
+  it(`runs a person's next update after the previous one threw`, async () => {
+    const { client } = fakeTelegram()
+    const seen: string[] = []
+    const bot = new TelegramBot({ client })
+      .command(`fail`, () => Promise.reject(new Error(`boom`)))
+      .text((ctx) => void seen.push(ctx.text ?? ``))
+    const [failed, next] = await Promise.allSettled([
+      bot.handleUpdate(textUpdate(`/fail`)),
+      bot.handleUpdate(textUpdate(`after`)),
+    ])
+    expect(failed.status).toBe(`rejected`)
+    expect(next).toEqual({ status: `fulfilled`, value: true })
+    expect(seen).toEqual([`after`])
   })
 
   it(`refuses to register a conversation without a store`, () => {

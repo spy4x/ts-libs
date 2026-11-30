@@ -23,6 +23,8 @@ import {
   releaseResponseBody,
   type RetryPolicy,
   runWithRetry,
+  settle,
+  type Sleeper,
 } from "./retry.ts"
 import { readBoundedJson } from "@spy4x/net/bounded-body"
 
@@ -58,7 +60,7 @@ export type TelegramClientOptions = PostClientOptions
 
 /** Per-call overrides for {@link TelegramClient.call}. */
 export interface TelegramCallOptions {
-  /** Cancels the call. An aborted call resolves with code `aborted`. */
+  /** Cancels the call, also while it waits to retry. An aborted call resolves with code `aborted`. */
   signal?: AbortSignal
   /** Timeout of each attempt, replacing the client's `requestTimeoutMs`. */
   timeoutMs?: number
@@ -256,6 +258,8 @@ type Attempt<T> =
 export class TelegramClient {
   readonly #baseUrl: string
   readonly #transport: PostTransport
+  /** The caller's `sleep`, kept apart so a retry wait can still end early on an abort. */
+  readonly #injectedSleep: Sleeper | undefined
 
   /** @throws {TypeError} When the token or the base URL is malformed. The token is never quoted. */
   constructor(config: TelegramClientConfig, options: TelegramClientOptions = {}) {
@@ -268,6 +272,7 @@ export class TelegramClient {
     }
     this.#baseUrl = `${apiBaseUrl}/bot${config.token}`
     this.#transport = createPostTransport(TELEGRAM_RETRY_POLICY, options)
+    this.#injectedSleep = options.sleep
   }
 
   /**
@@ -280,16 +285,23 @@ export class TelegramClient {
     options: TelegramCallOptions = {},
   ): Promise<TelegramResult<T>> {
     if (!METHOD_SHAPE.test(method)) {
-      return { ok: false, code: `invalid_response`, message: `not a method name`, attempts: 0 }
+      return {
+        ok: false,
+        code: `invalid_response`,
+        message: `${JSON.stringify(method.slice(0, 64))} is not a Bot API method name`,
+        attempts: 0,
+      }
     }
     const transport = this.#transport
     const policy = options.retry === false
       ? { ...transport.policy, maxAttempts: 1 }
       : transport.policy
     const body = JSON.stringify(params)
+    const signal = options.signal
     const run = await runWithRetry<Attempt<T>>({
       policy,
-      sleep: transport.sleep,
+      // An abort cuts the wait; the next attempt then sees it and ends the call as `aborted`.
+      sleep: signal ? (ms) => abortableSleep(ms, signal, this.#injectedSleep) : transport.sleep,
       clock: transport.clock,
       backoff: transport.backoff,
       attempt: async (_attempt, remainingBudgetMs) => {
@@ -404,6 +416,25 @@ export class TelegramClient {
       }
     }
   }
+}
+
+/**
+ * Waits `ms`, or less when `signal` aborts first, and leaves no timer or listener behind.
+ * `wait` replaces the timer, as a test injects one; its promise is raced, not cancelled.
+ * Shared with the bot's polling loop, and not exported from the package.
+ */
+export function abortableSleep(ms: number, signal: AbortSignal, wait?: Sleeper): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve()
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener(`abort`, done)
+      resolve()
+    }
+    signal.addEventListener(`abort`, done, { once: true })
+    const timer = wait ? undefined : setTimeout(done, ms)
+    if (wait) settle(wait(ms)).then(done, done)
+  })
 }
 
 /** Reads Telegram's `{ ok, result }` or `{ ok, error_code, description, parameters }` envelope. */
