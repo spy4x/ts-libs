@@ -11,11 +11,11 @@
  *   pass as `link.thumbBlob`.
  * - **`postBlueskyLink({ session, text, link: { uri, title, description, thumbBlob? }, langs?,
  *   createdAt?, … })`** creates an `app.bsky.feed.post` record (`com.atproto.repo.createRecord`)
- *   with an `app.bsky.embed.external` card. When `link.uri` appears in `text`, its first
- *   occurrence gets a link facet, with the UTF-8 byte offsets the protocol counts in. Text over
- *   300 graphemes or 3,000 UTF-8 bytes is refused, as the post lexicon limits it. Answers
- *   `{ uri, cid, url }`: the `at://` address, the record's content id and the
- *   `https://bsky.app/profile/<did>/post/<rkey>` page.
+ *   with an `app.bsky.embed.external` card. When `link.uri` appears in `text`, its first whole
+ *   occurrence (not part of a longer URL) gets a link facet, with the UTF-8 byte offsets the
+ *   protocol counts in. Text over 300 graphemes or 3,000 UTF-8 bytes is refused, as the post
+ *   lexicon limits it. Answers `{ uri, cid, url }`: the `at://` address, the record's content id
+ *   and the `https://bsky.app/profile/<did>/post/<rkey>` page.
  * - **`findBlueskyPostByLink({ actor, uri, maxPages?, … })`** reads the author's feed
  *   (`app.bsky.feed.getAuthorFeed`, 100 posts a page, {@link BLUESKY_FEED_PAGES} pages by default)
  *   and answers the author's own post whose card or link facet points at `uri`, or `null`.
@@ -312,9 +312,21 @@ const graphemeCount = (text: string): number => {
 
 const utf8 = (text: string): number => new TextEncoder().encode(text).byteLength
 
-/** A link facet over the first occurrence of `uri` in `text`, or `undefined`. */
+/** What may follow a whole URL: the end, a space, or closing punctuation and then one of those. */
+const URL_END = /^(?:$|\s|[.,;:!?)\]}'"]+(?:$|\s))/u
+
+/** What may come before a whole URL: the start, a space, or opening punctuation. */
+const URL_START = /(?:^|[\s(\[{'"<])$/u
+
+/**
+ * A link facet over the first whole occurrence of `uri` in `text`, or `undefined`. An occurrence
+ * inside a longer URL (`…/hello-world` or `…?to=…/hello` for `…/hello`) is skipped.
+ */
 const linkFacet = (text: string, uri: string) => {
-  const at = text.indexOf(uri)
+  let at = text.indexOf(uri)
+  const whole = (at: number) =>
+    URL_START.test(text.slice(0, at)) && URL_END.test(text.slice(at + uri.length))
+  while (at !== -1 && !whole(at)) at = text.indexOf(uri, at + 1)
   if (at === -1) return undefined
   const byteStart = utf8(text.slice(0, at))
   return {

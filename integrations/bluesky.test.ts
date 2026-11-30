@@ -175,6 +175,89 @@ Deno.test("adds no facet when the link is not in the text, and puts the thumb on
   assertEquals((record.embed as { external: { thumb: unknown } }).external.thumb, thumb)
 })
 
+Deno.test("puts the facet on the whole link, not on a longer URL that starts with it", async () => {
+  const { calls, fetcher } = stub(created)
+  const text = `See ${LINK}-world and ${LINK}.`
+  await postBlueskyLink({
+    session: SESSION,
+    text,
+    link: CARD,
+    createdAt: CREATED_AT,
+    fetch: fetcher,
+  })
+  const record = (calls[0].body as { record: { facets: { index: unknown }[] } }).record
+  const byteStart = text.lastIndexOf(LINK)
+  assertEquals(record.facets[0].index, { byteStart, byteEnd: byteStart + LINK.length })
+})
+
+Deno.test("adds no facet when the link is the tail of a longer URL", async () => {
+  const { calls, fetcher } = stub(created)
+  await postBlueskyLink({
+    session: SESSION,
+    text: `See https://evil.example/r?to=${LINK}`,
+    link: CARD,
+    createdAt: CREATED_AT,
+    fetch: fetcher,
+  })
+  assertEquals("facets" in (calls[0].body as { record: object }).record, false)
+})
+
+Deno.test("adds no facet when the link appears only inside a longer URL", async () => {
+  const { calls, fetcher } = stub(created)
+  await postBlueskyLink({
+    session: SESSION,
+    text: `See ${LINK}/part-2`,
+    link: CARD,
+    createdAt: CREATED_AT,
+    fetch: fetcher,
+  })
+  assertEquals("facets" in (calls[0].body as { record: object }).record, false)
+})
+
+Deno.test("retries a sign-in after a 5xx, since a second session is harmless", async () => {
+  const { calls, fetcher } = stub((n) =>
+    n === 1 ? json({ error: "InternalServerError" }, 502) : json({
+      did: DID,
+      handle: "seed.example.com",
+      accessJwt: JWT,
+    })
+  )
+  const result = await createBlueskySession({
+    identifier: "seed.example.com",
+    appPassword: PASSWORD,
+    fetch: fetcher,
+    sleep: recorder().sleep,
+  })
+  assertEquals(result.success, true)
+  assertEquals(calls.length, 2)
+})
+
+Deno.test("does not post again after an unreadable 2xx answer, and says the post may exist", async () => {
+  const { calls, fetcher } = stub(() => new Response("<html>ok</html>", { status: 200 }))
+  const result = await postBlueskyLink({
+    session: SESSION,
+    text: "Hi",
+    link: CARD,
+    fetch: fetcher,
+    sleep: recorder().sleep,
+  })
+  assertEquals(calls.length, 1)
+  assertStringIncludes(result.error, "bluesky answer unreadable (not JSON)")
+  assertStringIncludes(result.error, "the post may exist")
+})
+
+Deno.test("keeps the access token out of an upload error", async () => {
+  const { fetcher } = stub(() => json({ error: "ExpiredToken", message: `bad ${JWT}` }, 400))
+  const result = await uploadBlueskyBlob({
+    session: SESSION,
+    data: new Uint8Array([1]),
+    mimeType: "image/png",
+    fetch: fetcher,
+  })
+  assertStringIncludes(result.error, "HTTP 400: ExpiredToken: bad <REDACTED:TOKEN>")
+  assert(!result.error.includes(JWT))
+})
+
 Deno.test("accepts 300 graphemes and refuses 301, counting a combined letter as one", async () => {
   const { calls, fetcher } = stub(created)
   const letter = "é" // two code points, one grapheme

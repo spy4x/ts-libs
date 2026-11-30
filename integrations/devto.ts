@@ -46,6 +46,7 @@
 
 import { type } from "arktype"
 import { readBoundedJson } from "@spy4x/net/bounded-body"
+import { redactSecret } from "./_json-request.ts"
 import { createPostTransport, type PostTransport } from "./_post.ts"
 import {
   describeTransportError,
@@ -104,7 +105,7 @@ export interface DevtoArticleRef {
   url: string
 }
 
-/** Settings both calls share. */
+/** Settings all three calls share. */
 export interface DevtoClientOptions {
   /** Dev.to API key, from Settings → Extensions. Never logged. */
   apiKey: string
@@ -225,7 +226,7 @@ interface RequestSpec {
 
 /** Removes control characters and the key from Forem's error text, then caps it. */
 const cleanMessage = (text: string, apiKey: string): string => {
-  const clean = text.replace(/\p{Cc}+/gu, " ").split(apiKey).join("<REDACTED:API_KEY>").trim()
+  const clean = redactSecret(text.replace(/\p{Cc}+/gu, " "), apiKey, "<REDACTED:API_KEY>").trim()
   return clean.length > MAX_MESSAGE_CHARS ? `${clean.slice(0, MAX_MESSAGE_CHARS)}...` : clean
 }
 

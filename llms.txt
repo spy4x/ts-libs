@@ -330,7 +330,7 @@ DEVTO_MAX_PAGES	constant	@spy4x/integrations/devto	Pages the lookup reads at mos
 DEVTO_MAX_TAGS	constant	@spy4x/integrations/devto	The most tags Dev.to accepts on one article.
 DEVTO_PAGE_SIZE	constant	@spy4x/integrations/devto	Articles asked for per page of the lookup: the API's documented maximum.
 DevtoArticleRef	interface	@spy4x/integrations/devto	A Dev.to article: its numeric id and public address.
-DevtoClientOptions	interface	@spy4x/integrations/devto	Settings both calls share.
+DevtoClientOptions	interface	@spy4x/integrations/devto	Settings all three calls share.
 DevtoCreateResult	type	@spy4x/integrations/devto	Outcome of createDevtoArticle: the new article on success, `error` on failure.
 DevtoFindResult	type	@spy4x/integrations/devto	Outcome of findDevtoArticleByCanonical: the article, or `null` when none of the key's articles has that canonical address.
 DevtoResultsResult	type	@spy4x/integrations/devto	Outcome of readDevtoArticleResults: the article's ShareResults (`score` is always `null`), or `null` when none of the key's articles has that id.
@@ -388,7 +388,7 @@ IndexNowResult	interface	@spy4x/integrations/indexnow	Outcome of a submission: `
 submitIndexNow	function	@spy4x/integrations/indexnow	Submits `urls` to IndexNow and reports the outcome.
 @spy4x/integrations/linkedin	module	@spy4x/integrations/linkedin	LinkedIn: sign a member in once, then share a link on their own profile.
 LINKEDIN_DEFAULT_SCOPES	constant	@spy4x/integrations/linkedin	The scopes that sign a member in and let the app post as them.
-LINKEDIN_MAX_COMMENTARY	constant	@spy4x/integrations/linkedin	The longest `commentary` LinkedIn accepts, in characters.
+LINKEDIN_MAX_COMMENTARY	constant	@spy4x/integrations/linkedin	The longest `commentary` LinkedIn accepts, in characters, counted after escaping.
 LINKEDIN_VERSION	constant	@spy4x/integrations/linkedin	The Posts API version sent by default, `YYYYMM`: the newest LinkedIn listed in 2026-10.
 LinkedinMember	interface	@spy4x/integrations/linkedin	The signed-in member.
 LinkedinMemberOptions	interface	@spy4x/integrations/linkedin	Settings the member's calls share.
@@ -2601,4 +2601,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 ecbe53847394d2793a421ea00f3b489c7f739f850e21ed9dec8403a003c7c640
+# export surface: sha256 6fc5ec1e75b65922872a0259acb150f4a7ebde5cd83741fe5d6542ce3a6f94d1

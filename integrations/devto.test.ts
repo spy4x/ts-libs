@@ -292,6 +292,18 @@ Deno.test("pages through the key's articles until it finds the canonical address
   assertEquals(calls[0].headers.get("accept"), "application/vnd.forem.api-v1+json")
 })
 
+Deno.test("answers the matching article, not the first one on its page", async () => {
+  const { fetcher } = stub(() =>
+    json([entry(7, "https://seedsaas.com/blog/other"), entry(8, ARTICLE.canonical_url)])
+  )
+  const result = await findDevtoArticleByCanonical({
+    apiKey: KEY,
+    canonicalUrl: ARTICLE.canonical_url,
+    fetch: fetcher,
+  })
+  assertEquals(result.output, { id: 8, url: "https://dev.to/seed/post-8" })
+})
+
 Deno.test("answers null once an empty page shows no article has the address", async () => {
   const { calls, fetcher } = stub((n) => json(n === 1 ? [entry(1, "https://a.example/")] : []))
   const result = await findDevtoArticleByCanonical({
@@ -379,6 +391,29 @@ Deno.test("reads views, reactions and comments of the key's article with that id
     "https://dev.to/api/articles/me/all?page=2&per_page=1000",
   ])
   assertEquals(calls[1].headers.get("api-key"), KEY)
+})
+
+Deno.test("reads the counts of the article with the id, not of the first one on its page", async () => {
+  const { fetcher } = stub(() =>
+    json([
+      stats(1, { page_views_count: 5, public_reactions_count: 1, comments_count: 0 }),
+      stats(42, { page_views_count: 310, public_reactions_count: 12, comments_count: 3 }),
+    ])
+  )
+  const result = await readDevtoArticleResults({ apiKey: KEY, id: 42, fetch: fetcher })
+  assertEquals(result.output, { views: 310, reactions: 12, comments: 3, score: null })
+})
+
+Deno.test("puts the api key in an error neither as it is nor URL-encoded", async () => {
+  const key = "s3cr3t/DEVTO+key="
+  const { fetcher } = stub(() =>
+    json({ error: `bad ${key} in ?api_key=${encodeURIComponent(key)}` }, 401)
+  )
+  const result = await createDevtoArticle({ apiKey: key, article: ARTICLE, fetch: fetcher })
+  assertEquals(
+    result.error,
+    "dev.to answered HTTP 401: bad <REDACTED:API_KEY> in ?api_key=<REDACTED:API_KEY>",
+  )
 })
 
 Deno.test("reports views as null when Forem leaves page_views_count out", async () => {

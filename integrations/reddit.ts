@@ -49,7 +49,10 @@ export interface RedditClientOptions extends ReadClientOptions {
   userAgent: string
 }
 
-/** Options for {@link readRedditPostResults}: the post's id (`1abc2d` or `t3_1abc2d`) or address. */
+/**
+ * Options for {@link readRedditPostResults}: the post's id (`1abc2d` or `t3_1abc2d`, in any case)
+ * or address.
+ */
 export interface ReadRedditPostResultsOptions extends RedditClientOptions {
   id?: string
   url?: string
@@ -171,10 +174,11 @@ export const readRedditPostResults = async (
   if ((options.id === undefined) === (options.url === undefined)) {
     return failure("invalid options: give exactly one of id and url")
   }
+  // Base 36 ignores case, as `postIdFromUrl` does; Reddit lists ids in lower case.
   const id = options.url !== undefined
     ? postIdFromUrl(options.url)
     : typeof options.id === "string"
-    ? options.id.replace(/^t3_/, "")
+    ? options.id.toLowerCase().replace(/^t3_/, "")
     : undefined
   if (id === undefined || !ID_SHAPE.test(id)) {
     return failure(

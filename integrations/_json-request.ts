@@ -92,10 +92,21 @@ export type JsonOutcome =
     retryAfterMs?: number
   }
 
+/**
+ * Replaces `secret` in `text` with `marker`, both as it is and URL-encoded, since a provider that
+ * echoes a query string or a form body echoes the encoded form.
+ */
+export const redactSecret = (text: string, secret: string, marker: string = REDACTED): string => {
+  if (secret === "") return text
+  const clean = text.split(secret).join(marker)
+  const encoded = encodeURIComponent(secret)
+  return encoded === secret ? clean : clean.split(encoded).join(marker)
+}
+
 /** Removes control characters and every secret from provider text, then caps it. */
 export const cleanText = (text: string, secrets: readonly string[]): string => {
   let clean = text.replace(/\p{Cc}+/gu, " ")
-  for (const secret of secrets) if (secret !== "") clean = clean.split(secret).join(REDACTED)
+  for (const secret of secrets) clean = redactSecret(clean, secret)
   clean = clean.trim()
   return clean.length > MAX_MESSAGE_CHARS ? `${clean.slice(0, MAX_MESSAGE_CHARS)}...` : clean
 }

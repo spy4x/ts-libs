@@ -80,7 +80,7 @@ export const LINKEDIN_VERSION = "202610"
 /** The scopes that sign a member in and let the app post as them. */
 export const LINKEDIN_DEFAULT_SCOPES: readonly string[] = ["openid", "profile", "w_member_social"]
 
-/** The longest `commentary` LinkedIn accepts, in characters. */
+/** The longest `commentary` LinkedIn accepts, in characters, counted after escaping. */
 export const LINKEDIN_MAX_COMMENTARY = 3000
 
 const MAX_BYTES = 64 * 1024
@@ -144,7 +144,10 @@ export interface LinkedinShareLink {
 export interface PostLinkedinShareOptions extends LinkedinMemberOptions {
   /** `urn:li:person:<sub>`, from {@link readLinkedinMember}. */
   authorUrn: string
-  /** Plain text, at most {@link LINKEDIN_MAX_COMMENTARY} characters. */
+  /**
+   * Plain text, at most {@link LINKEDIN_MAX_COMMENTARY} characters after escaping: each reserved
+   * character, such as `(` or `@`, counts twice.
+   */
   commentary: string
   link: LinkedinShareLink
   /** `YYYYMM`; {@link LINKEDIN_VERSION} by default. */
@@ -379,6 +382,13 @@ export const postLinkedinShare = async (
   if (webUrl(share.link.url) === undefined) {
     return failure("invalid share: link.url must be an http or https URL")
   }
+  // LinkedIn counts the escaped text, so a text near the limit can pass above and still be over.
+  const commentary = escapeCommentary(share.commentary)
+  if (commentary.length > LINKEDIN_MAX_COMMENTARY) {
+    return failure(
+      `invalid share: commentary is over ${LINKEDIN_MAX_COMMENTARY} characters once escaped`,
+    )
+  }
   const transport = createJsonTransport(options)
   if (typeof transport === "string") return failure(transport)
 
@@ -394,7 +404,7 @@ export const postLinkedinShare = async (
     }),
     body: JSON.stringify({
       author: options.authorUrn,
-      commentary: escapeCommentary(share.commentary),
+      commentary,
       visibility: "PUBLIC",
       distribution: {
         feedDistribution: "MAIN_FEED",

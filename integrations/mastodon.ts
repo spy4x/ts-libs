@@ -19,6 +19,9 @@
  *   capped at 200 characters and has the token replaced by `<REDACTED:TOKEN>`.
  * - **Answers are checked.** Bodies are read under a byte cap and validated with arktype.
  *   `instanceUrl` must be a bare `https` origin, and a status `url` that is not `https` is refused.
+ * - **The instance must be public.** Without a caller's `fetch`, both functions first check that
+ *   the instance's host resolves only to public addresses, so a mistyped or hostile
+ *   `instanceUrl` cannot reach a private network. A caller that passes `fetch` owns that check.
  * - `429` is waited out with `Retry-After`, up to 30 s; three attempts at most. Both functions
  *   answer `{ success, output, error }` and never throw.
  *
@@ -37,6 +40,7 @@
  */
 
 import { type } from "arktype"
+import { validatePublicUrl } from "@spy4x/net/url-policy"
 import {
   createJsonTransport,
   failure,
@@ -144,6 +148,30 @@ const prepare = (options: MastodonClientOptions, token: unknown, required: boole
   return typeof transport === "string" ? transport : { origin, transport }
 }
 
+/**
+ * Without a caller's `fetch`, refuses an instance whose host is not a public address, so an
+ * operator-entered `instanceUrl` cannot reach a private network. The DNS lookup gets the request
+ * timeout. A caller that passes `fetch` owns this check. Returns why it failed, or `undefined`.
+ */
+const checkPublicHost = async (
+  origin: string,
+  options: MastodonClientOptions,
+): Promise<string | undefined> => {
+  if (options.fetch !== undefined) return undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("timed out")), options.requestTimeoutMs ?? 30_000)
+  })
+  try {
+    await Promise.race([validatePublicUrl(origin, { allowHttp: false }), deadline])
+    return undefined
+  } catch {
+    return "invalid options: instanceUrl must be a public address that resolves in time"
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const headersFor = (token: string | undefined): Headers => {
   const headers = new Headers({ Accept: "application/json" })
   if (token !== undefined) headers.set("Authorization", `Bearer ${token}`)
@@ -162,6 +190,8 @@ export const postMastodonStatus = async (
 ): Promise<MastodonPostResult> => {
   const prepared = prepare(options, options?.accessToken, true)
   if (typeof prepared === "string") return failure(prepared)
+  const hostError = await checkPublicHost(prepared.origin, options)
+  if (hostError !== undefined) return failure(hostError)
   const input = PostInput({
     status: options.status,
     idempotencyKey: options.idempotencyKey,
@@ -215,6 +245,8 @@ export const readMastodonStatusResults = async (
   if (typeof options.statusId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(options.statusId)) {
     return failure("invalid options: statusId must be a Mastodon status id")
   }
+  const hostError = await checkPublicHost(prepared.origin, options)
+  if (hostError !== undefined) return failure(hostError)
   const outcome = await sendJson(prepared.transport, {
     service: SERVICE,
     method: "GET",
