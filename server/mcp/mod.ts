@@ -4,8 +4,10 @@
  * 2024-11-05, Streamable HTTP as a `Request` to `Response` function, and a stdio loop over Web
  * Streams.
  *
+ * Over HTTP, for a remote client:
+ *
  * ```ts
- * import { createMcpHttpHandler, createMcpServer, serveMcpStdio } from "@spy4x/server/mcp"
+ * import { createMcpHttpHandler, createMcpServer } from "@spy4x/server/mcp"
  *
  * const server = createMcpServer({ name: "notes", version: "1.0.0" })
  * server.tool({
@@ -14,7 +16,17 @@
  *   inputSchema: { type: "object", properties: { a: {}, b: {} }, required: ["a", "b"] },
  * }, ({ a, b }) => ({ sum: Number(a) + Number(b) }))
  *
- * Deno.serve(createMcpHttpHandler(server)) // or, for a local client:
+ * Deno.serve(createMcpHttpHandler(server))
+ * ```
+ *
+ * Over stdio, for a local client that starts the server as a process:
+ *
+ * ```ts
+ * import { createMcpServer, serveMcpStdio } from "@spy4x/server/mcp"
+ *
+ * const server = createMcpServer({ name: "notes", version: "1.0.0" })
+ * server.tool({ name: "ping", inputSchema: { type: "object" } }, () => "pong")
+ *
  * await serveMcpStdio(server, { readable: Deno.stdin.readable, writable: Deno.stdout.writable })
  * ```
  *

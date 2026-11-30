@@ -89,6 +89,18 @@ describe("2026-07-28 requests", () => {
     assertEquals(r.structuredContent, { n: 2 })
   })
 
+  for (const value of [[1, 2], null, "text", new Date(0)]) {
+    it(`leaves out structuredContent when the tool returns ${JSON.stringify(value)}`, async () => {
+      const server = createMcpServer({ name: "n", version: "1" })
+      const outputSchema = { type: "object" as const }
+      server.tool({ name: "odd", inputSchema: { type: "object" }, outputSchema }, () => value)
+      const answer = await server.handle(modern("tools/call", { name: "odd" }))
+      const r = (answer as JsonRpcResponse).result as Record<string, unknown>
+      assertEquals(r.content, [{ type: "text", text: JSON.stringify(value) }])
+      assertEquals("structuredContent" in r, false)
+    })
+  }
+
   it("turns a thrown tool error into an isError result with its message", async () => {
     const r = await result(modern("tools/call", { name: "throws" }))
     assertEquals([r.isError, r.content], [true, [{ type: "text", text: "boom" }]])
@@ -210,6 +222,17 @@ describe("batches", () => {
       assertEquals((await one(batch, { protocolVersion: version })).error?.code, -32600)
     })
   }
+
+  it("refuses a 2026-07-28 item inside a batch with -32600, answering the others", async () => {
+    let calls = 0
+    const server = createMcpServer({ name: "n", version: "1" })
+    server.tool({ name: "count", inputSchema: { type: "object" } }, () => ++calls)
+    const mixed = [legacy("ping", {}, 1), modern("tools/call", { name: "count" })]
+    mixed[1].id = 2
+    const answer = await server.handle(mixed, { session: { protocolVersion: "2025-03-26" } })
+    const [ping, refused] = answer as JsonRpcResponse[]
+    assertEquals([ping.result, refused.id, refused.error?.code, calls], [{}, 2, -32600, 0])
+  })
 
   it("answers a batch of exactly 20", async () => {
     const twenty = Array.from({ length: 20 }, (_, i) => legacy("ping", {}, i))

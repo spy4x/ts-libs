@@ -1923,15 +1923,15 @@ DEFAULT_LOCKOUT_COLUMNS	constant	@spy4x/server/lockout/postgres	`subject`, `fail
 LockoutColumns	interface	@spy4x/server/lockout/postgres	The column names the store reads and writes.
 createPostgresLockoutStore	function	@spy4x/server/lockout/postgres	Builds the store.
 @spy4x/server/mcp	module	@spy4x/server/mcp	An MCP server's protocol, with no dependency beyond web standards: tools, the stateless 2026-07-28 revision, the `initialize` handshake for 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05, Streamable HTTP as a `Request` to `Response` function, and a stdio loop over Web Streams.
-BATCH_PROTOCOL_VERSION	constant	@spy4x/server/mcp	The one revision with JSON-RPC batches: added in 2025-03-26, removed in 2025-06-18.
-CACHE_SCOPE	constant	@spy4x/server/mcp	`private`, because a tool list may depend on who is asking.
-CACHE_TTL_MS	constant	@spy4x/server/mcp	How long a client may cache `server/discover` and `tools/list`.
+BATCH_PROTOCOL_VERSION	constant	@spy4x/server/mcp	Deprecated: Removed in 2.0; internal. The one revision with JSON-RPC batches: added in 2025-03-26, removed in 2025-06-18.
+CACHE_SCOPE	constant	@spy4x/server/mcp	Deprecated: Removed in 2.0; internal. `private`, because a tool list may depend on who is asking.
+CACHE_TTL_MS	constant	@spy4x/server/mcp	Deprecated: Removed in 2.0; internal. How long a client may cache `server/discover` and `tools/list`.
 DEFAULT_MCP_MAX_BODY_BYTES	constant	@spy4x/server/mcp	The default body cap: far above any tool call, far below what would strain memory.
 JsonRpcError	interface	@spy4x/server/mcp	A JSON-RPC error object.
 JsonRpcResponse	interface	@spy4x/server/mcp	A JSON-RPC response: `result` on success, `error` on failure.
 JsonSchemaObject	interface	@spy4x/server/mcp	A JSON Schema describing an object, as MCP requires for `inputSchema` and `outputSchema`.
 LEGACY_PROTOCOL_VERSIONS	constant	@spy4x/server/mcp	Revisions served through the `initialize` handshake, newest first.
-MAX_BATCH_SIZE	constant	@spy4x/server/mcp	Most messages one batch may hold; a larger batch is refused whole, before any is run.
+MAX_BATCH_SIZE	constant	@spy4x/server/mcp	Deprecated: Removed in 2.0; internal. Most messages one batch may hold; a larger batch is refused whole, before any is run.
 META_CLIENT_CAPABILITIES	constant	@spy4x/server/mcp	The `_meta` key a 2026-07-28 request carries the client's capabilities in.
 META_PROTOCOL_VERSION	constant	@spy4x/server/mcp	The `_meta` key a 2026-07-28 request names its revision with.
 MODERN_PROTOCOL_VERSION	constant	@spy4x/server/mcp	The current, stateless protocol revision.
@@ -2601,4 +2601,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 2f5e3074cb83abca0bcf2cab445d4f7956afac9e63687ab4617241a0488ef5f6
+# export surface: sha256 0f4edacafe1ece3ea4794cd13a7396dac95c21193afb1667d8e06ee0a6cbbeca
