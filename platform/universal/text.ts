@@ -18,8 +18,7 @@
  * Arabic or Hebrew letter, where they are vowel marks most people do not type. In Devanagari, Thai
  * and similar scripts the marks are vowel signs and part of the spelling, so they stay.
  */
-const ACCENTS =
-  /([\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Hebrew}])\p{M}+/gu
+const ACCENTS = /([\p{sc=Latin}\p{sc=Greek}\p{sc=Cyrillic}\p{sc=Arabic}\p{sc=Hebrew}])\p{M}+/gu
 /** Common letters whose stroke is not a combining mark, so `NFD` leaves them whole. */
 const STROKED: Record<string, string> = { "đ": "d", "ł": "l", "ø": "o", "ħ": "h", "ŧ": "t" }
 const ASCII = /^[ -~]*$/
@@ -169,10 +168,11 @@ const SPELLED_IN_SLUG = /[ßæœþðђјљњћџѕ]/g
  * The text goes through {@link slugify}, then {@link cyrillicToLatin}, so `"Футболка"` is
  * `"futbolka"`. Latin letters without an `a-z` form are spelled out (`ß` is `ss`, `æ` is `ae`),
  * and so are the Serbian and Macedonian Cyrillic letters (`љ` is `lj`). Letters of any other script
- * are dropped, and so is a word made only of them. When `maxLength` is given, the slug is cut to it
- * before dashes at either end are dropped, so a cut never ends on a dash. The result matches
- * `^[a-z0-9]+(?:-[a-z0-9]+)*$`, or is `""` when nothing is left; the caller picks a fallback.
- * Every step is a linear scan, so a long untrusted text costs time in proportion to its length.
+ * are dropped, and so is a word made only of them. Dashes at either end are dropped before the
+ * slug is cut to `maxLength`, and a dash the cut leaves at the end is dropped too. The result
+ * matches `^[a-z0-9]+(?:-[a-z0-9]+)*$`, or is `""` when nothing is left; the caller picks a
+ * fallback. Every step is a linear scan, so a long untrusted text costs time in proportion to its
+ * length.
  *
  * @example
  * ```ts
@@ -191,7 +191,7 @@ export function asciiSlug(text: string, maxLength?: number): string {
     .replace(SPELLED_IN_SLUG, (letter) => SLUG_SPELLINGS[letter])
     .replace(/[^a-z0-9-]+/g, "")
     .replace(/-{2,}/g, "-")
-  return slug.slice(0, maxLength).replace(/^-+|-+$/g, "")
+  return slug.replace(/^-+|-+$/g, "").slice(0, maxLength).replace(/-+$/, "")
 }
 
 /**
@@ -660,7 +660,10 @@ export function swapLayout(value: string): string {
   return swapped
 }
 
-/** Cyrillic letters that {@link fold} leaves (`й` and `ё` fold to `и` and `е`) and their Latin spelling. */
+/**
+ * Cyrillic letters that {@link fold} leaves (`й` and `ё` fold to `и` and `е`) and their Latin
+ * spelling.
+ */
 const CYRILLIC_LETTERS = "абвгґдеєжзиіклмнопрстуфхцчшщъыьэюя"
 const LATIN_SPELLINGS =
   "a b v g g d e e zh z i i k l m n o p r s t u f h ts ch sh shch _ y _ e yu ya"

@@ -209,6 +209,11 @@ describe("asciiSlug", () => {
     expect(asciiSlug("Café déjà vu", 100)).toBe("cafe-deja-vu")
   })
 
+  it("drops a leading dash before it cuts, so the cut keeps maxLength letters", () => {
+    expect(asciiSlug("你好 world", 3)).toBe("wor")
+    expect(asciiSlug("-- ab cd", 4)).toBe("ab-c")
+  })
+
   it("refuses a maxLength that is not a positive integer", () => {
     for (const maxLength of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => asciiSlug("x", maxLength)).toThrow(RangeError)
@@ -237,12 +242,14 @@ describe("asciiSlug", () => {
     }
   })
 
-  it("handles a 300,000-character untrusted text in linear time", () => {
-    const text = "Ъ-!你a".repeat(60_000)
+  it("handles a 600,000-character untrusted text in linear time", () => {
+    const text = "Ъ-!你a".repeat(120_000)
     const started = performance.now()
     const slug = asciiSlug(text)
-    expect(performance.now() - started).toBeLessThan(1_000)
-    expect(slug).toBe(Array(60_000).fill("a").join("-"))
+    // A generous bound, so a loaded machine passes. A quadratic scan took 16 s on half this text
+    // under load, so on this text it takes about a minute.
+    expect(performance.now() - started).toBeLessThan(10_000)
+    expect(slug).toBe(Array(120_000).fill("a").join("-"))
   })
 })
 
