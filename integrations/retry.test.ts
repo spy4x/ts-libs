@@ -163,6 +163,16 @@ describe("createExponentialBackoff jitter", () => {
     }
   })
 
+  it("never jitters a Retry-After delay, so it is never shortened", () => {
+    for (const random of [0, 0.25, 0.5, 0.999]) {
+      expect(createExponentialBackoff(jitteredPolicy, () => random)(1, 2000)).toBe(2000)
+    }
+  })
+
+  it("still clamps a jittered Retry-After delay to maxDelayMs", () => {
+    expect(createExponentialBackoff(jitteredPolicy, () => 0)(1, 60_000)).toBe(10_000)
+  })
+
   it("still clamps a jittered delay to maxDelayMs", () => {
     const nearCeiling = { ...jitteredPolicy, baseDelayMs: 9500, maxDelayMs: 10_000 }
     expect(createExponentialBackoff(nearCeiling, () => 1)(1)).toBe(10_000)
