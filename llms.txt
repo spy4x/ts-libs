@@ -1303,7 +1303,7 @@ TextSafeString	type	@spy4x/platform/validation/predicates	A string `textSafeStri
 TimeZoneName	type	@spy4x/platform/validation/predicates	An IANA time zone name `timeZoneName` accepts, such as `Europe/Berlin`.
 ValidEmailAddress	type	@spy4x/platform/validation/predicates	An email address `emailAddress` accepts.
 emailAddress	constant	@spy4x/platform/validation/predicates	A bare email address isEmailAddress accepts.
-hasHeaderControlCharacters	function	@spy4x/platform/validation/predicates	True when `value` contains a code point ≤ 31 or 127 — unsafe in any HTTP header.
+hasHeaderControlCharacters	function	@spy4x/platform/validation/predicates	True when `value` contains a code point ≤ 31, 127 to 159 (`DEL` and the C1 controls), or U+2028/U+2029 — unsafe in any HTTP header.
 hasTextControlCharacters	function	@spy4x/platform/validation/predicates	True when `value` contains a code point ≤ 31 other than TAB/LF/CR, or 127 — unsafe in stored free text.
 headerSafeString	constant	@spy4x/platform/validation/predicates	`string` that is safe to place in a header value (no control characters at all).
 honeypotField	constant	@spy4x/platform/validation/predicates	The honeypot field: present and an empty string.
@@ -2600,4 +2600,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 7c4eda0f259b222c580c87cdef719f7d2d0325b4c7b6e32344d2dfe2e68d97e8
+# export surface: sha256 d898148166dba48bfc5d84e0ba3f6d6eaf909e3cc43124ecc865200e9f08e2a6

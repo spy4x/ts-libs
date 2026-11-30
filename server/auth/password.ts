@@ -804,10 +804,12 @@ export function createPasswordSignIn(options: PasswordSignInOptions): PasswordSi
       if (outcome === ChallengeOutcome.Missing) outcome = await attempt(codeDigest)
       if (outcome === ChallengeOutcome.LockedOut) throw new PasswordSignInError("locked-out")
       if (outcome !== ChallengeOutcome.Matched) throw new PasswordSignInError("invalid-code")
+      // Hash before cancelling anything: a hasher that throws must leave the address's other codes
+      // working, or the person is left with no code at all.
+      const secret = await hashNewPassword(newPassword)
       // The code is spent: cancel the address's other reset codes. A store without the optional
       // method leaves them working until they expire.
       await store.deleteChallenges?.(PASSWORD_RESET_PURPOSE, prefix)
-      const secret = await hashNewPassword(newPassword)
 
       const key = await store.findKey(PASSWORD_METHOD, email)
       if (!key) throw new PasswordSignInError("no-account")

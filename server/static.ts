@@ -120,10 +120,10 @@ export function contentTypeFor(path: string): string {
 function isSafeSegment(segment: string): boolean {
   if (segment === "" || segment === "." || segment === "..") return false
   if (segment.includes("\\")) return false
-  // Control characters, including NUL, never appear in a real filename and are
-  // how a truncated path string is smuggled past a later check.
+  // Control characters, C0 with NUL, DEL and C1, never appear in a real filename
+  // and are how a truncated path string is smuggled past a later check.
   // deno-lint-ignore no-control-regex
-  return !/[\u0000-\u001f\u007f]/.test(segment)
+  return !/[\u0000-\u001f\u007f-\u009f]/.test(segment)
 }
 
 /**
@@ -156,7 +156,7 @@ export function resolveStaticPath(requestPath: string, root: string): StaticPath
 
   if (decoded.includes("\\")) return { ok: false, reason: "backslash" }
   // deno-lint-ignore no-control-regex
-  if (/[\u0000-\u001f\u007f]/.test(decoded)) {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(decoded)) {
     return { ok: false, reason: "control_character" }
   }
 

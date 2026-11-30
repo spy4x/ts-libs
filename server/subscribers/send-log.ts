@@ -48,7 +48,8 @@ export interface FinishSendInput {
 
 /** A held send lock. */
 export interface SendLock {
-  /** Frees the lock. Safe to call twice. */
+  /** Frees the lock. Safe to call twice. Rejects when the adapter finds the lock was lost while
+   * held (the Postgres log's connection dropped), since another run may then have sent too. */
   release(): Promise<void>
 }
 

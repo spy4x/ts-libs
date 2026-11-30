@@ -149,6 +149,14 @@ Deno.test("static: a NUL byte or control character is refused", () => {
   })
 })
 
+Deno.test("static: a C1 control character is refused, encoded or raw, and Latin-1 letters are not", () => {
+  for (const path of ["/app%C2%80.js", "/app%C2%85.js", "/app\u009f.js"]) {
+    assertEquals(resolveStaticPath(path, ROOT), { ok: false, reason: "control_character" }, path)
+  }
+  assertEquals(resolveStaticPath("/caf%C3%A9.js", ROOT).ok, true)
+  assertEquals(resolveStaticPath("/ .js", ROOT).ok, true)
+})
+
 Deno.test("static: a malformed escape sequence is refused, not thrown", () => {
   assertEquals(resolveStaticPath("/100%.js", ROOT), { ok: false, reason: "not_a_file_path" })
   assertEquals(resolveStaticPath("/%zz.js", ROOT), { ok: false, reason: "not_a_file_path" })
