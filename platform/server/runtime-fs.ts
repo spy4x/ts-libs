@@ -73,7 +73,9 @@ let nodeFsModule: Promise<NodeFs> | undefined
  * Load `node:fs/promises` without letting the type checker resolve it. A literal specifier makes
  * `deno check` pull `@types/node` into every program that imports this module, which retypes
  * `setTimeout` as returning a `Timeout` and breaks code that stores its handle as a `number`
- * (`server/db/testing/node-sqlite-driver.ts` measured the same).
+ * (`server/db/testing/node-sqlite-driver.ts` measured the same). `deno publish` warns that it
+ * cannot analyze this import; that is expected and harmless, since a `node:` specifier needs no
+ * rewriting, and Deno has no comment that silences the warning.
  */
 const nodeFs = (): Promise<NodeFs> =>
   nodeFsModule ??= import(["node", "fs/promises"].join(":")) as Promise<NodeFs>

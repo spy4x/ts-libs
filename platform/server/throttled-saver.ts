@@ -27,6 +27,8 @@ export interface TimerPort {
 
 /** Real timers. */
 export const systemTimerPort: TimerPort = {
+  // `TimerPort` promises a `number` handle, and apps implement it with number fakes (1.0 keeps it).
+  // Node's types say `Timeout`, so the cast stays; `clearTimeout` takes the handle anywhere.
   set: (fn, ms) => setTimeout(fn, ms) as unknown as number,
   clear: (handle) => clearTimeout(handle),
 }
