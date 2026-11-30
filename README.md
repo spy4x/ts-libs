@@ -47,8 +47,8 @@ Deno.serve(async (request) => {
 ## Packages
 
 **server** means the back end, **browser** a front-end bundle, **shared** both. **split by entry**:
-some entry points are server-only; the package README lists which. **server and browser entries**:
-separate entry points for each side.
+some entry points are server-only or browser-only; the package README lists which. **server and
+browser entries**: separate entry points for each side.
 
 | Package                                                           | What it holds                                                                          | Runs on                    |
 | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------- | -------------------------- |

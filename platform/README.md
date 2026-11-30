@@ -6,7 +6,7 @@ Universal, server and browser helpers. No framework, no domain types, no validat
 deno add jsr:@spy4x/platform
 ```
 
-Runs on: shared, with `./browser/*` for the browser and `./server/*` for Deno.
+Runs on: shared, with `./browser/*` for the browser and `./server/*` for the server.
 
 ## Modules
 
