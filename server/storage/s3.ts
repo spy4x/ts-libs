@@ -145,7 +145,10 @@ export interface S3StorageConfig {
    * `completeMultipartUpload` of a large object, which a store can take minutes to finish.
    */
   timeoutMs?: number
-  /** Filesystem destination for `download`. Defaults to the running runtime's files: Deno, Node or Bun. */
+  /**
+   * Filesystem destination for `download`. Defaults to the running runtime's files: Deno, Node or
+   * Bun.
+   */
   fs?: ObjectFs
 }
 

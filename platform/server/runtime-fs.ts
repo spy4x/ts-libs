@@ -1,7 +1,7 @@
 /**
  * {@link runtimeFileSystem}, a `FileSystemPort` for whichever runtime runs it,
- * {@link nodeFileSystem}, the one for Node and Bun, and {@link fsError} and {@link isFsError}, which
- * make and recognise a file-system error the same way on all three.
+ * {@link nodeFileSystem}, the one for Node and Bun, and {@link fsError} and {@link isFsError},
+ * which make and recognise a file-system error the same way on all three.
  *
  * `node:fs/promises` is imported on the first call on Node or Bun, never at import time, so Deno
  * code that only imports this module never loads it, and its type check never sees Node's types.
@@ -26,23 +26,23 @@ import { join } from "@std/path"
 import {
   currentHost,
   fileSystemOver,
-  FS_ERROR_CODES,
   type FsErrorKind,
   fsErrorOver,
+  matchesFsError,
 } from "./_runtime-host.ts"
 import { checkRange, readUpTo } from "./_read-range.ts"
+import { type ChunkWriter, writeChunks } from "./_write-chunks.ts"
 import { denoFileSystem } from "./deno-fs.ts"
 import type { FileSystemPort, WalkEntry } from "./ports.ts"
 
 /** A `node:fs/promises` file handle, as far as this file uses it. */
-interface NodeFileHandle {
+interface NodeFileHandle extends ChunkWriter {
   read(
     buffer: Uint8Array,
     offset: number,
     length: number,
     position: number | null,
   ): Promise<{ bytesRead: number }>
-  write(data: Uint8Array): Promise<unknown>
   close(): Promise<void>
 }
 
@@ -80,16 +80,12 @@ let nodeFsModule: Promise<NodeFs> | undefined
 const nodeFs = (): Promise<NodeFs> =>
   nodeFsModule ??= import(["node", "fs/promises"].join(":")) as Promise<NodeFs>
 
-function isNotFound(error: unknown): boolean {
-  return (error as { code?: string } | null)?.code === "ENOENT"
-}
-
 /** `null` instead of a not-found error from `read`. */
 async function orNull<T>(read: () => Promise<T>): Promise<T | null> {
   try {
     return await read()
   } catch (error) {
-    if (isNotFound(error)) return null
+    if (isFsError(error, "NotFound")) return null
     throw error
   }
 }
@@ -207,16 +203,12 @@ export const nodeFileSystem: FileSystemPort = {
   async writeStream(path, source, options) {
     const fs = await nodeFs()
     const file = await fs.open(path, "w", options?.mode)
-    let written = 0
     try {
-      for await (const chunk of source) {
-        await file.write(chunk)
-        written += chunk.byteLength
-      }
+      // `write` may land part of a chunk; `writeChunks` writes the rest.
+      return await writeChunks(file, source)
     } finally {
       await file.close()
     }
-    return written
   },
 
   async makeTempDir(parent) {
@@ -274,7 +266,5 @@ export function fsError(kind: FsErrorKind, message: string): Error {
  * Deno threw (its `name` is the kind), or one Node or Bun threw (its `code`, such as `ENOENT`).
  */
 export function isFsError(error: unknown, kind: FsErrorKind): boolean {
-  if (!(error instanceof Error)) return false
-  const code = FS_ERROR_CODES[kind]
-  return error.name === kind || (code !== undefined && (error as { code?: unknown }).code === code)
+  return matchesFsError(error, kind)
 }

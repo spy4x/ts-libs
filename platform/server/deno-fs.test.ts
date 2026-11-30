@@ -120,7 +120,7 @@ describe("denoFileSystem.readDir", () => {
 
   it("rethrows a non-NotFound error instead of reporting the directory as absent", async () => {
     // ENOTDIR: the path is a file, so it cannot be listed. Deno raises `NotADirectory`, not
-    // `NotFound`, so the `isNotFound` guard must not swallow it into an empty listing — that is the
+    // `NotFound`, so the not-found guard must not swallow it into an empty listing — that is the
     // difference between "no files here" and "this is not a directory at all".
     const error = await denoFileSystem.readDir(THIS_FILE).catch((thrown: unknown) => thrown)
     expect(error).not.toEqual([])
