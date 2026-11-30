@@ -1787,7 +1787,7 @@ DEFAULT_TIMEOUT_MS	constant	@spy4x/server/healthcheck	Default per-step deadline:
 ExitAdapter	interface	@spy4x/server/healthcheck	Process surface used to exit; injected so a test never ends the test runner.
 HealthcheckOptions	interface	@spy4x/server/healthcheck	Everything probeLoopback needs.
 HealthcheckTimeoutError	class	@spy4x/server/healthcheck	Deadline exceeded.
-LOOPBACK_HOSTS	constant	@spy4x/server/healthcheck	The only hosts a probe may target.
+LOOPBACK_HOSTS	constant	@spy4x/server/healthcheck	The only hosts a probe accepts.
 ProbeConnection	interface	@spy4x/server/healthcheck	A connected socket, narrowed to what a probe needs: closing it again.
 ProbeConnector	interface	@spy4x/server/healthcheck	Opens a socket.
 ProbeFailure	type	@spy4x/server/healthcheck	Why a probe failed: a TCP connect that was refused or timed out (`connect_failed`), an HTTP request that got no answer in time (`request_failed`), or an HTTP answer with another status than the expected one (`unexpected_status`).
@@ -2598,4 +2598,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 b1c981971efb1e5a2c6ac4c44a5586020824ab409e5b5e7dc203130055441d68
+# export surface: sha256 40bd3bd5a7023f3b279e6f7db7944f659fc3700204a352a4f452dd6d8129510d
