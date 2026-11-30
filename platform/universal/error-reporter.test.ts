@@ -905,14 +905,18 @@ describe("scrubText on generated messages", () => {
 describe("secrets known by their shape", () => {
   // Prefix and rest are joined at run time, so no whole token stands in the source for a secret
   // scanner to refuse.
+  /** `n` token characters, letters and digits only, starting with "S3CR". */
+  const rest = (n: number) => `S3CR${"a0".repeat(n)}`.slice(0, n)
   const tokens: [string, string, string][] = [
-    ["a GitHub token", "ghp_", "S3CRabcdefghijklmnop0123"],
-    ["a GitHub fine-grained token", "github_pat_", "11S3CRabcdefghijklmnop"],
-    ["a GitLab token", "glpat-", "S3CRabcdefghijklmnop"],
-    ["an Anthropic key", "sk-", "ant-api03-S3CRabcdefghijklmnop"],
-    ["a Stripe live key", "sk_live_", "S3CRabcdefgh"],
+    ["a GitHub token", "ghp_", rest(36)],
+    ["a GitHub fine-grained token", "github_pat_", `${rest(22)}_${rest(59)}`],
+    ["a GitLab token", "glpat-", rest(20)],
+    ["an Anthropic key", "sk-", `ant-api03-${rest(60)}`],
+    ["an OpenAI key", "sk-", rest(48)],
+    ["an OpenAI project key", "sk-proj-", rest(60)],
+    ["a Stripe live key", "sk_live_", rest(24)],
     ["a Slack token", "xoxb-", "123-S3CRabcdef"],
-    ["an npm token", "npm_", "S3CRabcdefghijklmnop0123"],
+    ["an npm token", "npm_", rest(36)],
     ["an AWS access key id", "AKIA", "S3CRABCDEFGHIJKL"],
     ["an age secret key", "AGE-SECRET-KEY-1", "S3CRQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"],
   ]
@@ -924,8 +928,8 @@ describe("secrets known by their shape", () => {
   }
 
   it("masks a Stripe key behind a bare key= and an npm token after _authToken", () => {
-    expect(scrubText(`key=${"sk_live_"}S3CRabcdefgh`)).not.toContain("S3CR")
-    expect(scrubText(`npm config set //registry.npmjs.org/:_authToken ${"npm_"}S3CRabcdefghijklm`))
+    expect(scrubText(`key=${"sk_live_"}${rest(24)}`)).not.toContain("S3CR")
+    expect(scrubText(`npm config set //registry.npmjs.org/:_authToken ${"npm_"}${rest(36)}`))
       .not.toContain("S3CR")
   })
 
@@ -941,8 +945,19 @@ describe("secrets known by their shape", () => {
     expect(scrubText(text)).toBe(text)
   })
 
+  it("keeps identifiers and paths that start like a token", () => {
+    const text = [
+      "missing npm_config_user_agent in env",
+      "module ghs_internal_helper_module_v2 failed",
+      "failed: sk-learn-classifier-model not found",
+      "ENOENT: open /tmp/npm_cache_directory_abcdefghij/x",
+      `${"AKIA"}${"A".repeat(18)} is not a valid id`,
+    ].join("\n")
+    expect(scrubText(text)).toBe(text)
+  })
+
   it("drops a short word the 4,000-character cut splits, and keeps a long one", () => {
-    const padded = `${" ".repeat(3990)}${"ghp_"}S3CRabcdefghijklmnop`
+    const padded = `${" ".repeat(3990)}${"ghp_"}${rest(36)}`
     expect(scrubText(padded)).not.toContain("ghp_")
     expect(scrubText("a-".repeat(50_000))).toHaveLength(4000)
   })
@@ -960,6 +975,15 @@ describe("scrubCommand", () => {
     ["MySQL's attached -p", "mysql -u app -pS3CR8 db", "mysql -u app -p<REDACTED> db"],
     ["docker login's -p", "docker login -u a -p S3CR9 r", "docker login -u a -p <REDACTED> r"],
     ["sshpass's -p", "sshpass -p 'S3CR 10' ssh h", "sshpass -p <REDACTED> ssh h"],
+    ["a name that is only KEY", "KEY=S3CR11 x", "KEY=<REDACTED> x"],
+    ["a name that is only CREDENTIALS", "CREDENTIALS=S3CR12 x", "CREDENTIALS=<REDACTED> x"],
+    ["curl's attached -uuser:password", "curl -uadmin:S3CR13 h", "curl -u<REDACTED> h"],
+    ["sshpass's attached -p", "sshpass -pS3CR14 ssh h", "sshpass -p<REDACTED> ssh h"],
+    [
+      "the secret aws configure set writes",
+      "aws configure set aws_secret_access_key S3CR15",
+      "aws configure set aws_secret_access_key <REDACTED>",
+    ],
   ]
   for (const [name, command, masked] of leaks) {
     it(`masks ${name}`, () => {

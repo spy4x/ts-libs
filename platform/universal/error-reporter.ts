@@ -208,12 +208,30 @@ const PEM_PRIVATE_KEY =
 /** An age secret key, as `age-keygen` prints it. */
 const AGE_SECRET_KEY = /\bAGE-SECRET-KEY-1[0-9A-Z]+/gi
 /**
- * Tokens known by their prefix: GitHub (`ghp_`, `gho_`, `ghs_`, `ghu_`, `ghr_`, `github_pat_`),
- * GitLab (`glpat-`), Anthropic and OpenAI (`sk-`), Stripe (`sk_live_`, `sk_test_`, `rk_live_`,
- * `rk_test_`), Slack (`xoxb-` and the like), npm (`npm_`) and AWS access key ids (`AKIA`, `ASIA`).
+ * Tokens known by their prefix, each matched in its own alphabet and length and as a whole word,
+ * so a name such as `npm_config_user_agent` or `sk-learn-model` stays: GitHub (`ghp_`, `gho_`,
+ * `ghs_`, `ghu_`, `ghr_` and 36 letters or digits; `github_pat_`), GitLab (`glpat-`), Anthropic
+ * (`sk-ant-`), OpenAI (`sk-` and 48 letters or digits; `sk-proj-` and the like), Stripe
+ * (`sk_live_`, `sk_test_`, `rk_live_`, `rk_test_`), Slack (`xoxb-` and the like), npm (`npm_` and
+ * 36 letters or digits) and AWS access key ids (`AKIA`, `ASIA` and 16 capitals or digits).
  */
-const PREFIXED_TOKEN =
-  /\b(?:gh[opsur]_\w{16,}|github_pat_\w{16,}|glpat-[\w-]{16,}|sk-[\w-]{16,}|[rs]k_(?:live|test)_\w{8,}|xox[abeprs]-[\w-]{8,}|npm_\w{16,}|(?:AKIA|ASIA)[A-Z0-9]{16})/g
+const PREFIXED_TOKEN = new RegExp(
+  String.raw`\b(?:${
+    [
+      String.raw`gh[opsur]_[A-Za-z0-9]{36}`,
+      String.raw`github_pat_[A-Za-z0-9]{20,}_[A-Za-z0-9]{50,}`,
+      String.raw`glpat-[\w-]{20,}`,
+      String.raw`sk-ant-[a-z]+\d*-[\w-]{40,}`,
+      String.raw`sk-(?:proj|svcacct|admin)-[\w-]{40,}`,
+      String.raw`sk-[A-Za-z0-9]{48}`,
+      String.raw`[rs]k_(?:live|test)_[A-Za-z0-9]{20,}`,
+      String.raw`xox[abeprs]-\d+-[A-Za-z0-9-]{10,}`,
+      String.raw`npm_[A-Za-z0-9]{36}`,
+      String.raw`(?:AKIA|ASIA)[A-Z0-9]{16}`,
+    ].join("|")
+  })\b`,
+  "g",
+)
 
 /** A value in a command: quoted, past escaped quotes, or else up to the next space. */
 const COMMAND_VALUE = String.raw`("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`
@@ -225,7 +243,7 @@ const COMMAND_SECRET_NAME = String
 /** `NAME=value` whose name holds a secret word: `GH_TOKEN=…`, `DB_PASS=…`, `NTFY_KEY=…`. */
 const SECRET_ASSIGNMENT = new RegExp(
   String
-    .raw`${WORD_START}([A-Za-z_][\w.-]{0,60}?${COMMAND_SECRET_NAME}[\w.-]{0,60}=)${COMMAND_VALUE}`,
+    .raw`${WORD_START}((?:[A-Za-z_][\w.-]{0,60}?)?${COMMAND_SECRET_NAME}[\w.-]{0,60}=)${COMMAND_VALUE}`,
   "gi",
 )
 /** A flag that names a secret and its value, after `=` or a space: `--token x`, `--api-key=x`. */
@@ -234,17 +252,23 @@ const SECRET_FLAG = new RegExp(
     .raw`${WORD_START}(--?[\w-]{0,40}(?:password|passwd|token|secret|api-key|auth-token)[\w-]{0,40}(?:=|\s+))${COMMAND_VALUE}`,
   "gi",
 )
-/** `-u user:password`, `--user user:password` and `--user=user:password`, as curl takes them. */
+/** `-u user:password`, `-uuser:password`, `--user user:password` and `--user=…`, as curl takes them. */
 const USER_FLAG = new RegExp(
-  String.raw`${WORD_START}((?:-u|--user)(?:=|\s+))("[^"]*"|'[^']*'|[^\s:]+:\S+)`,
+  String.raw`${WORD_START}(-u\s*|--user(?:=|\s+))("[^"]*"|'[^']*'|[^\s:]+:\S+)`,
   "g",
 )
 /** The password MySQL's tools take attached to `-p`: `mysql -pX`, `mysqldump -u a -pX`. */
 const MYSQL_PASSWORD = /(\bmysql\w*\b[^|;&\n]*?\s-p)([^\s-]\S*)/g
-/** The password after `-p`, for the tools whose `-p` is one: `sshpass`, `docker login`. */
+/** The password after `-p` or attached to it, for the tools whose `-p` is one: `sshpass`, `docker login`. */
 const PASSWORD_P_FLAG = new RegExp(
   String
-    .raw`(\b(?:sshpass|(?:docker|podman|nerdctl|buildah|skopeo|helm registry|oras) login)\b[^|;&\n]*?\s-p\s+)${COMMAND_VALUE}`,
+    .raw`(\b(?:sshpass|(?:docker|podman|nerdctl|buildah|skopeo|helm registry|oras) login)\b[^|;&\n]*?\s-p\s*)${COMMAND_VALUE}`,
+  "g",
+)
+/** The secret `aws configure set` writes: `aws configure set aws_secret_access_key X`. */
+const AWS_CONFIGURE_SECRET = new RegExp(
+  String
+    .raw`(\baws\s+configure\s+set\s+(?:[\w.-]+\.)?(?:aws_secret_access_key|aws_session_token)\s+)${COMMAND_VALUE}`,
   "g",
 )
 
@@ -252,7 +276,7 @@ const PASSWORD_P_FLAG = new RegExp(
  * A shell command with the secrets it may carry masked: everything {@link scrubText} masks, then
  * what only a command says: `NAME=value` whose name holds a secret word, flags that name a secret
  * (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of
- * `sshpass` and the registry logins. Kept apart from `scrubText`, which masks error text: there a
+ * `sshpass` and the registry logins, and the secret `aws configure set` writes. Kept apart from `scrubText`, which masks error text: there a
  * `-p` or a `key=` means something else, and masking it would hide what the error says.
  */
 export function scrubCommand(command: string): string {
@@ -262,6 +286,7 @@ export function scrubCommand(command: string): string {
     .replace(USER_FLAG, `$1$2${MASK}`)
     .replace(MYSQL_PASSWORD, `$1${MASK}`)
     .replace(PASSWORD_P_FLAG, `$1${MASK}`)
+    .replace(AWS_CONFIGURE_SECRET, `$1${MASK}`)
 }
 
 /**
