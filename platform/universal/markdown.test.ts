@@ -285,3 +285,14 @@ describe("renderMarkdownSegments: problems", () => {
     expect(segments).toEqual([{ kind: "component", tag: "Good", props: {}, line: 3 }])
   })
 })
+
+describe("renderMarkdown: task lists", () => {
+  it("names each box by its state, so a screen reader says more than checkbox", () => {
+    expect(html("- [x] Ship it\n- [ ] Write the post\n")).toBe(
+      `<ul>\n` +
+        `<li><input checked="" aria-label="Done" disabled="" type="checkbox"> Ship it</li>\n` +
+        `<li><input aria-label="Not done" disabled="" type="checkbox"> Write the post</li>\n` +
+        `</ul>\n`,
+    )
+  })
+})

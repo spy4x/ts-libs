@@ -20,7 +20,8 @@
  *
  * Parsing is `marked` with GitHub-flavoured Markdown (tables, task lists, strikethrough, bare
  * `www.` and e-mail autolinks). Kept out of the `@spy4x/platform` root export so that importing
- * the package does not load `marked`.
+ * the package does not load `marked`. A task-list box is disabled and named by its state, in
+ * English: "Done" when checked, "Not done" otherwise.
  *
  * `renderMarkdownSegments` renders like `renderMarkdown` and splits the HTML around component tags: a
  * self-closing tag alone on a top-level line, its name starting with a capital, its props JSON in
@@ -190,6 +191,12 @@ function safeMarked(headings: MarkdownHeading[]): Marked {
         if (url === null) return alt
         const titleAttr = title ? ` title="${escapeText(title)}"` : ""
         return `<img src="${url.attribute}" alt="${alt}"${titleAttr} loading="lazy" decoding="async">`
+      },
+      checkbox({ checked }: Tokens.Checkbox) {
+        // `marked` writes the task-list box with no name, so a screen reader says only
+        // "checkbox" and axe flags it. The box is disabled, so its name says the item's state.
+        const state = checked ? `checked="" aria-label="Done"` : `aria-label="Not done"`
+        return `<input ${state} disabled="" type="checkbox"> `
       },
       heading({ tokens, depth }: Tokens.Heading) {
         const text = decodeText(this.parser.parseInline(tokens, this.parser.textRenderer))
