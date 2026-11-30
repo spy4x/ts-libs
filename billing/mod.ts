@@ -1,8 +1,8 @@
 /**
  * `@spy4x/billing` — one provider-neutral interface for taking payments: start a checkout, change
  * how many seats a subscription bills, open the customer portal, turn a verified webhook into a
- * {@link BillingEvent}, and the operator actions: read and refund the last payment, give time at
- * no charge, and cancel now or at the period's end. Stripe is the first adapter (`./stripe`).
+ * {@link BillingEvent}, read a subscription as the provider holds it, and the operator actions:
+ * read and refund the last payment, give time at no charge, and cancel now or at the period's end. Stripe is the first adapter (`./stripe`).
  *
  * ```ts
  * import { BillingEventType, createStripeBilling } from "@spy4x/billing"
@@ -57,7 +57,8 @@
  * ## Contracts
  *
  * - **One interface.** `BillingProvider` has `createCheckout`, `updateQuantity`,
- *   `createPortalSession` and `parseEvent`, and the optional operator actions below, which
+ *   `createPortalSession` and `parseEvent`, and the optional `readSubscription` and operator
+ *   actions below, which
  *   `createStripeBilling` always has (its return type is `Required<BillingProvider>`). The app names plans by its own IDs; `PlanRef` maps each
  *   to the provider's price. A price in no `PlanRef` comes back as `planId: null`.
  * - **Monthly and yearly.** A plan sold for several periods is listed once per period, each listing
@@ -104,12 +105,14 @@
  *     `invoice_now=false&prorate=false`: no refund and no final invoice. Stripe ignores an
  *     idempotency key on this `DELETE` and refuses to cancel twice, so when Stripe refuses with a 4xx
  *     the adapter reads the subscription back and answers success if it has ended.
- * - **Results, not throws.** `createCheckout`, `updateQuantity`, `createPortalSession` and the
- *   operator actions return
+ * - **Results, not throws.** `createCheckout`, `updateQuantity`, `createPortalSession`,
+ *   `readSubscription` and the operator actions return
  *   `{ ok: true, value }` or `{ ok: false, error: { code, message, status } }`. `code` is
  *   `unknown_plan`, `invalid_request` (nothing was changed), `provider_error`, `network_error` or
  *   `malformed_response`. The secret key is cut out of every message. Only `createStripeBilling`
- *   throws, on a missing secret or a broken plan list, so a misconfiguration fails at start-up.
+ *   throws, on a missing secret key, a blank webhook secret or a broken plan list, so a
+ *   misconfiguration fails at start-up. A process that never receives webhooks, such as a worker,
+ *   may leave `webhookSecret` out; its `parseEvent` then answers `invalid_secret`.
  * - **Webhooks.** `parseEvent` checks `Stripe-Signature` with `verifyWebhookRequest` from
  *   `@spy4x/integrations/webhooks` (constant-time, five-minute window) before it reads the body. A
  *   tampered, expired, replayed-after-the-window or unsigned delivery is refused with the verifier's
@@ -118,6 +121,11 @@
  *   a type not listed below is `{ ok: true, event: null }`: answer it with a 2xx.
  * - **Duplicates.** A delivery Stripe sends twice inside the window passes twice. Record `event.id`
  *   and skip an ID you have seen, as Stripe's documentation advises.
+ * - **Re-read on webhook.** Stripe delivers events out of order, `occurredAt` is per second and no
+ *   ordering, and a delivery can be lost. For a subscription event, record what
+ *   `readSubscription({ subscriptionId: event.subscription.id })` answers, not
+ *   `event.subscription`: it is the subscription as Stripe holds it now, in the same shape. One
+ *   `GET /v1/subscriptions/{id}`.
  * - **Money.** `Payment.amount` is the integer Stripe sent, and `Payment.decimals` says how many
  *   decimals it carries. Format it with `formatMoney(amount, currency, locale, { decimals })`, never
  *   with `currency` alone: Stripe writes RSD, AFN and a few others with two decimals where `Intl`
@@ -155,7 +163,7 @@
  *
  * ## Out of scope
  *
- * - **Storage.** The app owns its database and records what an event says.
+ * - **Storage.** The app owns its database and records what an event or `readSubscription` says.
  * - **Tax and invoices.** The provider calculates tax and its portal shows invoices.
  *
  * @module
@@ -185,6 +193,7 @@ export type {
   RefundRequest,
   Subscription,
   SubscriptionEvent,
+  SubscriptionRequest,
   TrialEndRequest,
 } from "./provider.ts"
 export { createStripeBilling, STRIPE_API_VERSION, STRIPE_SIGNATURE_HEADER } from "./stripe.ts"

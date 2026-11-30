@@ -72,7 +72,7 @@ export interface PlanRef {
   period?: BillingPeriod
 }
 
-/** A subscription as an event reports it. */
+/** A subscription as an event or {@link BillingProvider.readSubscription} reports it. */
 export interface Subscription {
   /** The provider's subscription ID. */
   id: string
@@ -216,6 +216,12 @@ export interface QuantityRequest {
    * such as the subscription, the quantity and the change that asked for it.
    */
   idempotencyKey?: string
+}
+
+/** What {@link BillingProvider.readSubscription} needs. */
+export interface SubscriptionRequest {
+  /** The provider's subscription ID, from a {@link Subscription}. */
+  subscriptionId: string
 }
 
 /** What {@link BillingProvider.readLastPayment} needs. */
@@ -380,6 +386,12 @@ export interface BillingProvider {
   updateQuantity(request: QuantityRequest): Promise<Result<Subscription, BillingError>>
   /** Opens the provider's customer portal for one customer. */
   createPortalSession(request: PortalRequest): Promise<Result<PortalSession, BillingError>>
+  /**
+   * Reads a subscription as the provider holds it now, in the shape {@link parseEvent} gives. Call
+   * it from a webhook handler and record its answer instead of the event's own copy: deliveries
+   * arrive out of order and can be lost. Optional, like {@link readLastPayment}.
+   */
+  readSubscription?(request: SubscriptionRequest): Promise<Result<Subscription, BillingError>>
   /**
    * Reads the newest payment that moved money for a subscription, with how much of it is refunded.
    * The answer is `null` when the subscription has no such payment yet, such as during a trial.

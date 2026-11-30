@@ -135,8 +135,9 @@ export const parseRetryAfterMs = (value: string | null): number | undefined => {
 /**
  * Exponential backoff, clamped and optionally jittered.
  *
- * `Retry-After` short-circuits the computation, then the same clamps apply so a
- * hostile or buggy provider cannot pin a process for a week.
+ * `Retry-After` short-circuits the computation and gets no jitter, so a client
+ * never retries sooner than the server asked. The `maxDelayMs` clamp still
+ * applies, so a hostile or buggy provider cannot pin a process for a week.
  *
  * Jitter is **real randomness**, drawn from `random` (`Math.random` unless a
  * caller injects another source), not a value derived from `attempt` and
@@ -160,9 +161,12 @@ export const createExponentialBackoff = (
   random: RandomSource = Math.random,
 ): BackoffFn =>
 (attempt, retryAfterMs) => {
-  const rawMs = retryAfterMs ?? policy.baseDelayMs * 2 ** (attempt - 1)
+  if (retryAfterMs !== undefined) {
+    // The server named the earliest retry, so jitter must never shorten it.
+    return Math.min(Math.max(retryAfterMs, 0), policy.maxDelayMs)
+  }
   return backoffDelay({
-    rawMs,
+    rawMs: policy.baseDelayMs * 2 ** (attempt - 1),
     maxMs: policy.maxDelayMs,
     jitterRatio: policy.jitterRatio,
     mode: "symmetric",

@@ -13,6 +13,21 @@ deno add jsr:@spy4x/caldav
 
 Runs on: shared — both the server and a browser bundle. Its sources use no `Deno.*` API.
 
+## Ending one call early
+
+Every method of the client takes an options object last with an optional `signal`. The client's
+`timeoutMs` still applies, and whichever comes first ends the call. When the signal aborts, before
+or during the call, the call rejects with the signal's reason; the client's own timeout still
+returns a `Timeout` result.
+
+```ts
+const objects = await client.listObjects(calendarUrl, {
+  component: "VTODO",
+  signal: AbortSignal.timeout(5_000),
+})
+const object = await client.getObject(url, { signal: controller.signal })
+```
+
 ## Modules
 
 Each module's usage is in its module doc, shown by `deno doc` and on JSR.

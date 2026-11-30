@@ -59,8 +59,11 @@ export const STRIPE_SIGNATURE_HEADER: CombinedSignatureHeader = {
 export interface StripeBillingOptions {
   /** Secret API key (`sk_…` or a restricted `rk_…`). Required. */
   secretKey: string
-  /** The webhook endpoint's signing secret (`whsec_…`). Required. */
-  webhookSecret: string
+  /**
+   * The webhook endpoint's signing secret (`whsec_…`). A process that never calls `parseEvent`, such
+   * as a worker, may leave it out; `parseEvent` then answers `invalid_secret`.
+   */
+  webhookSecret?: string
   /**
    * The app's plans and their Stripe price IDs. At least one; no price twice, and a plan twice only
    * with a different {@link PlanRef.period} on each listing.
@@ -161,7 +164,8 @@ const IDEMPOTENCY_KEY = "0 < string <= 255"
 /** A payment intent or a charge: the two things Stripe's Refunds endpoint refunds. */
 const PAYMENT_ID = /^(pi|ch)_[A-Za-z0-9_]+$/
 
-const lastPaymentRequestSchema = type({ subscriptionId: STRIPE_ID })
+/** A request that names one subscription: `readSubscription`'s and `readLastPayment`'s. */
+const subscriptionIdSchema = type({ subscriptionId: STRIPE_ID })
 
 const refundRequestSchema = type({
   paymentId: PAYMENT_ID,
@@ -398,7 +402,8 @@ const checkoutForm = (request: CheckoutRequest, priceId: string): URLSearchParam
 /**
  * A Stripe {@link BillingProvider}.
  *
- * Throws when `secretKey` or `webhookSecret` is missing or blank, or when `plans` is empty, lacks
+ * Throws when `secretKey` is missing or blank, when `webhookSecret` is given but blank or not a
+ * string (left out is allowed), or when `plans` is empty, lacks
  * an ID, has an unknown period, maps a price twice, or lists a plan twice without a different period
  * on each listing: each is a configuration error to catch at start-up, not on a customer's checkout.
  * Every other failure is a returned result. It has every optional member of {@link BillingProvider},
@@ -406,7 +411,9 @@ const checkoutForm = (request: CheckoutRequest, priceId: string): URLSearchParam
  */
 export function createStripeBilling(options: StripeBillingOptions): Required<BillingProvider> {
   const secretKey = requireSecret(options?.secretKey, "secretKey")
-  const webhookSecret = requireSecret(options.webhookSecret, "webhookSecret")
+  const webhookSecret = options.webhookSecret === undefined
+    ? undefined
+    : requireSecret(options.webhookSecret, "webhookSecret")
   const plans = checkedPlans(options.plans)
   const doFetch = options.fetch ?? globalThis.fetch
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
@@ -697,8 +704,23 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       return after
     },
 
+    async readSubscription(request) {
+      const checked = subscriptionIdSchema(request)
+      if (checked instanceof type.errors) {
+        return failure("invalid_request", `subscription request: ${checked.summary}`)
+      }
+      const path = `/subscriptions/${checked.subscriptionId}`
+      const answer = await send("GET", path, undefined, undefined)
+      if (!answer.ok) return answer
+      const subscription = toSubscription(answer.value)
+      if (!subscription.ok) {
+        return failure("malformed_response", `Stripe's subscription: ${subscription.error}`)
+      }
+      return subscription
+    },
+
     async readLastPayment(request) {
-      const checked = lastPaymentRequestSchema(request)
+      const checked = subscriptionIdSchema(request)
       if (checked instanceof type.errors) {
         return failure("invalid_request", `last payment request: ${checked.summary}`)
       }
@@ -840,6 +862,13 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     },
 
     async parseEvent(rawBody, headers): Promise<ParseEventResult> {
+      if (webhookSecret === undefined) {
+        return {
+          ok: false,
+          reason: "invalid_secret",
+          message: "this provider was created without a webhook secret",
+        }
+      }
       // Nothing reads the body before this line: an unverified payload is never parsed.
       const verified = await verifyWebhookRequest(rawBody, headers, {
         secret: webhookSecret,

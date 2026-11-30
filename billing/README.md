@@ -1,9 +1,9 @@
 # @spy4x/billing
 
 Take payments through one provider-neutral interface: start a checkout, open the customer portal,
-turn a verified webhook into a provider-neutral event, and act for an operator: read and refund
-the last payment, give time at no charge, and cancel now or at the period's end. Stripe is the first adapter, over its
-REST API with `fetch` and no SDK. Paddle is planned behind the same interface
+turn a verified webhook into a provider-neutral event, read a subscription as the provider holds it,
+and act for an operator: read and refund the last payment, give time at no charge, and cancel now
+or at the period's end. Stripe is the first adapter, over its REST API with `fetch` and no SDK. Paddle is planned behind the same interface
 ([spy4x/ts-libs#363](https://github.com/spy4x/ts-libs/issues/363)).
 
 ## Install
@@ -12,7 +12,26 @@ REST API with `fetch` and no SDK. Paddle is planned behind the same interface
 deno add jsr:@spy4x/billing
 ```
 
-Runs on: server (Deno).
+Runs on: server.
+
+## Re-read on webhook
+
+Stripe delivers events out of order, `occurredAt` is per second and no ordering, and a delivery
+can be lost. So treat a subscription event as a signal and store what the provider holds now:
+
+```ts
+const parsed = await billing.parseEvent(rawBody, request.headers)
+if (!parsed.ok) return new Response(null, { status: 400 }) // see the module doc for `malformed_payload`
+const event = parsed.event
+if (event === null || await seenEvent(event.id)) return new Response(null, { status: 200 })
+if ("subscription" in event) {
+  const current = await billing.readSubscription({ subscriptionId: event.subscription.id })
+  if (!current.ok) return new Response(null, { status: 500 }) // Stripe retries the delivery
+  await saveSubscription(current.value) // not `event.subscription`
+}
+await recordEvent(event.id)
+return new Response(null, { status: 200 })
+```
 
 ## Modules
 

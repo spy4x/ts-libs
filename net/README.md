@@ -15,7 +15,7 @@ or any npm package, and nothing here ever will without a stated reason.
 deno add jsr:@spy4x/net
 ```
 
-Runs on: server (Deno), with `./redirect-path`, `./url-shape` and `./user-agent` also in a browser
+Runs on: server, with `./redirect-path`, `./url-shape` and `./user-agent` also in a browser
 bundle.
 
 ## Time limits on a body read
