@@ -3224,7 +3224,7 @@ PeriodNow	interface	@spy4x/time/period	The instant and the zone that decide whic
 PeriodOptions	interface	@spy4x/time/period	How a week is laid out.
 PeriodUnit	enum	@spy4x/time/period	The length of a period.
 currentPeriod	function	@spy4x/time/period	The week or month that contains today in `timeZone`.
-periodLabel	function	@spy4x/time/period	The period as a person reads it in their region format: "November 2026" for a month, and "2–8 Nov 2026" or "26 Oct – 1 Nov 2026" for a week, through `Intl.DateTimeFormat`'s `formatRange`, which drops the parts both ends share.
+periodLabel	function	@spy4x/time/period	The period as a person reads it in their region format: "November 2026" for a month, and "2 – 8 Nov 2026" or "26 Oct – 1 Nov 2026" for a week, through `Intl.DateTimeFormat`'s `formatRange`, which drops the parts both ends share.
 periodOf	function	@spy4x/time/period	The week or month that contains a calendar date.
 periodSoFar	function	@spy4x/time/period	The part of `period` up to and including today in `timeZone`: "this month so far".
 samePartOf	function	@spy4x/time/period	The same number of days as `soFar` at the start of `other`, to compare like with like: 1 to 3 November against 1 to 3 October.
@@ -3333,4 +3333,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 664e3ca453a9c7916038b312efc3149e218d3a7deaf2842181bb7093a1735b65
+# export surface: sha256 387dd6c63ede1c71ab73d5301d367583ee7bccc964c5a4023cd3f8c260991702

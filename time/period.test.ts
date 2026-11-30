@@ -149,8 +149,22 @@ describe("periodLabel", () => {
   })
 
   it("names a week as a date range in the region format", () => {
-    expect(periodLabel(week("2026-11-02", "2026-11-08"))).toBe("2–8 Nov 2026")
+    expect(periodLabel(week("2026-11-02", "2026-11-08"))).toBe("2 – 8 Nov 2026")
     expect(periodLabel(week("2026-10-26", "2026-11-01"))).toBe("26 Oct – 1 Nov 2026")
     expect(periodLabel(week("2026-11-02", "2026-11-08"), "en-US")).toBe("Nov 2 – 8, 2026")
+  })
+
+  it("writes the same dash whatever spaces the runtime's ICU puts around it", () => {
+    const original = Intl.DateTimeFormat.prototype.formatRange
+    try {
+      for (const spelling of ["1–7 Nov 2026", "1 – 7 Nov 2026", "1\u2009–\u20097 Nov 2026"]) {
+        Intl.DateTimeFormat.prototype.formatRange = () => spelling
+        expect(periodLabel(week("2026-11-01", "2026-11-07"))).toBe("1 – 7 Nov 2026")
+      }
+      Intl.DateTimeFormat.prototype.formatRange = () => "Nov 1\u202F–\u00A07, 2026"
+      expect(periodLabel(week("2026-11-01", "2026-11-07"), "en-US")).toBe("Nov 1 – 7, 2026")
+    } finally {
+      Intl.DateTimeFormat.prototype.formatRange = original
+    }
   })
 })

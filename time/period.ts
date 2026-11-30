@@ -31,7 +31,7 @@
  * const soFar = periodSoFar(month, clock) // 1 to 3 November, or null before the month starts
  * const before = soFar && samePartOf(shiftPeriod(month, -1), soFar) // 1 to 3 October
  * periodLabel(month, "en-GB") // "November 2026"
- * periodLabel(currentPeriod(PeriodUnit.Week, { ...clock, firstWeekday: 7 })) // "1–7 Nov 2026"
+ * periodLabel(currentPeriod(PeriodUnit.Week, { ...clock, firstWeekday: 7 })) // "1 – 7 Nov 2026"
  * ```
  *
  * A week starts on `firstWeekday`, `1` for Monday (the default) to `7` for Sunday; `localeFirstWeekday`
@@ -190,8 +190,9 @@ export function samePartOf(other: Period, soFar: DateRange): Period {
 
 /**
  * The period as a person reads it in their region format: "November 2026" for a month, and
- * "2–8 Nov 2026" or "26 Oct – 1 Nov 2026" for a week, through `Intl.DateTimeFormat`'s
- * `formatRange`, which drops the parts both ends share.
+ * "2 – 8 Nov 2026" or "26 Oct – 1 Nov 2026" for a week, through `Intl.DateTimeFormat`'s
+ * `formatRange`, which drops the parts both ends share. The dash always has one plain space on
+ * each side, so every runtime writes the same text.
  *
  * @param period The period to name.
  * @param locale A BCP 47 tag, e.g. `en-US`. Default: `en-GB`, as in `./locale.ts`.
@@ -200,10 +201,13 @@ export function samePartOf(other: Period, soFar: DateRange): Period {
 export function periodLabel(period: Period, locale = "en-GB"): string {
   checkUnit(period.unit)
   if (period.unit === PeriodUnit.Month) return monthLabel(period.from, locale)
-  return new Intl.DateTimeFormat(locale, {
+  const range = new Intl.DateTimeFormat(locale, {
     day: "numeric",
     month: "short",
     year: "numeric",
     timeZone: "UTC",
   }).formatRange(parseIsoDate(period.from), parseIsoDate(period.to))
+  // ICU versions disagree on the spaces around the dash ("2–8 Nov" against "2 – 8 Nov", some with
+  // thin or no-break spaces), so a page rendered on the server would change its text on hydration.
+  return range.replace(/\s*–\s*/u, " – ")
 }
