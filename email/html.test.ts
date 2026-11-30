@@ -257,6 +257,9 @@ Deno.test("refuses a lang or dir that could break out of the html element", () =
   for (const lang of ['en" onload="x', "", "not a tag"]) {
     assertThrows(() => htmlWrap({ body: "", lang }), TypeError, "HtmlShellOptions.lang")
   }
+  // `Intl.getCanonicalLocales([])` answers `[]`, which used to write `lang="undefined"`.
+  const empty = [] as unknown as string
+  assertThrows(() => htmlWrap({ body: "", lang: empty }), TypeError, "HtmlShellOptions.lang")
   const dir = 'rtl" x="' as "rtl"
   assertThrows(() => htmlWrap({ body: "", dir }), TypeError, "HtmlShellOptions.dir")
 })
@@ -288,6 +291,13 @@ Deno.test("puts the escaped preheader first in the body, hidden", () => {
   assertStringIncludes(afterBody, ">Fish &amp; &lt;chips&gt;&zwnj;&nbsp;&zwnj;&nbsp;")
   assertFalse(html.includes("<chips>"))
   assert(afterBody.indexOf("</span>") < afterBody.indexOf('<div style="max-width'))
+})
+
+Deno.test("writes the escaped title in the head, after the charset", () => {
+  assertStringIncludes(
+    htmlWrap({ body: "<p>hi</p>", title: `Your <b>"order"</b> & more` }),
+    `<head><meta charset="utf-8"><title>Your &lt;b&gt;&quot;order&quot;&lt;/b&gt; &amp; more</title></head>`,
+  )
 })
 
 Deno.test("leaves the output byte for byte unchanged without a preheader", () => {

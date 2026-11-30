@@ -123,6 +123,12 @@ export interface HtmlShellOptions {
    */
   preheader?: string
   /**
+   * The document title, normally the mail's subject, written to `<title>` in `<head>` so a screen
+   * reader and a browser tab name the letter. Escaped by the shell. Omitted, the output is
+   * unchanged.
+   */
+  title?: string
+  /**
    * The letter's language, a BCP 47 tag such as `de` or `pt-BR`, written to `<html lang>` so
    * screen readers and clients read it in that language. Default `"en"`. A tag `Intl` does not
    * accept throws, and the canonical form is written.
@@ -218,9 +224,10 @@ export function htmlWrap(options: HtmlShellOptions): string {
 
   const preheader = options.preheader === undefined ? "" : `${preheaderSpan(options.preheader)}\n`
   const html = htmlAttributes(options)
+  const title = options.title === undefined ? "" : `<title>${escapeHtml(options.title)}</title>`
 
   return `<!doctype html>
-<html ${html}><head><meta charset="utf-8"></head>
+<html ${html}><head><meta charset="utf-8">${title}</head>
 <body style="margin:0;padding:24px;background:${theme.background};color:${theme.color};
              font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;
              font-size:16px;line-height:1.6">
@@ -240,10 +247,14 @@ ${signature}
  * @throws {TypeError} when `lang` is not a BCP 47 tag or `dir` is not `"ltr"` or `"rtl"`.
  */
 function htmlAttributes(options: HtmlShellOptions): string {
-  let lang: string
+  let lang: string | undefined
   try {
     ;[lang] = Intl.getCanonicalLocales(options.lang ?? "en")
   } catch {
+    // RangeError: not a BCP 47 tag; refused below with the value named.
+  }
+  // An empty list, which a JavaScript caller can pass, canonicalises to no tag at all.
+  if (lang === undefined) {
     throw new TypeError(
       `HtmlShellOptions.lang must be a BCP 47 language tag, got ${JSON.stringify(options.lang)}`,
     )

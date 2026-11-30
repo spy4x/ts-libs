@@ -145,6 +145,8 @@ export interface LetterInput {
   }
   /** The hidden preview line the inbox shows next to the subject. */
   preheader?: string
+  /** The document title, normally the mail's subject, written to `<title>` by {@link htmlWrap}. */
+  title?: string
   /**
    * Colours of the shell: `background` and `color` for the page and text, `mutedColor` for the
    * footer text, `linkColor` for the footer links. Defaults to a neutral light theme.
@@ -271,6 +273,7 @@ export function renderLetter(input: LetterInput): Letter {
     signaturePrefix: null,
     theme,
     ...(input.preheader ? { preheader: input.preheader } : {}),
+    ...(input.title === undefined ? {} : { title: input.title }),
   })
 
   const footerText = [

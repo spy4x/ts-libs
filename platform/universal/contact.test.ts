@@ -10,6 +10,7 @@ import {
   contactKind,
   contactText,
   contactValueProblem,
+  contactValueProblemCode,
   normalizeContactValue,
 } from "./contact.ts"
 
@@ -43,6 +44,22 @@ describe("contactValueProblem", () => {
   it("refuses a web page that carries a user name and password", () => {
     expect(contactValueProblem("url", "https://user:secret@example.com/")).not.toBeNull()
   })
+
+  it("keeps its English sentence word for word", () => {
+    expect(contactValueProblem("email", "nope")).toBe(
+      "Enter an email address, such as hello@example.com.",
+    )
+  })
+})
+
+describe("contactValueProblemCode", () => {
+  for (const kind of CONTACT_KINDS) {
+    it(`names the ${kind} rule a refused value breaks and answers null for a valid one`, () => {
+      const { valid, invalid } = CASES[kind]
+      expect(contactValueProblemCode(kind, valid)).toBeNull()
+      for (const value of invalid) expect(contactValueProblemCode(kind, value)).toBe(kind)
+    })
+  }
 })
 
 describe("normalizeContactValue", () => {

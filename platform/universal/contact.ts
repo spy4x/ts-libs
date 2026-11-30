@@ -180,8 +180,17 @@ export function normalizeContactValue(kind: ContactKind, input: string): string 
  * it is one. Checks the value as given: normalise it first with {@link normalizeContactValue}.
  */
 export function contactValueProblem(kind: ContactKind, value: string): string | null {
-  const rule = RULES[kind]
-  return rule.valid(value) instanceof type.errors ? rule.problem : null
+  return contactValueProblemCode(kind, value) === null ? null : RULES[kind].problem
+}
+
+/**
+ * Which rule `value` breaks, as a code an app maps to its own words, or `null` when it is a valid
+ * {@link ContactKind} `kind`. Each kind has one rule, so the code is that kind: an app that shows
+ * the form in another language keeps one sentence per kind instead of the English one
+ * {@link contactValueProblem} returns. Checks the value as given, like {@link contactValueProblem}.
+ */
+export function contactValueProblemCode(kind: ContactKind, value: string): ContactKind | null {
+  return RULES[kind].valid(value) instanceof type.errors ? kind : null
 }
 
 /**
