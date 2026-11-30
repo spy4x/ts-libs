@@ -40,7 +40,8 @@ export interface OfflineFetch {
    * Sends one request and reports the outcome instead of throwing.
    *
    * - **Sets** the "last request failed" flag: the request got no answer, that is `fetch` threw
-   *   (no connection, DNS, CORS, a blocked request) or the built-in timeout ran out
+   *   (no connection, DNS, CORS, a blocked request), the reply was cut off mid-download, or the
+   *   built-in timeout ran out
    *   (`init.timeoutMs`, default 30 s, counts as no answer). The result is `ok: false`,
    *   `status: 0`, `offline: true`.
    * - **Clears** the flag: an answer of any status, including 4xx and 5xx, a reply that is not
