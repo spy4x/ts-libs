@@ -34,7 +34,9 @@
  * `OutboxProcessorOptions.repeatCron` instead, with a UTC cron expression from `@spy4x/time/cron`
  * (`"0 3 * * *"`, `"@daily"`, `"0 9 * * MON-FRI"`). Once a run succeeds (or, with
  * `repeatAfterGiveUp`, is given up), the next run is written at the schedule's next minute after
- * that moment, through `markProcessed(id, { at })`. A kind in both options, or an invalid expression,
+ * that moment, or after the row's own run time when that is later, through
+ * `markProcessed(id, { at })`. So a row run early ("Run now") stands in for the slot it was due
+ * at: that slot does not run again. A kind in both options, or an invalid expression,
  * throws a `RangeError` at construction. Start the chain at the schedule's next time:
  *
  * ```ts

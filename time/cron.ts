@@ -191,21 +191,34 @@ export function nextCronRun(schedule: string | CronSchedule, after: Date): Date 
   while (true) {
     const date = new Date(time)
     const year = date.getUTCFullYear()
-    if (year > limit) throw new RangeError(`cron: the schedule never matches`)
+    // Past the largest moment a `Date` holds, `time` is `NaN`, and `NaN > limit` is false.
+    if (Number.isNaN(time) || year > limit) {
+      throw new RangeError(`cron: the schedule never matches`)
+    }
     const month = date.getUTCMonth()
     const day = date.getUTCDate()
     if (!cron.months.includes(month + 1)) {
-      time = Date.UTC(year, month + 1, 1)
+      time = utc(year, month + 1, 1)
     } else if (!dayMatches(cron, day, date.getUTCDay())) {
-      time = Date.UTC(year, month, day + 1)
+      time = utc(year, month, day + 1)
     } else if (!cron.hours.includes(date.getUTCHours())) {
-      time = Date.UTC(year, month, day, date.getUTCHours() + 1)
+      time = utc(year, month, day, date.getUTCHours() + 1)
     } else if (!cron.minutes.includes(date.getUTCMinutes())) {
       time += MINUTE_MS
     } else {
       return date
     }
   }
+}
+
+/**
+ * `Date.UTC` in epoch milliseconds, except that a year below 100 stays that year (`Date.UTC` reads
+ * it as 1900 and up). Overflowing months, days and hours carry over as in `Date.UTC`.
+ */
+function utc(year: number, month: number, day: number, hour = 0): number {
+  const date = new Date(0)
+  date.setUTCFullYear(year, month, day)
+  return date.setUTCHours(hour)
 }
 
 function dayMatches(cron: CronSchedule, day: number, weekday: number): boolean {

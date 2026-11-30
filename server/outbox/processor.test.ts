@@ -588,6 +588,20 @@ describe("OutboxProcessor repeatEveryMs", () => {
     expect(repository.retries.length).toBe(1)
   })
 
+  it("repeats a kind named like an Object.prototype member, and not one it was never given", async () => {
+    const repository = new FakeRepository([[
+      event({ id: "constructor", eventKind: "constructor" }),
+      event({ id: "toString", eventKind: "toString" }),
+    ]])
+    const processor = new OutboxProcessor(repository, ok, {
+      repeatEveryMs: { constructor: 60_000 },
+    })
+
+    await processor.drainOnce()
+
+    expect(repository.repeats).toEqual([60, undefined])
+  })
+
   it("refuses an interval that is zero, negative or not finite", () => {
     for (const ms of [0, -1, Infinity, NaN]) {
       expect(() => new OutboxProcessor(new FakeRepository([]), ok, { repeatEveryMs: { k: ms } }))
@@ -1011,6 +1025,43 @@ describe("OutboxProcessor repeatCron", () => {
 
     expect(repository.nextRuns).toEqual([
       { id: "nightly", repeat: { at: new Date("2026-10-24T00:00:00Z") } },
+    ])
+  })
+
+  it("counts the next run from the row's own run time when the worker clock is behind it", async () => {
+    // The row ran at 03:00 by the database, but this worker's clock still says 02:59:30.
+    const due = Date.parse("2026-10-23T03:00:00Z")
+    const repository = new NextRunRepository([[
+      event({ id: "nightly", eventKind: "nightly.cleanup", aggregateVersion: String(due) }),
+    ]])
+    const processor = new OutboxProcessor(repository, ok, {
+      repeatCron: { "nightly.cleanup": "0 3 * * *" },
+      now: () => due - 30_000,
+    })
+
+    await processor.drainOnce()
+
+    expect(repository.nextRuns).toEqual([
+      { id: "nightly", repeat: { at: new Date("2026-10-24T03:00:00Z") } },
+    ])
+  })
+
+  it("counts the next run from now when the row's version is not a run time", async () => {
+    const repository = new NextRunRepository([[
+      event({ id: "text", eventKind: "nightly.cleanup", aggregateVersion: "not-a-number" }),
+      // Past the largest moment a Date holds.
+      event({ id: "huge", eventKind: "nightly.cleanup", aggregateVersion: "9007199254740991" }),
+    ]])
+    const processor = new OutboxProcessor(repository, ok, {
+      repeatCron: { "nightly.cleanup": "0 3 * * *" },
+      now,
+    })
+
+    await processor.drainOnce()
+
+    expect(repository.nextRuns).toEqual([
+      { id: "text", repeat: { at: new Date("2026-10-24T03:00:00Z") } },
+      { id: "huge", repeat: { at: new Date("2026-10-24T03:00:00Z") } },
     ])
   })
 

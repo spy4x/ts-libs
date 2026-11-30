@@ -442,10 +442,11 @@ describe("delayed and repeating jobs against a real server", () => {
 
   it("writes the next run of a cron job at the schedule's next time when its run succeeds, once", async () => {
     await withOutboxSchema(async (sql) => {
+      // Due before the fake clock's moment, so the next run counts from that moment.
       await scheduleOutboxEvent(
         sql,
         { eventKind: "nightly.cleanup", aggregateType: "job", aggregateId: JOB_SUBJECT },
-        { inMs: 0 },
+        { at: new Date("2026-10-23T03:00:00Z") },
       )
       const repository = new PostgresOutboxRepository(sql)
       const finishedAt = Date.parse("2026-10-23T05:00:00Z")
@@ -474,6 +475,34 @@ describe("delayed and repeating jobs against a real server", () => {
       `
       assertEquals(count, 2)
     })
+  })
+
+  it("writes the next run of a job run early for the slot it was due at, with a later version", async () => {
+    for (const close of ["markProcessed", "giveUp"] as const) {
+      await withOutboxSchema(async (sql) => {
+        await sql`
+          CREATE UNIQUE INDEX outbox_events_identity
+          ON outbox_events (aggregate_type, aggregate_id, aggregate_version, event_kind)
+        `
+        const slot = new Date(Date.now() + DAY_MS)
+        const id = await scheduleOutboxEvent(sql, NIGHTLY, { at: slot })
+        // "Run now": the consumer makes the row due at once and leaves its version alone.
+        await sql`UPDATE outbox_events SET available_at = now() WHERE id = ${id}`
+        const repository = new PostgresOutboxRepository(sql)
+        assertEquals((await repository.claimBatch(10, 3, 60)).length, 1)
+
+        if (close === "markProcessed") await repository.markProcessed(id, { at: slot })
+        else assertEquals(await repository.giveUp(id, "TypeError", { at: slot }), true)
+
+        const next = await sql<{ at: Date; version: string }[]>`
+          SELECT available_at AS at, aggregate_version::text AS version
+          FROM outbox_events WHERE processed_at IS NULL
+        `
+        assertEquals(next.length, 1, close)
+        assertEquals(next[0].at.toISOString(), slot.toISOString(), close)
+        assertEquals(next[0].version, String(slot.getTime() + 1), close)
+      })
+    }
   })
 
   it("retries a failing job with backoff, then stops with its error stored", async () => {
@@ -1061,7 +1090,8 @@ describe("given-up events against a real server", () => {
 
   it("with repeatAfterGiveUp, a cron job that fails its last attempt runs again at its next cron time", async () => {
     await withOutboxSchema(async (sql) => {
-      await scheduleOutboxEvent(sql, NIGHTLY, { inMs: 0 })
+      // Due before the fake clock's moment, so the next run counts from that moment.
+      await scheduleOutboxEvent(sql, NIGHTLY, { at: new Date("2026-10-23T04:00:00Z") })
       const processor = new OutboxProcessor(
         new PostgresOutboxRepository(sql),
         { publish: () => Promise.reject(new TypeError("boom")) },
