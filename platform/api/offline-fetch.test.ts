@@ -215,6 +215,32 @@ describe("createOfflineFetch", () => {
     }
   })
 
+  it("reports offline and sets the flag when the reply is cut off mid-download", async () => {
+    const original = globalThis.fetch
+    globalThis.fetch = (() => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`[{"id":1},`))
+          controller.error(new TypeError("connection dropped"))
+        },
+      })
+      return Promise.resolve(new Response(body, { status: 200 }))
+    }) as typeof fetch
+    try {
+      const api = createOfflineFetch()
+      const result = await api.fetch("/api/x")
+      expect(result).toEqual({
+        ok: false,
+        status: 0,
+        error: { status: 0, message: "The server did not answer" },
+        offline: true,
+      })
+      expect(api.requestFailed).toBe(true)
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+
   it("returns the converted value, typed as the schema's output, not the raw body", async () => {
     const id = "6f1c1b5e-8d0e-4c53-9a43-0a3f3c8f9d11"
     const api = createOfflineFetch({

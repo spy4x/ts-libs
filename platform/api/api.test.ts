@@ -394,6 +394,28 @@ describe("apiFetch — timeout", () => {
     expect(seen[1]).toBe(controller.signal)
   })
 
+  it("rejects with a TimeoutError when the timeout runs out while the body downloads", async () => {
+    // A real `fetch` ties the body stream to the request signal; this fake does the same.
+    await withFakeFetch(
+      (_input, init) => {
+        const signal = init?.signal
+        if (!signal) throw new Error(`apiFetch passed no signal`)
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(`[{"id":1},`))
+            signal.addEventListener(`abort`, () => controller.error(signal.reason), { once: true })
+          },
+        })
+        return new Response(body, { status: 200 })
+      },
+      async () => {
+        const error = await apiFetch("/x", { timeoutMs: 20 }).catch((e) => e)
+        expect(error).toBeInstanceOf(DOMException)
+        expect(error.name).toBe(`TimeoutError`)
+      },
+    )
+  })
+
   it("never passes timeoutMs on to fetch", async () => {
     let seenInit: RequestInit | undefined
     await withFakeFetch(
@@ -471,7 +493,38 @@ describe("apiFetch — result shape", () => {
       },
     )
   })
+
+  it("treats an empty body on a successful response as null data", async () => {
+    await withFakeFetch(
+      () => new Response(null, { status: 204 }),
+      async () => {
+        expect(await apiFetch("/x")).toEqual({ ok: true, status: 204, data: null })
+      },
+    )
+  })
+
+  it("rejects with the stream's error when the body is cut off mid-download", async () => {
+    const dropped = new TypeError(`connection dropped`)
+    for (const status of [200, 500]) {
+      await withFakeFetch(
+        () => new Response(cutOffBody(dropped), { status }),
+        async () => {
+          await expect(apiFetch("/x")).rejects.toBe(dropped)
+        },
+      )
+    }
+  })
 })
+
+/** A body stream that sends the start of a JSON array, then fails with `error`. */
+function cutOffBody(error: Error): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(`[{"id":1},`))
+      controller.error(error)
+    },
+  })
+}
 
 describe("apiFetch — error body shapes", () => {
   /** Fetch `/x` against a fake that answers `body` with `status`, and return the error. */

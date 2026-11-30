@@ -70,7 +70,9 @@ export type ApiResult<T> =
  * neither `undefined` nor a `string`, so a caller who passes `body: null` gets the same behaviour as
  * one who passes `FormData`, not the same behaviour as one who passes no `body` at all.
  * The response body is read as JSON regardless of status; a body that is not valid JSON (including
- * an empty body) is treated as `null` rather than failing the call. On a non-2xx response, the
+ * an empty body) is treated as `null` rather than failing the call. A body that cannot be read to
+ * the end (the connection dropped mid-download) is not `null`: the call rejects with the read's
+ * error, like a network failure. On a non-2xx response, the
  * error message is the first non-empty string of: a bare string body, the body's `error` field, the
  * `message` of an `error` object, the body's `message`, its `detail`, else the fallback
  * `"Request failed"`; `error.code` is the non-empty string `code` of an `error` object, else the
@@ -81,9 +83,10 @@ export type ApiResult<T> =
  * fields are ignored. `responseError` from `@spy4x/platform/universal/errors` reads a body by the
  * same rule.
  *
- * Only an HTTP answer resolves. A network failure (no connection, DNS, CORS, an aborted `signal`)
- * still rejects with whatever `fetch` threw, and so does a request that gets no answer within
- * `init.timeoutMs` (default {@link DEFAULT_TIMEOUT_MS}): it rejects with the `TimeoutError`
+ * Only a whole HTTP answer resolves. A network failure (no connection, DNS, CORS, an aborted
+ * `signal`) still rejects with whatever `fetch` threw, a body cut off mid-download rejects with the
+ * stream's error, and a request whose answer, body included, does not arrive within
+ * `init.timeoutMs` (default {@link DEFAULT_TIMEOUT_MS}) rejects with the `TimeoutError`
  * `DOMException`, while the caller's own abort rejects with the caller's reason. A caller that must
  * not throw wraps the call in `try`/`catch`.
  *
@@ -120,9 +123,11 @@ export async function apiFetch<T>(
     headers,
   })
 
+  // A failed read (the download cut off, the timeout) rejects; only a failed parse means `null`.
+  const text = await response.text()
   let data: unknown = null
   try {
-    data = await response.json()
+    data = JSON.parse(text)
   } catch (_error) {
     data = null
   }
