@@ -54,6 +54,14 @@ describe("normalizeContactValue", () => {
     expect(normalizeContactValue("facebook", "https://m.facebook.com/myshop.vn")).toBe("myshop.vn")
   })
 
+  it("reduces a Telegram preview link to the username", () => {
+    expect(normalizeContactValue("telegram", "https://t.me/s/my_shop")).toBe("my_shop")
+  })
+
+  it("reduces a Zalo link whose number has encoded spaces to the digits", () => {
+    expect(normalizeContactValue("zalo", "zalo.me/0912 345 678")).toBe("0912345678")
+  })
+
   it("leaves a link to another host as typed, for the check to refuse", () => {
     const typed = "https://evil.example/my_shop"
     expect(normalizeContactValue("telegram", typed)).toBe(typed)
@@ -113,6 +121,11 @@ describe("contactHref", () => {
     expect(contactHref("phone", "+84912345678")).toBe("tel:+84912345678")
     expect(contactHref("email", "hello@example.com")).toBe("mailto:hello@example.com")
     expect(contactHref("url", "https://Example.com")).toBe("https://example.com/")
+  })
+
+  it("percent-encodes ?, #, & and % in an e-mail address, so the link adds no header", () => {
+    expect(contactHref("email", "a?cc=x@example.com")).toBe("mailto:a%3Fcc=x@example.com")
+    expect(contactHref("email", "a%b#c&d@example.com")).toBe("mailto:a%25b%23c%26d@example.com")
   })
 
   it("throws rather than build a javascript: or credential-bearing link", () => {
