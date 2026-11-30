@@ -312,6 +312,18 @@ describe("outbox merging edits of one entity", () => {
     expect(sent.filter((s) => s.command.kind !== "create").length).toBe(0)
   })
 
+  it("answers dropped to both callers of a create and a delete made without waiting", async () => {
+    const { outbox, sent } = harness()
+    const created = outbox.submit({ kind: "create", entityId: "n", payload: text("T") })
+    const deleted = outbox.submit({ kind: "delete", entityId: "n", payload: text("T"), version: 0 })
+
+    expect(await Promise.all([created, deleted])).toEqual([{ kind: "dropped" }, {
+      kind: "dropped",
+    }])
+    expect(outbox.entries()).toEqual([])
+    expect(sent).toEqual([])
+  })
+
   it("sends a second edit as one update on the first edit's base version", async () => {
     const { outbox, sent, state, offline } = harness()
     offline()
