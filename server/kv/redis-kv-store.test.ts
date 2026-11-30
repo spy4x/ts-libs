@@ -321,6 +321,38 @@ describe("RedisKvStore.connect authentication", () => {
   })
 })
 
+/** A fake connection whose `close()` throws, as `Deno.Conn.close()` does on a socket already gone. */
+function createConnThatThrowsOnClose(): FakeConn {
+  const conn = createFakeConn()
+  ;(conn.conn as { close(): void }).close = () => {
+    throw new Deno.errors.BadResource("Bad resource ID")
+  }
+  return conn
+}
+
+describe("RedisKvStore.connect on a socket that is already gone", () => {
+  it("throws the refused-credentials error, not the BadResource from closing the socket", async () => {
+    stubConnectWith(createConnThatThrowsOnClose(), ["-WRONGPASS invalid username-password pair"])
+
+    const error = await assertRejects(
+      () => RedisKvStore.connect("fake-host", 6379, "unit_kv", { password: SECRET }),
+      RedisKvStoreAuthError,
+    )
+
+    assertEquals(error.code, "WRONGPASS")
+  })
+
+  it("throws the unexpected-PING-reply error, not the BadResource from closing the socket", async () => {
+    stubConnectWith(createConnThatThrowsOnClose(), ["+NOPE"])
+
+    await assertRejects(
+      () => RedisKvStore.connect("fake-host", 6379, "unit_kv"),
+      Error,
+      "Failed to connect to KV: NOPE",
+    )
+  })
+})
+
 describe("RedisKvStore reconnecting after a dead connection", () => {
   it("shares one reconnect attempt between concurrent callers", async () => {
     const { store, conns } = await connectFake()

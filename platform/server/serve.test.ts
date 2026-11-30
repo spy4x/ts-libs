@@ -6,6 +6,7 @@ import {
   type BunServeOptions,
   type BunServer,
   type BunSocket,
+  currentServeHost,
   type NodeIncoming,
   type NodeModules,
   type NodeOutgoing,
@@ -335,16 +336,50 @@ describe("serve on Node", () => {
     let info: ServeInfo | undefined
     await serveOver(node.host)((_request, given) => {
       info = given
+      return new Response("hello")
+    }, OPTIONS)
+
+    await node.request()(
+      incoming({ host: "app.test", "x-forwarded-for": "203.0.113.9" }),
+      outgoing(),
+    )
+
+    assertEquals(info?.remoteAddr, { hostname: "192.0.2.7", port: 40000 })
+  })
+
+  it("writes each Set-Cookie header on its own line, then the body", async () => {
+    const node = fakeNode()
+    await serveOver(node.host)(() => {
       const headers = new Headers([["set-cookie", "a=1"], ["set-cookie", "b=2"]])
       return new Response("hello", { headers })
     }, OPTIONS)
     const res = outgoing()
 
-    await node.request()(incoming({ host: "app.test", "x-forwarded-for": "203.0.113.9" }), res)
+    await node.request()(incoming({ host: "app.test" }), res)
 
-    assertEquals(info?.remoteAddr, { hostname: "192.0.2.7", port: 40000 })
     assertEquals(res.headers.filter((_, i) => res.headers[i - 1] === "set-cookie"), ["a=1", "b=2"])
     assertEquals(res.body, "hello")
+  })
+
+  it("refuses the upgrade and closes the app's socket when the handler upgrades, then answers 4xx", async () => {
+    const node = fakeNode()
+    const ws = fakeWs()
+    node.handled.push(ws.ws)
+    let socket: BridgedSocket | undefined
+    await serveOver(node.host)((request) => {
+      socket = upgradeOver(node.host)(request).socket as BridgedSocket
+      return new Response("no", { status: 403 })
+    }, OPTIONS)
+    const raw = rawSocket()
+
+    await node.upgrade()(
+      incoming({ host: "app.test", upgrade: "websocket" }),
+      raw.socket,
+      new Uint8Array(),
+    )
+
+    assertEquals(raw.written.at(0)?.startsWith("HTTP/1.1 403 Forbidden\r\n"), true)
+    assertEquals(socket?.readyState, 3)
   })
 
   it("refuses a Host header that would move the path, without calling the handler", async () => {
@@ -498,6 +533,16 @@ describe("serve on Node", () => {
     await server.finished
 
     assertEquals(node.closes(), 1)
+  })
+})
+
+describe("serve's Node modules", () => {
+  it("caps a WebSocket message at 64 MiB, as Deno does", async () => {
+    const node = await currentServeHost().loadNode!()
+
+    const wss = node.createWss(() => false) as unknown as { options: { maxPayload: number } }
+
+    assertEquals(wss.options.maxPayload, 64 * 1024 * 1024)
   })
 })
 

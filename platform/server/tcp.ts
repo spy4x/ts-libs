@@ -130,6 +130,11 @@ export function nodeTcpConnect(load: () => Promise<NodeNet> = loadNodeNet): TcpC
  * Opens a TCP connection to `hostname:port`: `Deno.connect` on Deno, {@link nodeTcpConnect} on
  * Node and Bun. The runtime is checked on each call, not at import.
  *
+ * Closing `writable` differs by runtime. On Deno it ends the whole connection, so the peer's
+ * reply after that is lost. On Node and Bun it closes only the writable half (a TCP half-close),
+ * and `readable` keeps delivering until the peer closes. Call `close()` to release the socket the
+ * same way everywhere.
+ *
  * @example
  * ```ts
  * const connection = await connectTcp({ hostname: "127.0.0.1", port: 6379 })
