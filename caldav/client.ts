@@ -87,9 +87,10 @@
  *   fails with `Malformed`. Because each entry repeats the time zones it references, the entries
  *   together may hold at most four times `maxResponseBytes`; past that the call fails with
  *   `TooLarge`. Each entry's `url` is `<calendar URL>#<encodeURIComponent(uid)>`, stable
- *   while the feed keeps the UID, and its `etag` is `null`. `updateObject` and `deleteObject` refuse
- *   a URL with a fragment, and `deleteCalendar` refuses a subscription. The feed's own source URL is
- *   never fetched.
+ *   while the feed keeps the UID, and its `etag` is `null`. `createObject`, `updateObject`,
+ *   `deleteObject`, `updateCalendar` and `deleteCalendar` refuse a URL with a fragment, a bare `#`
+ *   included, with `InvalidArgument`, and `deleteCalendar` also refuses a subscription. The feed's
+ *   own source URL is never fetched.
  * - **Bounded.** One `timeoutMs` (default 30 s) covers a whole call; no body is read past
  *   `maxResponseBytes` (default 10 MiB).
  *
@@ -343,8 +344,9 @@ export interface CalDavSubscriptionEvent {
    * The subscription's URL with the percent-encoded UID as its fragment:
    * `<calendar URL>#<encodeURIComponent(uid)>`. It identifies the event inside the feed and stays
    * the same across reads while the feed keeps the UID, so a consumer can find the event again by
-   * it. It is no address of a resource: a fragment never reaches the server, and `updateObject`
-   * and `deleteObject` refuse a URL that carries one.
+   * it. It is no address of a resource: a fragment never reaches the server, and `createObject`,
+   * `updateObject`, `deleteObject`, `updateCalendar` and `deleteCalendar` refuse a URL that
+   * carries one.
    */
   url: string
   /** The `UID` of the event, as written in the feed. */
@@ -1035,10 +1037,14 @@ function tzidsOf(component: IcalComponent): string[] {
   ]
 }
 
-/** Refuse an object URL with a fragment: it names part of a document, never a resource to write. */
-function requireNoFragment(url: URL): URL {
-  if (url.hash !== "") {
-    fail(CalDavErrorCode.InvalidArgument, "url has a fragment, so it names no object to write")
+/**
+ * Refuse a write URL with a fragment: it names part of a document, never a resource to write, and
+ * never reaches the server, so the write would land on the URL without it. `href` is tested, not
+ * `hash`, because a bare `#` leaves `hash` empty; a `#` anywhere else in `href` is percent-encoded.
+ */
+function requireNoFragment(url: URL, what: string): URL {
+  if (url.href.includes("#")) {
+    fail(CalDavErrorCode.InvalidArgument, `${what} has a fragment, so it names nothing to write`)
   }
   return url
 }
@@ -1159,7 +1165,7 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
 
     createObject: (calendarUrl, ics, createOptions) =>
       call(createOptions, async (c) => {
-        const calendar = own(server, calendarUrl, "calendarUrl")
+        const calendar = requireNoFragment(own(server, calendarUrl, "calendarUrl"), "calendarUrl")
         const body = requireIcs(ics)
         const name = createOptions?.name
         if (name !== undefined) requireName(name)
@@ -1172,7 +1178,7 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
 
     updateObject: (url, ics, etag, options) =>
       call(options, async (c) => {
-        const target = requireNoFragment(own(server, url, "url"))
+        const target = requireNoFragment(own(server, url, "url"), "url")
         const ifMatch = requireEtag(etag)
         const body = requireIcs(ics)
         const reply = await put(c, target, { "If-Match": ifMatch }, body)
@@ -1182,7 +1188,7 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
 
     deleteObject: (url, etag, options) =>
       call(options, async (c) => {
-        const target = requireNoFragment(own(server, url, "url"))
+        const target = requireNoFragment(own(server, url, "url"), "url")
         const ifMatch = requireEtag(etag)
         const reply = await send(settings, c, {
           method: "DELETE",
@@ -1211,7 +1217,7 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
 
     updateCalendar: (url, changes, options) =>
       call(options, async (c) => {
-        const target = own(server, url, "url")
+        const target = requireNoFragment(own(server, url, "url"), "url")
         const body = bodyFrom(() => proppatchBody(changes))
         const reply = await send(settings, c, {
           method: "PROPPATCH",
@@ -1226,7 +1232,7 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
 
     deleteCalendar: (url, options) =>
       call(options, async (c) => {
-        const target = own(server, url, "url")
+        const target = requireNoFragment(own(server, url, "url"), "url")
         const { responses } = await propfind(settings, c, target, "0", [CALENDAR_PROPS[0]])
         const self = selfOf(server, responses, target)
         if (self === undefined || !isCalendar(self)) {

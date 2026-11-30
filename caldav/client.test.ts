@@ -4,6 +4,7 @@
 import { assert, assertEquals, assertMatch, assertRejects, assertStrictEquals } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 import {
+  type CalDavClient,
   type CalDavClientOptions,
   CalDavErrorCode,
   type CalDavResult,
@@ -798,6 +799,26 @@ describe("writes", () => {
       assertEquals([error.code, error.status], [code, status], String(status))
     }
   })
+
+  // A fragment never reaches the server, so a write to `…#x` would land on `…` instead. `#` alone
+  // leaves `URL.hash` empty, which is why the bare `#` is a case of its own.
+  const fragmentWrites: [string, (client: CalDavClient, url: string) => Promise<unknown>][] = [
+    ["createObject", (client, url) => client.createObject(url, ICS)],
+    ["updateObject", (client, url) => client.updateObject(url, ICS, `"1"`)],
+    ["deleteObject", (client, url) => client.deleteObject(url, `"1"`)],
+    ["updateCalendar", (client, url) => client.updateCalendar(url, { displayName: "Renamed" })],
+    ["deleteCalendar", (client, url) => client.deleteCalendar(url)],
+  ]
+  for (const [method, write] of fragmentWrites) {
+    it(`${method} refuses a URL with a fragment, an empty one included, before sending`, async () => {
+      const { client, seen } = setup(() => new Response(null, { status: 204 }))
+      for (const url of [`${INBOX}#event%40x`, `${INBOX}#`, `${TASK}#`]) {
+        const result = await write(client, url) as CalDavResult<unknown>
+        assertEquals(failure(result).code, CalDavErrorCode.InvalidArgument, url)
+      }
+      assertEquals(seen.length, 0)
+    })
+  }
 })
 
 describe("calendars", () => {
@@ -991,6 +1012,24 @@ describe("calendar subscriptions", () => {
     ])
     const feed = feedOf(zone("America/New_York", ...padding), ...events)
     assert(new TextEncoder().encode(feed).byteLength < 20_000, "the feed itself fits the limit")
+    const { client } = setup(() => new Response(feed), { maxResponseBytes: 20_000 })
+    assertEquals(failure(await client.readSubscription!(HOLIDAYS)).code, CalDavErrorCode.TooLarge)
+  })
+
+  it("measures the split export in bytes, not characters, against the bound", async () => {
+    // "€" is 3 bytes in UTF-8 and 1 UTF-16 code unit. 10 events share a zone of about 14 KB: split,
+    // they hold about 120 KB, past 4 × 20 KB, while their character count stays under it.
+    const padding = Array.from({ length: 200 }, (_, i) => `X-PAD-${i}:${"€".repeat(20)}`)
+    const events = Array.from({ length: 10 }, (_, i) => [
+      "BEGIN:VEVENT",
+      `UID:e${i}`,
+      "DTSTART;TZID=America/New_York:20261224T090000",
+      "END:VEVENT",
+    ])
+    const feed = feedOf(zone("America/New_York", ...padding), ...events)
+    assert(new TextEncoder().encode(feed).byteLength < 20_000, "the feed itself fits the limit")
+    // Each entry is no longer than the whole feed, so counting characters stays under the bound.
+    assert(feed.length * events.length < 4 * 20_000, "a character count would pass")
     const { client } = setup(() => new Response(feed), { maxResponseBytes: 20_000 })
     assertEquals(failure(await client.readSubscription!(HOLIDAYS)).code, CalDavErrorCode.TooLarge)
   })
