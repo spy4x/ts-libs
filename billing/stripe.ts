@@ -161,7 +161,8 @@ const IDEMPOTENCY_KEY = "0 < string <= 255"
 /** A payment intent or a charge: the two things Stripe's Refunds endpoint refunds. */
 const PAYMENT_ID = /^(pi|ch)_[A-Za-z0-9_]+$/
 
-const lastPaymentRequestSchema = type({ subscriptionId: STRIPE_ID })
+/** A request that names one subscription: `readSubscription`'s and `readLastPayment`'s. */
+const subscriptionIdSchema = type({ subscriptionId: STRIPE_ID })
 
 const refundRequestSchema = type({
   paymentId: PAYMENT_ID,
@@ -697,8 +698,23 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       return after
     },
 
+    async readSubscription(request) {
+      const checked = subscriptionIdSchema(request)
+      if (checked instanceof type.errors) {
+        return failure("invalid_request", `subscription request: ${checked.summary}`)
+      }
+      const path = `/subscriptions/${checked.subscriptionId}`
+      const answer = await send("GET", path, undefined, undefined)
+      if (!answer.ok) return answer
+      const subscription = toSubscription(answer.value)
+      if (!subscription.ok) {
+        return failure("malformed_response", `Stripe's subscription: ${subscription.error}`)
+      }
+      return subscription
+    },
+
     async readLastPayment(request) {
-      const checked = lastPaymentRequestSchema(request)
+      const checked = subscriptionIdSchema(request)
       if (checked instanceof type.errors) {
         return failure("invalid_request", `last payment request: ${checked.summary}`)
       }
