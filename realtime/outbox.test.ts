@@ -1811,6 +1811,7 @@ describe("outbox ports for a group of outboxes", () => {
   function grouped(ports: {
     ready?: (entry: { entityId: string }) => boolean
     onAbandoned?: Parameters<typeof createOutbox<Text, Item>>[0]["onAbandoned"]
+    onError?: Parameters<typeof createOutbox<Text, Item>>[0]["onError"]
     flushQueues?: () => Promise<void>
     server?: (command: OutboxCommand<Text>) => Item | undefined
     fetched?: Item | null
@@ -1843,6 +1844,7 @@ describe("outbox ports for a group of outboxes", () => {
       fetchServer: () => Promise.resolve(ports.fetched ?? null),
       ready: ports.ready,
       onAbandoned: ports.onAbandoned,
+      onError: ports.onError,
       flushQueues: ports.flushQueues,
     })
     return { outbox, sent, isHeld: () => held }
@@ -2137,10 +2139,52 @@ describe("outbox ports for a group of outboxes", () => {
     expect(told).toEqual([])
   })
 
+  it("reports a throwing abandon listener to onError and still resolves the submit", async () => {
+    const failure = new Error("disk full")
+    const reported: [unknown, string, string][] = []
+    const { outbox } = grouped({
+      ready: () => false,
+      onAbandoned: () => Promise.reject(failure),
+      onError: (error, { entry, reason }) => {
+        reported.push([error, entry.entityId, reason])
+      },
+    })
+    await outbox.submit(create("a"))
+
+    const outcome = await outbox.submit({
+      kind: "delete",
+      entityId: "a",
+      payload: text("a"),
+      version: 1,
+    })
+
+    expect(outcome.kind).toBe("dropped")
+    expect(reported).toEqual([[failure, "a", "dropped"]])
+  })
+
+  it("logs a throwing abandon listener with console.error when no onError is given", async () => {
+    const failure = new Error("disk full")
+    const { outbox } = grouped({
+      ready: () => false,
+      onAbandoned: () => {
+        throw failure
+      },
+    })
+    await outbox.submit(create("a"))
+
+    const logged = await withConsoleErrors(async () => {
+      expect(await outbox.withdraw("a")).toBe(true)
+    })
+
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain(failure)
+  })
+
   it("still answers withdraw when the listener that is told about it throws", async () => {
     const { outbox } = grouped({
       ready: () => false,
       onAbandoned: () => Promise.reject(new Error("disk full")),
+      onError: () => {},
     })
     await outbox.submit(create("a"))
 
@@ -2153,6 +2197,7 @@ describe("outbox ports for a group of outboxes", () => {
     const { outbox } = grouped({
       ready: () => !held,
       onAbandoned: () => Promise.reject(new Error("disk full")),
+      onError: () => {},
       server: () => {
         throw refused("ROLE_INSUFFICIENT")
       },
@@ -2166,5 +2211,18 @@ describe("outbox ports for a group of outboxes", () => {
     expect(outbox.entries()).toEqual([])
   })
 })
+
+/** Run `action` with `console.error` captured, so a logged throw stays out of the run. */
+async function withConsoleErrors(action: () => void | Promise<void>): Promise<unknown[][]> {
+  const original = console.error
+  const logged: unknown[][] = []
+  console.error = (...args: unknown[]) => logged.push(args)
+  try {
+    await action()
+  } finally {
+    console.error = original
+  }
+  return logged
+}
 
 describeOutboxStoreContract("createMemoryOutboxStore", () => createMemoryOutboxStore())

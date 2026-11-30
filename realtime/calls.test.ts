@@ -186,7 +186,7 @@ describe("the HTTP port", () => {
     return { requests, fetcher }
   }
 
-  const port = (fetcher: typeof fetch, extra: { timeoutMs?: number } = {}) =>
+  const port = (fetcher: typeof fetch, extra: { timeoutMs?: number; clock?: FakeClock } = {}) =>
     createHttpCallPort({
       baseUrl: "https://app.test/api/call/",
       userId: "u-7",
@@ -378,10 +378,19 @@ describe("the HTTP port", () => {
         init!.signal!.addEventListener("abort", () => reject(new DOMException("x", "AbortError")))
       })
 
-    const error = await port(fetcher, { timeoutMs: 5 }).query("slow").catch((e) => e)
+    const clock = new FakeClock()
+    let settled: unknown = "pending"
+    const call = port(fetcher, { timeoutMs: 5_000, clock }).query("slow").catch((e) => e)
+    void call.then((value) => settled = value)
 
-    expect(error).toBeInstanceOf(ConnectionLostError)
-    expect((error as Error).message).toContain("within 5 ms")
+    await clock.advance(4_999)
+    expect(settled).toBe("pending")
+    await clock.advance(1)
+
+    // Settled by the fake clock alone: a real timer would leave it pending here.
+    expect(settled).toBeInstanceOf(ConnectionLostError)
+    expect((settled as Error).message).toContain("within 5000 ms")
+    expect(clock.pendingTimers).toBe(0)
   })
 
   it("rejects with the signal's reason, not a lost connection, when the caller aborts", async () => {
@@ -499,6 +508,25 @@ describe("the composed port", () => {
     expect(httpServer.seen).toHaveLength(0)
   })
 
+  it("hands the caller's signal to an HTTP query, directly and after the socket is lost", async () => {
+    for (
+      const { status, socketAnswers } of [
+        { status: TransportStatus.Reconnecting, socketAnswers: [] },
+        { status: TransportStatus.Open, socketAnswers: [new ConnectionLostError("closed")] },
+      ]
+    ) {
+      const http = scriptedPort(["from http"])
+      const port = createComposedCallPort({
+        socket: createSocketCallPort(socketTransport(fakeServer(socketAnswers), status)),
+        http: http.port,
+      })
+      const { signal } = new AbortController()
+
+      expect(await port.query("x", undefined, { signal })).toBe("from http")
+      expect(http.sent).toEqual([{ name: "x", payload: undefined, signal }])
+    }
+  })
+
   it("does not ask HTTP again after a socket timeout; the retry decides", async () => {
     const { port, httpServer } = setup({ socketAnswers: [new RequestTimeoutError("r-1", 15_000)] })
 
@@ -584,6 +612,8 @@ interface Sent {
   name: string
   payload: unknown
   key?: string
+  /** The `signal` of the call's options, recorded only when one was passed. */
+  signal?: AbortSignal
 }
 
 /** A port whose next answers are scripted: an Error rejects, anything else resolves. */
@@ -600,8 +630,8 @@ function scriptedPort(answers: unknown[]): { port: CallPort; sent: Sent[] } {
         sent.push({ name, payload, key: options?.idempotencyKey })
         return next()
       },
-      query(name, payload) {
-        sent.push({ name, payload })
+      query(name, payload, options) {
+        sent.push({ name, payload, ...(options?.signal ? { signal: options.signal } : {}) })
         return next()
       },
     },

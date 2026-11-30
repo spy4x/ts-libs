@@ -176,6 +176,7 @@ import {
   type RealtimeRequestErrorOptions,
 } from "./errors.ts"
 import type { RequestContext, RequestDispatcher } from "./registry.ts"
+import { createSystemClock, type TimerClock, type TimerHandle } from "./clock.ts"
 
 /** The header that carries the id of the user the page was started for. */
 export const REALTIME_USER_HEADER = "X-Realtime-User"
@@ -429,6 +430,14 @@ export interface CallHandlerOptions<TActor> {
   maxBodyBytes?: number
   /** The longest wait for the next piece of a body, in ms. Defaults to 10 seconds. */
   bodyTimeoutMs?: number
+  /**
+   * The longest an operation may take to answer, in ms. When it has not answered by then, its
+   * `signal` is aborted and the call is answered `timeout` (504); what it does afterwards is
+   * ignored. Unset, an operation may take as long as the caller stays.
+   */
+  handlerTimeoutMs?: number
+  /** Schedules `handlerTimeoutMs`. Defaults to the platform timers; a test passes a `FakeClock`. */
+  clock?: TimerClock
 }
 
 /** A web-standard request handler: mount it in Hono with `(c) => handler(c.req.raw)`. */
@@ -493,6 +502,37 @@ function readOperationName(url: string, basePath: string): string | null {
 }
 
 /**
+ * Runs `work` with `outer` as its signal, or, when `timeoutMs` is set, with a signal that also
+ * aborts once `timeoutMs` has passed. Then it throws a `timeout` error without waiting for `work`,
+ * and a later failure of `work` is dropped, since nobody is left to answer. The timer is cleared
+ * on every path.
+ */
+async function withDeadline<T>(
+  work: (signal: AbortSignal) => T | Promise<T>,
+  outer: AbortSignal,
+  timeoutMs: number | undefined,
+  clock: TimerClock,
+): Promise<T> {
+  if (timeoutMs === undefined) return await work(outer)
+  const deadline = new AbortController()
+  let timer: TimerHandle | undefined
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = clock.setTimeout(() => {
+      const error = new RealtimeRequestError("timeout", "the operation took too long")
+      deadline.abort(error)
+      reject(error)
+    }, timeoutMs)
+  })
+  const running = (async () => await work(AbortSignal.any([outer, deadline.signal])))()
+  running.catch(() => {})
+  try {
+    return await Promise.race([running, expired])
+  } finally {
+    if (timer !== undefined) clock.clearTimeout(timer)
+  }
+}
+
+/**
  * The HTTP adapter: answers `POST <basePath>/<name>` from an {@link Operations} table.
  *
  * The wire contract, shared with the client's HTTP calls module:
@@ -507,15 +547,16 @@ function readOperationName(url: string, basePath: string): string | null {
  * - failure is `{ "error": { "code", "message", "details"?, "reason"?, "fields"? } }` with the
  *   socket's code and the status in {@link CALL_ERROR_STATUS}. Three refusals use a more exact status with the code
  *   `bad_request`: `405` for a method that is not `POST`, `413` for a body over the cap and `415`
- *   for a body that is not declared as JSON; a body that stalls is `408`.
+ *   for a body that is not declared as JSON; a body that stalls is `408`. An operation that
+ *   outlasts `handlerTimeoutMs` is `timeout` (`504`).
  *
  * Nothing reaches `handle` before authentication and the user-binding check pass, and the body is
  * not read before the call is admitted, so a caller who is refused costs no parsing.
  *
  * The handler never throws and never rejects: every failure is a JSON answer.
  *
- * @throws `RangeError` at creation when `maxBodyBytes` is not a positive finite number or
- * `basePath` does not start with `/`.
+ * @throws `RangeError` at creation when `maxBodyBytes` or `handlerTimeoutMs` is not a positive
+ * finite number or `basePath` does not start with `/`.
  */
 export function createCallHandler<TActor>(
   operations: Operations<TActor>,
@@ -531,6 +572,13 @@ export function createCallHandler<TActor>(
     maxBytes,
     ...(options.bodyTimeoutMs !== undefined ? { timeoutMs: options.bodyTimeoutMs } : {}),
   }
+  const { handlerTimeoutMs } = options
+  if (
+    handlerTimeoutMs !== undefined && (!Number.isFinite(handlerTimeoutMs) || handlerTimeoutMs <= 0)
+  ) {
+    throw new RangeError("handlerTimeoutMs must be a positive finite number")
+  }
+  const clock = options.clock ?? createSystemClock()
 
   const report = (error: unknown, context: CallErrorContext): Response => {
     try {
@@ -585,15 +633,21 @@ export function createCallHandler<TActor>(
         return refuse("bad_request", "the body is not valid JSON")
       }
 
-      const result = await admitted.operation.handle({
-        actor: admitted.actor,
-        requestId,
-        payload,
-        ...(admitted.idempotencyKey !== undefined
-          ? { idempotencyKey: admitted.idempotencyKey }
-          : {}),
-        signal: request.signal,
-      })
+      const result = await withDeadline(
+        (signal) =>
+          admitted.operation.handle({
+            actor: admitted.actor,
+            requestId,
+            payload,
+            ...(admitted.idempotencyKey !== undefined
+              ? { idempotencyKey: admitted.idempotencyKey }
+              : {}),
+            signal,
+          }),
+        request.signal,
+        handlerTimeoutMs,
+        clock,
+      )
       // A result that cannot be encoded throws here and is answered `internal` below. One that JSON
       // has no value for (`undefined`, a function, a symbol) is `null`: the key is always there.
       return respond(200, `{"result":${JSON.stringify(result) ?? "null"}}`)

@@ -267,6 +267,8 @@ export interface HttpCallPortOptions {
   fetch?: typeof fetch
   /** `fetch`'s `credentials`. Default `same-origin`: the session cookie goes to the same site. */
   credentials?: RequestCredentials
+  /** Schedules `timeoutMs`. Defaults to the platform timers; a test passes a `FakeClock`. */
+  clock?: TimerClock
 }
 
 const DEFAULT_HTTP_TIMEOUT_MS = 15_000
@@ -360,6 +362,7 @@ async function readJson(response: Response): Promise<unknown> {
 export function createHttpCallPort(options: HttpCallPortOptions): CallPort {
   const baseUrl = options.baseUrl.replace(/\/+$/, "")
   const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
+  const clock = options.clock ?? createSystemClock()
 
   async function send(
     name: string,
@@ -370,7 +373,7 @@ export function createHttpCallPort(options: HttpCallPortOptions): CallPort {
     if (signal?.aborted) throw signal.reason
     const controller = new AbortController()
     let timedOut = false
-    const timer = setTimeout(() => {
+    const timer = clock.setTimeout(() => {
       timedOut = true
       controller.abort()
     }, timeoutMs)
@@ -423,7 +426,7 @@ export function createHttpCallPort(options: HttpCallPortOptions): CallPort {
       }
       throw new RealtimeRequestError(code, `${name} failed with status ${response.status}`)
     } finally {
-      clearTimeout(timer)
+      clock.clearTimeout(timer)
       signal?.removeEventListener("abort", onAbort)
     }
   }

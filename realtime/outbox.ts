@@ -353,6 +353,15 @@ export interface OutboxPorts<P, S extends { version: number }> {
    */
   onAbandoned?(entry: OutboxEntry<P, S>, reason: AbandonReason): void | Promise<void>
   /**
+   * Told when `onAbandoned` throws or rejects, with the create it was told about. The caller's
+   * own change still resolves: the queue is consistent, but what refers to the create may not
+   * have been removed. Defaults to `console.error`.
+   */
+  onError?(
+    error: unknown,
+    abandoned: { entry: OutboxEntry<P, S>; reason: AbandonReason },
+  ): void
+  /**
    * What `submit` and `keepMine` run to send after queuing. Defaults to this outbox's `flush`. A
    * group of outboxes sets it to flush the whole group in order, so a write made online goes
    * through the same flush as the queue.
@@ -469,6 +478,8 @@ export function createOutbox<P, S extends { version: number }>(
   const now = ports.now ?? (() => new Date().toISOString())
   const messages = { ...DEFAULT_MESSAGES, ...ports.messages }
   const locked = ports.lock
+  const reportError = ports.onError ??
+    ((error: unknown) => console.error(`realtime: an outbox onAbandoned listener threw`, error))
   type Entry = OutboxEntry<P, S>
   let current: readonly Entry[] = []
   const listeners = new Set<(entries: readonly Entry[]) => void>()
@@ -491,8 +502,8 @@ export function createOutbox<P, S extends { version: number }>(
         // The caller's own change is done: a failing listener must not turn it into a rejection.
         try {
           await ports.onAbandoned?.(next.entry, next.reason)
-        } catch (_listenerFailed) {
-          // The listener owns its recovery; the queue itself is consistent.
+        } catch (error) {
+          callListener(`the outbox onError`, reportError, error, next)
         }
       }
     }
