@@ -45,7 +45,7 @@
     "npm:fake-indexeddb@6.2.5": "6.2.5",
     "npm:marked@18.1.1": "18.1.1",
     "npm:minisearch@7.2.0": "7.2.0",
-    "npm:nodemailer@10.0.10": "10.0.10",
+    "npm:nodemailer@10.6.1": "10.6.1",
     "npm:postgres@3.4.7": "3.4.7",
     "npm:reflect-metadata@~0.2.2": "0.2.2",
     "npm:sql.js@1.16.0": "1.16.0",
@@ -383,8 +383,8 @@
     "minisearch@7.2.0": {
       "integrity": "sha512-dqT2XBYUOZOiC5t2HRnwADjhNS2cecp9u+TJRiJ1Qp/f5qjkeT5APcGPjHw+bz89Ms8Jp+cG4AlE+QZ/QnDglg=="
     },
-    "nodemailer@10.0.10": {
-      "integrity": "sha512-He9XskOFms62SyAKkLu8CcGcYHAo+BSHSsORI8s4PJH8qZgZY4L4lDfvyN0twvmbpyG+eGrxpyBlskj9d9rJ8A=="
+    "nodemailer@10.6.1": {
+      "integrity": "sha512-d7kfFfS/tR4Aca+SBvRaQ+MXKNv7d2JiRe5TxaRcFT/kYMh4GGPnW9aKksTIEvyEbA7d/7HYWE4YPDEHxzJj/g=="
     },
     "postgres@3.4.7": {
       "integrity": "sha512-Jtc2612XINuBjIl/QTWsV5UvE8UHuNblcO3vVADSrKsrc6RqGX6lOW1cEo3CM2v0XG4Nat8nI+YM7/f26VxXLw=="
@@ -453,7 +453,7 @@
     "members": {
       "email": {
         "dependencies": [
-          "npm:nodemailer@10.0.10"
+          "npm:nodemailer@10.6.1"
         ]
       }
     }
