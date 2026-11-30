@@ -14,10 +14,12 @@
  */
 
 /**
- * Combining marks after a Latin, Greek or Cyrillic letter, where they are accents. In Devanagari,
- * Thai and similar scripts the marks are vowel signs and part of the spelling, so they stay.
+ * Combining marks after a Latin, Greek or Cyrillic letter, where they are accents, or after an
+ * Arabic or Hebrew letter, where they are vowel marks most people do not type. In Devanagari, Thai
+ * and similar scripts the marks are vowel signs and part of the spelling, so they stay.
  */
-const ACCENTS = /([\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}])\p{M}+/gu
+const ACCENTS =
+  /([\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Hebrew}])\p{M}+/gu
 /** Common letters whose stroke is not a combining mark, so `NFD` leaves them whole. */
 const STROKED: Record<string, string> = { "đ": "d", "ł": "l", "ø": "o", "ħ": "h", "ŧ": "t" }
 const ASCII = /^[ -~]*$/
@@ -26,8 +28,9 @@ const ASCII = /^[ -~]*$/
  * Fold text for matching: accents removed and lower-cased.
  *
  * `"Đà Nẵng"` and `"da nang"` fold to the same `"da nang"`, and `"ÉCU"` to `"ecu"`. Accents go
- * through `NFD` and lose the marks that follow a Latin, Greek or Cyrillic letter; marks in other
- * scripts are vowel signs and stay, so Hindi `"का"` and `"कि"` still differ. A few common letters
+ * through `NFD` and lose the marks that follow a Latin, Greek, Cyrillic, Arabic or Hebrew letter,
+ * so `"كتب"` finds `"كَتَبَ"`; marks in other scripts are vowel signs and stay, so Hindi `"का"` and
+ * `"कि"` still differ. A few common letters
  * whose stroke is part of the letter (`đ`, `ł`, `ø`, `ħ`, `ŧ`) are mapped by hand; rarer ones such
  * as `ǥ` stay as they are. Case folding is `toLowerCase()`, not `toLocaleLowerCase()`, so a match
  * never depends on the host locale. Printable ASCII skips normalisation, so the common case stays
@@ -129,6 +132,7 @@ export function convertToKebabCase(str: string): string {
  * `"привет-мир"`. The text is folded like {@link fold} (accents off, lower case), then every run of
  * characters that is not a letter, a combining mark or a digit becomes one dash, and dashes at
  * either end are dropped. Text with no letter or digit gives `""`; the caller picks a fallback.
+ * Arabic and Hebrew lose their vowel marks, so `"كَتَبَ"` is `"كتب"` and `"أحمد"` is `"احمد"`.
  */
 export function slugify(text: string): string {
   return fold(text).replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "")
@@ -663,10 +667,18 @@ interface Prepared {
   compact: string
 }
 
-const NON_WORD = /[^\p{L}\p{N}]+/u
+// A mark after a letter stays in the word: `fold` already dropped the optional ones (Latin, Greek,
+// Cyrillic accents, Arabic and Hebrew vowel marks), and in Devanagari and other Brahmic scripts a
+// mark is a vowel, so "का" and "कि" are different words. A mark after anything else, such as the
+// U+FE0F that colours an emoji, separates words like the emoji itself.
+const NON_WORD = /[^\p{L}\p{M}\p{N}]+/u
+const LOOSE_MARKS = /(?<![\p{L}\p{M}])\p{M}+/gu
 
 function prepare(folded: string, maxWords = Infinity): Prepared {
-  const words = folded.split(NON_WORD).filter(Boolean).slice(0, maxWords)
+  const words = folded.replace(LOOSE_MARKS, " ").split(NON_WORD).filter(Boolean).slice(
+    0,
+    maxWords,
+  )
   return { words, compact: words.join("") }
 }
 

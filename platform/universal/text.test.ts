@@ -147,6 +147,12 @@ describe("slugify", () => {
     expect(slugify("नमस्ते दुनिया")).toBe("नमस्ते-दुनिया")
   })
 
+  it("drops Arabic and Hebrew vowel marks, as fold does", () => {
+    expect(slugify("كَتَبَ الدرس")).toBe("كتب-الدرس")
+    expect(slugify("أحمد")).toBe("احمد")
+    expect(slugify("שָׁלוֹם עולם")).toBe("שלום-עולם")
+  })
+
   it("returns an empty string for text with no letter or digit", () => {
     expect(slugify("!!! ???")).toBe("")
   })
