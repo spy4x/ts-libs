@@ -1,6 +1,6 @@
 import { denoFileSystem } from "@spy4x/platform/server/deno-fs"
 import type { FileSystemPort } from "@spy4x/platform/server/ports"
-import { fsError, runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
+import { fsError, isFsError, runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import { uuidV7 } from "@spy4x/platform/universal/uuid"
 import {
   ensureDirectoryWith,
@@ -282,7 +282,7 @@ export function createDenoObjectFs(host?: DenoFsHost): ObjectFs {
         await host.stat(path)
         return true
       } catch (error) {
-        if (error instanceof Deno.errors.NotFound) return false
+        if (isFsError(error, "NotFound")) return false
         // A denied or otherwise-failed stat is not "missing": rethrowing lets
         // `doesExist` tell the two apart instead of reading a permission error
         // as an absent object.
