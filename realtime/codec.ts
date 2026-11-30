@@ -143,10 +143,9 @@ export interface ServerAckMessage {
  * A hint that a group moved to `sequence`. Carries no entity payload by design — the payload is what
  * the REST pull returns.
  *
- * `aggregate` is optional so the minimal frame the design doc specifies
- * (`sync.hint { groupId, sequence }`, `docs/design/realtime-websockets.md:90`) decodes here too. It
- * is an addition, not a requirement: a server that routes by aggregate server-side does not have to
- * name it on the wire.
+ * `aggregate` is optional so a minimal hint that carries only `groupId` and `sequence` decodes here
+ * too. It is an addition, not a requirement: a server that routes by aggregate server-side does not
+ * have to name it on the wire.
  */
 export interface ChangeHint {
   groupId: string

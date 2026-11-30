@@ -207,12 +207,14 @@ steps:
     commands:
       # A stalled upload is retried (#683): each attempt gets 10 minutes, and a version already
       # on JSR is skipped, so a retry publishes only what is missing. Each attempt logs its start,
-      # end and exit code, so a stall shows whether the time went to the upload or to JSR.
+      # end and exit code, so a stall shows whether the time went to the upload or to JSR. An
+      # attempt that ignores SIGTERM is killed 30 seconds later. The loop's `exit 0` ends the
+      # step's script, so nothing may be added after the loop.
       - |
           for attempt in 1 2 3; do
             echo "publish attempt $${attempt} started $$(date -u +%H:%M:%S)"
             rc=0
-            timeout 600 deno publish --token "$${JSR_TOKEN}" || rc=$$?
+            timeout -k 30 600 deno publish --token "$${JSR_TOKEN}" || rc=$$?
             echo "publish attempt $${attempt} ended $$(date -u +%H:%M:%S), exit code $${rc}"
             if [ "$${rc}" -eq 0 ]; then exit 0; fi
           done
