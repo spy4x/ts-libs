@@ -14,7 +14,8 @@
  * - {@link ReadCache.clear} deletes every copy of the user. One cache per user: name its database
  *   for the user and clear it at sign-out, and at a start that finds no session.
  * - {@link createLocalReads} puts the rules a screen needs on top: a proxy's answer is treated as
- *   an unreachable server, a refusal ({@link isRefusal}) deletes the copy, and a copy painted early
+ *   an unreachable server, a refusal ({@link isRefusal}) deletes the copy and keeps it deleted (an
+ *   older read of the key that answers later saves nothing), and a copy painted early
  *   is taken back when the read then rejects and no copy answers it. REST readers throw
  *   {@link ReadRefused} for an answer that is not `ok`, so these rules can tell the answers apart.
  *
@@ -136,9 +137,9 @@ export interface ReadCache {
   set<T>(key: string, value: T): Promise<number>
   /**
    * Deletes the copy under `key`, for example when the server refused that read and the saved
-   * list must not be shown again. Other keys stay. Does nothing when there is no copy. A
-   * `cachedRead` of the same key that is still in flight saves its answer after this delete, so a
-   * copy can come back when an earlier read answers late.
+   * list must not be shown again. Other keys stay. Does nothing when there is no copy. Called
+   * directly, it does not stop a `cachedRead` of the same key still in flight from saving its
+   * answer afterwards. A refusal through {@link createLocalReads} does stop it: the copy stays gone.
    */
   delete(key: string): Promise<void>
   /**
@@ -333,8 +334,14 @@ export interface LocalReads {
   copy<T>(key: string): Promise<ReadResult<T> | undefined>
 }
 
-/** Deletes the saved copy of a list the server refused, so it is not shown again offline. */
+/**
+ * Deletes the saved copy of a list the server refused, so it is not shown again offline. Every
+ * read of `key` started before the refusal and still in flight then saves nothing: the refusal
+ * counts as the newest answer, so a late answer cannot bring the copy back.
+ */
 async function dropCopy(cache: ReadCache, key: string): Promise<void> {
+  const reads = readsInFlight.get(cache)?.get(key)
+  if (reads) reads.saved = reads.started
   try {
     await cache.delete(key)
   } catch {

@@ -466,6 +466,32 @@ describe("createLocalReads", () => {
     expect((await cache.get("list"))?.value).toEqual(["new"])
   })
 
+  it("keeps a refused copy deleted when an older read answers after the refusal", async () => {
+    const { cache, reads } = await device()
+    const older = Promise.withResolvers<string[]>()
+    const first = reads.through("list", () => older.promise)
+
+    await expect(reads.through("list", refused(403))).rejects.toBeInstanceOf(ReadRefused)
+    older.resolve(["old"])
+
+    expect((await first).value).toEqual(["old"])
+    expect(await cache.get("list")).toBeUndefined()
+    await reads.through("list", answer(["after"]))
+    expect((await cache.get("list"))?.value).toEqual(["after"])
+  })
+
+  it("lets an older read save after a newer one finds the server unreachable", async () => {
+    const { cache, reads } = await device()
+    const older = Promise.withResolvers<string[]>()
+    const first = reads.through("list", () => older.promise)
+
+    expect((await reads.through("list", lost)).fresh).toBe(false)
+    older.resolve(["old"])
+    await first
+
+    expect((await cache.get("list"))?.value).toEqual(["old"])
+  })
+
   it("answers from the copy when the server is unreachable", async () => {
     const { reads } = await device()
 
