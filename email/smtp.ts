@@ -15,10 +15,8 @@
  *    closure*, and two senders never share one, so a second configuration never
  *    reuses the first one's connection.
  * 2. **nodemailer is imported lazily**, on the first send through the default
- *    factory. Its ESM entry reads `process.env.ETHEREAL_API` while loading, so a
- *    static import would make the bare import of this module require `--allow-env`.
- *    With the dynamic import, a caller that injects a factory never loads it, and
- *    nothing here reads the environment.
+ *    factory. A caller that injects a factory never loads it, so importing this
+ *    module costs nothing, and nothing here reads the environment.
  * 3. **Credentials are redacted, not just unlogged.** `debug` and `logger` are
  *    never set — nodemailer's `debug` passes the whole SMTP conversation,
  *    AUTH exchange included, to the logger — and every string that leaves this
@@ -60,11 +58,10 @@
  * STARTTLS upgrade is stripped by any on-path attacker, who then reads the AUTH exchange. A
  * relay that genuinely cannot do STARTTLS needs `requireTls: false`.
  *
- * If your process runs the default transport factory, it needs `--allow-env`:
- * nodemailer's module body reads `process.env.ETHEREAL_API` while loading. This
- * package imports it lazily, on the first send through the default factory, so a
- * process that injects its own factory never loads nodemailer _through this package_
- * and needs no permission beyond the ones it already has. (This package's own test
+ * This package imports nodemailer lazily, on the first send through the default factory,
+ * so a process that injects its own factory never loads nodemailer _through this
+ * package_. Since nodemailer 10.1.0, loading it no longer reads the environment, so the
+ * default factory needs no `--allow-env` either. (This package's own test
  * suite does import nodemailer statically, to compile real MIME offline through its
  * `streamTransport`; that is a test-only path.)
  *
@@ -563,10 +560,9 @@ function requireSetting(value: string, name: string): void {
 /**
  * Load nodemailer and build a transport, on first use.
  *
- * The dynamic import is load-bearing: nodemailer's module body reads
- * `process.env.ETHEREAL_API`, so a static import would make importing this module
- * require `--allow-env` even for a caller that injects its own factory. Loaded
- * here, it costs one module evaluation on the first real send and nothing else.
+ * The import is dynamic so that a caller that injects its own factory never evaluates
+ * nodemailer. Loaded here, it costs one module evaluation on the first real send and
+ * nothing else.
  */
 async function loadNodemailerTransport(config: SMTPTransportOptions): Promise<SmtpTransport> {
   const { default: nodemailer } = await import("nodemailer")
