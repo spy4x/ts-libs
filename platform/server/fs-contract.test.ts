@@ -11,6 +11,17 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import type { FileSystemPort } from "./ports.ts"
+import { isFsError } from "./runtime-fs.ts"
+
+/**
+ * Asserts that `pending` rejects with the cross-runtime `NotFound` error that `isFsError`
+ * recognises, so code that branches on it behaves the same on every implementation.
+ */
+async function expectNotFound(pending: Promise<unknown>): Promise<void> {
+  const error = await pending.then(() => undefined, (reason: unknown) => reason)
+  expect(error).toBeInstanceOf(Error)
+  expect(isFsError(error, "NotFound")).toBe(true)
+}
 
 /** A port, an existing empty folder to work in, and how to dispose of both. */
 export interface FileSystemFixture {
@@ -64,10 +75,11 @@ export function describeFileSystemContract(
 
     it("refuses to write, append, rename or lock into a folder that does not exist", async () => {
       await withFixture(open, async (fs, root) => {
-        await expect(fs.writeText(`${root}/missing/a.txt`, "x")).rejects.toThrow()
-        await expect(fs.appendText(`${root}/missing/a.txt`, "x")).rejects.toThrow()
+        await expectNotFound(fs.writeText(`${root}/missing/a.txt`, "x"))
+        await expectNotFound(fs.appendText(`${root}/missing/a.txt`, "x"))
         await fs.writeText(`${root}/source.txt`, "kept")
-        await expect(fs.rename(`${root}/source.txt`, `${root}/missing/a.txt`)).rejects.toThrow()
+        await expectNotFound(fs.rename(`${root}/source.txt`, `${root}/missing/a.txt`))
+        // Not `NotFound`: `nodeFileSystem` has no lock and always rejects with a plain error.
         await expect(fs.lock(`${root}/missing/.job.lock`)).rejects.toThrow()
         expect(await fs.exists(`${root}/missing`)).toBe(false)
         expect(await fs.readText(`${root}/source.txt`)).toBe("kept")
@@ -96,7 +108,7 @@ export function describeFileSystemContract(
     it("rename of a missing source rejects and leaves the target alone", async () => {
       await withFixture(open, async (fs, root) => {
         await fs.writeText(`${root}/target.json`, "kept")
-        await expect(fs.rename(`${root}/absent`, `${root}/target.json`)).rejects.toThrow()
+        await expectNotFound(fs.rename(`${root}/absent`, `${root}/target.json`))
         expect(await fs.readText(`${root}/target.json`)).toBe("kept")
       })
     })
@@ -242,7 +254,7 @@ export function describeFileSystemContract(
         expect(first.startsWith(`${root}/`)).toBe(true)
         expect(await fs.readDir(first)).toEqual([])
         expect((await fs.readDir(root)).map((entry) => entry.isDirectory)).toEqual([true, true])
-        await expect(fs.makeTempDir!(`${root}/missing`)).rejects.toThrow()
+        await expectNotFound(fs.makeTempDir!(`${root}/missing`))
       })
     })
 

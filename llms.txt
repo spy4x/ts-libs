@@ -1532,6 +1532,9 @@ TcpConnectOptions	interface	@spy4x/platform/server/tcp	What connectTcp opens.
 TcpConnection	interface	@spy4x/platform/server/tcp	An open TCP connection, narrowed to what a protocol client needs.
 connectTcp	function	@spy4x/platform/server/tcp	Opens a TCP connection to `hostname:port`: `Deno.connect` on Deno, nodeTcpConnect on Node and Bun.
 nodeTcpConnect	function	@spy4x/platform/server/tcp	A TcpConnect over `node:net`, for Node and Bun.
+FileSystemCall	type	@spy4x/platform/server/testing	One recorded call on memoryFileSystem.
+MemoryFileSystem	interface	@spy4x/platform/server/testing	The in-memory file system, plus the hooks a test asserts on and the faults it injects.
+memoryFileSystem	function	@spy4x/platform/server/testing	Create an in-memory FileSystemPort seeded with `initial`, a map of path to text content.
 ThrottledJsonSaver	class	@spy4x/platform/server/throttled-saver	Coalescing writer for one JSON document.
 TimerPort	interface	@spy4x/platform/server/throttled-saver	Scheduling primitives a ThrottledJsonSaver needs.
 systemTimerPort	constant	@spy4x/platform/server/throttled-saver	Real timers.
@@ -3326,4 +3329,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 3ebcec1248494e8afa980fc720c45cae015069b1707aff9b31983508921f9af0
+# export surface: sha256 545daf47afd7ceffda08f69a9163da3b89237194545cbc9cb5455ab1c919f0a1
