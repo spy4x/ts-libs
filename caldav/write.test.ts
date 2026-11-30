@@ -249,6 +249,27 @@ describe("create", () => {
     expect(seen.map((s) => s.method)).toEqual(["PUT", "PUT", "GET"])
   })
 
+  it("reports a version conflict when the server's copy differs only in a parameter", async () => {
+    const { send, state, objects, failureOf } = setup()
+    state.dropAnswerOnce = true
+    await failureOf(send("create", "e1", "milk", 0))
+    const stored = objects.get(new URL(`${CALENDAR}e1.ics`).pathname)!
+    stored.ics = stored.ics.replace("SUMMARY:milk", "SUMMARY;LANGUAGE=de:milk")
+    expect(await failureOf(send("create", "e1", "milk", 0))).toEqual({ kind: "version" })
+  })
+
+  it("reports a version conflict when the server's copy differs only in a nested VALARM", async () => {
+    const { send, state, objects, failureOf } = setup()
+    state.dropAnswerOnce = true
+    await failureOf(send("create", "e1", "milk", 0))
+    const stored = objects.get(new URL(`${CALENDAR}e1.ics`).pathname)!
+    stored.ics = stored.ics.replace(
+      "END:VTODO",
+      "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VTODO",
+    )
+    expect(await failureOf(send("create", "e1", "milk", 0))).toEqual({ kind: "version" })
+  })
+
   it("counts a repeated create as done when the server folded the UID line", async () => {
     const { send, state, objects, failureOf } = setup()
     state.dropAnswerOnce = true
@@ -275,6 +296,18 @@ describe("create", () => {
     })
     expect(stored.ics).toBe(broken)
     expect(seen.map((s) => s.method)).toEqual(["PUT", "PUT", "GET"])
+  })
+
+  it("refuses a create whose file name holds a readable copy with no UID as unreadable", async () => {
+    const { send, objects, failureOf } = setup()
+    const path = new URL(`${CALENDAR}e1.ics`).pathname
+    const noUid = ics("milk", "e1").replace("UID:e1\r\n", "")
+    objects.set(path, { ics: noUid, etag: 7 })
+    expect(await failureOf(send("create", "e1", "milk", 0))).toEqual({
+      kind: "rejected",
+      message: "This task cannot be saved: the server's copy at its file name cannot be read.",
+    })
+    expect(objects.get(path)).toEqual({ ics: noUid, etag: 7 })
   })
 
   it("refuses a create whose file name is held by an object with another UID, leaving it untouched", async () => {

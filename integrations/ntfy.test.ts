@@ -725,6 +725,30 @@ describe("NtfyClient redirects", () => {
     })
   }
 
+  it("tells the caller to set the base URL to ntfy's final address", async () => {
+    const { client } = clientFor([{ status: 301, headers: { Location: "https://x.invalid/" } }])
+    const result = await client.notifyFailure("backup failed", "disk full")
+    expect(result.ok === false && result.message).toBe(
+      "ntfy answered with a redirect (301); set the base URL to its final address",
+    )
+  })
+
+  for (const status of [302, 400]) {
+    it(`cancels the body of a ${status} answer instead of leaving it unread`, async () => {
+      let cancelled = 0
+      const client = new NtfyClient({ baseUrl: BASE_URL, topic: TOPIC }, {
+        fetcher: () =>
+          Promise.resolve(
+            new Response(new ReadableStream({ cancel: () => void cancelled++ }), { status }),
+          ),
+        retry: { maxAttempts: 1 },
+      })
+      const result = await client.notifyFailure("backup failed", "disk full")
+      expect(result.ok).toBe(false)
+      expect(cancelled).toBe(1)
+    })
+  }
+
   it("reports a browser's opaque redirect as redirected", async () => {
     const opaque = new Response(null, { status: 200 })
     Object.defineProperty(opaque, "type", { value: "opaqueredirect" })

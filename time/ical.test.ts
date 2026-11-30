@@ -302,6 +302,13 @@ Deno.test("readDate rejects an impossible date or time", () => {
   }
 })
 
+Deno.test("readDate rejects a year below 0100 and reads year 0100", () => {
+  const due = (value: string) =>
+    readDate(getProperty(parse(`BEGIN:VTODO\r\nDUE:${value}\r\nEND:VTODO\r\n`), "DUE")!)
+  assertEquals(due("00500101"), undefined)
+  assertEquals(due("01000101"), { kind: IcalDateKind.Date, date: "0100-01-01" })
+})
+
 Deno.test("a date-only DUE stays date-only through an edit", async () => {
   const root = parse(await fixture("stalwart-tasksorg-date-due.ics"))
   const todo = child(root, "VTODO")

@@ -906,6 +906,35 @@ describe("outbox conflicts found after a reconnect", () => {
     expect([...cache.items.values()].map((i) => i.title)).toEqual(["Theirs"])
   })
 
+  it("drops a create refused as gone when the entity is deleted, sending nothing", async () => {
+    const h = harness()
+    await h.cache.port.put(item("n", 1, "Mine"))
+    h.offline()
+    await h.outbox.submit({ kind: "create", entityId: "n", payload: text("Mine") })
+    h.state.server = ({ command }) => {
+      if (command.kind === "create") throw refused("NOTE_NOT_FOUND")
+      throw new Error(`nothing but the create may be sent, got ${command.kind}`)
+    }
+    h.state.current = null
+    h.state.online = true
+    await h.outbox.flush()
+    expect(h.outbox.entries()[0]).toMatchObject({ kind: "create", status: "conflict" })
+    expect(h.outbox.entries()[0].conflict?.reason).toBe("gone")
+    h.sent.length = 0
+
+    const outcome = await h.outbox.submit({
+      kind: "delete",
+      entityId: "n",
+      payload: text("Mine"),
+      version: 1,
+    })
+
+    expect(outcome).toEqual({ kind: "dropped" })
+    expect(h.sent).toEqual([])
+    expect(h.outbox.entries()).toEqual([])
+    expect(h.cache.items.has("n")).toBe(false)
+  })
+
   it("keeps an edit of an entity deleted on the server as a conflict with no server entity", async () => {
     const h = harness()
     h.offline()

@@ -195,6 +195,22 @@ Deno.test("a due in a zone its own VTIMEZONE defines lands on the viewer's day o
   expect(days.map((day) => day.date)).toEqual([`2026-10-08`])
 })
 
+Deno.test("Today and Upcoming order a due by the zone its own VTIMEZONE defines", () => {
+  // 20:00 at +09:00 is 11:00Z, before the 15:00Z task. Read without the document, the unknown
+  // zone name falls back to the viewer's UTC, and 20:00Z would sort after it.
+  const custom = fixtureTask(vtodo([
+    `DTSTAMP:20261001T080000Z`,
+    `UID:custom`,
+    `SUMMARY:Call head office`,
+    `DUE;TZID=Head Office Time:20261008T200000`,
+  ], HEAD_OFFICE_TIME))
+  const all = [dated(`utc`, `DUE:20261008T150000Z`), custom]
+  const view = todayView(all, new Date(`2026-10-08T01:00:00Z`), UTC)
+  expect(uids(view.today)).toEqual([`custom`, `utc`])
+  const days = upcomingView(all, new Date(`2026-10-07T01:00:00Z`), UTC)
+  expect(uids(days[0].tasks)).toEqual([`custom`, `utc`])
+})
+
 Deno.test("a task whose text no longer parses is read in the viewer's zone instead of throwing", () => {
   const parsed = fixtureTask(vtodo([
     `DTSTAMP:20261001T080000Z`,

@@ -367,6 +367,15 @@ Deno.test("the lock is released when a migration fails", async () => {
   assertStrictEquals(held, 0)
 })
 
+Deno.test("checksumOf is the lower-case hex SHA-256 of the body as read", async () => {
+  // Pinned to `printf 'CREATE TABLE t (id int);\n' | sha256sum`: a checksum that changes its
+  // hash or its encoding would mark every migration already applied as edited.
+  assertStrictEquals(
+    await checksumOf("CREATE TABLE t (id int);\n"),
+    "12c83f983b0c94b9c7010dcc92149589d5fb01a3d32af8f6d699545d95db9040",
+  )
+})
+
 Deno.test("a migration recorded with a checksum is skipped when the file is unchanged", async () => {
   const body = "CREATE TABLE one (id INTEGER)"
   const { driver } = recordingDriver([{ name: "0001_one", checksum: await checksumOf(body) }])

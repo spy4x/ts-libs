@@ -1305,6 +1305,59 @@ describe("refundPayment", () => {
     ])
   })
 
+  it("answers the newest refund when the read-back lists two", async () => {
+    const { fetcher } = scripted([
+      alreadyRefunded(),
+      json({
+        id: "pi_paid",
+        latest_charge: { id: "ch_1", amount: 2700, amount_refunded: 2700, refunded: true },
+      }),
+      // Stripe lists refunds newest first.
+      json({
+        object: "list",
+        data: [{ ...refund(), id: "re_new" }, { ...refund("failed"), id: "re_old" }],
+      }),
+    ])
+    const result = await billing({ fetch: fetcher }).refundPayment({
+      paymentId: "pi_paid",
+      idempotencyKey: "key-1",
+    })
+    expect(result.ok && result.value).toMatchObject({
+      id: "re_new",
+      status: RefundStatus.Succeeded,
+    })
+  })
+
+  it("reports the refusal when the read-back of a refused retry fails or finds no refund", async () => {
+    const refundedIntent = () =>
+      json({
+        id: "pi_paid",
+        latest_charge: { id: "ch_1", amount: 2700, amount_refunded: 2700, refunded: true },
+      })
+    const cases: [string, Response[]][] = [
+      ["the payment cannot be read", [json({ error: { message: "down" } }, 503)]],
+      ["the payment is malformed", [json({ id: "pi_paid", latest_charge: { id: "ch_1" } })]],
+      ["the refunds cannot be read", [refundedIntent(), json({ error: { message: "down" } }, 503)]],
+      ["the refund list is malformed", [refundedIntent(), json({ object: "list", data: "none" })]],
+      ["the refund list is empty", [refundedIntent(), json({ object: "list", data: [] })]],
+    ]
+    for (const [name, readBack] of cases) {
+      const { fetcher } = scripted([alreadyRefunded(), ...readBack])
+      const result = await billing({ fetch: fetcher }).refundPayment({
+        paymentId: "pi_paid",
+        idempotencyKey: "key-1",
+      })
+      expect(result, name).toEqual({
+        ok: false,
+        error: {
+          code: "provider_error",
+          message: "Stripe answered 400: Charge ch_1 has already been refunded.",
+          status: 400,
+        },
+      })
+    }
+  })
+
   it("reports the refusal when the payment read back still has money left to refund", async () => {
     const { calls, fetcher } = scripted([
       alreadyRefunded(),

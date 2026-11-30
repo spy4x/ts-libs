@@ -198,6 +198,28 @@ Deno.test("reuses one transport across sends from the same sender", async () => 
   assertEquals(recorded.messages.length, 2)
 })
 
+Deno.test("builds the transport again on the next send after building it failed", async () => {
+  const recorded: Recorded = { configs: [], messages: [] }
+  const working = recorder(recorded)
+  let builds = 0
+  // The first build rejects, the way the default factory's nodemailer import rejects when the
+  // module cannot be loaded; the cast lets the test hand back that rejected promise.
+  const flaky =
+    ((config: SMTPTransportOptions) =>
+      ++builds === 1
+        ? Promise.reject(new Error("module not found"))
+        : working(config)) as unknown as SmtpTransportFactory
+  const sender = createSmtpSender(BASE_OPTIONS, flaky)
+
+  assertStringIncludes(failure(await sender.send(MESSAGE)).error, "module not found")
+  const second = await sender.send(MESSAGE)
+  const third = await sender.send(MESSAGE)
+
+  assert(second.ok && third.ok)
+  assertEquals(builds, 2)
+  assertEquals(recorded.messages.length, 2)
+})
+
 Deno.test("has no module-scope environment read", async () => {
   // The behavioural half of this requirement is the two tests above: nothing is
   // constructed at import and no two senders share a transport. A subprocess
