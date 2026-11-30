@@ -59,11 +59,14 @@ export interface PdfPage {
 
 /** Limits for {@link extractPdfLines}, each on by default. */
 export interface ExtractPdfLinesOptions {
-  /**
-   * Most bytes the file may have, and most characters of text it may hold. Default
-   * {@link DEFAULT_MAX_BYTES}, 10 MiB.
-   */
+  /** Most bytes the file may have. Default {@link DEFAULT_MAX_BYTES}, 10 MiB. */
   maxBytes?: number
+  /**
+   * Most characters of text the file may hold, counted as each page streams in, so a compressed
+   * page that inflates past it stops part-way. Never more than `maxBytes`. Default
+   * {@link DEFAULT_MAX_CHARACTERS}, 1,000,000.
+   */
+  maxCharacters?: number
   /** Most pages, checked before any page is read. Default {@link DEFAULT_MAX_PAGES}, 50. */
   maxPages?: number
   /** Most lines in the whole document. Default {@link DEFAULT_MAX_ROWS}, 100,000. */
@@ -72,7 +75,7 @@ export interface ExtractPdfLinesOptions {
 
 /** Why {@link extractPdfLines} refused a file. */
 export type PdfRefusalCode =
-  /** Over `maxBytes`, `maxPages` or `maxLines`. */
+  /** Over `maxBytes`, `maxCharacters`, `maxPages` or `maxLines`. */
   | "too-large"
   /** Protected by a password. */
   | "encrypted"
@@ -89,6 +92,12 @@ export interface PdfRefusal {
 
 /** The default `maxPages`. */
 export const DEFAULT_MAX_PAGES = 50
+
+/**
+ * The default `maxCharacters`: over three times the text of 50 dense pages of 6,000 characters,
+ * and a tenth of the 10 MiB a file may have.
+ */
+export const DEFAULT_MAX_CHARACTERS = 1_000_000
 
 /** What a `"no-text-layer"` refusal says. */
 export const NO_TEXT_LAYER_MESSAGE =
@@ -143,7 +152,7 @@ const refuse = (code: PdfRefusalCode, message: string): Result<never, PdfRefusal
 /**
  * The lines of every page of a PDF, opened with `open`. Size and page count are checked before
  * any page's text is read; the text read is counted as it streams in, so a page that inflates
- * past `maxBytes` stops there.
+ * past `maxCharacters` stops there.
  */
 export async function readPdfLines(
   bytes: Uint8Array,
@@ -151,6 +160,7 @@ export async function readPdfLines(
   open: OpenPdf,
 ): Promise<Result<PdfPage[], PdfRefusal>> {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
+  const maxCharacters = Math.min(options.maxCharacters ?? DEFAULT_MAX_CHARACTERS, maxBytes)
   const maxPages = options.maxPages ?? DEFAULT_MAX_PAGES
   const maxLines = options.maxLines ?? DEFAULT_MAX_ROWS
   if (bytes.length > maxBytes) {
@@ -181,11 +191,13 @@ export async function readPdfLines(
       for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
         for (const item of chunk.value.items) {
           characters += item.str?.length ?? 0
-          if (characters > maxBytes) {
-            await reader.cancel()
-            return refuse("too-large", `The PDF holds over ${maxBytes} characters of text.`)
+          if (characters > maxCharacters) {
+            // pdf.js rejects a cancel without an Error reason, and then its `destroy` never settles.
+            await reader.cancel(new Error("too large")).catch(() => {})
+            return refuse("too-large", `The PDF holds over ${maxCharacters} characters of text.`)
           }
-          words.push(...itemWords(item))
+          // A loop, not a spread: an item of a million words would overflow the call stack.
+          for (const word of itemWords(item)) words.push(word)
         }
       }
       const lines = groupLines(words, page, lineCount)
@@ -258,8 +270,9 @@ const MAX_PATTERN_LINE_WORDS = 500
 
 /**
  * Most words of one file that patterns are matched against, over twice a dense 50-page
- * statement. Lines past it become row errors, so a crafted file of many long lines of numbers
- * costs well under a second of matching.
+ * statement. Only lines that start like a row count. Lines past it become row errors that name
+ * the budget, so a crafted file of many long lines of numbers costs well under a second of
+ * matching.
  */
 const MAX_PATTERN_FILE_WORDS = 50_000
 
@@ -287,28 +300,31 @@ export function parsePdfStatement(
   if (!profile.pdf) throw new TypeError("bad profile: it has no pdf layout")
   const layout = profile.pdf
   const accepts = tokenTest(profile)
-  const candidates: { line: PdfLine; cells: string[] | null }[] = []
+  // Each line that starts like a row, with its cells or the reason it has none.
+  const candidates: { line: PdfLine; cells: string[] | string }[] = []
   let budget = MAX_PATTERN_FILE_WORDS
   for (const { lines } of pages) {
     for (const line of lines) {
-      const cells = "columns" in layout
-        ? columnCells(line.words, layout)
-        : (budget -= line.words.length) >= 0
-        ? patternCells(line.words, layout.pattern, accepts)
-        : null
-      const isRow = "columns" in layout
-        ? accepts("date", cells?.[profile.date.column] ?? "")
-        : startsPattern(line.words, layout.pattern[0], accepts)
-      if (isRow) candidates.push({ line, cells })
+      if ("columns" in layout) {
+        const cells = columnCells(line.words, layout)
+        if (accepts("date", cells[profile.date.column] ?? "")) candidates.push({ line, cells })
+        continue
+      }
+      if (!startsPattern(line.words, layout.pattern[0], accepts)) continue
+      budget -= line.words.length
+      const overBudget = budget < 0
+      const cells = overBudget ? null : patternCells(line.words, layout.pattern, accepts)
+      const why = overBudget
+        ? `is past the file's ${MAX_PATTERN_FILE_WORDS}-word pattern budget`
+        : "does not match the pattern"
+      candidates.push({ line, cells: cells ?? `line ${quote(line.text)} ${why}` })
     }
   }
   checkRowCount(candidates.length, limits.maxRows)
   const rows: StatementRow[] = []
   const rowErrors: RowError[] = []
   for (const { line, cells } of candidates) {
-    const row = cells
-      ? readRow(cells, line.line, profile)
-      : `line ${quote(line.text)} does not match the pattern`
+    const row = typeof cells === "string" ? cells : readRow(cells, line.line, profile)
     if (typeof row === "string") rowErrors.push({ line: line.line, reason: row })
     else rows.push(row)
   }

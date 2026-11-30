@@ -59,8 +59,9 @@ queries, after every table read is checked to be a plain table without generated
 read stops one row past `maxRows`, and that extra row refuses the file.
 
 A PDF is checked against `maxBytes` before pdf.js opens it, and against `maxPages` (50) before any
-page's text is read; the text read and the lines are capped too. pdf.js loads with
-`isEvalSupported: false` and renders nothing. A scan without a text layer is refused as
+page's text is read. Its text is capped at `maxCharacters` (1,000,000) as each page streams in, so
+a small compressed file cannot inflate into hundreds of megabytes of words, and its lines at
+`maxLines`. pdf.js loads with `isEvalSupported: false` and no fonts, and renders nothing. A scan without a text layer is refused as
 `"no-text-layer"` and a password-protected file as `"encrypted"`. A profile's line pattern is a list
 of typed tokens (`date`, `amount`, `text`, a literal), never a regular expression, because a
 profile can come from an AI reply.

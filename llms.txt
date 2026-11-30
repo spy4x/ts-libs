@@ -64,6 +64,7 @@ inferProfile	function	@spy4x/bank-statements/infer	Find a profile that reads a s
 maskSample	function	@spy4x/bank-statements/infer	The first `maxRows` of `lines`, masked so that no value leaves the host: every digit (any Unicode number) becomes `9`, every upper- or title-case letter `X`, and every other letter, mark, other symbol (an emoji, a circled letter), format character (invisible tag characters can spell text), lone surrogate, private-use or unassigned code point, and line or paragraph separator `x`.
 profilePrompt	function	@spy4x/bank-statements/infer	The prompt that asks a model for a profile's structure from a masked sample: it says how the sample was masked, names each field of the reply, and contains the word "json" and an example reply, as DeepSeek's JSON mode requires.
 @spy4x/bank-statements/pdf	module	@spy4x/bank-statements/pdf	Bank statements from PDF: the text layer read with each word's position, grouped into lines, and turned into statement rows by a profile's `pdf` layout.
+DEFAULT_MAX_CHARACTERS	constant	@spy4x/bank-statements/pdf	The default `maxCharacters`: over three times the text of 50 dense pages of 6,000 characters, and a tenth of the 10 MiB a file may have.
 DEFAULT_MAX_PAGES	constant	@spy4x/bank-statements/pdf	The default `maxPages`.
 NO_TEXT_LAYER_MESSAGE	constant	@spy4x/bank-statements/pdf	What a `"no-text-layer"` refusal says.
 PdfLine	interface	@spy4x/bank-statements/pdf	The words of one PDF line, left to right.
@@ -2600,4 +2601,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 42ac3d63d0fc36325f05f6b04e46248c495d84865d85ec92b4eb319709d1c618
+# export surface: sha256 ecbe53847394d2793a421ea00f3b489c7f739f850e21ed9dec8403a003c7c640

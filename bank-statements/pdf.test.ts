@@ -2,7 +2,13 @@ import { expect } from "@std/expect"
 import { type } from "arktype"
 import { describe, it } from "@std/testing/bdd"
 import { type StatementProfile, statementProfile, verifyStatement } from "./mod.ts"
-import { extractPdfLines, NO_TEXT_LAYER_MESSAGE, parsePdfStatement, type PdfPage } from "./pdf.ts"
+import {
+  DEFAULT_MAX_CHARACTERS,
+  extractPdfLines,
+  NO_TEXT_LAYER_MESSAGE,
+  parsePdfStatement,
+  type PdfPage,
+} from "./pdf.ts"
 import { type OpenPdf, type PdfDocument, readPdfLines } from "./pdf-read.ts"
 import { definePDFJSModule } from "unpdf"
 
@@ -81,6 +87,35 @@ function fakeOpener(
   return { open, seen }
 }
 
+/**
+ * A fake one-page document whose text streams in as `chunks` chunks of one `text` item each,
+ * pulled one at a time, that counts the chunks pulled.
+ */
+function chunkedOpener(chunks: number, text: string) {
+  const seen = { pulled: 0, cancelled: 0 }
+  const open: OpenPdf = () =>
+    Promise.resolve({
+      numPages: 1,
+      getPage: () =>
+        Promise.resolve({
+          streamTextContent: () =>
+            new ReadableStream({
+              pull(controller) {
+                if (seen.pulled === chunks) return controller.close()
+                controller.enqueue({ items: [item(text, 50, 700 - seen.pulled++)] })
+              },
+              // As pdf.js does: a cancel without an Error reason throws.
+              cancel(reason) {
+                if (!(reason instanceof Error)) throw new Error("cancel must have a valid reason")
+                seen.cancelled++
+              },
+            }, { highWaterMark: 0 }),
+        }),
+      loadingTask: { destroy: () => Promise.resolve() },
+    })
+  return { open, seen }
+}
+
 const item = (str: string, x: number, y: number) => ({
   str,
   transform: [10, 0, 0, 10, x, y],
@@ -150,7 +185,7 @@ describe("extractPdfLines", () => {
     expect(!read.ok && read.error.code).toBe("malformed")
   })
 
-  it("passes isEvalSupported: false to pdf.js on every load", async () => {
+  it("passes isEvalSupported: false and no fonts to pdf.js on every load", async () => {
     const seen: unknown[] = []
     definePDFJSModule(() =>
       Promise.resolve({
@@ -168,7 +203,13 @@ describe("extractPdfLines", () => {
       definePDFJSModule(undefined as unknown as () => Promise<unknown>)
     }
     expect(seen).toHaveLength(2)
-    for (const options of seen) expect(options).toMatchObject({ isEvalSupported: false })
+    for (const options of seen) {
+      expect(options).toMatchObject({
+        isEvalSupported: false,
+        disableFontFace: true,
+        useSystemFonts: false,
+      })
+    }
   })
 
   it("refuses a file over maxBytes before pdf.js opens it", async () => {
@@ -191,10 +232,43 @@ describe("extractPdfLines", () => {
     expect(!real.ok && real.error.code).toBe("too-large")
   })
 
-  it("refuses text past maxBytes characters as it streams in", async () => {
+  it("never reads more characters of text than maxBytes", async () => {
     const { open } = fakeOpener(1, [item("a".repeat(60), 50, 700), item("b".repeat(60), 50, 680)])
     const read = await readPdfLines(new Uint8Array(8), { maxBytes: 100 }, open)
     expect(!read.ok && read.error.code).toBe("too-large")
+  })
+
+  it("stops reading a page part-way once its text passes maxCharacters", async () => {
+    const { open, seen } = chunkedOpener(1000, "a".repeat(60))
+    const read = await readPdfLines(new Uint8Array(8), { maxCharacters: 100 }, open)
+    expect(read).toEqual({
+      ok: false,
+      error: { code: "too-large", message: "The PDF holds over 100 characters of text." },
+    })
+    expect(seen.pulled).toBeLessThan(5)
+    expect(seen.cancelled).toBe(1)
+  })
+
+  it("refuses text past 1,000,000 characters by default, far below maxBytes", async () => {
+    expect(DEFAULT_MAX_CHARACTERS).toBe(1_000_000)
+    const over = await readPdfLines(
+      new Uint8Array(8),
+      {},
+      chunkedOpener(1001, "a".repeat(1000)).open,
+    )
+    expect(!over.ok && over.error.code).toBe("too-large")
+    const atCap = await readPdfLines(
+      new Uint8Array(8),
+      {},
+      chunkedOpener(1000, "a".repeat(1000)).open,
+    )
+    expect(atCap.ok).toBe(true)
+  })
+
+  it("reads one text item of a million words instead of calling it malformed", async () => {
+    const { open } = fakeOpener(1, [item("a ".repeat(1_000_000), 50, 700)])
+    const read = await readPdfLines(new Uint8Array(8), { maxCharacters: 3_000_000 }, open)
+    expect(read.ok && read.value[0].lines[0].words.length).toBe(1_000_000)
   })
 
   it("refuses a PDF with more lines than maxLines", async () => {
@@ -308,6 +382,47 @@ describe("parsePdfStatement", () => {
     expect(parsePdfStatement([line(501)], profile).rowErrors).toHaveLength(1)
   })
 
+  it("names the file's word budget for rows past it, and does not count headings", () => {
+    // 100 rows of 500 words are the 50,000-word budget; a long heading before them must not count.
+    const row = handPage(["02.01.2026", ...Array(497).fill("word"), "-5.00", "95.00"])
+    const heading = handPage(Array(500).fill("Heading"))
+    const parsed = parsePdfStatement([heading, ...Array(101).fill(row)], byPattern)
+    expect(parsed.rows).toHaveLength(100)
+    expect(parsed.rowErrors).toHaveLength(1)
+    expect(parsed.rowErrors[0].reason).toMatch(/ is past the file's 50000-word pattern budget$/)
+  })
+
+  it("tells two different literal tokens apart", () => {
+    const profile: StatementProfile = {
+      ...base,
+      description: 1,
+      amount: { column: 3 },
+      balance: 4,
+      pdf: {
+        pattern: [
+          { type: "date" },
+          { literal: "IN" },
+          { type: "text" },
+          { literal: "REF" },
+          { type: "text" },
+          { type: "amount" },
+          { type: "amount" },
+        ],
+      },
+    }
+    const line = (first: string) =>
+      handPage(["02.01.2026", first, "Salary", "REF", "42", "-5.00", "95.00"])
+    expect(parsePdfStatement([line("IN")], profile).rows).toMatchObject([
+      { memo: "Salary", amount: -500, balance: 9500 },
+    ])
+    expect(parsePdfStatement([line("REF")], profile).rowErrors).toEqual([
+      {
+        line: 1,
+        reason: `line "02.01.2026 REF Salary REF 42 -5.00 95.00" does not match the pattern`,
+      },
+    ])
+  })
+
   it("throws for a profile without a pdf layout", () => {
     expect(() => parsePdfStatement([], base)).toThrow("no pdf layout")
   })
@@ -335,6 +450,32 @@ describe("statementProfile pdf layout", () => {
   it("rejects a column range whose from is not below its to", () => {
     expect(isRejected({ columns: [{ from: 100, to: 100 }] })).toBe(true)
     expect(isRejected({ columns: [] })).toBe(true)
+  })
+
+  it("accepts 64 column ranges and rejects 65", () => {
+    const ranges = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ from: index * 10, to: index * 10 + 10 }))
+    expect(isRejected({ columns: ranges(64) })).toBe(false)
+    expect(isRejected({ columns: ranges(65) })).toBe(true)
+  })
+
+  it("rejects column ranges that end before the date, amount or balance column", () => {
+    // `base` reads the date from column 0, the amount from 2 and the balance from 3.
+    const ranges = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ from: index * 10, to: index * 10 + 10 }))
+    const { balance: _, ...noBalance } = base
+    const rejects = (profile: Partial<StatementProfile>, count: number, from = base) =>
+      statementProfile({ ...from, ...profile, pdf: { columns: ranges(count) } }) instanceof
+        type.errors
+    expect(rejects({}, 4)).toBe(false)
+    expect(rejects({}, 3)).toBe(true)
+    expect(rejects({ date: { column: 5, pattern: "DD.MM.YYYY" } }, 4)).toBe(true)
+    expect(rejects({}, 3, noBalance)).toBe(false)
+    expect(rejects({ amount: { debit: 1, credit: 2 } }, 3, noBalance)).toBe(false)
+    expect(rejects({ amount: { debit: 1, credit: 3 } }, 3, noBalance)).toBe(true)
+    expect(rejects({ amount: { column: 3 } }, 3, noBalance)).toBe(true)
+    // A line pattern has no column ranges, so the columns are not checked against them.
+    expect(isRejected({ pattern: [{ type: "date" }] })).toBe(false)
   })
 })
 

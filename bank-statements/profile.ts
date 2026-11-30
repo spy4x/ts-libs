@@ -164,6 +164,21 @@ export const statementProfile: Type<StatementProfile> = type({
     delimiter: type.enumerated(...CSV_DELIMITERS),
   },
   "pdf?": pdfLayout,
+}).narrow((profile, ctx) => {
+  // A PDF row has one cell per column range, so a column past them reads as empty on every row.
+  if (!profile.pdf || !("columns" in profile.pdf)) return true
+  const ranges = profile.pdf.columns.length
+  const used = [
+    profile.date.column,
+    ...("column" in profile.amount
+      ? [profile.amount.column]
+      : [profile.amount.debit, profile.amount.credit]),
+    ...(profile.balance === undefined ? [] : [profile.balance]),
+  ]
+  return used.every((index) => index < ranges) ||
+    ctx.mustBe(
+      `a profile whose date, amount and balance columns are below its ${ranges} pdf columns`,
+    )
 }) as Type<StatementProfile>
 
 /** A header name as profiles compare it: Unicode-normalised, trimmed, lower case, one space. */
