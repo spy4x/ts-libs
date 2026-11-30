@@ -29,11 +29,12 @@
  * key and the position, never the value.
  *
  * `await securityHeaderList(options)` returns the same headers as `[name, value]` pairs with
- * lower-case names, for a server that is not Hono. The middleware sets exactly this list.
+ * lower-case names, for a server that is not Hono. The middleware sets this same list.
  *
  * `withSecurityHeaders(response, headers)` puts that list on a `Response` by the middleware's rules:
- * a header of the list replaces the response's own, every other header is kept, and `X-Powered-By`
- * is removed. It returns a copy, because a response from `fetch` or `Response.redirect` throws when a
+ * a header of the list replaces the response's own, except a Content-Security-Policy the route set
+ * itself, which is kept so a route can tighten its own policy (`sandbox; default-src 'none'` for an
+ * uploaded file); every other header is kept, and `X-Powered-By` is removed. It returns a copy, because a response from `fetch` or `Response.redirect` throws when a
  * header is set on it; the copy takes over the body, status and status text. A WebSocket upgrade
  * (status 101), or any other status outside 200 to 599, cannot be rebuilt and is returned unchanged,
  * without the headers.
@@ -145,8 +146,8 @@ function assertSources(extra: ExtraSources): void {
 /**
  * The headers {@link securityHeaders} sets, as `[name, value]` pairs with the names in lower case,
  * for a server the middleware cannot run in: pass the list to `new Headers(list)`, set each pair
- * on a response, or render it with {@link nginxAddHeaders}. The middleware sets exactly this list,
- * so the two cannot differ.
+ * on a response, or render it with {@link nginxAddHeaders}. The middleware sets this same list,
+ * except that it keeps a Content-Security-Policy the route set itself.
  *
  * Throws when a value in `extraSources` is not one CSP source (see {@link ExtraSources}).
  *
@@ -233,7 +234,9 @@ export function withScriptNonce(
  * `data:`; connections from `'self'`; no objects; `base-uri`, `form-action` `'self'`;
  * `frame-ancestors 'none'`; `X-Frame-Options: DENY`; `Referrer-Policy: no-referrer`;
  * `X-Content-Type-Options: nosniff`. It sets the list {@link securityHeaderList} returns for the
- * same options, and removes `X-Powered-By`.
+ * same options, replacing a header of the same name the route set, and removes `X-Powered-By`.
+ * The one exception is a Content-Security-Policy the route set itself: it is kept, so a route can
+ * tighten its own policy, such as `sandbox; default-src 'none'` for an uploaded file.
  */
 export async function securityHeaders(
   options: SecurityHeadersOptions = {},
@@ -241,16 +244,31 @@ export async function securityHeaders(
   const headers = await securityHeaderList(options)
   return async function securityHeaders(c, next) {
     await next()
-    for (const [name, value] of headers) c.res.headers.set(name, value)
-    c.res.headers.delete(`X-Powered-By`)
+    applyHeaders(c.res.headers, headers)
   }
+}
+
+/**
+ * Sets each header of `list` on `target`, except a Content-Security-Policy when `target` already
+ * has one, so a route can tighten its own policy, and removes `X-Powered-By`.
+ */
+function applyHeaders(
+  target: Headers,
+  list: Iterable<readonly [name: string, value: string]>,
+): void {
+  const routePolicy = target.has(`Content-Security-Policy`)
+  for (const [name, value] of list) {
+    if (routePolicy && name.toLowerCase() === `content-security-policy`) continue
+    target.set(name, value)
+  }
+  target.delete(`X-Powered-By`)
 }
 
 /**
  * A copy of `response` that carries `headers`, for a server {@link securityHeaders} cannot run in
  * (Fresh, `Deno.serve`, a worker). It follows the middleware's rules: each header of the list
- * replaces the response's own header of that name, every other header is kept, and `X-Powered-By`
- * is removed.
+ * replaces the response's own header of that name, except that a Content-Security-Policy the
+ * response already carries is kept; every other header is kept, and `X-Powered-By` is removed.
  *
  * It returns a copy because a response may refuse a change to its headers: one from `fetch` or
  * `Response.redirect` throws when a header is set on it. The copy takes over the body, so use the
@@ -274,8 +292,7 @@ export function withSecurityHeaders(
 ): Response {
   if (response.status < 200 || response.status > 599) return response
   const merged = new Headers(response.headers)
-  for (const [name, value] of headers) merged.set(name, value)
-  merged.delete(`X-Powered-By`)
+  applyHeaders(merged, headers)
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,

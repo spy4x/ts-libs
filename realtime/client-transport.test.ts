@@ -25,6 +25,7 @@ import {
   type CursorPort,
   type GateResult,
   PongTimeoutError,
+  PullTimeoutError,
   RequestTimeoutError,
   TransportStatus,
 } from "./client-transport.ts"
@@ -37,6 +38,7 @@ import {
   MemoryKeyValueStore,
   sequenceRandom,
 } from "./testing.ts"
+import { SocketState } from "./socket-port.ts"
 
 const URL = "wss://api.example.test/ws"
 
@@ -56,7 +58,8 @@ interface HarnessOptions {
   /** Pre-seeded durable cursors, as a warm client would have. */
   cursors?: Record<string, number>
   cursorsPort?: (store: PersistentCursorStore) => CursorPort
-  pull?: (gap: GapReport) => void | Promise<void>
+  pull?: (gap: GapReport, options: { signal: AbortSignal }) => void | Promise<void>
+  pullTimeoutMs?: number
 }
 
 interface Harness {
@@ -92,9 +95,9 @@ function createHarness(options: HarnessOptions = {}): Harness {
     socketFactory: (url: string) => factory.open(url),
     clock,
     cursors: options.cursorsPort ? options.cursorsPort(store) : store,
-    pull: (gap) => {
+    pull: (gap, pullOptions) => {
       gaps.push(gap)
-      options.pull?.(gap)
+      return options.pull?.(gap, pullOptions)
     },
     heartbeatIntervalMs: options.heartbeatIntervalMs ?? 1_000,
     pongTimeoutMs: options.pongTimeoutMs ?? 500,
@@ -109,6 +112,7 @@ function createHarness(options: HarnessOptions = {}): Harness {
     random: options.random ?? sequenceRandom([1]),
   }
   if (options.gate) transportOptions.gate = options.gate
+  if (options.pullTimeoutMs !== undefined) transportOptions.pullTimeoutMs = options.pullTimeoutMs
   if (options.handshakeAttempts !== undefined) {
     transportOptions.handshakeAttempts = options.handshakeAttempts
   }
@@ -1689,5 +1693,433 @@ describe("ClientTransport stopped during the first handshake", () => {
 
     expect(harness.degraded).toEqual([])
     expect(harness.errors).toEqual([])
+  })
+})
+
+/**
+ * A transport whose gate answers only when the test says so: each call waits in `answers`. The
+ * socket has dropped and the first reconnect attempt is waiting on the gate.
+ */
+async function gateAnswering(options: HarnessOptions = {}) {
+  const answers: ((result: GateResult) => void)[] = []
+  /** Makes the matching gate call throw instead of answering. */
+  const failures: ((error: Error) => void)[] = []
+  const harness = createHarness({
+    backoff: { baseMs: 100, factor: 2, maxMs: 400, jitterRatio: 0 },
+    gate: () =>
+      new Promise<GateResult>((resolve, reject) => {
+        answers.push(resolve)
+        failures.push(reject)
+      }),
+    ...options,
+  })
+  await harness.open()
+  harness.factory.latest.dropFromPeer()
+  await harness.clock.advance(100)
+  expect(answers.length).toBe(1)
+  /** Sockets not closed or closing. */
+  const live = () =>
+    harness.factory.sockets.filter((socket) =>
+      socket.state !== SocketState.Closed && socket.state !== SocketState.Closing
+    ).length
+  return { harness, answers, failures, live }
+}
+
+describe("ClientTransport reconnect gate answering late", () => {
+  it("opens one socket when the gate allows the current attempt", async () => {
+    const { harness, answers, live } = await gateAnswering()
+
+    answers[0]({ allowed: true })
+    await drainMicrotasks()
+
+    expect(harness.factory.sockets.length).toBe(2)
+    expect(live()).toBe(1)
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+  })
+
+  it("stops with no socket open when the gate refuses the current attempt", async () => {
+    const { harness, answers, live } = await gateAnswering()
+
+    answers[0]({ allowed: false, reason: "signed out" })
+    await drainMicrotasks()
+
+    expect(harness.transport.status).toBe(TransportStatus.Stopped)
+    expect(harness.errors.at(-1)).toBeInstanceOf(AuthGateError)
+    expect(live()).toBe(0)
+    await harness.clock.advance(10_000)
+    expect(harness.factory.sockets.length).toBe(1)
+  })
+
+  it("stays stopped with no new socket when stop() ran before the gate allowed", async () => {
+    const { harness, answers } = await gateAnswering()
+
+    harness.transport.stop()
+    answers[0]({ allowed: true })
+    await drainMicrotasks()
+
+    expect(harness.transport.status).toBe(TransportStatus.Stopped)
+    expect(harness.factory.sockets.length).toBe(1)
+    await harness.clock.advance(10_000)
+    expect(harness.factory.sockets.length).toBe(1)
+  })
+
+  it("stays stopped with no new socket when stop() ran before the gate refused", async () => {
+    const { harness, answers } = await gateAnswering()
+
+    harness.transport.stop()
+    answers[0]({ allowed: false })
+    await drainMicrotasks()
+
+    expect(harness.transport.status).toBe(TransportStatus.Stopped)
+    expect(harness.factory.sockets.length).toBe(1)
+  })
+
+  it("keeps the one socket connect() opened when the gate allows afterwards", async () => {
+    const { harness, answers, live } = await gateAnswering()
+
+    harness.transport.connect()
+    await drainMicrotasks()
+    answers[0]({ allowed: true })
+    await drainMicrotasks()
+
+    expect(harness.factory.sockets.length).toBe(2)
+    expect(live()).toBe(1)
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+  })
+
+  it("keeps the socket connect() opened open when the gate refuses afterwards", async () => {
+    // connect() is the newer intent: the attempt it replaced must not stop the transport, and
+    // must never leave it Stopped with a socket still open.
+    const { harness, answers, live } = await gateAnswering()
+
+    harness.transport.connect()
+    await drainMicrotasks()
+    answers[0]({ allowed: false })
+    await drainMicrotasks()
+
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+    expect(live()).toBe(1)
+    expect(harness.errors.some((error) => error instanceof AuthGateError)).toBe(false)
+  })
+
+  it("opens one socket when resume() starts a second attempt and the first gate allows later", async () => {
+    const { harness, answers, live } = await gateAnswering()
+
+    harness.transport.resume()
+    await drainMicrotasks()
+    expect(answers.length).toBe(2)
+    answers[1]({ allowed: true })
+    await drainMicrotasks()
+    expect(harness.factory.sockets.length).toBe(2)
+
+    answers[0]({ allowed: true })
+    await drainMicrotasks()
+
+    expect(harness.factory.sockets.length).toBe(2)
+    expect(live()).toBe(1)
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+  })
+
+  it("stays open when the first gate refuses after resume()'s attempt connected", async () => {
+    const { harness, answers, live } = await gateAnswering()
+
+    harness.transport.resume()
+    await drainMicrotasks()
+    answers[1]({ allowed: true })
+    await drainMicrotasks()
+    answers[0]({ allowed: false })
+    await drainMicrotasks()
+
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+    expect(live()).toBe(1)
+    expect(harness.errors.some((error) => error instanceof AuthGateError)).toBe(false)
+  })
+
+  it("stays open and asks no gate again when the replaced attempt's gate throws", async () => {
+    const { harness, answers, failures, live } = await gateAnswering()
+
+    harness.transport.resume()
+    await drainMicrotasks()
+    answers[1]({ allowed: true })
+    await drainMicrotasks()
+    failures[0](new Error("gate unreachable"))
+    await drainMicrotasks()
+    await harness.clock.advance(400) // the longest backoff step: a retry would have asked by now
+
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+    expect(live()).toBe(1)
+    expect(answers.length).toBe(2)
+    expect(harness.errors.some((error) => error.message === "gate unreachable")).toBe(false)
+  })
+})
+
+describe("ClientTransport with a pull that never settles", () => {
+  /** A transport whose pulls hang from the next hint on, so the hint chain never moves again. */
+  async function hungPull(options: HarnessOptions = {}) {
+    let hang = false
+    const harness = createHarness({
+      cursors: { "group-1": 4 },
+      pull: () => hang ? new Promise<void>(() => {}) : undefined,
+      ...options,
+    })
+    await harness.open()
+    hang = true
+    harness.factory.latest.receive(hintFrame("group-1", 5))
+    await drainMicrotasks()
+    harness.factory.latest.dropFromPeer(1006, "network lost")
+    await drainMicrotasks()
+    expect(harness.transport.status).toBe(TransportStatus.Reconnecting)
+    return harness
+  }
+
+  it("still reconnects a dropped socket within the backoff", async () => {
+    const harness = await hungPull({
+      backoff: { baseMs: 100, factor: 2, maxMs: 400, jitterRatio: 0 },
+    })
+
+    await harness.clock.advance(100)
+
+    expect(harness.factory.sockets.length).toBe(2)
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+  })
+
+  it("reconnects at once on resume()", async () => {
+    const harness = await hungPull({
+      backoff: { baseMs: 60_000, factor: 2, maxMs: 60_000, jitterRatio: 0 },
+    })
+
+    harness.transport.resume()
+    await drainMicrotasks()
+
+    expect(harness.factory.sockets.length).toBe(2)
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+  })
+
+  it("runs the reconnect's pull and applies its changes once the hung pull's deadline passes", async () => {
+    let hang = false
+    /** The newest sequence the server holds; a pull catches the cursor up to it. */
+    let serverAt = 4
+    const harness: Harness = createHarness({
+      cursors: { "group-1": 4 },
+      pullTimeoutMs: 200,
+      backoff: { baseMs: 100, factor: 2, maxMs: 400, jitterRatio: 0 },
+      pull: (gap) => {
+        if (hang) {
+          hang = false
+          return new Promise<void>(() => {})
+        }
+        harness.store.advanceTo(gap.groupId, serverAt)
+      },
+    })
+    await harness.open()
+    hang = true
+    harness.factory.latest.receive(hintFrame("group-1", 5)) // this pull never settles
+    await drainMicrotasks()
+    serverAt = 7
+    harness.factory.latest.dropFromPeer(1006, "network lost")
+    await harness.clock.advance(100)
+    harness.settleHandshake()
+    await drainMicrotasks()
+    expect(harness.factory.sockets.length).toBe(2)
+
+    await harness.clock.advance(100)
+
+    expect(harness.gaps.at(-1)).toEqual({ groupId: "group-1", since: 4, received: 4 })
+    expect(harness.store.cursorFor("group-1")).toBe(7)
+  })
+})
+
+/** A pull the test settles by hand, with the signal the transport passed to it. */
+interface ManualPull {
+  gap: GapReport
+  signal: AbortSignal
+  resolve(): void
+  reject(error: Error): void
+}
+
+/**
+ * A warm client (`group-1` at 4) whose pulls wait in `pulls` until the test settles them, with a
+ * 200 ms pull deadline. The first open's own pull has already succeeded.
+ */
+async function manualPulls(options: HarnessOptions = {}) {
+  const pulls: ManualPull[] = []
+  const harness = createHarness({
+    cursors: { "group-1": 4 },
+    pullTimeoutMs: 200,
+    backoff: { baseMs: 100, factor: 2, maxMs: 400, jitterRatio: 0 },
+    pull: (gap, { signal }) =>
+      new Promise<void>((resolve, reject) => pulls.push({ gap, signal, resolve, reject })),
+    ...options,
+  })
+  await harness.open()
+  pulls.shift()?.resolve()
+  await drainMicrotasks()
+  harness.gaps.length = 0
+  const applied: number[] = []
+  harness.transport.onChange((hint) => applied.push(hint.sequence))
+  const timeouts = () => harness.errors.filter((error) => error instanceof PullTimeoutError)
+  return { harness, pulls, applied, timeouts }
+}
+
+describe("ClientTransport pull deadline", () => {
+  it("reports a reconnect pull that outlives its deadline once, aborts it and runs the next task", async () => {
+    const { harness, pulls, timeouts } = await manualPulls()
+    harness.factory.latest.dropFromPeer()
+    await harness.clock.advance(100)
+    harness.settleHandshake()
+    await drainMicrotasks()
+    expect(pulls.map((pull) => pull.gap)).toEqual([{ groupId: "group-1", since: 4, received: 4 }])
+    harness.factory.latest.receive(hintFrame("group-1", 5))
+    await drainMicrotasks()
+    expect(pulls.length).toBe(1) // the hint waits behind the reconnect's pull
+
+    await harness.clock.advance(199)
+    expect(timeouts()).toEqual([])
+    expect(pulls[0].signal.aborted).toBe(false)
+    await harness.clock.advance(1)
+
+    expect(timeouts().length).toBe(1)
+    expect(timeouts()[0]).toMatchObject({ groupId: "group-1", timeoutMs: 200 })
+    expect(timeouts()[0].message).toBe(`pull for group "group-1" did not settle within 200ms`)
+    expect(pulls[0].signal.aborted).toBe(true)
+    expect(pulls.map((pull) => pull.gap)).toEqual([
+      { groupId: "group-1", since: 4, received: 4 },
+      { groupId: "group-1", since: 4, received: 5 },
+    ])
+  })
+
+  it("applies a hint that arrives after a pull that never settles, from the unmoved cursor", async () => {
+    const { harness, pulls, applied } = await manualPulls()
+    harness.factory.latest.receive(hintFrame("group-1", 5)) // never settled by the test
+    await drainMicrotasks()
+    await harness.clock.advance(50)
+    harness.factory.latest.receive(hintFrame("group-1", 6))
+    await drainMicrotasks()
+    expect(pulls.length).toBe(1)
+
+    await harness.clock.advance(150)
+    expect(pulls.map((pull) => pull.gap)).toEqual([
+      { groupId: "group-1", since: 4, received: 5 },
+      { groupId: "group-1", since: 4, received: 6 },
+    ])
+    harness.store.advanceTo("group-1", 5) // the second pull fetched change 5 as well
+    pulls[1].resolve()
+    await drainMicrotasks()
+
+    expect(applied).toEqual([6])
+    expect(harness.store.cursorFor("group-1")).toBe(6)
+  })
+
+  it("clears the deadline when a pull resolves in time", async () => {
+    const { harness, pulls, applied, timeouts } = await manualPulls()
+    harness.factory.latest.receive(hintFrame("group-1", 5))
+    await drainMicrotasks()
+    await harness.clock.advance(100)
+    const timers = harness.clock.pendingTimers
+
+    pulls[0].resolve()
+    await drainMicrotasks()
+
+    expect(harness.clock.pendingTimers).toBe(timers - 1)
+    expect(applied).toEqual([5])
+    await harness.clock.advance(200)
+    expect(timeouts()).toEqual([])
+    expect(pulls[0].signal.aborted).toBe(false)
+  })
+
+  it("reports a pull that rejects in time once, and no timeout after it", async () => {
+    const { harness, pulls, timeouts } = await manualPulls()
+    harness.factory.latest.receive(hintFrame("group-1", 5))
+    await drainMicrotasks()
+    await harness.clock.advance(100)
+
+    pulls[0].reject(new Error("fetch failed"))
+    await drainMicrotasks()
+    await harness.clock.advance(200)
+
+    expect(harness.errors.filter((error) => error.message === "fetch failed").length).toBe(1)
+    expect(timeouts()).toEqual([])
+    expect(harness.store.cursorFor("group-1")).toBe(4)
+  })
+
+  it("ignores a pull that resolves after its deadline", async () => {
+    const { harness, pulls, applied } = await manualPulls()
+    harness.factory.latest.receive(hintFrame("group-1", 5))
+    await drainMicrotasks()
+    await harness.clock.advance(200)
+    const errors = harness.errors.length
+
+    pulls[0].resolve()
+    await drainMicrotasks()
+
+    expect(applied).toEqual([])
+    expect(harness.store.cursorFor("group-1")).toBe(4)
+    expect(harness.errors.length).toBe(errors)
+  })
+
+  it("does not report a pull that rejects after its deadline", async () => {
+    const { harness, pulls, timeouts } = await manualPulls()
+    harness.factory.latest.receive(hintFrame("group-1", 5))
+    await drainMicrotasks()
+    await harness.clock.advance(200)
+    expect(timeouts().length).toBe(1)
+    const errors = harness.errors.length
+
+    pulls[0].reject(new Error("aborted"))
+    await drainMicrotasks()
+
+    expect(harness.errors.length).toBe(errors)
+  })
+
+  it("honours a custom pullTimeoutMs", async () => {
+    const { harness, timeouts } = await manualPulls({ pullTimeoutMs: 350 })
+    harness.factory.latest.receive(hintFrame("group-1", 5))
+    await drainMicrotasks()
+
+    await harness.clock.advance(349)
+    expect(timeouts()).toEqual([])
+    await harness.clock.advance(1)
+
+    expect(timeouts().map((error) => error.timeoutMs)).toEqual([350])
+  })
+
+  it("gives a pull 30 seconds by default", async () => {
+    const { harness, timeouts } = await manualPulls({
+      pullTimeoutMs: undefined,
+      heartbeatIntervalMs: 120_000,
+    })
+    harness.factory.latest.receive(hintFrame("group-1", 5))
+    await drainMicrotasks()
+
+    await harness.clock.advance(29_999)
+    expect(timeouts()).toEqual([])
+    await harness.clock.advance(1)
+
+    expect(timeouts().map((error) => error.timeoutMs)).toEqual([30_000])
+  })
+
+  it("abandons the pull in flight on stop(), leaving no timer, and pulls again after connect()", async () => {
+    const { harness, pulls, timeouts } = await manualPulls({
+      cursors: { "group-1": 4, "group-2": 7 },
+    })
+    pulls.shift()?.resolve() // the first open's pull of group-2
+    await drainMicrotasks()
+    harness.factory.latest.dropFromPeer()
+    await harness.clock.advance(100)
+    expect(pulls.map((pull) => pull.gap.groupId)).toEqual(["group-1"])
+
+    harness.transport.stop()
+    await drainMicrotasks()
+
+    expect(pulls[0].signal.aborted).toBe(true)
+    expect(pulls.length).toBe(1) // group-2 is not pulled by a stopped transport
+    expect(harness.clock.pendingTimers).toBe(0)
+    expect(timeouts()).toEqual([])
+
+    harness.transport.connect()
+    await drainMicrotasks()
+    harness.settleHandshake()
+    await drainMicrotasks()
+    expect(pulls.map((pull) => pull.gap.groupId)).toEqual(["group-1", "group-1"])
   })
 })

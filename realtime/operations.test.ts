@@ -10,6 +10,7 @@ import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { type } from "arktype"
 import { isUuid } from "@spy4x/platform/universal/uuid"
+import { REDACTED_ISSUES_MAX } from "@spy4x/validation"
 
 import { REALTIME_ERROR_CODES, type RealtimeErrorCode, RealtimeRequestError } from "./errors.ts"
 import {
@@ -1021,7 +1022,7 @@ describe("createOperationDispatcher", () => {
     expect(socket.calls).toHaveLength(0)
   })
 
-  it("answers internal, and reports the error, when authentication throws an internal error", async () => {
+  it("answers internal, and reports the original error, when authentication throws an internal error", async () => {
     const socket = createSocket(() => {
       throw new RealtimeRequestError("internal", "password=hunter2", { dsn: "hunter2" })
     })
@@ -1035,6 +1036,8 @@ describe("createOperationDispatcher", () => {
       message: "internal error",
     })
     expect(socket.errors).toHaveLength(1)
+    expect(socket.errors[0]).toBeInstanceOf(RealtimeRequestError)
+    expect((socket.errors[0] as RealtimeRequestError).details).toEqual({ dsn: "hunter2" })
     expect(socket.calls).toHaveLength(0)
   })
 
@@ -1161,7 +1164,45 @@ describe("parsePayload", () => {
     })
     expect(error.message).toBe((schema({ title: "long" }) as { summary: string }).summary)
   })
+
+  it("never repeats a rejected string in the message or the details", () => {
+    const error = (() => {
+      try {
+        parsePayload(type({ pw: "'a' | 'b'" }), { pw: "hunter2" })
+      } catch (error) {
+        return error
+      }
+    })() as RealtimeRequestError
+    expect(error.message).toBe(`pw must be "a" or "b" (was 7 characters)`)
+    expect(JSON.stringify(error.details)).not.toContain("hunter2")
+    expect(JSON.stringify(error.details)).toContain("was 7 characters")
+  })
+
+  it("cuts a sender's key in fields the same way as in the details", () => {
+    const error = rejected(type({ "[string]": "number" }), { ["SECRET".repeat(200)]: "x" })
+    const keys = Object.keys(error.fields ?? {})
+    expect(keys).toEqual(Object.keys((error.details as { errors: object }).errors))
+    expect(keys.every((key) => key.length <= 33)).toBe(true)
+  })
+
+  it("lists at most the issue limit in fields however many keys fail", () => {
+    const payload = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`k${i}`, "x"]))
+    const error = rejected(type({ "[string]": "number" }), payload)
+    expect(Object.keys(error.fields ?? {}).length).toBeLessThanOrEqual(REDACTED_ISSUES_MAX)
+    expect(JSON.stringify(error.fields).length).toBeLessThan(1000)
+  })
 })
+
+/** The `RealtimeRequestError` that `parsePayload` throws for a payload the schema refuses. */
+function rejected(schema: Parameters<typeof parsePayload>[0], payload: unknown) {
+  try {
+    parsePayload(schema, payload)
+  } catch (error) {
+    if (error instanceof RealtimeRequestError) return error
+    throw error
+  }
+  throw new Error("parsePayload accepted the payload")
+}
 
 describe("expectNoPayload", () => {
   it("accepts a request with no payload", () => {

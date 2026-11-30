@@ -62,7 +62,12 @@ import { type Type, type } from "arktype"
 import { hasUnstorableTextCharacters } from "@spy4x/platform/universal/text"
 
 import type { CursorSnapshot } from "./cursor.ts"
-import { type FieldErrors, fieldErrorsSchema } from "@spy4x/validation"
+import {
+  type FieldErrors,
+  fieldErrorsSchema,
+  REDACTED_SEGMENT_MAX,
+  redactIssues,
+} from "@spy4x/validation"
 import {
   errorExtras,
   REALTIME_ERROR_CODES,
@@ -192,9 +197,11 @@ const sequenceSchema = "number.integer >= 0"
 // Identifiers and names are bounded so a frame cannot smuggle an unbounded string into a log line or
 // a map key; the whole frame is also capped by the registry's `maxMessageBytes`.
 //
-// A request id is also refused when it holds a character no database text column can store (NUL or
-// a lone surrogate): a host stores it with the request, an audit row for one, and Postgres answers a
-// NUL with an error, which would turn a malformed frame into a server error.
+// Every frame id (a request's `id`, the optional `id` of a liveness or sync frame, an ack's `ackId`
+// and the `requestId` of an answer) is also refused when it holds a character no database text
+// column can store (NUL or a lone surrogate): a host stores a request id with the request, an audit
+// row for one, and Postgres answers a NUL with an error, which would turn a malformed frame into a
+// server error.
 const idSchema: Type<string> = type("1 <= string <= 128").narrow((id, ctx) =>
   !hasUnstorableTextCharacters(id) || ctx.mustBe("free of NUL and lone surrogates")
 )
@@ -210,13 +217,13 @@ const cursorSnapshotSchema = type({
 /** Client half of the protocol. */
 export const clientMessageSchema: Type<ClientMessage> = type({
   kind: "'client.ping' | 'client.pong'",
-  "id?": "string",
+  "id?": idSchema,
 }).or(
   type({
     kind: "'client.sync'",
     cursors: cursorSnapshotSchema.array(),
     fromStart: "boolean",
-    "id?": "string",
+    "id?": idSchema,
   }),
 ).or(
   type({
@@ -238,11 +245,11 @@ export const clientMessageSchema: Type<ClientMessage> = type({
 /** Server half of the protocol. */
 export const serverMessageSchema: Type<ServerMessage> = type({
   kind: "'server.ping' | 'server.pong'",
-  "id?": "string",
+  "id?": idSchema,
 }).or(
   type({
     kind: "'server.ack'",
-    ackId: "string",
+    ackId: idSchema,
   }),
 ).or(
   type({
@@ -337,11 +344,17 @@ function isPlainObject(value: object): boolean {
  * *symbol* key is not examined (`Object.keys`), and cannot travel: `JSON.stringify` drops it.
  */
 function protocolViolation(message: WireMessage): string | null {
+  /** A key the sender chose, quoted and cut as `redactIssues` cuts a path segment. */
+  const shortKey = (key: string) =>
+    key.length <= REDACTED_SEGMENT_MAX
+      ? JSON.stringify(key)
+      : `${JSON.stringify(key.slice(0, REDACTED_SEGMENT_MAX))}…`
+
   if (!isPlainObject(message)) return `frame of kind "${message.kind}" is not a plain object`
 
   const undeclared = findUndeclaredKey(message, DECLARED_FRAME_KEYS[message.kind])
   if (undeclared !== null) {
-    return `undeclared property "${undeclared}" on ${message.kind}`
+    return `undeclared property ${shortKey(undeclared)} on ${message.kind}`
   }
 
   if (message.kind === "client.sync") {
@@ -349,7 +362,7 @@ function protocolViolation(message: WireMessage): string | null {
       if (!isPlainObject(cursor)) return `cursors[] of ${message.kind} is not a plain object`
       const cursorKey = findUndeclaredKey(cursor, DECLARED_CURSOR_KEYS)
       if (cursorKey !== null) {
-        return `undeclared property "${cursorKey}" on ${message.kind} cursors[]`
+        return `undeclared property ${shortKey(cursorKey)} on ${message.kind} cursors[]`
       }
     }
   }
@@ -424,7 +437,9 @@ export function createJsonCodec(): MessageCodec {
     encode(message) {
       const parsed = wireMessageSchema(message)
       if (parsed instanceof type.errors) {
-        throw new Error(`Refusing to send a frame that is not protocol: ${parsed.summary}`)
+        throw new Error(
+          `Refusing to send a frame that is not protocol: ${redactIssues(parsed).summary}`,
+        )
       }
       const violation = protocolViolation(parsed)
       if (violation !== null) {
@@ -441,7 +456,7 @@ export function createJsonCodec(): MessageCodec {
       }
       const parsed = wireMessageSchema(json)
       if (parsed instanceof type.errors) {
-        return { ok: false, reason: parsed.summary }
+        return { ok: false, reason: redactIssues(parsed).summary }
       }
       const violation = protocolViolation(parsed)
       if (violation !== null) {

@@ -1,8 +1,8 @@
 /**
- * Bounded body reading — a hard byte cap plus a stalled-body timeout.
+ * Bounded body reading — a hard byte cap, a stall budget and an optional total deadline.
  *
  * It caps both a `Response` body and a `Request` body, pre-checks a declared
- * `Content-Length`, and cancels a reader whose body stalls.
+ * `Content-Length`, and cancels a reader whose body stalls or runs past its deadline.
  *
  * Zero dependencies: `ReadableStream`, `TextDecoder` and `setTimeout` are all
  * platform APIs. Bodies are decoded incrementally so a huge payload never lands
@@ -10,7 +10,7 @@
  * body.
  *
  * `readBoundedText`, `readBoundedJson` and `readBoundedBody` take a `Request` or a
- * `Response` and enforce two independent limits:
+ * `Response` and enforce up to three independent limits:
  *
  * - **a hard byte cap** (`maxBytes`, default 5 MiB), checked against both the
  *   declared `Content-Length` and the running total, so a missing or lying header
@@ -22,7 +22,15 @@
  *   chunk — so a slow-but-live transfer is allowed to finish while a hung one
  *   fails fast with `BodyReadTimeoutError`. `timeoutMs: 0` turns it off, which is
  *   a thing to ask for deliberately rather than by saying nothing. A negative or
- *   non-finite `timeoutMs` is rejected with a `RangeError`.
+ *   non-finite `timeoutMs` is rejected with a `RangeError`;
+ * - **a total deadline** (`deadlineMs`, off by default), the maximum time for the
+ *   _whole_ read, measured from the call. The stall budget alone lets a server
+ *   that drips one byte just inside it keep a read alive forever; the deadline
+ *   ends it with `BodyReadTimeoutError` whose `kind` is
+ *   `BodyReadTimeoutKind.Deadline`. A `deadlineMs` of `0` or less means the
+ *   deadline has already passed, never "off", so a caller can pass
+ *   `deadline - Date.now()` as it is. `NaN` and `±Infinity` are rejected with a
+ *   `RangeError`.
  *
  * Failures are typed: `RangeError` for a bad option, `PayloadTooLargeError`,
  * `BodyReadTimeoutError`, and the platform `SyntaxError` for malformed JSON. Every
@@ -36,7 +44,7 @@
  * that the rest of its upload will not be read on that connection.
  *
  * `parseBoundedFormData(request, options)` reads a `multipart/form-data` or
- * url-encoded request under the same two limits, then parses it, so an over-cap
+ * url-encoded request under the same limits, then parses it, so an over-cap
  * upload is rejected at `maxBytes` rather than buffered in full the way
  * `request.formData()` would. It needs a `content-type` header (the multipart
  * boundary lives there) and, without one, cancels the body and throws a `TypeError`.
@@ -72,22 +80,40 @@ export class PayloadTooLargeError extends Error {
   }
 }
 
+/** Which time limit ended a bounded read: see {@link BodyReadTimeoutError.kind}. */
+export enum BodyReadTimeoutKind {
+  /** No chunk arrived within the stall budget (`timeoutMs`). */
+  Stall = "stall",
+  /** The whole read ran past its total deadline (`deadlineMs`). */
+  Deadline = "deadline",
+}
+
 /**
- * No chunk arrived within the stall budget.
+ * A body read ran out of time: no chunk arrived within the stall budget, or the
+ * whole read ran past its total deadline. `kind` says which.
  *
- * Thrown for both a body that never produced a first chunk and one that went
- * quiet midway. The read is abandoned — a stalled stream cannot be drained, so
- * the body is cancelled instead.
+ * A stall covers both a body that never produced a first chunk and one that went
+ * quiet midway. Either way the read is abandoned — a stalled or dripping stream
+ * cannot be drained, so the body is cancelled instead.
  */
 export class BodyReadTimeoutError extends Error {
   /** Discriminant matching {@link BodyReadErrorCode.BodyReadTimeout}. */
   readonly code = BodyReadErrorCode.BodyReadTimeout
   /**
-   * Builds the error for the stall budget that was exceeded.
-   * @param timeoutMs The stall budget that was exceeded.
+   * Builds the error for the time limit that was exceeded.
+   * @param timeoutMs The budget that was exceeded: the stall budget, or the
+   * deadline when `kind` is {@link BodyReadTimeoutKind.Deadline}.
+   * @param kind Which limit fired; defaults to {@link BodyReadTimeoutKind.Stall}.
    */
-  constructor(public readonly timeoutMs: number) {
-    super(`Body read stalled for ${timeoutMs}ms`)
+  constructor(
+    public readonly timeoutMs: number,
+    public readonly kind: BodyReadTimeoutKind = BodyReadTimeoutKind.Stall,
+  ) {
+    super(
+      kind === BodyReadTimeoutKind.Deadline
+        ? `Body read exceeded its ${timeoutMs}ms deadline`
+        : `Body read stalled for ${timeoutMs}ms`,
+    )
     this.name = "BodyReadTimeoutError"
   }
 }
@@ -131,6 +157,17 @@ export interface BodyReadOptions {
    */
   timeoutMs?: number
   /**
+   * Total deadline in ms for the whole read, measured from the call. Unset means
+   * no total deadline. Unlike the stall budget, which restarts with every chunk
+   * and so lets a body that drips one byte at a time run forever, the deadline
+   * never restarts: whichever of the two runs out first ends the read with
+   * `BodyReadTimeoutError`, whose `kind` says which. Set it for any body from an
+   * address an untrusted party chose. `0` or less means the deadline has already
+   * passed (so `deadline - Date.now()` can be passed as it is); `NaN` and
+   * `±Infinity` are rejected with a `RangeError`.
+   */
+  deadlineMs?: number
+  /**
    * Byte cap for this read. Defaults to `DEFAULT_MAX_BYTES`. Must be a
    * positive finite number: `NaN` and `Infinity` both compare false against
    * a running total, which switches the cap off instead of raising it, so
@@ -168,17 +205,22 @@ export function readContentLength(headers: { get(name: string): string | null })
  * absent header cannot get past it. The stall budget covers waiting for the
  * *next* chunk, so a slow-but-live transfer may take as long as it needs while
  * a hung one fails fast. Both limits apply whether or not the caller asked for
- * them: the defaults are 5 MiB and 10s.
+ * them: the defaults are 5 MiB and 10s. The optional total deadline is one timer
+ * armed once for the whole read; whichever of it and the stall timer fires first
+ * ends the read.
  *
  * The body is cancelled on every failure, and the reader, once taken, is
  * unlocked on every exit path — a failed bounded read must not leave the socket
- * open. A refusal that comes before the first read (a bad option or an
- * oversized declared length) cancels the body without taking a reader.
+ * open. A refusal that comes before the first read (a bad option, an oversized
+ * declared length or an already expired deadline) cancels the body without
+ * taking a reader.
  *
- * @throws `RangeError` when `maxBytes` is not a positive finite number, or
- * `timeoutMs` is negative or not finite, before the reader is taken.
+ * @throws `RangeError` when `maxBytes` is not a positive finite number,
+ * `timeoutMs` is negative or not finite, or `deadlineMs` is not finite, before
+ * the reader is taken.
  * @throws `PayloadTooLargeError` when the body exceeds `maxBytes`.
- * @throws `BodyReadTimeoutError` when no chunk arrives within `timeoutMs`.
+ * @throws `BodyReadTimeoutError` when no chunk arrives within `timeoutMs`, or the
+ * read is not done within `deadlineMs`.
  */
 async function* readBoundedChunks(
   source: BodySource,
@@ -186,16 +228,23 @@ async function* readBoundedChunks(
 ): AsyncGenerator<Uint8Array> {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
   const timeoutMs = options.timeoutMs ?? DEFAULT_BODY_TIMEOUT_MS
+  const deadlineMs = options.deadlineMs
 
   let refusal: Error | undefined
   if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
     refusal = new RangeError(`maxBytes must be a positive finite number, got ${maxBytes}`)
   } else if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
     refusal = new RangeError(`timeoutMs must be 0 or a positive finite number, got ${timeoutMs}`)
+  } else if (deadlineMs !== undefined && !Number.isFinite(deadlineMs)) {
+    refusal = new RangeError(`deadlineMs must be a finite number, got ${deadlineMs}`)
   } else {
     const declaredLength = readContentLength(source.headers)
     if (declaredLength !== null && declaredLength > maxBytes) {
       refusal = new PayloadTooLargeError(maxBytes)
+    } else if (deadlineMs !== undefined && deadlineMs <= 0) {
+      // A remaining time computed by the caller can reach zero: that is an
+      // expired deadline, never a switched-off one.
+      refusal = new BodyReadTimeoutError(deadlineMs, BodyReadTimeoutKind.Deadline)
     }
   }
   if (refusal) {
@@ -210,16 +259,22 @@ async function* readBoundedChunks(
 
   const reader = source.body.getReader()
   let total = 0
+  // `ReturnType<typeof setTimeout>`, not `number`: the id is a `number` under
+  // Deno's typings and a `Timeout` object under Node's, and one import of a
+  // `node:` builtin is enough to pull the latter into the same compilation.
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined
+  let deadline: Promise<never> | undefined
 
-  /** `Promise.race` against a per-chunk timer; the timer covers one read only. */
+  /**
+   * `Promise.race` against a per-chunk stall timer, which covers one read only,
+   * and the deadline, which covers the whole read.
+   */
   const readNext = (): Promise<ReadableStreamReadResult<Uint8Array>> => {
-    if (timeoutMs <= 0) return reader.read()
-    // `ReturnType<typeof setTimeout>`, not `number`: the id is a `number` under
-    // Deno's typings and a `Timeout` object under Node's, and one import of a
-    // `node:` builtin is enough to pull the latter into the same compilation.
+    const read = deadline ? Promise.race([reader.read(), deadline]) : reader.read()
+    if (timeoutMs <= 0) return read
     let timer: ReturnType<typeof setTimeout> | undefined
     return Promise.race([
-      reader.read(),
+      read,
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => reject(new BodyReadTimeoutError(timeoutMs)), timeoutMs)
       }),
@@ -229,6 +284,18 @@ async function* readBoundedChunks(
   }
 
   try {
+    if (deadlineMs !== undefined) {
+      deadline = new Promise<never>((_resolve, reject) => {
+        deadlineTimer = setTimeout(
+          () => reject(new BodyReadTimeoutError(deadlineMs, BodyReadTimeoutKind.Deadline)),
+          deadlineMs,
+        )
+      })
+      // Expiry while the consumer holds a chunk is seen by the next read; until
+      // then the rejection is handled here, not reported as unhandled.
+      deadline.catch(() => {})
+    }
+
     while (true) {
       const { done, value } = await readNext()
       if (done) return
@@ -242,6 +309,7 @@ async function* readBoundedChunks(
     await cancelQuietly(reader)
     throw error
   } finally {
+    if (deadlineTimer !== undefined) clearTimeout(deadlineTimer)
     // `releaseLock` throws while a read is still pending, which is exactly the
     // stalled case, so it stays best-effort.
     try {
@@ -255,9 +323,10 @@ async function* readBoundedChunks(
 /**
  * Read a body into bytes under the hard cap and stall budget.
  *
- * @throws `RangeError` when `maxBytes` or `timeoutMs` is out of range.
+ * @throws `RangeError` when `maxBytes`, `timeoutMs` or `deadlineMs` is out of range.
  * @throws `PayloadTooLargeError` when the body exceeds `maxBytes`.
- * @throws `BodyReadTimeoutError` when no chunk arrives within `timeoutMs`.
+ * @throws `BodyReadTimeoutError` when no chunk arrives within `timeoutMs`
+ * (`kind` stall), or the read is not done within `deadlineMs` (`kind` deadline).
  */
 export async function readBoundedBody(
   source: BodySource,
@@ -283,9 +352,10 @@ export async function readBoundedBody(
  * Read a body as text, decoding incrementally so the cap is enforced before the
  * whole payload is materialised as one string.
  *
- * @throws `RangeError` when `maxBytes` or `timeoutMs` is out of range.
+ * @throws `RangeError` when `maxBytes`, `timeoutMs` or `deadlineMs` is out of range.
  * @throws `PayloadTooLargeError` when the body exceeds `maxBytes`.
- * @throws `BodyReadTimeoutError` when no chunk arrives within `timeoutMs`.
+ * @throws `BodyReadTimeoutError` when no chunk arrives within `timeoutMs`
+ * (`kind` stall), or the read is not done within `deadlineMs` (`kind` deadline).
  */
 export async function readBoundedText(
   source: BodySource,
@@ -305,6 +375,10 @@ export async function readBoundedText(
  *
  * Lets the platform `SyntaxError` from `JSON.parse` escape on malformed JSON,
  * so callers do not need a third error type to branch on.
+ *
+ * @throws `RangeError`, `PayloadTooLargeError` and `BodyReadTimeoutError` (stall
+ * or deadline) as `readBoundedText` does.
+ * @throws `SyntaxError` when the body is not valid JSON.
  */
 export async function readBoundedJson<T = unknown>(
   source: BodySource,
@@ -330,9 +404,10 @@ export async function readBoundedJson<T = unknown>(
  * re-exports this same function, so a caller that only needs a form cap does not
  * depend on the whole server package.
  *
- * @throws `RangeError` when `maxBytes` or `timeoutMs` is out of range.
+ * @throws `RangeError` when `maxBytes`, `timeoutMs` or `deadlineMs` is out of range.
  * @throws `PayloadTooLargeError` under the same conditions as `readBoundedBody`.
- * @throws `BodyReadTimeoutError` when no chunk arrives within `timeoutMs`.
+ * @throws `BodyReadTimeoutError` when no chunk arrives within `timeoutMs`
+ * (`kind` stall), or the read is not done within `deadlineMs` (`kind` deadline).
  * @throws `TypeError` when the request carries no `content-type`; without it the
  * multipart boundary is unknown and the parse could only return an empty body.
  * The body is cancelled first, as on every other refusal.

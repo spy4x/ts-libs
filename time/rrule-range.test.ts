@@ -179,25 +179,29 @@ Deno.test(`occurrencesBetween gives the same dates as chaining nextOccurrence`, 
     `FREQ=WEEKLY;COUNT=10`,
     `FREQ=DAILY;UNTIL=20260415T080000Z`,
   ]
-  const start = berlin(`2026-01-31`)
+  // 09:00 on 31 January in Auckland is still 30 January in UTC, so the zone's date is the one used.
+  const auckland: IcalDateValue = { ...berlin(`2026-01-31`), tzid: `Pacific/Auckland` }
+  assertEquals(resolveInstant(auckland)?.toISOString(), `2026-01-30T20:00:00.000Z`)
   const from = new Date(`2026-03-01T00:00:00Z`)
   const to = new Date(`2032-03-01T00:00:00Z`)
-  for (const text of rules) {
-    for (const monthEnd of [RruleMonthEnd.Clip, RruleMonthEnd.Skip]) {
-      const chained: IcalDateValue[] = []
-      let after = new Date(from.getTime() - 1)
-      while (true) {
-        const next = nextOccurrence(rule(text), { start, after, monthEnd })
-        assert(next.success, text)
-        if (next.output === null) break
-        const at = resolveInstant(next.output)!
-        if (at > to) break
-        chained.push(next.output)
-        after = at
+  for (const start of [berlin(`2026-01-31`), auckland]) {
+    for (const text of rules) {
+      for (const monthEnd of [RruleMonthEnd.Clip, RruleMonthEnd.Skip]) {
+        const chained: IcalDateValue[] = []
+        let after = new Date(from.getTime() - 1)
+        while (true) {
+          const next = nextOccurrence(rule(text), { start, after, monthEnd })
+          assert(next.success, text)
+          if (next.output === null) break
+          const at = resolveInstant(next.output)!
+          if (at > to) break
+          chained.push(next.output)
+          after = at
+        }
+        const range = occurrencesBetween(rule(text), { start, from, to, monthEnd, limit: 5_000 })
+        assert(range.success, text)
+        assertEquals(range.output, chained, `${start.tzid} ${text} monthEnd ${monthEnd}`)
       }
-      const range = occurrencesBetween(rule(text), { start, from, to, monthEnd, limit: 5_000 })
-      assert(range.success, text)
-      assertEquals(range.output, chained, `${text} monthEnd ${monthEnd}`)
     }
   }
 })

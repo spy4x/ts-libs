@@ -98,7 +98,7 @@ import {
   type ServerMessage,
 } from "./codec.ts"
 import { callListener } from "./listener-guard.ts"
-import { RealtimeRequestError } from "./errors.ts"
+import { isRealtimeErrorCode, RealtimeRequestError } from "./errors.ts"
 import type { TimerClock, TimerHandle } from "./clock.ts"
 import { type ManagedSocket, SocketState, type Unsubscribe } from "./socket-port.ts"
 
@@ -162,8 +162,9 @@ export interface RequestContext {
 
 /**
  * Answers one request. Return the result payload, or throw {@link RealtimeRequestError} to answer
- * with a specific code. Any other thrown value is answered as `internal` with a generic message, so
- * an exception's text never reaches a client; it goes to `onRequestError` instead.
+ * with a specific code. Any other thrown value, and a `RealtimeRequestError` whose code is
+ * `internal` or not one of `REALTIME_ERROR_CODES`, is answered as `internal` with a generic
+ * message, so its text and details never reach a client; it goes to `onRequestError` instead.
  */
 export type RequestDispatcher = (context: RequestContext) => unknown | Promise<unknown>
 
@@ -194,7 +195,11 @@ export interface ConnectionRegistryOptions {
   maxInFlightRequests?: number
   /** Milliseconds a dispatcher may take before the client is answered `timeout`. */
   requestTimeoutMs?: number
-  /** Called with every value a dispatcher threw that was not a {@link RealtimeRequestError}. */
+  /**
+   * Called with every value a dispatcher threw that was answered as a generic `internal`: anything
+   * but a {@link RealtimeRequestError}, and a `RealtimeRequestError` whose code is `internal` or
+   * not one of the closed codes.
+   */
   onRequestError?: (error: unknown, context: RequestContext) => void
   /**
    * Called when the codec cannot encode a frame this server sends (a `BigInt` in a result, say):
@@ -621,7 +626,12 @@ export class ConnectionRegistry {
       signal: abort.signal,
     }
     const fail = (error: unknown) => {
-      if (error instanceof RealtimeRequestError) {
+      // An `internal` code, or one outside the closed set, often carries a database message: it
+      // is answered like any unexpected throw, whoever wrote the dispatcher.
+      if (
+        error instanceof RealtimeRequestError && error.code !== "internal" &&
+        isRealtimeErrorCode(error.code)
+      ) {
         this.#answer(
           connection,
           requestId,

@@ -291,7 +291,7 @@ describe("the middleware's wiring", () => {
     expect(lines[2]).toBe("error: unhandled exception on GET /api/boom")
   })
 
-  it("writes the unhandled-exception line of a path with an encoded line break as one line", async () => {
+  it("escapes a line break and a space of the path in the unhandled-exception line", async () => {
     const lines: string[] = []
     const app = new Hono<APIContext>().basePath("/api")
     applyBaseMiddleware(app, { write: (...data) => lines.push(String(data[0])) })
@@ -302,7 +302,7 @@ describe("the middleware's wiring", () => {
     await app.request("/api/b/a%0Afake%20line")
 
     expect(lines).toHaveLength(3)
-    expect(lines[2]).toBe(String.raw`error: unhandled exception on GET /api/b/a\nfake line`)
+    expect(lines[2]).toBe(String.raw`error: unhandled exception on GET /api/b/a\nfake\x20line`)
   })
 
   it("answers 500 without an unhandled rejection when an async reporter rejects", async () => {

@@ -66,7 +66,7 @@ function problemOf(issue: ArkError): string {
  * and a pattern's source on `rule` (a `Date` for `before` and `after`, sent as its ISO string) and
  * marks a strict bound with `exclusive`.
  */
-function valuesOf(issue: ArkError): Record<string, string | number | boolean> {
+export function valuesOf(issue: ArkError): Record<string, string | number | boolean> {
   const { rule, exclusive } = issue as { rule?: unknown; exclusive?: unknown }
   const values: Record<string, string | number | boolean> = {}
   if (rule instanceof Date) values.rule = rule.toISOString()

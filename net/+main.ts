@@ -148,6 +148,7 @@ export type { Fetcher, SafeFetchOptions, SafeFetchResult } from "./safe-fetch.ts
 export {
   BodyReadErrorCode,
   BodyReadTimeoutError,
+  BodyReadTimeoutKind,
   DEFAULT_BODY_TIMEOUT_MS,
   DEFAULT_MAX_BYTES,
   parseBoundedFormData,

@@ -6,7 +6,7 @@
 
 import { assert, assertEquals } from "@std/assert"
 import { checkCatalogs, createTranslator, stampLocks } from "@spy4x/platform/universal/i18n"
-import { describeRrule, parseRrule, type Rrule, type RruleWords } from "./rrule.ts"
+import { describeRrule, parseRrule, type Rrule, RruleMonthEnd, type RruleWords } from "./rrule.ts"
 import ar from "./rrule-words/ar.ts"
 import de from "./rrule-words/de.ts"
 import en from "./rrule-words/en.ts"
@@ -39,6 +39,32 @@ function words(language: string): RruleWords {
 }
 
 const say = (text: string, language: string) => describeRrule(rule(text), words(language))
+
+/** `FREQ=MONTHLY;BYMONTHDAY=31` as a series that moves to a shorter month's last day. */
+const CLIPPED: Record<string, string> = {
+  en: `Monthly on day 31, or the last day of shorter months`,
+  ru: `Ежемесячно, 31-го числа, а если в месяце меньше дней — в последний день`,
+  es: `Mensualmente, el día 31, o el último día en los meses más cortos`,
+  de: `Monatlich am 31., in kürzeren Monaten am letzten Tag`,
+  "pt-BR": `Mensalmente no dia 31, ou no último dia nos meses mais curtos`,
+  ar: `⁨⁨شهريًا⁩ في ⁨اليوم ⁨31⁩⁩⁩، أو في اليوم الأخير من الأشهر الأقصر`,
+  fr: `Tous les mois, le jour 31, ou le dernier jour des mois plus courts`,
+  ja: `毎月、31日（その日がない月は末日）`,
+  "zh-CN": `每月的31日（当月没有这一天时为最后一天）`,
+}
+
+/** `FREQ=MONTHLY;BYMONTHDAY=31` as a series that skips a shorter month. */
+const PLAIN_31: Record<string, string> = {
+  en: `Monthly on day 31`,
+  ru: `Ежемесячно, 31-го числа`,
+  es: `Mensualmente, el día 31`,
+  de: `Monatlich am 31.`,
+  "pt-BR": `Mensalmente no dia 31`,
+  ar: `⁨شهريًا⁩ في ⁨اليوم ⁨31⁩⁩`,
+  fr: `Tous les mois, le jour 31`,
+  ja: `毎月、31日`,
+  "zh-CN": `每月的31日`,
+}
 
 /** Every rule form the English label table covers, and the rest of the catalog's keys. */
 const TABLE = [
@@ -120,11 +146,12 @@ Deno.test(`describeRrule says "the last Friday of the month" in every language`,
     es: `Mensualmente, el último viernes`,
     de: `Monatlich am letzten Freitag`,
     "pt-BR": `Mensalmente na última sexta-feira`,
-    ar: `شهريًا في يوم الجمعة الأخير`,
+    ar: `\u2068شهريًا\u2069 في \u2068يوم \u2068الجمعة\u2069 الأخير\u2069`,
     fr: `Tous les mois, le dernier vendredi`,
     ja: `毎月、最終金曜日`,
     "zh-CN": `每月的最后一个星期五`,
   }
+  // Arabic wraps each inserted value in U+2068 … U+2069 (platform i18n, right-to-left).
   for (const language of LANGUAGES) {
     assertEquals(say(`FREQ=MONTHLY;BYDAY=-1FR`, language), expected[language], language)
   }
@@ -132,16 +159,146 @@ Deno.test(`describeRrule says "the last Friday of the month" in every language`,
 
 Deno.test(`describeRrule says which of day 31 and the last day a monthly rule is`, () => {
   const cases: [string, string, string][] = [
-    [`en`, `Monthly on day 31`, `Monthly on the last day`],
-    [`ru`, `Ежемесячно, 31-го числа`, `Ежемесячно, в последний день месяца`],
-    [`de`, `Monatlich am 31.`, `Monatlich am letzten Tag`],
-    [`ja`, `毎月、31日`, `毎月、末日`],
+    [`en`, CLIPPED.en!, `Monthly on the last day`],
+    [`ru`, CLIPPED.ru!, `Ежемесячно, в последний день месяца`],
+    [`de`, CLIPPED.de!, `Monatlich am letzten Tag`],
+    [`ja`, CLIPPED.ja!, `毎月、末日`],
   ]
   for (const [language, day31, last] of cases) {
     assertEquals(say(`FREQ=MONTHLY;BYMONTHDAY=31`, language), day31, language)
     assertEquals(say(`FREQ=MONTHLY;BYMONTHDAY=-1`, language), last, language)
   }
   assertEquals(say(`FREQ=MONTHLY;BYMONTHDAY=1`, `ru`), `Ежемесячно, 1-го числа`)
+})
+
+const sayEnd = (text: string, language: string, monthEnd?: RruleMonthEnd) =>
+  describeRrule(rule(text), words(language), monthEnd === undefined ? undefined : { monthEnd })
+
+Deno.test(`describeRrule says day 31 moves to a shorter month's last day by default, in every language`, () => {
+  for (const language of LANGUAGES) {
+    assertEquals(sayEnd(`FREQ=MONTHLY;BYMONTHDAY=31`, language), CLIPPED[language], language)
+  }
+  assertEquals(describeRrule(rule(`FREQ=MONTHLY;BYMONTHDAY=31`)), CLIPPED.en)
+})
+
+Deno.test(`describeRrule says day 31 moves to a shorter month's last day with Clip, in every language`, () => {
+  for (const language of LANGUAGES) {
+    assertEquals(
+      sayEnd(`FREQ=MONTHLY;BYMONTHDAY=31`, language, RruleMonthEnd.Clip),
+      CLIPPED[language],
+      language,
+    )
+  }
+})
+
+Deno.test(`describeRrule names only day 31 with Skip, in every language`, () => {
+  for (const language of LANGUAGES) {
+    assertEquals(
+      sayEnd(`FREQ=MONTHLY;BYMONTHDAY=31`, language, RruleMonthEnd.Skip),
+      PLAIN_31[language],
+      language,
+    )
+  }
+  assertEquals(
+    describeRrule(rule(`FREQ=MONTHLY;BYMONTHDAY=31`), undefined, { monthEnd: RruleMonthEnd.Skip }),
+    `Monthly on day 31`,
+  )
+})
+
+Deno.test(`describeRrule says days 29 and 30 move to a shorter month's last day with Clip`, () => {
+  for (const day of [29, 30]) {
+    assertEquals(
+      sayEnd(`FREQ=MONTHLY;BYMONTHDAY=${day}`, `en`, RruleMonthEnd.Clip),
+      `Monthly on day ${day}, or the last day of shorter months`,
+    )
+    assertEquals(
+      sayEnd(`FREQ=MONTHLY;BYMONTHDAY=${day}`, `ru`, RruleMonthEnd.Clip),
+      `Ежемесячно, ${day}-го числа, а если в месяце меньше дней — в последний день`,
+    )
+  }
+})
+
+Deno.test(`describeRrule adds no month-end words for day 28, which every month has`, () => {
+  assertEquals(sayEnd(`FREQ=MONTHLY;BYMONTHDAY=28`, `en`, RruleMonthEnd.Clip), `Monthly on day 28`)
+  assertEquals(
+    sayEnd(`FREQ=MONTHLY;BYMONTHDAY=28`, `ru`, RruleMonthEnd.Clip),
+    `Ежемесячно, 28-го числа`,
+  )
+})
+
+Deno.test(`describeRrule adds no month-end words for the last day`, () => {
+  assertEquals(
+    sayEnd(`FREQ=MONTHLY;BYMONTHDAY=-1`, `en`, RruleMonthEnd.Clip),
+    `Monthly on the last day`,
+  )
+  assertEquals(
+    sayEnd(`FREQ=MONTHLY;BYMONTHDAY=-1`, `ru`, RruleMonthEnd.Clip),
+    `Ежемесячно, в последний день месяца`,
+  )
+})
+
+Deno.test(`describeRrule adds no month-end words to several month days, which skip a missing day`, () => {
+  assertEquals(
+    sayEnd(`FREQ=MONTHLY;BYMONTHDAY=1,31`, `en`, RruleMonthEnd.Clip),
+    `Monthly on day 1 and day 31`,
+  )
+  assertEquals(
+    sayEnd(`FREQ=MONTHLY;BYMONTHDAY=1,31`, `ru`, RruleMonthEnd.Clip),
+    `Ежемесячно, 1-го и 31-го числа`,
+  )
+})
+
+Deno.test(`describeRrule adds no month-end words when a weekday narrows day 31`, () => {
+  assertEquals(
+    sayEnd(`FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=31`, `en`, RruleMonthEnd.Clip),
+    `Monthly on every Fri when it is day 31`,
+  )
+  assertEquals(
+    sayEnd(`FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=31`, `ru`, RruleMonthEnd.Clip),
+    `Ежемесячно, дни недели: пт, только 31-го числа`,
+  )
+})
+
+Deno.test(`describeRrule adds no month-end words to a yearly rule on 30 February`, () => {
+  assertEquals(
+    sayEnd(`FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30`, `en`, RruleMonthEnd.Clip),
+    `Yearly on day 30 in Feb`,
+  )
+  assertEquals(
+    sayEnd(`FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30`, `ru`, RruleMonthEnd.Clip),
+    `Ежегодно, 30-го числа, месяцы: февр.`,
+  )
+})
+
+Deno.test(`describeRrule adds no month-end words to a monthly rule that names no day`, () => {
+  assertEquals(sayEnd(`FREQ=MONTHLY`, `en`, RruleMonthEnd.Clip), `Monthly`)
+  assertEquals(sayEnd(`FREQ=MONTHLY`, `ru`, RruleMonthEnd.Clip), `Ежемесячно`)
+})
+
+Deno.test(`describeRrule puts the month-end words after the day and before the count`, () => {
+  assertEquals(
+    sayEnd(`FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=31;COUNT=5`, `en`, RruleMonthEnd.Clip),
+    `Every 2 months on day 31, or the last day of shorter months, 5 times`,
+  )
+  assertEquals(
+    sayEnd(`FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=31;COUNT=5`, `ru`, RruleMonthEnd.Clip),
+    `Каждые 2 месяца, 31-го числа, а если в месяце меньше дней — в последний день, 5 раз`,
+  )
+})
+
+Deno.test(`describeRrule in Russian says "числа" once for a list of month days`, () => {
+  assertEquals(say(`FREQ=MONTHLY;BYMONTHDAY=1,15`, `ru`), `Ежемесячно, 1-го и 15-го числа`)
+  assertEquals(
+    say(`FREQ=MONTHLY;BYMONTHDAY=1,15,-1`, `ru`),
+    `Ежемесячно, 1-го и 15-го числа и в последний день месяца`,
+  )
+  assertEquals(say(`FREQ=MONTHLY;BYMONTHDAY=1`, `ru`), `Ежемесячно, 1-го числа`)
+  // Other languages keep a day's words on every day of the list.
+  assertEquals(
+    describeRrule(rule(`FREQ=MONTHLY;BYMONTHDAY=1,15,-1`)),
+    `Monthly on day 1, day 15 and the last day`,
+  )
+  assertEquals(say(`FREQ=MONTHLY;BYMONTHDAY=1,15`, `de`), `Monatlich am 1. und am 15.`)
 })
 
 Deno.test(`describeRrule makes the ordinal agree with the weekday's gender`, () => {
@@ -162,12 +319,12 @@ Deno.test(`describeRrule picks each language's plural form for intervals and cou
     [`ru`, `FREQ=DAILY;COUNT=3`, `Ежедневно, 3 раза`],
     [`ru`, `FREQ=DAILY;COUNT=5`, `Ежедневно, 5 раз`],
     [`ar`, `FREQ=WEEKLY;INTERVAL=2`, `كل أسبوعين`],
-    [`ar`, `FREQ=WEEKLY;INTERVAL=3`, `كل 3 أسابيع`],
-    [`ar`, `FREQ=WEEKLY;INTERVAL=11`, `كل 11 أسبوعًا`],
-    [`ar`, `FREQ=DAILY;COUNT=1`, `يوميًا، مرة واحدة`],
-    [`ar`, `FREQ=DAILY;COUNT=2`, `يوميًا، مرتين`],
-    [`ar`, `FREQ=DAILY;COUNT=3`, `يوميًا، 3 مرات`],
-    [`ar`, `FREQ=DAILY;COUNT=100`, `يوميًا، 100 مرة`],
+    [`ar`, `FREQ=WEEKLY;INTERVAL=3`, `كل \u20683\u2069 أسابيع`],
+    [`ar`, `FREQ=WEEKLY;INTERVAL=11`, `كل \u206811\u2069 أسبوعًا`],
+    [`ar`, `FREQ=DAILY;COUNT=1`, `\u2068يوميًا\u2069، مرة واحدة`],
+    [`ar`, `FREQ=DAILY;COUNT=2`, `\u2068يوميًا\u2069، مرتين`],
+    [`ar`, `FREQ=DAILY;COUNT=3`, `\u2068يوميًا\u2069، \u20683\u2069 مرات`],
+    [`ar`, `FREQ=DAILY;COUNT=100`, `\u2068يوميًا\u2069، \u2068100\u2069 مرة`],
     [`es`, `FREQ=DAILY;COUNT=1`, `Diariamente, 1 vez`],
     [`es`, `FREQ=DAILY;COUNT=2`, `Diariamente, 2 veces`],
     [`zh-CN`, `FREQ=MONTHLY;INTERVAL=3`, `每3个月`],

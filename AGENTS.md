@@ -37,7 +37,8 @@ commands appear only to run the code on those runtimes, in a check or a doc.
 2. Create `<dir>/deno.json` with `name` `@spy4x/<dir>`, the `version` every other package has, and
    `exports` listing exactly the entry points that exist.
 3. Add the package's row to the table in `README.md` and its entry to `infra/jsr-metadata.json`,
-   then run `deno task llms`. Create the package on jsr.io
+   then run `deno task llms`. Add `@spy4x/<dir>` to the `jsr` list in `.ringmaster/release.json`
+   (a test fails until you do). Create the package on jsr.io
    (`https://jsr.io/new?scope=spy4x&package=<dir>`) before the PR merges: CI's `jsr-exists` step
    (`deno task jsr:exists`) fails every PR and tag build while a member is missing there.
 
@@ -82,8 +83,10 @@ exported name, parameter or return type changes only additively, or it waits for
 an interface an app implements (`BillingProvider`, a store, the double an app writes for its
 tests): a new member is optional, or it waits for 2.0 (#565).
 
-1. One PR sets `version` in every `<dir>/deno.json` to the new version, and passes
-   `deno task check:cold install:frozen check publish:dry`.
+1. One PR sets the new version in every `<dir>/deno.json` with `deno task release:bump <version>`,
+   and passes `deno task check:cold install:frozen check publish:dry`. The background lead cuts
+   releases from `.ringmaster/release.json`: that bump, those checks, the tag `v{version}` and the
+   JSR package list.
 2. After it merges, tag that merge commit on `main` with `v<version>` and push the tag without
    asking. Woodpecker's `publish` step runs `deno publish` with the `JSR_TOKEN` secret after the
    unit and integration steps pass.

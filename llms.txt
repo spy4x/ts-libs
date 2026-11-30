@@ -749,7 +749,8 @@ ALLOWED_PROTOCOLS	constant	@spy4x/net	Protocols `normalizeUrlShape` accepts; any
 AddressRecordType	type	@spy4x/net	The address record types a lookup asks for.
 BodyReadErrorCode	enum	@spy4x/net	Finite failure kinds a bounded read can raise.
 BodyReadOptions	interface	@spy4x/net	Per-call overrides for a bounded body read.
-BodyReadTimeoutError	class	@spy4x/net	No chunk arrived within the stall budget.
+BodyReadTimeoutError	class	@spy4x/net	A body read ran out of time: no chunk arrived within the stall budget, or the whole read ran past its total deadline.
+BodyReadTimeoutKind	enum	@spy4x/net	Which time limit ended a bounded read: see BodyReadTimeoutError.kind.
 BodySource	interface	@spy4x/net	The read surface shared by `Request` and `Response`.
 CLOUDFLARE_IP_RANGES	constant	@spy4x/net	Cloudflare's published edge ranges, IPv4 then IPv6, from https://www.cloudflare.com/ips-v4 and https://www.cloudflare.com/ips-v6 as of 2026-09-26.
 CREDENTIAL_HEADERS	constant	@spy4x/net	Request headers that must not follow a redirect to another origin.
@@ -805,7 +806,8 @@ safeRedirectPath	function	@spy4x/net	The path to send a person to next: `value` 
 validatePublicUrl	function	@spy4x/net	Validate a URL and return the canonical form.
 BodyReadErrorCode	enum	@spy4x/net/bounded-body	Finite failure kinds a bounded read can raise.
 BodyReadOptions	interface	@spy4x/net/bounded-body	Per-call overrides for a bounded body read.
-BodyReadTimeoutError	class	@spy4x/net/bounded-body	No chunk arrived within the stall budget.
+BodyReadTimeoutError	class	@spy4x/net/bounded-body	A body read ran out of time: no chunk arrived within the stall budget, or the whole read ran past its total deadline.
+BodyReadTimeoutKind	enum	@spy4x/net/bounded-body	Which time limit ended a bounded read: see BodyReadTimeoutError.kind.
 BodySource	interface	@spy4x/net/bounded-body	The read surface shared by `Request` and `Response`.
 DEFAULT_BODY_TIMEOUT_MS	constant	@spy4x/net/bounded-body	Default stall budget: 10s without a chunk.
 DEFAULT_MAX_BYTES	constant	@spy4x/net/bounded-body	Default ceiling for a body read: 5 MiB.
@@ -1022,6 +1024,7 @@ removeSortRule	function	@spy4x/platform	Removes one sort priority while preservi
 responseError	function	@spy4x/platform	Turn a failed response into a structured error.
 round	function	@spy4x/platform	Round to the nearest 10^-`decimals`.
 rssXml	function	@spy4x/platform	The text of an RSS 2.0 feed of `items`, in the order given.
+scrubCommand	function	@spy4x/platform	A shell command with the secrets it may carry masked: everything scrubText masks, then what only a command says: `NAME=value` whose name holds a secret word, flags that name a secret (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of `sshpass` and the registry logins, and the secret `aws configure set` writes.
 scrubText	function	@spy4x/platform	Free text with the secrets it may carry masked: URLs lose their query, `Bearer` values, and the value of anything named like a password, token, cookie or key.
 scrubUrl	function	@spy4x/platform	`url` as origin and path only, with credentials, query and fragment dropped.
 search	function	@spy4x/platform	Whether one search word occurs in one value.
@@ -1616,6 +1619,7 @@ ParsedDsn	interface	@spy4x/platform/universal/error-reporter	Where a report goes
 ReportContext	interface	@spy4x/platform/universal/error-reporter	Extra facts one report may carry.
 createErrorReporter	function	@spy4x/platform/universal/error-reporter	Creates the reporter.
 parseDsn	function	@spy4x/platform/universal/error-reporter	The DSN's endpoint and key, or `null` when `dsn` is not a valid `https://key@host/project`.
+scrubCommand	function	@spy4x/platform/universal/error-reporter	A shell command with the secrets it may carry masked: everything scrubText masks, then what only a command says: `NAME=value` whose name holds a secret word, flags that name a secret (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of `sshpass` and the registry logins, and the secret `aws configure set` writes.
 scrubText	function	@spy4x/platform/universal/error-reporter	Free text with the secrets it may carry masked: URLs lose their query, `Bearer` values, and the value of anything named like a password, token, cookie or key.
 scrubUrl	function	@spy4x/platform/universal/error-reporter	`url` as origin and path only, with credentials, query and fragment dropped.
 AnyError	type	@spy4x/platform/universal/errors	Every error Result can carry.
@@ -1973,6 +1977,7 @@ OperationErrorMapper	type	@spy4x/realtime	Turns an error a handler threw into th
 Operations	type	@spy4x/realtime	The operations an app serves, by name (`note.create`).
 PersistentCursorStore	class	@spy4x/realtime	A CursorTracker whose state survives a reload.
 PongTimeoutError	class	@spy4x/realtime	The peer stopped answering pings.
+PullTimeoutError	class	@spy4x/realtime	A `pull` did not settle inside `pullTimeoutMs`.
 REALTIME_ERROR_CODES	constant	@spy4x/realtime	Every error code a `server.error` frame may carry.
 REALTIME_USER_HEADER	constant	@spy4x/realtime	The header that carries the id of the user the page was started for.
 RealtimeErrorCode	type	@spy4x/realtime	One of REALTIME_ERROR_CODES.
@@ -2076,6 +2081,7 @@ CursorPort	interface	@spy4x/realtime/client	Durable cursors: what to advertise o
 GateResult	interface	@spy4x/realtime/client	Outcome of the reconnect gate — typically `GET /api/auth/me`.
 HandshakeAcknowledgedEvent	interface	@spy4x/realtime/client	Delivered to `onHandshakeAcknowledged` listeners.
 PongTimeoutError	class	@spy4x/realtime/client	The peer stopped answering pings.
+PullTimeoutError	class	@spy4x/realtime/client	A `pull` did not settle inside `pullTimeoutMs`.
 RequestOptions	interface	@spy4x/realtime/client	Options for one ack-tracked ClientTransport.request.
 RequestTimeoutError	class	@spy4x/realtime/client	No answer to a command or query arrived in time.
 TransportStatus	enum	@spy4x/realtime/client	Where the transport is in its lifecycle.
@@ -2352,7 +2358,7 @@ DEFAULT_MIGRATION_LOCK_RETRY_MS	constant	@spy4x/server/db	How long a runner wait
 DEFAULT_MIGRATION_LOCK_WAIT_MS	constant	@spy4x/server/db	How long a runner waits for another runner's lock before giving up, in milliseconds.
 DEFAULT_POOL_OPTIONS	constant	@spy4x/server/db	Pool defaults.
 DEFAULT_SQLITE_FILE	constant	@spy4x/server/db	Default file name, used when no path option and no environment variable are set.
-DEFAULT_TRANSACTION_STATEMENTS	constant	@spy4x/server/db	SQLite's own `BEGIN`/`COMMIT`/`ROLLBACK`, which both drivers accept.
+DEFAULT_TRANSACTION_STATEMENTS	constant	@spy4x/server/db	`BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK`, which both drivers accept.
 DEFAULT_TRANSACTION_WAIT_MS	constant	@spy4x/server/db	How long a statement waits for an open transaction before it gives up.
 DbServiceBase	class	@spy4x/server/db	
 ENV_NAME	constant	@spy4x/server/db	The environment variable that names the deployment.
@@ -2439,7 +2445,7 @@ createSqlFromEnv	function	@spy4x/server/db/postgres	Build a client from an envir
 parsePostgresEnv	function	@spy4x/server/db/postgres	Parse the Postgres connection settings from an explicit environment record.
 DEFAULT_MIGRATIONS_TABLE	constant	@spy4x/server/db/sqlite	Default history table name, matching the Postgres adapter's.
 DEFAULT_SQLITE_FILE	constant	@spy4x/server/db/sqlite	Default file name, used when no path option and no environment variable are set.
-DEFAULT_TRANSACTION_STATEMENTS	constant	@spy4x/server/db/sqlite	SQLite's own `BEGIN`/`COMMIT`/`ROLLBACK`, which both drivers accept.
+DEFAULT_TRANSACTION_STATEMENTS	constant	@spy4x/server/db/sqlite	`BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK`, which both drivers accept.
 DEFAULT_TRANSACTION_WAIT_MS	constant	@spy4x/server/db/sqlite	How long a statement waits for an open transaction before it gives up.
 MEMORY_PATH	constant	@spy4x/server/db/sqlite	The SQLite path that names an in-memory database.
 SqliteDb	class	@spy4x/server/db/sqlite	A SQLite connection with the pragmas applied and statements prepared on demand.
@@ -2809,6 +2815,7 @@ runtimeStaticFs	constant	@spy4x/server/static	The files of the running runtime: 
 serveFile	function	@spy4x/server/static	Answer `request` with the file at `path`, on Deno, Node and Bun: the runtime-neutral counterpart of `serveFile` from `@std/http/file-server`.
 serveStatic	function	@spy4x/server/static	Serve one request path from the static root.
 BucketStorage	interface	@spy4x/server/storage	A `FileStorage` provider bound to one bucket, with the bucket argument removed.
+CreateMultipartUploadOptions	interface	@spy4x/server/storage	Options of `S3Storage.createMultipartUpload`.
 DEFAULT_EXPIRES_IN_SECONDS	constant	@spy4x/server/storage	Fallback URL lifetime, and the ceiling S3 itself enforces.
 DEFAULT_LOCAL_BASE_PATH	constant	@spy4x/server/storage	Default base directory, relative to the process working directory.
 DEFAULT_S3_REGION	constant	@spy4x/server/storage	Default AWS region; overridden by configuration, never read from the environment here.
@@ -2822,11 +2829,13 @@ PresignGetOptions	interface	@spy4x/server/storage	Options of `S3Storage.presignG
 PresignOptions	interface	@spy4x/server/storage	Per-call presign overrides.
 PresignPutOptions	interface	@spy4x/server/storage	Options of `S3Storage.presignPut`: the one type and the one size the upload may have.
 PresignRequest	interface	@spy4x/server/storage	Everything SigV4 needs to describe the request being signed.
+PresignUploadPartOptions	interface	@spy4x/server/storage	Options of `S3Storage.presignUploadPart`.
 S3ListOptions	interface	@spy4x/server/storage	Options of `S3Storage.list`.
 S3ListPage	interface	@spy4x/server/storage	One page of `S3Storage.list`.
 S3ListedObject	interface	@spy4x/server/storage	One object in a `S3Storage.list` page.
 S3ObjectInfo	interface	@spy4x/server/storage	What `S3Storage.head` reports about one object.
-S3Storage	class	@spy4x/server/storage	S3-compatible provider and client: presigned PUT and GET URLs for browsers, head, ranged read, copy, delete and list, for AWS, MinIO and Garage.
+S3Storage	class	@spy4x/server/storage	S3-compatible provider and client: presigned PUT and GET URLs for browsers, head, ranged read, copy, delete, list and multipart upload, for AWS, MinIO and Garage.
+S3UploadedPart	interface	@spy4x/server/storage	One part of a multipart upload, as `S3Storage.listParts` reports it.
 SNIFFABLE_CONTENT_TYPES	constant	@spy4x/server/storage	Every type matchesContentType can confirm.
 SNIFF_BYTES	constant	@spy4x/server/storage	How many leading bytes matchesContentType looks at; more are ignored.
 StorageEnvName	enum	@spy4x/server/storage	Environment variable names this package reads.
@@ -2864,6 +2873,8 @@ FinishSendInput	interface	@spy4x/server/subscribers	The input of SendLog.finish.
 FlowDeps	interface	@spy4x/server/subscribers	Everything the flows need.
 FlowRequest	interface	@spy4x/server/subscribers	What the app knows about the request.
 MailOutcome	type	@spy4x/server/subscribers	What a mail callback may answer: nothing (it throws on failure) or a sender's result, such as `@spy4x/email`'s `SendResult`.
+QueueSubscriptionOutcome	interface	@spy4x/server/subscribers	The answer to a queued subscribe request.
+REDACTED_EMAIL	constant	@spy4x/server/subscribers	What stands in for an address in a log line.
 RemoveSubscriberInput	interface	@spy4x/server/subscribers	The input of SubscriberStore.remove.
 SendIssueLog	interface	@spy4x/server/subscribers	Where a send writes.
 SendIssueResult	type	@spy4x/server/subscribers	What a sendIssue run did.
@@ -2889,6 +2900,8 @@ createListSubscriptionCrypto	function	@spy4x/server/subscribers	createSubscripti
 createSubscriptionCrypto	function	@spy4x/server/subscribers	Creates the tokens and keyed hashes of one mailing list over one secret.
 previewConfirmation	function	@spy4x/server/subscribers	Checks a confirm token without storing anything: the page a link opens shows this and asks for a click, so a mail scanner that follows links subscribes no one.
 previewUnsubscribe	function	@spy4x/server/subscribers	Finds whom an unsubscribe token names without removing anything: the page a link opens shows this and asks for a click.
+queueSubscription	function	@spy4x/server/subscribers	requestSubscription for an app that sends its mail through an outbox: the same client limit, bare-address check and recipient limit, then `deps.queue(email)` with the lowercased address instead of a mail.
+redactAddress	function	@spy4x/server/subscribers	`text` with every copy of `email` replaced by REDACTED_EMAIL, in any letter case (a mail server may echo `Jane@Example.com` for a stored `jane@example.com`) and URL-encoded as well (an HTTP API's error may quote a URL that carries `jane%40example.com`).
 requestSubscription	function	@spy4x/server/subscribers	Mails a confirm link to the address in `field` (a form's raw email field).
 sendIssue	function	@spy4x/server/subscribers	Mails one issue to the list, one mail each, with the recipient's own unsubscribe link in the body and in the one-click `List-Unsubscribe` header.
 unsubscribe	function	@spy4x/server/subscribers	Removes the address an unsubscribe token names and records the unsubscribe, so a confirm link issued earlier cannot bring it back.
@@ -3263,6 +3276,9 @@ FieldError	interface	@spy4x/validation	Why one field failed: arktype's code, and
 FieldErrors	type	@spy4x/validation	Failed fields keyed by path as arktype prints it (`"title"`, `"address.city"`, `"items[1]"`).
 FieldIssue	interface	@spy4x/validation	One issue on one field.
 FieldValidation	type	@spy4x/validation	Issues of one field, keyed by issue type.
+REDACTED_ISSUES_MAX	constant	@spy4x/validation	Most issues a redacted rejection lists; the summary counts the rest in one last line.
+REDACTED_SEGMENT_MAX	constant	@spy4x/validation	Longest path segment, in characters, a redacted message keeps; a longer one is cut and ends in `…`.
+RedactedIssues	interface	@spy4x/validation	A rejection as redactIssues renders it.
 SchemaInput	type	@spy4x/validation	Value a schema accepts as input, before parsing.
 SchemaOutput	type	@spy4x/validation	Value a schema produces after parsing, morphs applied.
 VALIDATION_MESSAGE	constant	@spy4x/validation	The sentence every ValidationError shows the user, whatever the fields said.
@@ -3277,6 +3293,7 @@ fieldErrorsSchema	constant	@spy4x/validation	The arktype type of FieldErrors, fo
 firstIssueMessage	function	@spy4x/validation	First issue message in a validation error, in the order arktype reports them.
 isArkErrors	function	@spy4x/validation	Whether a value is an arktype rejection, without relying on `instanceof`.
 isValid	function	@spy4x/validation	Whether no field carries an issue.
+redactIssues	function	@spy4x/validation	arktype's messages for a rejection, minus anything the sender typed.
 sameValidation	function	@spy4x/validation	Whether two validation models carry the same issues.
 schemaIssues	function	@spy4x/validation	The issues arktype reported for a value, keyed by the model field they belong to.
 setFieldIssue	function	@spy4x/validation	Set or clear one issue on one field, leaving that field's other issue types alone.
@@ -3305,4 +3322,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 94ecb44550ffc9b84c8ee7d556e36de53c2b2ae06eae1c56c0b41fe502cc995c
+# export surface: sha256 b659f37e202f978cc1baeeba3b856d9bda77c1e7d6478b35d923c5ac24ebff80

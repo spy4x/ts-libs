@@ -32,12 +32,6 @@
  *   position moves forward only once the pull it triggers has actually succeeded.
  * - A reconnect always pulls every group the client holds a cursor for: otherwise a quiet
  *   group's gap would surface only when a later hint revealed it, which could be never.
- * - The reconnect backoff counter resets only once the connection has proven itself, rather than at
- *   the moment the socket merely opens: a server that accepts and immediately
- *   drops every attempt causes no reconnect storm. "Proven" needs two things, not one — a
- *   message must have arrived, *and* the socket must have stayed open for at least `minHealthyMs`
- *   (default: the base backoff delay) — because a single inbound frame is not proof by itself: a
- *   peer that sends one byte and drops satisfies "a message arrived" for free, on every attempt.
  *
  * ## Client wiring
  *
@@ -58,7 +52,8 @@
  *   socketFactory: createWebSocketFactory(),
  *   clock: createSystemClock(),
  *   cursors,
- *   pull: (gap) => api.get(`/api/groups/${gap.groupId}/changes?since=${gap.since}`),
+ *   pull: (gap, { signal }) =>
+ *     api.get(`/api/groups/${gap.groupId}/changes?since=${gap.since}`, { signal }),
  *   gate: async () => ({ allowed: (await fetch("/api/auth/me")).ok }),
  * })
  *
@@ -91,17 +86,16 @@
  *   after the first acknowledgement (`{ reconnect: false }`) and after each
  *   reconnect's (`{ reconnect: true }`), never for a failed handshake or a stopped
  *   transport, and runs its own full read there. The transport does not
- *   de-duplicate, so an app that also pulls on its own first open pulls twice,
- *   which is harmless.
- * - **The reconnect backoff resets only once the connection has proven itself —
- *   a message _and_ a minimum amount of time open, not either alone.** A single
- *   inbound frame is not proof of health: a server that sends one byte and drops
- *   satisfies "a message arrived" for free, on every attempt, and would let
- *   a reconnect storm through. The counter resets only once a message has arrived _and_ the socket has
- *   stayed open for at least `minHealthyMs` (default: `backoff.baseMs`) — a
- *   server that accepts a connection and drops it, with or without sending
- *   anything first, produces a growing delay between attempts instead of a
- *   reconnect every few hundred milliseconds forever.
+ *   de-duplicate, so an app that also pulls on its own first open pulls twice.
+ * - **A pull that has not settled after `pullTimeoutMs` (default 30 s) counts as
+ *   failed.** Its `signal` aborts, a `PullTimeoutError` is reported and the cursor
+ *   stays, so the hints and reconnect pulls queued behind it run, and the next one
+ *   pulls the same range again. Whatever the pull does later is ignored.
+ * - **The reconnect backoff resets only once a message has arrived _and_ the socket
+ *   has stayed open for at least `minHealthyMs`** (default: `backoff.baseMs`). One
+ *   frame alone proves nothing: a server that sends one byte and drops would get it
+ *   for free on every attempt. A server that accepts and drops every connection
+ *   therefore gets a growing delay between attempts, not a reconnect storm.
  * - **A hint is decided as soon as it arrives, even while the handshake is
  *   unacknowledged.** The handshake is not serialised behind the cursor chain, so a
  *   hint is not held for up to `handshakeAttempts × handshakeAckTimeout`. Its cursor
@@ -121,12 +115,13 @@
  *
  * ### When the app returns
  *
- * A phone that backgrounds the app freezes its timers and may kill its socket, so the transport can be
- * waiting out a long backoff, or hold a socket that is already dead. `transport.resume()` fixes both:
- * while reconnecting it drops the wait and reconnects at once (the reconnect pulls every group from its
- * cursor, and the attempt count is kept so the open still counts as a reconnect); a connect attempt
- * still under way is abandoned and repeated; while open it pings, so a dead socket is found after one
- * pong deadline. Calling it several times in one tick is safe. A transport that was never started or has stopped stays so. `watchPageResume` from
+ * A phone that backgrounds the app freezes its timers and may kill its socket, so the transport can
+ * be waiting out a long backoff, or hold a socket that is already dead. `transport.resume()` fixes
+ * both: while reconnecting it drops the wait and reconnects at once (the reconnect pulls every
+ * group from its cursor, and the attempt count is kept so the open still counts as a reconnect); a
+ * connect attempt still under way is abandoned and repeated; while open it pings, so a dead socket
+ * is found after one pong deadline. Calling it several times in one tick is safe. A transport that
+ * was never started or has stopped stays so. `watchPageResume` from
  * `@spy4x/realtime/page-lifecycle` calls a function when the page becomes visible, the browser goes
  * online, or a page is restored from the back-forward cache:
  *
@@ -296,8 +291,16 @@ export interface ClientTransportOptions {
    * both go through it, with the range the client still needs — and once after every reconnect,
    * for each group the client already holds a cursor for. Hints tell the transport *when* to
    * pull; this is what confirms the client actually has the data.
+   *
+   * A pull that has not settled after `pullTimeoutMs` is reported as {@link PullTimeoutError} and
+   * treated as failed, and `signal` aborts: forward it to `fetch` so the request stops too.
    */
-  pull: (gap: GapReport) => void | Promise<void>
+  pull: (gap: GapReport, options: { signal: AbortSignal }) => void | Promise<void>
+  /**
+   * Time a `pull` may take before it counts as failed (default 30 s). Pulls run one at a time, so
+   * without this a pull that never settles would hold every later hint and reconnect pull.
+   */
+  pullTimeoutMs?: number
   /** Checked before every reconnect attempt. A refusal stops reconnecting. */
   gate?: () => GateResult | Promise<GateResult>
   codec?: MessageCodec
@@ -395,6 +398,19 @@ export class ConnectTimeoutError extends Error {
   }
 }
 
+/** A `pull` did not settle inside `pullTimeoutMs`. Its signal was aborted and its cursor kept. */
+export class PullTimeoutError extends Error {
+  readonly groupId: string
+  readonly timeoutMs: number
+
+  constructor(groupId: string, timeoutMs: number) {
+    super(`pull for group "${groupId}" did not settle within ${timeoutMs}ms`)
+    this.name = "PullTimeoutError"
+    this.groupId = groupId
+    this.timeoutMs = timeoutMs
+  }
+}
+
 /** The reconnect gate refused. Reconnecting stops until `connect()` is called again. */
 export class AuthGateError extends Error {
   constructor(reason: string) {
@@ -435,6 +451,7 @@ const DEFAULT_ACK_TIMEOUT_MS = 5_000
 /** Longer than the server's default, so the server's typed `timeout` normally arrives first. */
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 const DEFAULT_HANDSHAKE_ATTEMPTS = 2
+const DEFAULT_PULL_TIMEOUT_MS = 30_000
 
 /**
  * A reconnecting client transport over an injected socket factory.
@@ -458,6 +475,7 @@ export class ClientTransport {
   readonly #backoff: BackoffConfig
   readonly #minHealthyMs: number
   readonly #random: () => number
+  readonly #pullTimeoutMs: number
   readonly #pending = new Map<string, PendingRequest>()
   readonly #calls = new Map<string, PendingCall>()
   readonly #requestTimeoutMs: number
@@ -480,6 +498,11 @@ export class ClientTransport {
   #stopped = false
   /** How many times `stop()` ran. `connect()` resets `#stopped`, so a handshake compares this. */
   #stops = 0
+  /**
+   * Which reconnect attempt is current. Every new attempt, `connect()` and `stop()` bump it, so an
+   * attempt whose gate answers after a newer intent leaves the transport alone.
+   */
+  #reconnects = 0
   #frameCounter = 0
   /** Whether the current socket has produced any inbound message yet. */
   #messageReceived = false
@@ -492,6 +515,8 @@ export class ClientTransport {
   /** Fires once `minHealthyMs` after open, to catch a message that arrived before that deadline. */
   #healthyTimer: TimerHandle | null = null
   #hintChain: Promise<void> = Promise.resolve()
+  /** Ends the pull in flight as failed, silently; set while one runs. Called by `stop()`. */
+  #abandonPull: (() => void) | null = null
 
   constructor(options: ClientTransportOptions) {
     this.#options = options
@@ -513,6 +538,7 @@ export class ClientTransport {
     this.#backoff = { ...DEFAULT_BACKOFF, ...options.backoff }
     this.#minHealthyMs = options.minHealthyMs ?? this.#backoff.baseMs
     this.#random = options.random ?? Math.random
+    this.#pullTimeoutMs = options.pullTimeoutMs ?? DEFAULT_PULL_TIMEOUT_MS
   }
 
   /** Current lifecycle state. */
@@ -550,6 +576,7 @@ export class ClientTransport {
     }
     this.#stopped = false
     this.#attempt = 0
+    this.#reconnects += 1
     this.#clearReconnectTimer()
     this.#openSocket()
   }
@@ -568,7 +595,7 @@ export class ClientTransport {
   resume(): void {
     if (this.#status === TransportStatus.Reconnecting) {
       this.#clearReconnectTimer()
-      this.#enqueue(() => this.#attemptReconnect())
+      this.#reconnect()
     } else if (this.#status === TransportStatus.Connecting) {
       // An attempt started while the app was away may never finish: the system can leave a socket
       // half-open until the connect timeout. Abandon it and try again at once.
@@ -583,7 +610,7 @@ export class ClientTransport {
         }
       }
       this.#setStatus(TransportStatus.Reconnecting)
-      this.#enqueue(() => this.#attemptReconnect())
+      this.#reconnect()
     } else if (this.#status === TransportStatus.Open) {
       this.#ping()
     }
@@ -593,7 +620,9 @@ export class ClientTransport {
   stop(): void {
     this.#stopped = true
     this.#stops += 1
+    this.#reconnects += 1
     this.#clearTimers()
+    this.#abandonPull?.()
     const socket = this.#socket
     this.#rejectAllPending(new ConnectionLostError("transport stopped"))
     if (socket) {
@@ -978,15 +1007,38 @@ export class ClientTransport {
   /**
    * Run the app's REST pull, surfacing a failure instead of swallowing it. Returns whether it
    * succeeded; the caller decides what — if anything — may be persisted as a result.
+   *
+   * Pulls run one at a time on the cursor chain, so each gets a deadline on the injected clock: a
+   * pull that has not settled by then is aborted, reported as {@link PullTimeoutError} and counts
+   * as failed, so its cursor stays and the next hint or reconnect pulls the same range again.
+   * Whatever it does after that is ignored. `stop()` abandons the pull in flight without a report,
+   * and a stopped transport starts none, so it leaves no timer behind.
    */
-  async #runPull(gap: GapReport): Promise<boolean> {
-    try {
-      await this.#options.pull(gap)
-      return true
-    } catch (error) {
-      this.#report(toError(error))
-      return false
-    }
+  #runPull(gap: GapReport): Promise<boolean> {
+    if (this.#stopped) return Promise.resolve(false)
+    const controller = new AbortController()
+    return new Promise<boolean>((resolve) => {
+      let done = false
+      const finish = (ok: boolean, error?: Error) => {
+        if (done) return
+        done = true
+        this.#clock.clearTimeout(timer)
+        this.#abandonPull = null
+        if (error) this.#report(error)
+        resolve(ok)
+      }
+      const timer = this.#clock.setTimeout(() => {
+        const error = new PullTimeoutError(gap.groupId, this.#pullTimeoutMs)
+        controller.abort(error)
+        finish(false, error)
+      }, this.#pullTimeoutMs)
+      this.#abandonPull = () => {
+        controller.abort()
+        finish(false)
+      }
+      new Promise<void>((pulled) => pulled(this.#options.pull(gap, { signal: controller.signal })))
+        .then(() => finish(true), (error: unknown) => finish(false, toError(error)))
+    })
   }
 
   /**
@@ -1092,33 +1144,52 @@ export class ClientTransport {
     this.#setStatus(TransportStatus.Reconnecting)
     this.#reconnectTimer = this.#clock.setTimeout(() => {
       this.#reconnectTimer = null
-      this.#enqueue(() => this.#attemptReconnect())
+      this.#reconnect()
     }, delay)
+  }
+
+  /**
+   * Starts a reconnect attempt that replaces any attempt still waiting on the gate.
+   *
+   * It is not put on {@link #enqueue}'s chain: an attempt touches no cursor, and a pull that hangs
+   * holds that chain until its `pullTimeoutMs` deadline. The pull after the open stays on the
+   * chain. The attempt starts a microtask later, so several calls in one tick (two `resume()`s)
+   * make one attempt.
+   */
+  #reconnect(): void {
+    const id = ++this.#reconnects
+    Promise.resolve()
+      .then(() => this.#attemptReconnect(id))
+      .catch((error: unknown) => this.#report(toError(error)))
   }
 
   /**
    * One reconnect attempt.
    *
-   * The gate is asked first. A refusal stops the loop — a signed-out client retrying forever is how
-   * a server ends up with a reconnect storm. A gate that *throws* has not answered, so the attempt
-   * is deferred to the next backoff step rather than being treated as permission.
+   * The gate is asked first. A refusal stops the transport, as `stop()` does — a signed-out client
+   * retrying forever is how a server ends up with a reconnect storm. A gate that *throws* has not
+   * answered, so the attempt is deferred to the next backoff step rather than being treated as
+   * permission. An attempt that `stop()`, `connect()` or a newer attempt replaced while the gate
+   * was answering does nothing.
    */
-  async #attemptReconnect(): Promise<void> {
-    if (this.#stopped) return
+  async #attemptReconnect(id: number): Promise<void> {
+    const current = () => !this.#stopped && this.#reconnects === id
+    if (!current()) return
     const gate = this.#options.gate
     if (gate) {
       let result: GateResult
       try {
         result = await gate()
       } catch (error) {
+        if (!current()) return
         this.#report(toError(error))
         this.#scheduleReconnect()
         return
       }
+      if (!current()) return
       if (!result.allowed) {
-        this.#stopped = true
+        this.stop()
         this.#report(new AuthGateError(result.reason ?? "not authenticated"))
-        this.#setStatus(TransportStatus.Stopped)
         return
       }
     }

@@ -283,3 +283,35 @@ describe("push schema: refuses a field a database cannot store or a push service
       .toBeNull()
   })
 })
+
+describe("push schema: an error names the rule and the length, never the value", () => {
+  const subscription = {
+    endpoint: "https://push.test/endpoint",
+    expirationTime: null,
+    keys: { auth: "auth", p256dh: "p256dh" },
+  }
+
+  it("says how long a too-long endpoint was", () => {
+    const endpoint = `https://push.test/${"q".repeat(3000)}`
+    const { error } = validate(pushSubscriptionSchema, { ...subscription, endpoint })
+    expect(error?.description).toBe(
+      `endpoint must be at most 2048 characters (was ${endpoint.length})`,
+    )
+    expect(error?.description).not.toContain("qqqq")
+  })
+
+  it("leaves a key with a NUL and a non-https endpoint out of the message", () => {
+    const { error } = validate(pushSubscriptionSchema, {
+      ...subscription,
+      endpoint: "http://push.test/secret-path",
+      keys: { auth: "secret\u0000auth", p256dh: "p256dh" },
+    })
+    expect(error?.description).toBe(
+      [
+        "endpoint must be an https: URL (was 28)",
+        "keys.auth must be free of NUL and lone surrogates (was 11)",
+      ].join("\n"),
+    )
+    expect(error?.description).not.toContain("secret")
+  })
+})

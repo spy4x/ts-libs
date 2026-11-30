@@ -43,6 +43,11 @@ describe("isValidTimeZone", () => {
     expect(isValidTimeZone("UTC")).toBe(true)
   })
 
+  it("rejects a missing zone that Intl would read as the host's", () => {
+    expect(isValidTimeZone(undefined as unknown as string)).toBe(false)
+    expect(isValidTimeZone(null as unknown as string)).toBe(false)
+  })
+
   it("rejects garbage and an empty string", () => {
     expect(isValidTimeZone("Not/A_Timezone")).toBe(false)
     expect(isValidTimeZone("")).toBe(false)
@@ -850,8 +855,18 @@ describe("zoneCity", () => {
     expect(zoneCity("Asia/Kolkata")).toBe("Kolkata")
   })
 
+  it("spells a city whose IANA name drops a space or an apostrophe as CLDR does", () => {
+    expect(zoneCity("Antarctica/DumontDUrville")).toBe("Dumont d’Urville")
+    expect(zoneCity("America/St_Johns")).toBe("St. John’s")
+    expect(zoneCity("toString")).toBe("toString")
+  })
+
   it("returns a slash-less name whole", () => {
     expect(zoneCity("UTC")).toBe("UTC")
+  })
+
+  it("reads a missing zone from untyped JSON as - instead of throwing", () => {
+    expect(zoneCity(undefined as unknown as string)).toBe("-")
   })
 })
 
@@ -886,6 +901,10 @@ describe("zoneOffsetLabel", () => {
   it("returns a zone the runtime does not know as its name instead of throwing", () => {
     expect(zoneOffsetLabel("Mars/Olympus_Mons", winter, "GMT")).toBe("Mars/Olympus_Mons")
   })
+
+  it("reads a missing zone from untyped JSON as - instead of the host's offset", () => {
+    expect(zoneOffsetLabel(undefined as unknown as string, winter)).toBe("-")
+  })
 })
 
 describe("zoneLabel", () => {
@@ -918,6 +937,10 @@ describe("zoneLabel", () => {
   it("returns a zone the runtime does not know as its name instead of throwing", () => {
     expect(zoneLabel("Mars/Olympus_Mons", winter)).toBe("Mars/Olympus_Mons")
   })
+
+  it("reads a missing zone from untyped JSON as - instead of throwing", () => {
+    expect(zoneLabel(undefined as unknown as string, winter)).toBe("-")
+  })
 })
 
 describe("timeZoneOptions", () => {
@@ -933,7 +956,7 @@ describe("timeZoneOptions", () => {
       offsetMinutes: 120,
       offset: "GMT+2",
       label: "Berlin, GMT+2",
-      searchText: "europe/berlin berlin europe gmt+2",
+      searchText: "europe/berlin berlin europe gmt+2 utc+2",
     })
     expect(timeZoneOptions(winter, { zones: [BERLIN] })[0]?.label).toBe("Berlin, GMT+1")
   })
@@ -957,6 +980,19 @@ describe("timeZoneOptions", () => {
   it("writes the offset against UTC when asked", () => {
     expect(timeZoneOptions(winter, { zones: [UTC_ZONE], prefix: "UTC" })[0]?.label)
       .toBe("UTC, UTC+0")
+  })
+
+  it("finds a respelled city by its IANA name as well", () => {
+    const [option] = timeZoneOptions(winter, { zones: ["Antarctica/DumontDUrville"] })
+    expect(option?.label).toBe("Dumont d’Urville, GMT+10")
+    expect(option?.searchText).toContain("dumontdurville")
+  })
+
+  it("finds a zone by its offset written against either word", () => {
+    const [gmtLabel] = timeZoneOptions(summer, { zones: [BERLIN] })
+    const [utcLabel] = timeZoneOptions(summer, { zones: [BERLIN], prefix: "UTC" })
+    expect(gmtLabel?.searchText).toContain("utc+2")
+    expect(utcLabel?.searchText).toContain("gmt+2")
   })
 
   it("lists every zone the runtime knows, UTC included, by default", () => {

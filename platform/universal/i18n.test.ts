@@ -79,9 +79,9 @@ describe("createTranslator", () => {
       "لا ملاحظات",
       "ملاحظة واحدة",
       "ملاحظتان",
-      "3 ملاحظات",
-      "11 ملاحظة",
-      "100 ملاحظة.",
+      "\u20683\u2069 ملاحظات",
+      "\u206811\u2069 ملاحظة",
+      "\u2068100\u2069 ملاحظة.",
     ])
   })
 
@@ -199,6 +199,50 @@ describe("createTranslator", () => {
       { tag: "terms", text: "Terms" },
       " as <terms>x</terms>.",
     ])
+  })
+
+  it("isolates each inserted value in Arabic, in t and parts", () => {
+    const source = { by: "Written by {name}, {sum}", link: "See <a>{name}</a> now" }
+    const translation = { by: "كتبه {name}، {sum}", link: "انظر <a>{name}</a> الآن" }
+    const { t, parts } = createTranslator<keyof typeof source>({
+      language: "ar",
+      numberLocale: "ar-u-nu-latn",
+      catalogs: [{ source, translation }],
+    })
+    // ICU versions differ on the direction mark before the minus, so `Intl` gives the digits.
+    const sum = new Intl.NumberFormat("ar-u-nu-latn").format(-1250)
+    expect(t("by", { name: "Weekly report", sum: -1250 })).toBe(
+      `كتبه \u2068Weekly report\u2069، \u2068${sum}\u2069`,
+    )
+    expect(parts("link", { name: "Q3 plan" })).toEqual([
+      "انظر ",
+      { tag: "a", text: "\u2068Q3 plan\u2069" },
+      " الآن",
+    ])
+  })
+
+  it("wraps a value the caller already isolated only once, in Arabic", () => {
+    const { t } = createTranslator<"by">({
+      language: "ar",
+      catalogs: [{ source: { by: "By {name}" }, translation: { by: "كتبه {name}" } }],
+    })
+    expect(t("by", { name: "\u2068Team (EU)\u2069" })).toBe("كتبه \u2068Team (EU)\u2069")
+    expect(t("by", { name: "\u2068a\u2069b\u2069" })).toBe("كتبه \u2068\u2068a\u2069b\u2069\u2069")
+    expect(t("by", { name: "\u2068\u2067a\u2069" })).toBe("كتبه \u2068\u2068\u2067a\u2069\u2069")
+  })
+
+  it("leaves inserted values unwrapped in English", () => {
+    const { t, parts } = translator("en")
+    expect(t("notes.by", { name: "Ana" })).toBe("Written by Ana")
+    expect(t("notes.count", { count: -3 })).toBe("-3 notes")
+    expect(parts("signup.terms", { name: "Ana" }).at(-1)).toBe(" as Ana.")
+  })
+
+  it("picks the Arabic plural from the number when digits are Arabic-Indic", () => {
+    const { t } = translator("ar", ar, "ar-u-nu-arab")
+    expect(t("notes.count", { count: 0 })).toBe("لا ملاحظات")
+    expect(t("notes.count", { count: 3 })).toBe("\u2068٣\u2069 ملاحظات")
+    expect(t("notes.count", { count: 11 })).toBe("\u2068١١\u2069 ملاحظة")
   })
 
   it("gives the text direction of its language", () => {

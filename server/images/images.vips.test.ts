@@ -1,9 +1,9 @@
 /**
  * `processImage` against the real `vips`, on photos this test makes itself: a JPEG and a HEIC,
  * 300 by 200 pixels, white on the left and black on the right, carrying an EXIF orientation that
- * turns them a quarter clockwise, a GPS position and an XMP creator.
+ * turns them a quarter clockwise, a GPS position and an XMP creator; and a HEIC cut in 20 tiles.
  *
- * Needs `vips`, `vipsheader` and `exiftool`: `deno task test:vips` (`docs/testing.md`, "The vips tier").
+ * Needs `vips`, `vipsheader`, `exiftool` and `heif-enc`: `deno task test:vips` (`docs/testing.md`, "The vips tier").
  * Without them it fails; it never skips.
  */
 
@@ -11,13 +11,13 @@ import { assert, assertEquals } from "@std/assert"
 import { afterAll, beforeAll, describe, it } from "@std/testing/bdd"
 import { runCommand } from "@spy4x/platform/server/run-command"
 import { createScratchFolder, removeScratchFolder } from "@integration-testing"
-import { processImage } from "./mod.ts"
+import { ImageRefusal, processImage } from "./mod.ts"
 
 async function run(...command: string[]): Promise<string> {
   const result = await runCommand(command)
   if (!result.success) {
     throw new Error(`${command.join(" ")} failed (${result.code}): ${result.stderr}
-vips, vipsheader and exiftool must be installed: run \`deno task test:vips\` as docs/testing.md says.`)
+vips, vipsheader, exiftool and heif-enc must be installed: run \`deno task test:vips\` as docs/testing.md says.`)
   }
   return result.stdout
 }
@@ -62,6 +62,11 @@ describe("processImage with the real vips", () => {
     )
     samples.heic = at("photo.heic")
     await run("vips", "heifsave", samples.jpeg, samples.heic, "--compression", "hevc")
+    // A grid of 20 tiles, as an iPhone writes, more than the 16 libvips 8.17+ allows by default.
+    await run("vips", "black", at("tiles.v"), "320", "256", "--bands", "3")
+    await run("vips", "linear", at("tiles.v"), at("tiles.png"), "1", "128", "--uchar")
+    samples.tiled = at("tiled.heic")
+    await run("heif-enc", "--cut-tiles", "64", "-o", samples.tiled, at("tiles.png"))
   })
 
   afterAll(async () => {
@@ -94,6 +99,23 @@ describe("processImage with the real vips", () => {
       }
     })
   }
+
+  it("makes variants from a tiled HEIC, as an iPhone writes", async () => {
+    const out = `${folder}/tiled`
+    await Deno.mkdir(out)
+    const result = await processImage(samples.tiled, out, { widths: [100, 480] })
+    assertEquals(result.output?.map(({ type, width, height }) => [type, width, height]), [
+      ["image/avif", 100, 80],
+      ["image/avif", 320, 256],
+      ["image/webp", 100, 80],
+      ["image/webp", 320, 256],
+    ])
+  })
+
+  it("refuses a tiled HEIC over the pixel limit, though libheif's limits are lifted", async () => {
+    const result = await processImage(samples.tiled, `${folder}/none`, { maxPixels: 1000 })
+    assertEquals(result, { success: false, error: ImageRefusal.TooLarge })
+  })
 
   it("writes the same files when it runs twice on the same photo", async () => {
     const out = `${folder}/twice`

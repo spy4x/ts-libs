@@ -9,7 +9,10 @@ import {
   type MailOutcome,
   previewConfirmation,
   previewUnsubscribe,
+  queueSubscription,
+  type QueueSubscriptionDeps,
   requestSubscription,
+  type SubscriberLimits,
   type SubscriberMail,
   unsubscribe,
 } from "./flows.ts"
@@ -197,6 +200,129 @@ describe("requestSubscription", () => {
   })
 })
 
+/** A limiter that records every key it is asked about and answers `allowed` to each. */
+function fakeLimiter(allowed: boolean, asked: string[] = []): RateLimiter {
+  return {
+    check: (key) => {
+      asked.push(key)
+      return allowed
+        ? { allowed, remaining: 1, retryAfterMs: 0, resetAfterMs: 1000, limit: 2 }
+        : { allowed, remaining: 0, retryAfterMs: 1000, resetAfterMs: 1000, limit: 1 }
+    },
+    reset: () => {},
+  }
+}
+
+/** A limiter whose store is down. */
+const brokenLimiter: RateLimiter = {
+  check: () => {
+    throw new Error("limiter down")
+  },
+  reset: () => {},
+}
+
+/** Queue deps over the fixture secret, recording every queued address and log call. */
+function queueHarness(options: {
+  limits?: SubscriberLimits
+  queue?: (email: string) => Promise<void>
+  crypto?: QueueSubscriptionDeps["crypto"]
+} = {}) {
+  const queued: string[] = []
+  const logs: unknown[][] = []
+  const deps: QueueSubscriptionDeps = {
+    crypto: options.crypto ?? createSubscriptionCrypto({ secret: SECRET, now: () => NOW }),
+    queue: (email) => {
+      queued.push(email)
+      return options.queue ? options.queue(email) : Promise.resolve()
+    },
+    log: {
+      error: (...args) => logs.push(["error", ...args]),
+      warn: (...args) => logs.push(["warn", ...args]),
+    },
+    limits: options.limits,
+  }
+  return { deps, queued, logs }
+}
+
+describe("queueSubscription", () => {
+  const request = { clientKey: "192.0.2.1" }
+
+  it("answers 429 with a wait over the client limit and queues nothing", async () => {
+    const { deps, queued } = queueHarness({ limits: { client: fakeLimiter(false) } })
+    expect(await queueSubscription(JANE, deps, request)).toEqual({
+      status: 429,
+      retryAfterMs: 1000,
+    })
+    expect(queued).toEqual([])
+  })
+
+  it("answers 500 and queues nothing when the client limiter fails", async () => {
+    const { deps, queued } = queueHarness({ limits: { client: brokenLimiter } })
+    expect(await queueSubscription(JANE, deps, request)).toEqual({ status: 500 })
+    expect(queued).toEqual([])
+  })
+
+  it("counts a request with no client key under the shared key, warns and queues", async () => {
+    const asked: string[] = []
+    const { deps, queued, logs } = queueHarness({ limits: { client: fakeLimiter(true, asked) } })
+    expect(await queueSubscription(JANE, deps)).toEqual({ status: 200 })
+    expect(asked).toEqual(["subscribers:no-client-key"])
+    expect(logs.filter(([level]) => level === "warn")).toHaveLength(1)
+    expect(queued).toEqual([JANE])
+  })
+
+  it("answers 400 for anything but a bare address and queues nothing", async () => {
+    const { deps, queued } = queueHarness({ limits: { client: fakeLimiter(true) } })
+    for (const field of [`A <${JANE}>`, 42, undefined]) {
+      expect(await queueSubscription(field, deps, request)).toEqual({ status: 400 })
+    }
+    expect(queued).toEqual([])
+  })
+
+  it("answers 200 over the recipient limit, keyed on the lowercased address, queuing nothing", async () => {
+    const asked: string[] = []
+    const { deps, queued, logs } = queueHarness({
+      limits: { client: fakeLimiter(true), recipient: fakeLimiter(false, asked) },
+    })
+    expect(await queueSubscription("Jane@Example.com", deps, request)).toEqual({ status: 200 })
+    expect(asked).toEqual([await deps.crypto.subscriberKey(JANE)])
+    expect(queued).toEqual([])
+    expect(logs.filter(([level]) => level === "warn")).toHaveLength(1)
+  })
+
+  it("queues the lowercased address once and answers 200", async () => {
+    const { deps, queued, logs } = queueHarness({
+      limits: { client: fakeLimiter(true), recipient: fakeLimiter(true) },
+    })
+    expect(await queueSubscription("  Jane@Example.com ", deps, request)).toEqual({ status: 200 })
+    expect(queued).toEqual([JANE])
+    expect(logs).toEqual([])
+  })
+
+  it("answers 500 when queuing fails and logs the error without the address", async () => {
+    const { deps, logs } = queueHarness({
+      queue: (email) =>
+        Promise.reject(new Error(`outbox insert failed for ${email.toUpperCase()}`)),
+    })
+    expect(await queueSubscription(JANE, deps, request)).toEqual({ status: 500 })
+    const text = logs.flat().map(String).join("\n")
+    expect(logs).toHaveLength(1)
+    expect(text).toContain("<REDACTED:EMAIL>")
+    expect(text.toLowerCase()).not.toContain("jane")
+  })
+
+  it("answers 500 and queues nothing when the recipient key or limiter fails", async () => {
+    const keyless = queueHarness({
+      crypto: { subscriberKey: () => Promise.reject(new Error("no secret")) },
+    })
+    const broken = queueHarness({ limits: { recipient: brokenLimiter } })
+    for (const { deps, queued } of [keyless, broken]) {
+      expect(await queueSubscription(JANE, deps, request)).toEqual({ status: 500 })
+      expect(queued).toEqual([])
+    }
+  })
+})
+
 describe("confirmSubscription", () => {
   it("adds the address and mails a welcome with a working unsubscribe link", async () => {
     const { deps, mails, store } = harness()
@@ -354,6 +480,31 @@ describe("unsubscribe", () => {
       email: JANE,
     })
     expect(await unsubscribe(token, deps, request)).toEqual({ state: "done" })
+  })
+
+  it("counts a version 1 request with no client key under the shared key", async () => {
+    const asked: string[] = []
+    const { deps, store } = harness({
+      limits: { client: fakeLimiter(true, asked) },
+      legacyTokens: true,
+    })
+    await store.add({ email: JANE, key: "legacy", mark: "m", issuedAt: NOW, at: new Date(NOW) })
+    expect(await previewUnsubscribe(SITE_UNSUBSCRIBE_TOKEN, deps)).toEqual({
+      state: "confirm",
+      email: JANE,
+    })
+    expect(await unsubscribe(SITE_UNSUBSCRIBE_TOKEN, deps)).toEqual({ state: "done" })
+    expect(asked).toEqual(["subscribers:no-client-key", "subscribers:no-client-key"])
+  })
+
+  it("does not recognise a version 1 link while legacy tokens are off", async () => {
+    const { deps, store } = harness()
+    await store.add({ email: JANE, key: "legacy", mark: "m", issuedAt: NOW, at: new Date(NOW) })
+    expect(await previewUnsubscribe(SITE_UNSUBSCRIBE_TOKEN, deps)).toEqual({
+      state: "not-recognised",
+    })
+    expect(await unsubscribe(SITE_UNSUBSCRIBE_TOKEN, deps)).toEqual({ state: "not-recognised" })
+    expect(await store.count()).toBe(1)
   })
 })
 

@@ -341,7 +341,8 @@ describe("reminder notify", () => {
     await notify(reminder("a"))
     expect(told).toHaveLength(2)
     for (const text of told) {
-      expect(text).not.toContain("secret")
+      expect(text).not.toContain("secret-token")
+      expect(text).not.toContain("secret-answer")
       expect(text).not.toContain("push.example.com")
     }
   })

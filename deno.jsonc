@@ -87,11 +87,11 @@
     // path is appended after the command, so a glob in the task would run the whole tier anyway.
     // `deno task test:integration server/outbox/` runs one folder; with no argument, the tier.
     "test:integration": "deno run --allow-run=deno infra/scripts/test-integration.ts",
-    // `@spy4x/server/images` against the real `vips` and `exiftool` (#762), which neither tier
+    // `@spy4x/server/images` against the real `vips`, `exiftool` and `heif-enc` (#762), which neither tier
     // installs: CI's `vips` step adds them to the Deno image, and `docs/testing.md` gives the local
     // command. Files named `*.vips.test.ts`; `--ignore=.volumes` as in the integration tier.
     // Folders come from `createScratchFolder`, under `.volumes`.
-    "test:vips": "deno test --no-prompt --allow-read --allow-env --allow-write=.volumes --allow-run=vips,vipsheader,exiftool --ignore=.volumes '**/*.vips.test.ts'",
+    "test:vips": "deno test --no-prompt --allow-read --allow-env --allow-write=.volumes --allow-run=vips,vipsheader,exiftool,heif-enc --ignore=.volumes '**/*.vips.test.ts'",
     "services:up": "docker compose -f infra/compose.integration.yml up -d --wait",
     "services:down": "docker compose -f infra/compose.integration.yml down -v",
     "services:logs": "docker compose -f infra/compose.integration.yml logs",
@@ -114,6 +114,9 @@
     // Fails when a workspace member does not exist on JSR yet, with the link to create it (#914).
     // CI runs it on every PR and tag, so a new package fails its own PR, not the tag build.
     "jsr:exists": "deno run --allow-read --allow-net=jsr.io infra/scripts/jsr-packages.ts exists",
+    // `release:bump <X.Y.Z>`: sets that version in every member's `deno.json`, or changes nothing
+    // and fails. The background lead runs it from `.ringmaster/release.json`.
+    "release:bump": "deno run --allow-read --allow-write infra/scripts/release-bump.ts",
     // `jsr:published <version>`: after a tag build's `publish` step, polls JSR for up to five
     // minutes and fails, notifying ntfy, when a member does not list `<version>` (#914). Plain
     // `--allow-net` because the ntfy host comes from the `NTFY_URL` secret and is not in the repo.

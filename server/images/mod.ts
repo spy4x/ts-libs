@@ -8,7 +8,7 @@
  * `libheif-plugin-aomenc` (AVIF). The tools work on files, so the caller downloads the upload to
  * a file of its own, passes its path and a folder for the variants, and stores what comes back.
  *
- * Only JPEG, PNG, WebP and HEIC (or AVIF) are read, whatever the file's name, and libvips's
+ * Only JPEG (Ultra HDR too), PNG, WebP and HEIC (or AVIF) are read, whatever the file's name, and libvips's
  * untrusted loaders are blocked on every call. An image over `maxPixels` is refused before it is
  * decoded. Running it twice on the same file writes the same files. Check the upload's bytes with
  * `matchesContentType` of `@spy4x/server/storage` first: this module trusts libvips to tell a
@@ -46,7 +46,9 @@
  *   `libvips-tools`, `libheif-plugin-libde265` (reads HEIC), `libheif-plugin-aomenc` (writes AVIF).
  *   Every call sets `VIPS_BLOCK_UNTRUSTED=1`, which blocks libvips's loaders that are not meant
  *   for untrusted files, and refuses a path that `vips` would read as an option (a leading `-` or
- *   a `[`).
+ *   a `[`). A HEIC is read with libheif's limits lifted (`[unlimited]`), since libvips 8.17+
+ *   refuses an iPhone's tiled HEIC otherwise: `maxPixels`, checked before decoding, and the
+ *   caller's `signal` are the guards.
  *
  * @module
  */
@@ -65,8 +67,11 @@ const FORMATS = [
   { extension: "webp", type: "image/webp" },
 ] as const
 
-/** The libvips loaders an upload may go through: JPEG, PNG, WebP, and HEIC or AVIF. */
-const LOADERS = new Set(["jpegload", "pngload", "webpload", "heifload"])
+/**
+ * The libvips loaders an upload may go through: JPEG, PNG, WebP, and HEIC or AVIF. libvips 8.17+
+ * reads an Ultra HDR JPEG (Android phones) with `uhdrload`; the variants drop its gain map.
+ */
+const LOADERS = new Set(["jpegload", "uhdrload", "pngload", "webpload", "heifload"])
 
 /** Orientations (EXIF 5 to 8) that turn the image a quarter, so its width becomes its height. */
 const QUARTER_TURNS = new Set([5, 6, 7, 8])
@@ -139,16 +144,26 @@ export async function processImage(
 
   // One field at a time: `vipsheader -a` also prints the photo's EXIF text, which its uploader
   // writes, so a forged `orientation: 6` line there could stand in for the real one.
-  const field = async (name: string) => {
-    const read = await vips(["vipsheader", "-f", name, input])
+  const field = async (name: string, path = input) => {
+    const read = await vips(["vipsheader", "-f", name, path])
     if (read.error !== undefined || read.signal !== undefined) throw vipsFailure(read)
     return read.success ? read.stdout.trim() : undefined
   }
-  const loader = await field("vips-loader")
-  if (loader === undefined) return { success: false, error: ImageRefusal.Unreadable }
+  // libvips 8.17+ refuses a HEIC grid of more than 16 tiles, and every iPhone photo is one.
+  // `unlimited` lifts libheif's limits; `maxPixels` below stays the guard. Of the loaders read,
+  // only `heifload` takes it here. Safe to append: `input` holds no `[` (checked above).
+  const lifted = `${input}[unlimited]`
+  let loader = await field("vips-loader")
+  if (loader === undefined) {
+    if (await field("vips-loader", lifted) !== "heifload") {
+      return { success: false, error: ImageRefusal.Unreadable }
+    }
+    loader = "heifload"
+  }
   if (!LOADERS.has(loader)) return { success: false, error: ImageRefusal.Format }
-  const storedWidth = Number(await field("width"))
-  const storedHeight = Number(await field("height"))
+  const source = loader === "heifload" ? lifted : input
+  const storedWidth = Number(await field("width", source))
+  const storedHeight = Number(await field("height", source))
   if (!(storedWidth > 0 && storedHeight > 0)) {
     return { success: false, error: ImageRefusal.Unreadable }
   }
@@ -156,7 +171,7 @@ export async function processImage(
     return { success: false, error: ImageRefusal.TooLarge }
   }
   // A photo with no orientation (a HEIC, whose rotation libheif applies) has no such field.
-  const turned = QUARTER_TURNS.has(Number(await field("orientation")))
+  const turned = QUARTER_TURNS.has(Number(await field("orientation", source)))
   const uprightWidth = turned ? storedHeight : storedWidth
   const targets = [...new Set(widths.map((w) => Math.min(w, uprightWidth)))].sort((a, b) => a - b)
 
@@ -169,7 +184,7 @@ export async function processImage(
       const made = await vips([
         "vips",
         "thumbnail",
-        input,
+        source,
         `${path}[keep=none]`,
         String(width),
         "--height",

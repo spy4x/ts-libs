@@ -255,9 +255,13 @@ export interface TransactionStatements {
   rollback: string
 }
 
-/** SQLite's own `BEGIN`/`COMMIT`/`ROLLBACK`, which both drivers accept. */
+/**
+ * `BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK`, which both drivers accept.
+ *
+ * `IMMEDIATE` rather than a plain, deferred `BEGIN`: see {@link SqliteDb.transaction}.
+ */
 export const DEFAULT_TRANSACTION_STATEMENTS: TransactionStatements = {
-  begin: "BEGIN",
+  begin: "BEGIN IMMEDIATE",
   commit: "COMMIT",
   rollback: "ROLLBACK",
 }
@@ -462,6 +466,13 @@ export class SqliteDb {
 
   /**
    * Run `fn` inside a transaction, rolling back when it throws.
+   *
+   * The transaction opens with `BEGIN IMMEDIATE` by default, which takes the write lock
+   * at once and waits for it as long as the connection's `PRAGMA busy_timeout` allows.
+   * A plain, deferred `BEGIN` that reads and then writes fails at the write with
+   * "database is locked", without waiting, when another connection committed in
+   * between. The cost: a read-only transaction takes the write lock too. Set
+   * `busy_timeout` on every connection that writes; SQLite's default is 0, no wait.
    *
    * `fn` is given a **scoped handle** over the same driver, and that handle is the only
    * way into the connection until the transaction ends. Two callers may therefore call

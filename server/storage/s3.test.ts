@@ -392,6 +392,205 @@ describe("S3Storage.list", () => {
   })
 })
 
+describe("S3Storage multipart upload", () => {
+  /** One ListParts page with the given parts, truncated when `next` is set. */
+  const partsPage = (parts: [number, string, number][], next?: number) =>
+    `<?xml version="1.0" encoding="UTF-8"?><ListPartsResult><Bucket>uploads</Bucket>` +
+    `<Key>v/a.mp4</Key><UploadId>u-1</UploadId><PartNumberMarker>0</PartNumberMarker>` +
+    (next === undefined ? "" : `<NextPartNumberMarker>${next}</NextPartNumberMarker>`) +
+    `<MaxParts>2</MaxParts><IsTruncated>${next !== undefined}</IsTruncated>` +
+    parts.map(([number, etag, size]) =>
+      `<Part><PartNumber>${number}</PartNumber><LastModified>2026-01-02T03:04:05.000Z` +
+      `</LastModified><ETag>${etag}</ETag><Size>${size}</Size></Part>`
+    ).join("") + `</ListPartsResult>`
+
+  it("starts an upload with a signed POST to ?uploads and returns the upload id", async () => {
+    const { fetch, calls } = fakeFetch(() =>
+      new Response(
+        `<InitiateMultipartUploadResult><Bucket>uploads</Bucket><Key>v/a.mp4</Key>` +
+          `<UploadId>u&amp;1</UploadId></InitiateMultipartUploadResult>`,
+      )
+    )
+    const uploadId = await garage(fetch).createMultipartUpload("uploads", "v/a.mp4", {
+      contentType: "video/mp4",
+    })
+
+    assertEquals(uploadId, "u&1")
+    const url = new URL(calls[0].url)
+    assertEquals(calls[0].init?.method, "POST")
+    assertEquals(url.pathname, "/uploads/v/a.mp4")
+    assertEquals(url.searchParams.get("uploads"), "")
+    assertEquals(url.searchParams.get("X-Amz-SignedHeaders"), "content-type;host")
+    assertEquals(new Headers(calls[0].init?.headers).get("content-type"), "video/mp4")
+  })
+
+  it("throws when the store's reply to a start carries no upload id", async () => {
+    const { fetch } = fakeFetch(() => new Response("<InitiateMultipartUploadResult/>"))
+    await assertRejects(
+      () => garage(fetch).createMultipartUpload("uploads", "v/a.mp4"),
+      StorageError,
+      "no UploadId",
+    )
+  })
+
+  it("presigns a part PUT that names the part number and the upload id", async () => {
+    const { fetch, calls } = fakeFetch(() => new Response(null))
+    const url = new URL(
+      await garage(fetch).presignUploadPart("uploads", "v/a.mp4", "u+1", 3, { expiresIn: 600 }),
+    )
+
+    assertEquals(calls.length, 0)
+    assertEquals(url.pathname, "/uploads/v/a.mp4")
+    assertEquals(url.searchParams.get("partNumber"), "3")
+    assertEquals(url.searchParams.get("uploadId"), "u+1")
+    assertEquals(url.searchParams.get("X-Amz-Expires"), "600")
+  })
+
+  it("lists the stored parts across truncated pages, sending the marker back", async () => {
+    const pages = [
+      partsPage([[1, "&quot;e1&quot;", 5242880], [2, "&quot;e2&quot;", 5242880]], 2),
+      partsPage([[3, "&quot;e3&quot;", 7]]),
+    ]
+    const { fetch, calls } = fakeFetch(() => new Response(pages[calls.length - 1]))
+    const parts = await garage(fetch).listParts("uploads", "v/a.mp4", "u-1")
+
+    assertEquals(parts, [
+      { partNumber: 1, etag: `"e1"`, size: 5242880 },
+      { partNumber: 2, etag: `"e2"`, size: 5242880 },
+      { partNumber: 3, etag: `"e3"`, size: 7 },
+    ])
+    const [first, second] = calls.map((call) => new URL(call.url))
+    assertEquals(calls.map((call) => call.init?.method), ["GET", "GET"])
+    assertEquals(first.searchParams.get("uploadId"), "u-1")
+    assertEquals(first.searchParams.has("part-number-marker"), false)
+    assertEquals(second.searchParams.get("part-number-marker"), "2")
+  })
+
+  it("throws instead of paging forever when a truncated page's marker does not move", async () => {
+    const { fetch, calls } = fakeFetch(() => new Response(partsPage([[1, "e1", 1]], 0)))
+    await assertRejects(
+      () => garage(fetch).listParts("uploads", "v/a.mp4", "u-1"),
+      StorageError,
+      "NextPartNumberMarker",
+    )
+    assertEquals(calls.length, 1)
+  })
+
+  it("completes with the parts in number order and their ETags escaped", async () => {
+    const { fetch, calls } = fakeFetch(() => new Response("<CompleteMultipartUploadResult/>"))
+    await garage(fetch).completeMultipartUpload("uploads", "v/a.mp4", "u-1", [
+      { partNumber: 2, etag: `"e2"` },
+      { partNumber: 1, etag: `"a<b&c"` },
+    ])
+
+    const url = new URL(calls[0].url)
+    assertEquals(calls[0].init?.method, "POST")
+    assertEquals(url.pathname, "/uploads/v/a.mp4")
+    assertEquals(url.searchParams.get("uploadId"), "u-1")
+    assertEquals(
+      calls[0].init?.body,
+      `<CompleteMultipartUpload>` +
+        `<Part><PartNumber>1</PartNumber><ETag>&quot;a&lt;b&amp;c&quot;</ETag></Part>` +
+        `<Part><PartNumber>2</PartNumber><ETag>&quot;e2&quot;</ETag></Part>` +
+        `</CompleteMultipartUpload>`,
+    )
+  })
+
+  it("throws when the store refuses the completion or answers 200 with an error", async () => {
+    const refused = fakeFetch(() => new Response(null, { status: 404 }))
+    await assertRejects(
+      () =>
+        garage(refused.fetch).completeMultipartUpload("uploads", "v/a.mp4", "u-1", [
+          { partNumber: 1, etag: "e1" },
+        ]),
+      StorageError,
+      "HTTP 404",
+    )
+
+    const failed = fakeFetch(() =>
+      new Response("<Error><Code>InvalidPart</Code><Message>part 1 is missing</Message></Error>")
+    )
+    await assertRejects(
+      () =>
+        garage(failed.fetch).completeMultipartUpload("uploads", "v/a.mp4", "u-1", [
+          { partNumber: 1, etag: "e1" },
+        ]),
+      StorageError,
+      "InvalidPart: part 1 is missing",
+    )
+  })
+
+  it("aborts with a DELETE that names the upload id and accepts an upload already gone", async () => {
+    const { fetch, calls } = fakeFetch(() => new Response(null, { status: 404 }))
+    await garage(fetch).abortMultipartUpload("uploads", "v/a.mp4", "u-1")
+
+    const url = new URL(calls[0].url)
+    assertEquals(calls[0].init?.method, "DELETE")
+    assertEquals(url.pathname, "/uploads/v/a.mp4")
+    assertEquals(url.searchParams.get("uploadId"), "u-1")
+
+    const denied = fakeFetch(() => new Response(null, { status: 403 }))
+    await assertRejects(
+      () => garage(denied.fetch).abortMultipartUpload("uploads", "v/a.mp4", "u-1"),
+      StorageError,
+      "HTTP 403",
+    )
+  })
+
+  it("refuses a part number outside 1 to 10000 before any request", async () => {
+    const { fetch, calls } = fakeFetch(() => new Response(null))
+    const storage = garage(fetch)
+    for (const partNumber of [0, 10001, 1.5, Number.NaN]) {
+      await assertRejects(
+        () => storage.presignUploadPart("uploads", "v/a.mp4", "u-1", partNumber),
+        StorageError,
+        "partNumber",
+      )
+      await assertRejects(
+        () =>
+          storage.completeMultipartUpload("uploads", "v/a.mp4", "u-1", [{ partNumber, etag: "e" }]),
+        StorageError,
+        "partNumber",
+      )
+    }
+    assertEquals(calls.length, 0)
+  })
+
+  it("refuses an empty or repeated part list and an empty upload id before any request", async () => {
+    const { fetch, calls } = fakeFetch(() => new Response(null))
+    const storage = garage(fetch)
+    const part = { partNumber: 1, etag: "e" }
+    await assertRejects(
+      () => storage.completeMultipartUpload("uploads", "v/a.mp4", "u-1", []),
+      StorageError,
+      "parts must not be empty",
+    )
+    await assertRejects(
+      () => storage.completeMultipartUpload("uploads", "v/a.mp4", "u-1", [part, part]),
+      StorageError,
+      "repeat",
+    )
+    const calling = [
+      () => storage.presignUploadPart("uploads", "v/a.mp4", "", 1),
+      () => storage.listParts("uploads", "v/a.mp4", ""),
+      () => storage.completeMultipartUpload("uploads", "v/a.mp4", "", [part]),
+      () => storage.abortMultipartUpload("uploads", "v/a.mp4", ""),
+    ]
+    for (const call of calling) await assertRejects(call, StorageError, "uploadId")
+    await assertRejects(
+      () => storage.createMultipartUpload("uploads", "v/a.mp4", { contentType: " " }),
+      StorageError,
+      "contentType",
+    )
+    await assertRejects(
+      () => storage.createMultipartUpload("uploads", "../a.mp4"),
+      StorageError,
+      "Object path must be relative",
+    )
+    assertEquals(calls.length, 0)
+  })
+})
+
 describe("S3Storage failure messages", () => {
   it("carry the store's error code and message, never the rest of its error body", async () => {
     const body = `<?xml version="1.0" encoding="UTF-8"?><Error><Code>SignatureDoesNotMatch</Code>` +

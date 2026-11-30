@@ -53,7 +53,13 @@ export interface CreateFormattersOptions {
 /** A value a formatter accepts: a `Date`, epoch milliseconds or a string `Date` can parse. */
 export type DateInput = Date | number | string | null | undefined
 
-/** The formatters for one person's settings. A missing or unreadable date formats as `-`. */
+/**
+ * The formatters for one person's settings. A missing or unreadable date formats as `-`.
+ *
+ * Only {@link createFormatters} produces it; no app implements it. It may gain members in a minor
+ * release, so build a test double from `createFormatters(...)`, spreading it and overriding what
+ * the test needs, never by writing the interface out by hand.
+ */
 export interface Formatters {
   /** The locale in use, after "automatic" and an unknown tag fell back to the device's. */
   readonly locale: string
@@ -221,11 +227,19 @@ function toInstant(value: DateInput): number | null {
 /**
  * The largest unit the distance fills, rounded: 90 seconds is `2 minutes`, 36 hours is `2 days`.
  * A week is 7 days, a month 30 and a year 365, like every relative label people read.
+ *
+ * The size is rounded before the sign goes back on, so the past and the future read alike: 36 hours
+ * is `2 days ago` and `in 2 days`. A distance that rounds up to the next unit's threshold takes the
+ * next unit: 59.6 seconds is `1 minute`, never `60 seconds`; 23.6 hours is `yesterday`.
  */
 function relativeUnit(distance: number): [number, Intl.RelativeTimeFormatUnit] {
   const abs = Math.abs(distance)
-  const [unit, size] = RELATIVE_UNITS.find(([, , below]) => abs < below) ?? ["year", 365 * DAY]
-  return [Math.round(distance / size), unit]
+  const sign = distance < 0 ? -1 : 1
+  for (const [unit, size, below] of RELATIVE_UNITS) {
+    const amount = Math.round(abs / size)
+    if (abs < below && amount * size < below) return [sign * amount, unit]
+  }
+  return [sign * Math.round(abs / (365 * DAY)), "year"]
 }
 
 /** Each unit, its length, and the distance below which it is the largest that fits. */

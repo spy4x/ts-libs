@@ -230,10 +230,12 @@ function random(seed: number): () => number {
 }
 
 /**
- * The 95th-percentile time of the queries, the best of five rounds, so one busy moment on a
- * loaded CI machine does not fail the test while a slow engine still does.
+ * How many times slower the search answers than a plain lowercase scan of the same entries for
+ * the same queries, both at the 95th percentile. Each round times the scan and the search back
+ * to back, so a busy moment on a loaded CI machine slows both, and each keeps its best of five
+ * rounds. The ratio, not milliseconds, stays steady across machines while a slow engine fails.
  */
-function p95(count: number): number {
+function slowdown(count: number): number {
   const next = random(count)
   const syllables = "ka lo mi ser ta von dra pel ni gu ros te bal fi mun zo kre ast ul ve".split(
     " ",
@@ -248,14 +250,18 @@ function p95(count: number): number {
   )
   const word = () => vocabulary[Math.floor(next() * vocabulary.length)]
   const words = (n: number) => Array.from({ length: n }, word).join(" ")
-  const built = createIndex(Array.from({ length: count }, (_, i) => ({
+  const generated = Array.from({ length: count }, (_, i) => ({
     label: words(3),
     aliases: [words(2)],
     keywords: [word(), word()],
     detail: words(8),
     text: words(150),
     href: `/page/${i}`,
-  })))
+  }))
+  const built = createIndex(generated)
+  const scanned = generated.map((entry) =>
+    [entry.label, ...entry.aliases, ...entry.keywords, entry.detail, entry.text].join(` `)
+  )
   // Prefixes, two words, typos and whole words, as a person types them.
   const queries = Array.from({ length: 200 }, (_, i) => {
     const typed = word()
@@ -263,24 +269,33 @@ function p95(count: number): number {
       i % 4
     ]
   })
-  let best = Infinity
-  for (let round = 0; round < 5; round++) {
+  /** The 95th-percentile time of `run` over the queries. */
+  const p95 = (run: (query: string) => unknown) => {
     const times = queries.map((query) => {
       const start = performance.now()
-      built.search(query, { limit: 20 })
+      run(query)
       return performance.now() - start
     }).sort((a, b) => a - b)
-    best = Math.min(best, times[Math.floor(times.length * 0.95)])
+    return times[Math.floor(times.length * 0.95)]
   }
-  return best
+  let scan = Infinity
+  let search = Infinity
+  for (let round = 0; round < 5; round++) {
+    scan = Math.min(
+      scan,
+      p95((query) => scanned.filter((text) => text.toLowerCase().includes(query.toLowerCase()))),
+    )
+    search = Math.min(search, p95((query) => built.search(query, { limit: 20 })))
+  }
+  return search / scan
 }
 
 describe("search speed, 150-word bodies, 20 hits drawn", () => {
-  it("300 entries answer at the 95th percentile in under 5 ms", () => {
-    expect(p95(300)).toBeLessThan(5)
+  it("300 entries answer within 15x a plain scan of them at the 95th percentile", () => {
+    expect(slowdown(300)).toBeLessThan(15)
   })
 
-  it("2,000 entries answer at the 95th percentile in under 25 ms", () => {
-    expect(p95(2000)).toBeLessThan(25)
+  it("2,000 entries answer within 7x a plain scan of them at the 95th percentile", () => {
+    expect(slowdown(2000)).toBeLessThan(7)
   })
 })

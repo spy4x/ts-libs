@@ -506,6 +506,47 @@ describe("request and response frames", () => {
     }
   })
 
+  it("refuses a liveness, sync or ack id that is too long or holds a NUL", () => {
+    const frames = [
+      (id: string) => ({ kind: "client.ping", id }),
+      (id: string) => ({ kind: "client.pong", id }),
+      (id: string) => ({ kind: "client.sync", cursors: [], fromStart: true, id }),
+      (id: string) => ({ kind: "server.ping", id }),
+      (id: string) => ({ kind: "server.pong", id }),
+      (id: string) => ({ kind: "server.ack", ackId: id }),
+    ]
+    for (const frame of frames) {
+      expect(codec.decode(JSON.stringify(frame("i".repeat(128)))).ok).toBe(true)
+      for (const id of ["i".repeat(129), "ping\u00001"]) {
+        expect(codec.decode(JSON.stringify(frame(id))).ok, JSON.stringify(frame(id))).toBe(false)
+      }
+    }
+  })
+
+  it("refuses to encode a frame whose id holds a NUL", () => {
+    expect(() => codec.encode({ kind: "client.ping", id: "ping\u00001" })).toThrow("NUL")
+    expect(() => codec.encode({ kind: "server.ack", ackId: "ack\u00001" })).toThrow("NUL")
+  })
+
+  // A key the sender chose is cut to 32 characters, so no reason holds a run of 33 of the input.
+  it("gives a reason that names the rule, not the rejected string", () => {
+    const secret = `hunter2${"x".repeat(200)}`
+    const frames = [
+      { kind: "client.ping", id: secret },
+      { kind: secret },
+      { kind: "client.ping", [secret]: 1 },
+    ]
+    for (const frame of frames) {
+      const result = codec.decode(JSON.stringify(frame))
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.reason).not.toContain(secret.slice(0, 33))
+        expect(result.reason).not.toContain("x".repeat(33))
+      }
+    }
+    expect(() => codec.encode({ kind: "client.ping", id: secret })).toThrow("(was 207)")
+  })
+
   it("still accepts a request id holding an emoji, a whole surrogate pair", () => {
     const frame: WireMessage = { kind: "client.query", id: "req-\u{1F4DD}", name: "n" }
     expect(codec.decode(codec.encode(frame))).toEqual({ ok: true, message: frame })

@@ -48,3 +48,4 @@
 export * from "./validate.ts"
 export * from "./model.ts"
 export * from "./fields.ts"
+export * from "./redact.ts"
