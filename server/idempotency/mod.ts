@@ -74,7 +74,7 @@
  * out `undefined` properties like `JSON.stringify`, and throws a `TypeError` for a `Map`, `Set` or
  * other non-plain object without `toJSON`, because it would hash like `{}`. A command class name over
  * 100 characters fails with `INVALID_COMMAND`. `leaseSeconds` and `retentionDays` must be finite and
- * above zero, or the constructor throws a `RangeError`.
+ * above zero, and the lease shorter than the retention, or the constructor throws a `RangeError`.
  *
  * @module
  */

@@ -401,10 +401,11 @@ describe("fingerprint", () => {
     expect(one).toBe(two)
   })
 
-  it("ignores a request shaped like RequestInfo but counts a request or requestId of any other shape", async () => {
+  it("ignores a request shaped like RequestInfo and a null requestId but counts a request or requestId of any other shape", async () => {
     const info = await fingerprint("C", { request: { requestId: "a", ip: "192.0.2.1" } })
     expect(await fingerprint("C", { request: { requestId: "b", userAgent: "x" } })).toBe(info)
     expect(await fingerprint("C", {})).toBe(info)
+    expect(await fingerprint("C", { requestId: null })).toBe(info)
 
     expect(await fingerprint("C", { request: "refund" })).not.toBe(info)
     expect(await fingerprint("C", { request: { requestId: "a", note: "refund" } })).not.toBe(info)
