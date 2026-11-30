@@ -1048,7 +1048,9 @@ unwrapOr	function	@spy4x/platform	Narrow a Result to its value, or fall back.
 utf8ByteLength	function	@spy4x/platform	UTF-8 byte length, i.e. what a `Content-Length` or a storage quota counts.
 uuidV7	function	@spy4x/platform	Returns a new lower-case UUID version 7.
 ApiError	interface	@spy4x/platform/api	One failure `apiFetch` can report: an HTTP status, a message meant to be shown as-is, and the server's machine-readable `code` when the error body carried one.
+ApiFetchInit	interface	@spy4x/platform/api	The options apiFetch takes: every `fetch` option plus a timeout.
 ApiResult	type	@spy4x/platform/api	Outcome of apiFetch: the parsed body on success, or a typed error on failure.
+DEFAULT_TIMEOUT_MS	constant	@spy4x/platform/api	How long apiFetch waits for an answer by default, in milliseconds: 30 seconds.
 INVALID_REPLY_CODE	constant	@spy4x/platform/api	The `code` of the error result for a reply that does not match the schema.
 OfflineApiResult	type	@spy4x/platform/api	Outcome of OfflineFetch.fetch.
 OfflineFetch	interface	@spy4x/platform/api	What createOfflineFetch returns.
@@ -3322,4 +3324,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 59195a5219b850aaffb1dac1dd02125111903e4b50ad0f2b926b2a2ef696bfcb
+# export surface: sha256 db24e9c8bb7bfa9297b6f636e0202d3613d0ae52031328cff5e107bad2b34749
