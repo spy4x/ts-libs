@@ -174,8 +174,13 @@ export const emailAddress: Type<string> = type("string").narrow((value, ctx) =>
   isEmailAddress(value) || ctx.mustBe("a valid email address")
 )
 
+/** A string `headerSafeString` accepts: no control characters, so safe in a header value. */
 export type HeaderSafeString = typeof headerSafeString.infer
+/** A string `textSafeString` accepts: safe as free text, with TAB, LF and CR allowed. */
 export type TextSafeString = typeof textSafeString.infer
+/** A form honeypot field's value `honeypotField` accepts: empty, as a person leaves it. */
 export type HoneypotField = typeof honeypotField.infer
+/** An IANA time zone name `timeZoneName` accepts, such as `Europe/Berlin`. */
 export type TimeZoneName = typeof timeZoneName.infer
+/** An email address `emailAddress` accepts. */
 export type ValidEmailAddress = typeof emailAddress.infer

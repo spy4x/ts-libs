@@ -236,6 +236,7 @@ export interface UserSecretPort {
   remove(userId: string, provider: string): Promise<void>
 }
 
+/** What `UserSecretStore.save` takes: the provider, its API key, and an optional base URL and model. */
 export interface SaveUserSecretInput {
   provider: string
   apiKey: string
@@ -286,6 +287,7 @@ export interface UserSecretStoreOptions {
   allowInternalBaseUrl?: boolean
 }
 
+/** Stores each user's encrypted provider API keys and lists them without the secret. */
 export interface UserSecretStore {
   save(userId: string, input: SaveUserSecretInput): Promise<UserSecretSummary>
   list(userId: string): Promise<UserSecretSummary[]>

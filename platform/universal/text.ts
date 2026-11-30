@@ -1,8 +1,9 @@
 /**
  * Small, dependency-free text helpers: accent and case folding (`fold`), a list filter
  * (`searchWords`, `search`, `filterRows`), a naive English pluraliser (`pluralize`), a
- * kebab-case converter (`convertToKebabCase`), edit distance and a normalised similarity score
- * (`levenshtein`, `similarity`), a forgiving ranked search over labels and aliases that allows
+ * kebab-case converter (`convertToKebabCase`), URL slugs (`slugify`, `asciiSlug`), edit distance
+ * and a normalised similarity score (`levenshtein`, `similarity`), a forgiving ranked search over
+ * labels and aliases that allows
  * any word order, prefixes, one typo, the wrong keyboard layout and Cyrillic or Latin spelling
  * (`searchEntries`, `matchEntry`), its two building blocks on their own, the wrong-layout swap
  * (`swapLayout`) and Cyrillic spelled in Latin letters (`cyrillicToLatin`), a UTF-8 byte-length

@@ -1,5 +1,5 @@
 /**
- * Cross-site request forgery guard for cookie-authenticated APIs.
+ * Cross-site request forgery (CSRF) guard for cookie-authenticated APIs.
  *
  * A browser attaches the session cookie to a request that another site starts, so a cookie alone
  * does not prove that the app's own page sent a mutation. This guard lets GET, HEAD and OPTIONS

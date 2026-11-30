@@ -5,6 +5,7 @@ import { buildCanonicalQuery, encodeS3Path } from "./paths.ts"
 
 /** Fallback URL lifetime, and the ceiling S3 itself enforces. */
 export const DEFAULT_EXPIRES_IN_SECONDS = 3600
+/** The longest lifetime S3 allows for a presigned URL: seven days, in seconds. */
 export const MAX_PRESIGN_EXPIRES_IN_SECONDS = 604800
 
 const ALGORITHM = "AWS4-HMAC-SHA256"

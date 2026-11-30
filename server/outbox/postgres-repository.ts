@@ -65,6 +65,7 @@ export interface PostgresOutboxRepositoryOptions {
   kinds?: OutboxKindFilter
 }
 
+/** The outbox repository on a Postgres table. */
 export class PostgresOutboxRepository implements OutboxRepository {
   /** The `event_kind` condition of `claimBatch` and `findLost`, empty without a filter. */
   readonly #kindFilter

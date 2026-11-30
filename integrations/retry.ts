@@ -28,6 +28,7 @@ export type BackoffFn = (attempt: number, retryAfterMs?: number) => number
  */
 export type RandomSource = PlatformRandomSource
 
+/** How often and how long to retry a failed call: attempts, backoff delays and jitter. */
 export interface RetryPolicy {
   /** Total attempts, including the first. 1 or fewer disables retrying. */
   maxAttempts: number
@@ -248,6 +249,7 @@ const readErrorName = (cause: unknown): string | undefined => {
   }
 }
 
+/** What `runWithRetry` returns: the last attempt's result, the attempt count and the time waited. */
 export interface RetryRunResult<R> {
   /** Attempts performed, including the first. */
   attempts: number
@@ -257,6 +259,7 @@ export interface RetryRunResult<R> {
   result: R
 }
 
+/** What `runWithRetry` takes: the retry policy and the attempt to run. */
 export interface RetryRunOptions<R> {
   policy: RetryPolicy
   /**

@@ -103,6 +103,7 @@ interface WrapGeneration {
   active: number
 }
 
+/** A JSON cache with TTLs, schema validation and a coalesced `wrap`, over a pluggable storage. */
 export class CacheService implements ICacheService {
   /**
    * `fn()` calls in flight, keyed by cache key — what makes concurrent `wrap` calls coalesce. Only

@@ -503,6 +503,7 @@ export interface RowMethods<
   undeleteOne(params: { id: string | number }): Promise<M | undefined>
 }
 
+/** A base class for a Postgres service: holds the SQL client and runs nested transactions. */
 export class DbServiceBase {
   protected sql: Sql
 

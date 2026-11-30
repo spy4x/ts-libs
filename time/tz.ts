@@ -1,5 +1,5 @@
 /**
- * IANA timezone math on `Intl` — the platform's own tzdata, zero dependencies.
+ * IANA time zone math on `Intl` — the platform's own tzdata, zero dependencies.
  *
  * Two different questions live in this module and conflating them is the usual
  * source of off-by-one-hour bugs:

@@ -1,5 +1,5 @@
 /**
- * Web Push sender: one notification to every stored subscription of one user.
+ * Web Push sender: one push notification to every stored subscription of one user.
  *
  * The store is a two-method port ({@link PushSubscriptionStore}) and the subscription is
  * `platform/model`'s `PushSubscriptionJson`, not a second shape.

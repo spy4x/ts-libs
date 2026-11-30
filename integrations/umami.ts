@@ -81,6 +81,7 @@ import {
 
 /** Umami's limits for a link: a name of 100 characters, a url of 500, a slug of 8 to 100. */
 export const UMAMI_LINK_NAME_MAX = 100
+/** The longest destination URL Umami accepts for a short link: 500 characters. */
 export const UMAMI_LINK_URL_MAX = 500
 /** A slug this client sends: 8 to 100 letters, digits, `-` and `_`, so it is safe in a path. */
 export const UMAMI_SLUG_PATTERN = /^[A-Za-z0-9_-]{8,100}$/

@@ -1,5 +1,5 @@
 /**
- * The `EmailSender` port and the dev adapter that satisfies it.
+ * The `EmailSender` port an app calls to send email, and the dev adapter that satisfies it.
  *
  * The port is the reason the nodemailer choice stays reversible: it mentions
  * nothing from nodemailer, so a Deno-native SMTP client, an SES adapter or a

@@ -69,6 +69,7 @@ export interface IdempotencyStore<UserId extends IdempotencyUserId = number> {
   sweep(): Promise<number>
 }
 
+/** Why `IdempotencyError` refused a command: a bad key or command, a reused key, or a run in progress. */
 export type IdempotencyErrorCode =
   | "INVALID_KEY"
   | "INVALID_COMMAND"

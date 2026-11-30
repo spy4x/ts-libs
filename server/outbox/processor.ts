@@ -30,6 +30,7 @@ export interface OutboxEvent {
   attemptCount: number
 }
 
+/** Delivers one outbox event to its transport, such as realtime or a queue. */
 export interface OutboxPublisher {
   publish(event: OutboxEvent): Promise<void>
 }
@@ -40,6 +41,7 @@ export interface OutboxPublisher {
  */
 export type OutboxNextRun = number | { at: Date }
 
+/** Where outbox events are stored: claimed in batches, then marked done, retried or given up. */
 export interface OutboxRepository {
   claimBatch(limit: number, maxAttempts: number, leaseSeconds: number): Promise<OutboxEvent[]>
   /**
@@ -347,6 +349,7 @@ export function errorCodeOf(error: unknown): string {
   return code.slice(0, 64)
 }
 
+/** Drains the transactional outbox: claims events, publishes them and retries with backoff. */
 export class OutboxProcessor {
   readonly #batchSize: number
   readonly #maxAttempts: number
