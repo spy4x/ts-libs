@@ -21,7 +21,9 @@
  * Parsing (CBOR, COSE keys, authenticator data, DER signatures and their WebCrypto import) comes
  * from `@simplewebauthn/server`'s helpers. Each check is written out below, in the order of the
  * specification's "Registering a New Credential" (section 7.1) and "Verifying an Authentication
- * Assertion" (section 7.2).
+ * Assertion" (section 7.2). Those helpers are one entry point that also parses X.509 certificates,
+ * so importing this module installs the `reflect-metadata` polyfill: it adds `Reflect.metadata`,
+ * `Reflect.defineMetadata` and their siblings to the global `Reflect`, once per process.
  *
  * Passkeys for a relying party. Four functions and two response schemas. Adding a
  * passkey, with the app's own storage declared:
@@ -63,42 +65,47 @@
  *   if (!challenge) return false
  *   const result = await verifyRegistration(rp, { response, challenge })
  *   if (!result.ok) return false
- *   await saveCredential(userId, result.credential) // id, publicKey, counter, transports
+ *   // id, publicKey, counter, transports, backupEligible
+ *   await saveCredential(userId, result.credential)
  *   return true
  * }
  * ```
  *
  * Signing in is the same shape. `authenticationOptions(rp)` with no `allow` list lets the browser
  * offer every passkey for the site (the picker and autofill); the app looks the credential up by
- * `response.id`, and `verifyAuthentication(rp, { response, challenge, credential })` returns the new
- * counter to store, or a reason (`WebAuthnRefusal`) such as `wrong_origin` or `counter_regressed`.
+ * `response.id`, and `verifyAuthentication(rp, { response, challenge, credential })` returns the
+ * new counter to store, or a reason (`WebAuthnRefusal`) such as `wrong_origin` or
+ * `counter_regressed`.
  *
- * When the app already knows who the person is (a second factor after a password, or a step-up before
- * a sensitive action), it passes that person's id too: `verifyAuthentication(rp, { response,
- * challenge, credential, userId })`. The `allow` list only tells the browser which passkeys to offer;
- * without `userId`, a valid passkey of another account would pass.
+ * When the app already knows who the person is (a second factor after a password, or a step-up
+ * before a sensitive action), it passes that person's id too: `verifyAuthentication(rp, {
+ * response, challenge, credential, userId })`. The `allow` list only tells the browser which
+ * passkeys to offer; without `userId`, a valid passkey of another account would pass.
  *
  * ## What it checks
  *
- * Every ceremony: the client data's `type` names the right ceremony; its challenge is the stored one
- * and has not expired (five minutes); its origin is one of `rp.origins` exactly, and it ran in no other
- * site's frame; the authenticator data is for `SHA-256(rp.id)`; the person was present and verified
- * (fingerprint, face or PIN); a backed-up flag comes with the backup-eligible flag.
+ * Every ceremony: the client data's `type` names the right ceremony; its challenge is the stored
+ * one and has not expired (five minutes); its origin is one of `rp.origins` exactly, and it ran in
+ * no other site's frame; the authenticator data is for `SHA-256(rp.id)`; the person was present
+ * and verified (fingerprint, face or PIN); a backed-up flag comes with the backup-eligible flag.
  *
- * Registration also: the attested credential's id is the response's and at most 1023 bytes, and its
- * key is ES256 on P-256 or RS256 with a modulus of at least 2048 bits. Sign-in also: the response
- * names the stored credential, the credential belongs to `userId` when the app passes one, and, when
- * the response carries a user handle, it is the credential's owner; the signature over the authenticator data and the
- * client data's hash verifies with the stored key; and the counter went up, unless both it and the
- * stored one are zero, as synced passkeys send. The counter is compared only after the signature
- * verified, so a forged response cannot make a real passkey look cloned.
+ * Registration also: the attested credential's id is the response's and at most 1023 bytes, and
+ * its key is ES256 with a point on P-256 or RS256 with a modulus of at least 2048 bits. At most 16
+ * transports of at most 32 characters each are accepted; unknown and repeated ones are dropped.
+ * Sign-in also: the response names the stored credential; the credential belongs to `userId` when
+ * the app passes one; without `userId`, the response carries a user handle; a user handle that is
+ * present is the credential's owner; the backup-eligible flag matches the stored one, when one is
+ * stored; the signature over the authenticator data and the client data's hash verifies with the
+ * stored key; and the counter went up, unless both it and the stored one are zero, as synced
+ * passkeys send. The counter is compared only after the signature verified, so a forged response
+ * cannot make a real passkey look cloned.
  *
  * ## What it does not do
  *
- * - No attestation. Options ask for `"none"` and the statement is ignored, so no certificate is parsed
- *   and no revocation list is fetched.
- * - No storage. The app keeps challenges (single-use, so take them out with an atomic get-and-delete)
- *   and credentials, and refuses to register a credential id it already has.
+ * - No attestation. Options ask for `"none"` and the statement is ignored, so no certificate is
+ *   parsed and no revocation list is fetched.
+ * - No storage. The app keeps challenges (single-use, so take them out with an atomic
+ *   get-and-delete) and credentials, and refuses to register a credential id it already has.
  * - No algorithms but ES256 and RS256, and no ceremony without user verification.
  *
  * @module
@@ -116,12 +123,16 @@ import type {
   PublicKeyCredentialRequestOptionsJSON,
 } from "@simplewebauthn/server"
 import { decodeBase64Url, encodeBase64Url } from "@std/encoding/base64url"
+import { encodeHex } from "@std/encoding/hex"
 import { type Type, type } from "arktype"
 import { type NowFn, systemNow } from "@spy4x/platform/universal/time"
 
 export type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON }
 
-/** How a browser can reach an authenticator, as `AuthenticatorAttestationResponse.getTransports()` says. */
+/**
+ * How a browser can reach an authenticator, as `AuthenticatorAttestationResponse.getTransports()`
+ * says.
+ */
 export type AuthenticatorTransport =
   | "ble"
   | "cable"
@@ -180,11 +191,20 @@ export interface WebAuthnCredential {
   userId: string
   /** How the browser can reach the authenticator, if it said. */
   transports?: AuthenticatorTransport[]
+  /**
+   * Whether the passkey can be synced (the backup-eligible flag at registration). An authenticator
+   * never changes it, so when it is stored, a sign-in that reports otherwise is refused. Absent on
+   * credentials stored before it existed, and then not checked.
+   */
+  backupEligible?: boolean
 }
 
 /** Why a response was refused. */
 export type WebAuthnRefusal =
-  /** Not a WebAuthn response, or one whose bytes do not parse. */
+  /**
+   * Not a WebAuthn response, one whose bytes do not parse, an EC key off its curve, or flags that
+   * contradict each other or the stored credential's backup eligibility.
+   */
   | "malformed"
   /** A response to the other ceremony: a sign-in sent to registration, or the reverse. */
   | "wrong_type"
@@ -237,9 +257,10 @@ export interface AuthenticationOptionsInput {
   /**
    * The passkeys the browser should offer, when the app already knows who the person is (a
    * second factor, or a step-up before a sensitive action). The browser uses this list; the server
-   * does not see it again, so pass the same person's id as `userId` to {@link verifyAuthentication}.
-   * Leave it empty for a sign-in where the person has not said who they are yet (the passkey picker
-   * or autofill): the browser then offers every passkey for the site.
+   * does not see it again, so pass the same person's id as `userId` to
+   * {@link verifyAuthentication}. Leave it empty for a sign-in where the person has not said who
+   * they are yet (the passkey picker or autofill): the browser then offers every passkey for the
+   * site.
    */
   allow?: readonly Pick<WebAuthnCredential, "id" | "transports">[]
   now?: NowFn
@@ -276,7 +297,7 @@ export const registrationResponseSchema: Type<RegistrationResponse> = type({
   response: {
     clientDataJSON: base64Url,
     attestationObject: base64Url,
-    "transports?": "string[] <= 16",
+    "transports?": "(string <= 32)[] <= 16",
   },
 })
 
@@ -408,10 +429,15 @@ export async function verifyRegistration(
   if (key === "malformed") return refuse("malformed")
   if (key === "unsupported") return refuse("unsupported_algorithm")
 
-  // Unknown transports are dropped rather than refused: a newer browser may name one.
-  const transports = response.response.transports?.filter((t): t is AuthenticatorTransport =>
-    TRANSPORTS.includes(t)
-  )
+  // Unknown transports are dropped rather than refused: a newer browser may name one. Duplicates
+  // go too, so what is stored is at most the seven known values.
+  const transports = response.response.transports && [
+    ...new Set(
+      response.response.transports.filter((t): t is AuthenticatorTransport =>
+        TRANSPORTS.includes(t)
+      ),
+    ),
+  ]
   return {
     ok: true,
     credential: {
@@ -419,6 +445,7 @@ export async function verifyRegistration(
       publicKey: credentialPublicKey,
       counter: auth.counter,
       ...(transports ? { transports } : {}),
+      backupEligible: auth.flags.be,
     },
     multiDevice: auth.flags.be,
     backedUp: auth.flags.bs,
@@ -438,7 +465,8 @@ export async function verifyAuthentication(
     /**
      * The person the app already identified, for a second factor or a step-up. When set, a
      * passkey of anyone else is refused as `wrong_credential`, even with a valid signature. Leave
-     * it out only for a sign-in that identifies the person by the passkey itself.
+     * it out only for a sign-in that identifies the person by the passkey itself; the response
+     * must then carry a user handle, or it is refused as `wrong_credential`.
      */
     userId?: string
     now?: NowFn
@@ -450,7 +478,10 @@ export async function verifyAuthentication(
   if (input.userId !== undefined && input.userId !== credential.userId) {
     return refuse("wrong_credential")
   }
+  // Section 7.2 step 6: a sign-in that identifies the person by the passkey alone needs the user
+  // handle, and it must name the credential's owner.
   const handle = response.response.userHandle
+  if (!handle && input.userId === undefined) return refuse("wrong_credential")
   if (handle && handle !== userHandle(credential.userId)) return refuse("wrong_credential")
   const client = checkClientData(rp, response.response.clientDataJSON, "webauthn.get", input)
   if (client !== true) return refuse(client)
@@ -469,6 +500,9 @@ export async function verifyAuthentication(
   if (!(await rpIdMatches(rp.id, auth.rpIdHash))) return refuse("wrong_rp_id")
   if (!auth.flags.up) return refuse("user_not_present")
   if (!auth.flags.uv) return refuse("user_not_verified")
+  if (credential.backupEligible !== undefined && credential.backupEligible !== auth.flags.be) {
+    return refuse("malformed")
+  }
   if (keyAlgorithm(credential.publicKey) !== "ok") return refuse("unsupported_algorithm")
 
   const clientDataHash = new Uint8Array(await crypto.subtle.digest("SHA-256", clientData))
@@ -572,9 +606,10 @@ function keyAlgorithm(publicKey: Uint8Array): "ok" | "unsupported" | "malformed"
   const alg = key.get(cose.COSEKEYS.alg)
   const kty = key.get(cose.COSEKEYS.kty)
   if (alg === cose.COSEALG.ES256) {
-    return kty === cose.COSEKTY.EC2 && key.get(cose.COSEKEYS.crv) === cose.COSECRV.P256
-      ? "ok"
-      : "unsupported"
+    if (kty !== cose.COSEKTY.EC2 || key.get(cose.COSEKEYS.crv) !== cose.COSECRV.P256) {
+      return "unsupported"
+    }
+    return onP256(key.get(cose.COSEKEYS.x), key.get(cose.COSEKEYS.y)) ? "ok" : "malformed"
   }
   if (alg === cose.COSEALG.RS256) {
     const n = key.get(cose.COSEKEYS.n)
@@ -583,6 +618,24 @@ function keyAlgorithm(publicKey: Uint8Array): "ok" | "unsupported" | "malformed"
       : "unsupported"
   }
   return "unsupported"
+}
+
+const P256_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn
+const P256_B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn
+
+/**
+ * Whether `(x, y)` is a point on P-256: two 32-byte coordinates below the field prime with
+ * y² = x³ − 3x + b. Deno's WebCrypto imports an off-curve point without complaint, so the check
+ * is written out instead of left to `importKey`.
+ */
+function onP256(x: unknown, y: unknown): boolean {
+  if (!(x instanceof Uint8Array) || !(y instanceof Uint8Array)) return false
+  if (x.byteLength !== 32 || y.byteLength !== 32) return false
+  const big = (bytes: Uint8Array) => BigInt(`0x${encodeHex(bytes)}`)
+  const [px, py] = [big(x), big(y)]
+  if (px >= P256_P || py >= P256_P) return false
+  const mod = (n: bigint) => ((n % P256_P) + P256_P) % P256_P
+  return mod(py * py) === mod(px * px * px - 3n * px + P256_B)
 }
 
 /** The bit length of a big-endian unsigned integer, leading zero bytes ignored. */
