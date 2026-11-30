@@ -785,6 +785,15 @@ describe("parseAmount", () => {
     expect(parseAmount("1.2.3", "USD", english).ok).toBe(false)
   })
 
+  it("refuses a fraction that holds anything but digits", () => {
+    for (const text of ["12.5a", "12.-5", "12. 5"]) {
+      expect(parseAmount(text, "USD", english)).toEqual({
+        ok: false,
+        error: { type: "invalid-characters" },
+      })
+    }
+  })
+
   it("reads space and apostrophe groups and lakh grouping", () => {
     expect(parseAmount("1\u00a0234,56", "EUR", { decimal: ",", group: " " }))
       .toEqual({ ok: true, value: 123456 })

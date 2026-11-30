@@ -20,7 +20,7 @@
  *  - No error contains a URL or a key. exchangerate-api.com takes its key in the URL path, so a
  *    transport failure is reported by class name only (`describeTransportError`), and an API
  *    failure by status and a fixed description. Replies are read under a 256 KiB cap, and every
- *    request is bounded by `AbortSignal.timeout`. Redirects are not followed.
+ *    request, the body read included, ends within one `timeoutMs`. Redirects are not followed.
  *
  * Reply shapes were recorded from the live APIs on 2026-11-04 (Frankfurter v2, CoinGecko's public
  * `/coins/{id}/history`, exchangerate-api.com's error reply) and taken from exchangerate-api.com's
@@ -58,7 +58,8 @@
  *   quota, a plan limit, a timeout or a server error is an error with the source's id and a `code`.
  * - **No error holds a URL or a key.** exchangerate-api.com takes its key in the URL path, so
  *   transport failures are reported by class name only. Replies are read under a 256 KiB cap, every
- *   request has a timeout (10 s by default), and redirects are not followed.
+ *   request has one timeout for its headers and body (10 s by default), and redirects are not
+ *   followed.
  * - **CoinGecko** needs a code-to-id map, because a coin's code is ambiguous there;
  *   `COINGECKO_COINS` covers ten common coins. With a coin as the base, one call prices it in every
  *   quote. With a currency as the base, each coin takes a call and its rate comes coin first (`BTC`
@@ -138,7 +139,10 @@ export interface ExchangeRateSource {
 export interface ExchangeRateClientOptions {
   /** Defaults to `globalThis.fetch`. */
   fetch?: typeof fetch
-  /** Per request; defaults to `DEFAULT_REQUEST_TIMEOUT_MS` (10 s). */
+  /**
+   * Per request, the headers and the body together; defaults to `DEFAULT_REQUEST_TIMEOUT_MS`
+   * (10 s).
+   */
   timeoutMs?: number
 }
 
@@ -241,6 +245,8 @@ const getJson = async (
 ): Promise<{ status: number; body: unknown } | RatesResult> => {
   const { source, timeoutMs } = transport
   const timedOut = () => failure(source, "timeout", `no reply within ${timeoutMs} ms`)
+  // One deadline for the whole call: the body read gets what the fetch left of it.
+  const deadline = Date.now() + timeoutMs
   const signal = AbortSignal.timeout(timeoutMs)
   let response: Response
   try {
@@ -264,7 +270,12 @@ const getJson = async (
   try {
     return {
       status: response.status,
-      body: await readBoundedJson(response, { maxBytes: MAX_REPLY_BYTES, timeoutMs }),
+      // The deadline ends a stalled body too, so no stall budget restarts per chunk.
+      body: await readBoundedJson(response, {
+        maxBytes: MAX_REPLY_BYTES,
+        timeoutMs: 0,
+        deadlineMs: deadline - Date.now(),
+      }),
     }
   } catch (cause) {
     if (isRequestTimeout(cause) || cause instanceof BodyReadTimeoutError || signal.aborted) {

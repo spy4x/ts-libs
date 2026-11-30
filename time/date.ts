@@ -322,7 +322,8 @@ const DATE_PATTERN_REGEXPS = new Map(
  * pattern or names a day the calendar lacks: `parseDateWithPattern("31.02.2026", "DD.MM.YYYY")`
  * is `null`, never 3 March. Surrounding spaces and a time after the date (`03.04.2026 14:05`) are
  * ignored; a day or month may have one digit. A two-digit year `00`–`69` is 2000–2069 and `70`–`99`
- * is 1970–1999, the POSIX `strptime` rule.
+ * is 1970–1999, the POSIX `strptime` rule. A four-digit year reads as written, `0000` included, as
+ * {@link parseIsoDate} reads it; a caller that wants only plausible years checks the range itself.
  */
 export function parseDateWithPattern(text: string, pattern: DatePattern): string | null {
   const regExp = DATE_PATTERN_REGEXPS.get(pattern)

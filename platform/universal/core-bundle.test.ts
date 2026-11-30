@@ -15,6 +15,7 @@
 
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
+import { fromFileUrl } from "@std/path"
 
 /** arktype's Standard Schema vendor name: in every bundle that carries arktype's `Type` class. */
 const ARKTYPE_MARKER = `"arktype"`
@@ -29,7 +30,7 @@ const ARKTYPE_MARKER = `"arktype"`
  * @throws When `deno bundle` fails, with its error output.
  */
 async function bundle(entry: string): Promise<string> {
-  const path = new URL(`./testdata/${entry}`, import.meta.url).pathname
+  const path = fromFileUrl(new URL(`./testdata/${entry}`, import.meta.url))
   const { success, stdout, stderr } = await new Deno.Command(`deno`, {
     args: [`bundle`, `--platform`, `browser`, `--minify`, path],
     stdout: `piped`,

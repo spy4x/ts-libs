@@ -110,6 +110,30 @@ describe("parseCsv", () => {
     })
   })
 
+  it("counts a CRLF as one line break in the line it reports", () => {
+    expect(parseCsv('a\r\nb\r\n"c')).toEqual({
+      ok: false,
+      error: { type: "unclosed-quote", line: 3 },
+    })
+    expect(parseCsv(`a\r\n\r\nb,${"x".repeat(9)}\r\n`, { maxFieldLength: 8 })).toEqual({
+      ok: false,
+      error: { type: "field-too-long", line: 3, maxFieldLength: 8 },
+    })
+  })
+
+  it("reads a file whose lines end in CR alone, as old Mac exports write them", () => {
+    expect(parseCsv("a,b\rc,d\r")).toEqual({ ok: true, value: [["a", "b"], ["c", "d"]] })
+    expect(parseCsv('h\r"x\r', { maxRows: 5 })).toEqual({
+      ok: false,
+      error: { type: "unclosed-quote", line: 2 },
+    })
+    expect(sniffCsv("Date;Amount\r01.02.2026;1,5\r02.02.2026;2,5\r").header).toBe(true)
+  })
+
+  it("keeps a CR inside a quoted field of a file whose lines end in LF", () => {
+    expect(parseCsv('a,"x\ry"\r\n')).toEqual({ ok: true, value: [["a", "x\ry"]] })
+  })
+
   it("drops a leading byte-order mark before it checks the limits", () => {
     expect(parseCsv('\uFEFF"a,b"\n', { maxColumns: 1 })).toEqual({ ok: true, value: [["a,b"]] })
   })
