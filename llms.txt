@@ -1094,6 +1094,7 @@ KeyValueStore	interface	@spy4x/platform/universal/key-value-store	Minimal synchr
 @spy4x/platform/universal/markdown	module	@spy4x/platform/universal/markdown	Markdown to HTML that is safe to put on a public page, even when the Markdown came from someone the page's visitors should not have to trust (an operator in an admin panel, a user's note).
 MarkdownComponent	interface	@spy4x/platform/universal/markdown	A component tag as written in the Markdown: its name, its props and where it is.
 MarkdownHeading	interface	@spy4x/platform/universal/markdown	One heading of a rendered document, for its table of contents.
+MarkdownOptions	interface	@spy4x/platform/universal/markdown	How renderMarkdown and renderMarkdownSegments render.
 MarkdownProblem	interface	@spy4x/platform/universal/markdown	A component tag line that could not be read.
 MarkdownProblemCode	type	@spy4x/platform/universal/markdown	What kind of problem a MarkdownProblem is, so an editor can word it in its own language: `nested` for a tag inside a list or a quote, `syntax` for a tag line that does not read.
 MarkdownSegment	type	@spy4x/platform/universal/markdown	A piece of a rendered document: a chunk of HTML, or a component tag between two chunks.
@@ -2598,4 +2599,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 e9a0127d8e257d55bfedac44677b272a16a1ec1afd4a23942ae56105fd9526cb
+# export surface: sha256 3c9cd680274c710f3b6ec06805e96c4bdb04267f72a86d14af81a61b0f4fea13
