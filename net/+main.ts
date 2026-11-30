@@ -71,7 +71,7 @@
  *
  * ```bash
  * deno run --allow-net server.ts                       # default resolver
- * deno test --no-prompt --allow-read --allow-env       # this package's tests: hermetic
+ * deno task test net/                                  # this package's tests: hermetic
  * ```
  *
  * `normalizeUrlShape()` and `bounded-body.ts` need no permissions at all.
