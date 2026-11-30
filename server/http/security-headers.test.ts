@@ -310,6 +310,28 @@ Deno.test(`the nginx rendering accepts what a real policy holds: quotes, colons,
   )
 })
 
+Deno.test(`the nginx rendering writes a value of 4093 bytes, the longest nginx loads`, () => {
+  const value = `a`.repeat(4093)
+  expect(nginxAddHeaders([[`content-security-policy`, value]])).toBe(
+    `add_header content-security-policy "${value}" always;\n`,
+  )
+})
+
+Deno.test(`the nginx rendering refuses a value over 4093 bytes, naming the header and its length`, () => {
+  for (const value of [`a`.repeat(4094), `é` + `a`.repeat(4092)]) {
+    let message = ``
+    try {
+      nginxAddHeaders([[`x-ok`, `fine`], [`content-security-policy`, value]])
+    } catch (error) {
+      message = (error as Error).message
+    }
+    expect(message).toContain(`The value of content-security-policy cannot be written`)
+    expect(message).toContain(`4094 bytes`)
+    expect(message).toContain(`4093 bytes`)
+    expect(message).not.toContain(value)
+  }
+})
+
 Deno.test(`the nginx rendering refuses a header name that is more than one word`, () => {
   for (const name of [``, `x evil`, `x-a;`, `x-a"`, `x-$a`, `x-a\n`, `x-a{`, `x:a`]) {
     expect(() => nginxAddHeaders([[name, `ok`]])).toThrow(`header name`)
