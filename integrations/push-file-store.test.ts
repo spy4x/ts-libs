@@ -242,16 +242,19 @@ describe("file push store: a file it cannot read", () => {
     expect(error.message).not.toContain("capability-path")
     expect(error.message).not.toContain("auth-secret")
     expect(error.message).not.toContain("unexpected")
+    expect(error.message).not.toContain("extra")
     expect(error.name).toBe("PushFileStoreError")
   })
 })
 
 describe("file push store: a stored entry the schema refuses", () => {
-  // Saved before 1.77.0 tightened the schema (an empty auth key, an http endpoint), and an entry
-  // with a field the schema does not know, whose name must not reach a report either.
+  // Saved before 1.77.0 tightened the schema (an empty auth key, an http endpoint), one with a
+  // missing key, and an entry with a field the schema does not know, whose name must not reach a
+  // report either.
   const oldEntries = [
     { ...subscription("capability-path"), keys: { auth: "", p256dh: "p256dh-secret" } },
     { ...subscription("x"), endpoint: "http://push.example.com/send/capability-path" },
+    { endpoint: "https://push.example.com/send/capability-path", keys: { auth: "a" } },
   ]
   const fileWithOldEntries = JSON.stringify({
     version: 1,
@@ -271,11 +274,24 @@ describe("file push store: a stored entry the schema refuses", () => {
     expect(names(await store.listByUser(USER))).toEqual(["phone", "laptop"])
     expect(await store.listByUser("someone-else")).toEqual([])
     expect(await store.state("runner").load()).toBe(1)
-    expect(dropped.slice(0, 3).map((entry) => entry.userId)).toEqual([
-      "owner",
-      "owner",
-      "someone-else",
+    expect(dropped).toEqual([
+      { userId: "owner", reason: "keys.auth" },
+      { userId: "owner", reason: "endpoint" },
+      { userId: "owner", reason: "keys.p256dh" },
+      { userId: "someone-else", reason: "an unknown field" },
     ])
+  })
+
+  it("reports each dropped entry once, however often the file is read", async () => {
+    const dropped: PushFileStoreDroppedEntry[] = []
+    const { store } = setup(
+      { onInvalidEntry: (entry) => dropped.push(entry) },
+      fakeFs({ [PATH]: fileWithOldEntries }),
+    )
+    await store.listByUser(USER)
+    await store.listByUser(USER)
+    await store.state("runner").load()
+    expect(dropped.length).toBe(4)
   })
 
   it("reports the user and the failing fields, never an endpoint, a key or a field's name", async () => {
@@ -285,7 +301,7 @@ describe("file push store: a stored entry the schema refuses", () => {
       fakeFs({ [PATH]: fileWithOldEntries }),
     )
     await store.listByUser(USER)
-    expect(dropped.length).toBe(3)
+    expect(dropped.length).toBe(4)
     for (const entry of dropped) {
       expect(Object.keys(entry).sort()).toEqual(["reason", "userId"])
       const text = JSON.stringify(entry)
@@ -304,7 +320,7 @@ describe("file push store: a stored entry the schema refuses", () => {
     try {
       const { store } = setup({}, fakeFs({ [PATH]: fileWithOldEntries }))
       expect(names(await store.listByUser(USER))).toEqual(["phone", "laptop"])
-      expect(warnings.length).toBe(3)
+      expect(warnings.length).toBe(4)
       const text = JSON.stringify(warnings)
       expect(text).toContain("owner")
       expect(text).not.toContain("capability-path")

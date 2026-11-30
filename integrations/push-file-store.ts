@@ -85,9 +85,10 @@ export interface FilePushSubscriptionStoreOptions {
   /** Most subscriptions one user keeps; the oldest goes first. Default 20. */
   maxPerUser?: number
   /**
-   * Called once per stored entry that a read drops because it fails `pushSubscriptionSchema`,
-   * such as one saved before the schema grew stricter. The report names the user and the failing
-   * fields only, never an endpoint or a key. By default it goes to `console.warn`. An error it
+   * Called when a read drops a stored entry because it fails `pushSubscriptionSchema`, such as
+   * one saved before the schema grew stricter: once per user and reason for the life of the
+   * store, however often the file is read. The report names the user and the failing fields
+   * only, never an endpoint or a key. By default it goes to `console.warn`. An error it
    * throws is ignored, so a broken logger never stops the valid entries from being served.
    */
   onInvalidEntry?: (entry: PushFileStoreDroppedEntry) => void
@@ -205,6 +206,7 @@ export function createFilePushSubscriptionStore(
   // Sets this store's temporary files apart from another process's; no runtime-specific pid.
   const instance = crypto.getRandomValues(new Uint32Array(1))[0]
   let sequence = 0
+  const reported = new Set<string>()
 
   const corrupt = (what: string) =>
     new PushFileStoreError("corrupt", `the push subscription file ${what}; it was left as it is`)
@@ -229,6 +231,10 @@ export function createFilePushSubscriptionStore(
   }
 
   function report(entry: PushFileStoreDroppedEntry): void {
+    // Reads repeat until a write drops the entry, so each user and reason is reported only once.
+    const reportKey = JSON.stringify([entry.userId, entry.reason])
+    if (reported.has(reportKey)) return
+    reported.add(reportKey)
     try {
       if (options.onInvalidEntry) options.onInvalidEntry(entry)
       else {
