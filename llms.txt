@@ -2485,6 +2485,7 @@ AgeStatus	interface	@spy4x/server/env-age64	A project's env-encryption posture: 
 CrlfNotSupportedError	class	@spy4x/server/env-age64	Thrown by parseEnvFile when the content uses CRLF line endings.
 EnvAssignment	interface	@spy4x/server/env-age64	One `KEY=value` (or `export KEY=value`) assignment.
 EnvEntry	interface	@spy4x/server/env-age64	One line of a parsed env file.
+EnvSearchOptions	interface	@spy4x/server/env-age64	Options shared by every function that searches a root for env files.
 GenerateAgeKeyResult	interface	@spy4x/server/env-age64	Result of generateAgeKey: where the key landed, and its recipient (safe to share).
 UnsupportedEnvSyntaxError	class	@spy4x/server/env-age64	Thrown by parseEnvFile on anything it can't safely round-trip.
 ageStatus	function	@spy4x/server/env-age64	Inspect `root`'s env files and key, without decrypting anything.
@@ -3335,4 +3336,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 1b034271beaf0d50061d6d363b0750f51c26e754c6df8b809ffbeecdd95915ae
+# export surface: sha256 141fa8729bf2041858b932c213d7e45d6894dccad251c09d6aa3de1f22b72d2b

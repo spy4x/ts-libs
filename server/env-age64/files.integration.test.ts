@@ -14,6 +14,7 @@ import { assertEquals, assertNotEquals, assertRejects } from "@std/assert"
 import { join } from "@std/path"
 import { createScratchFolder, removeScratchFolder } from "@integration-testing"
 import {
+  ageStatus,
   decryptEnvFiles,
   encryptEnvFiles,
   findEnvAgeFiles,
@@ -268,16 +269,34 @@ Deno.test("findEnvFiles: a leftover atomicWrite temp file is never picked up as 
 // `Deno.symlink`), which needs no write permission to read.
 const FIXTURES_URL = new URL("./__fixtures__", import.meta.url)
 
-Deno.test("findEnvFiles: refuses an env file reached through a symlink", async () => {
-  // The exact phrase, not just "symlink" — the fixture folder is itself named
-  // "symlink-discovery", so a looser substring check would pass even against an unrelated
-  // error (or no check at all) that happened to echo the folder's own path back.
+Deno.test("findEnvFiles: skips a symlinked env file, reports it, and still finds the others", async () => {
+  // The fixture holds `.env -> real-target.env` beside the regular `real-target.env`.
   const root = join(FIXTURES_URL.pathname, "symlink-discovery")
-  await assertRejects(
-    () => findEnvFiles(root),
-    Error,
-    "refusing to read an env file through a symlink",
-  )
+  const skipped: string[] = []
+  const found = await findEnvFiles(root, { onSkippedSymlink: (path) => skipped.push(path) })
+  assertEquals(found, [join(root, "real-target.env")])
+  assertEquals(skipped, [join(root, ".env")])
+})
+
+Deno.test("ageStatus: a symlinked env file is reported, not listed, and does not stop it", async () => {
+  const root = join(FIXTURES_URL.pathname, "symlink-discovery")
+  const skipped: string[] = []
+  const status = await ageStatus(root, { onSkippedSymlink: (path) => skipped.push(path) })
+  assertEquals(status.envFiles, [join(root, "real-target.env")])
+  assertEquals(skipped, [join(root, ".env")])
+})
+
+Deno.test("findEnvFiles: without a callback, warns on stderr with the symlink's path", async () => {
+  const root = join(FIXTURES_URL.pathname, "symlink-discovery")
+  const warnings: unknown[][] = []
+  const original = console.warn
+  console.warn = (...args: unknown[]) => warnings.push(args)
+  try {
+    await findEnvFiles(root)
+  } finally {
+    console.warn = original
+  }
+  assertEquals(warnings, [[`skipped an env file that is a symlink: ${join(root, ".env")}`]])
 })
 
 // ─── atomic write: modes, symlink and non-regular refusal ──────────────────────────────────

@@ -126,7 +126,9 @@
  * - Writing through a symlink, or over any non-regular file — the write is refused before it
  *   happens; nothing the symlink points to is ever touched. A named pipe, socket or device node
  *   found while scanning for env files is silently skipped rather than opened (opening a FIFO
- *   with nothing writing to it blocks forever).
+ *   with nothing writing to it blocks forever). An env file found as a symlink is never read: it
+ *   is skipped and named in a warning (`console.warn`, or the `onSkippedSymlink` option), and the
+ *   other files are still processed.
  * - A plaintext value found inside a `.env.age` during decrypt — a sign the file was hand-edited or
  *   corrupted, surfaced instead of silently passed through.
  * - Overwriting an existing `.age/key.txt` with a freshly generated one — race-free: the check can't
@@ -168,6 +170,7 @@ export {
   ageStatus,
   decryptEnvFiles,
   encryptEnvFiles,
+  type EnvSearchOptions,
   generateAgeKey,
   type GenerateAgeKeyResult,
   readAgeKey,
