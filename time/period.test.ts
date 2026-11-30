@@ -118,6 +118,12 @@ describe("periodSoFar", () => {
     expect(periodSoFar(november, { now, timeZone: "UTC" })).toEqual(november)
   })
 
+  it("returns the first day alone on a period's first day", () => {
+    const now = new Date("2026-11-01T00:00:00Z")
+    expect(periodSoFar(november, { now, timeZone: "UTC" }))
+      .toEqual(month("2026-11-01", "2026-11-01"))
+  })
+
   it("returns null for a period that has not started", () => {
     const now = new Date("2026-10-31T12:00:00Z")
     expect(periodSoFar(november, { now, timeZone: "UTC" })).toBeNull()
@@ -139,6 +145,11 @@ describe("samePartOf", () => {
       .toEqual(month("2028-02-01", "2028-02-29"))
     expect(samePartOf(month("2028-02-01", "2028-02-29"), month("2028-03-01", "2028-03-28")))
       .toEqual(month("2028-02-01", "2028-02-28"))
+  })
+
+  it("rejects a soFar range that ends before it starts", () => {
+    expect(() => samePartOf(month("2026-10-01", "2026-10-31"), month("2026-11-03", "2026-11-01")))
+      .toThrow(RangeError)
   })
 })
 

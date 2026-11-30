@@ -180,10 +180,12 @@ export function periodSoFar(period: Period, options: PeriodNow): Period | null {
  *
  * @param other The period to cut, usually the one before (`shiftPeriod(period, -1)`).
  * @param soFar The range whose length is matched, usually from {@link periodSoFar}.
+ * @throws {RangeError} When `soFar` ends before it starts, which would give an inverted range.
  * @throws When either range holds a value that is not a `YYYY-MM-DD` date.
  */
 export function samePartOf(other: Period, soFar: DateRange): Period {
   const days = (parseIsoDate(soFar.to) - parseIsoDate(soFar.from)) / MS_PER_DAY
+  if (days < 0) throw new RangeError(`soFar ends before it starts: ${soFar.from} to ${soFar.to}`)
   const to = addDays(other.from, days)
   return { ...other, to: parseIsoDate(to) < parseIsoDate(other.to) ? to : other.to }
 }

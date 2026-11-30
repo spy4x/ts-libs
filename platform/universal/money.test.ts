@@ -576,6 +576,13 @@ describe("allocate", () => {
     expect(() => allocate(100, [0, 0])).toThrow(/a weight above zero/)
     expect(() => allocate(1.5, [1])).toThrow(/safe integer, got 1.5/)
   })
+
+  it("never returns -0 for a zero part of a negative or a -0 amount", () => {
+    // toEqual alone does not tell 0 from -0; Object.is does.
+    const parts = [...allocate(-1, [1, 1]), ...allocate(-0, [1, 1]), ...allocate(-5, [0, 1])]
+    expect(parts).toEqual([-1, 0, 0, 0, 0, -5])
+    for (const index of [1, 2, 3, 4]) expect(Object.is(parts[index], 0)).toBe(true)
+  })
 })
 
 /** An exchange rate dated and sourced like a real one, for the conversion tests. */
@@ -646,6 +653,15 @@ describe("convertMoney", () => {
     expect(() => convertMoney(1, "EUR", "USD", rate("EUR", "USD", "1.1", "2026/11/03")))
       .toThrow(RangeError)
   })
+
+  it("refuses a rate date the calendar does not have, and accepts 29 February of a leap year", () => {
+    for (const date of ["2026-13-45", "2026-00-10", "2026-02-29", "2026-04-31", "2026-11-00"]) {
+      expect(() => convertMoney(1, "EUR", "USD", rate("EUR", "USD", "1.1", date)))
+        .toThrow(`an exchange rate date is YYYY-MM-DD, got ${date}`)
+    }
+    expect(convertMoney(100, "EUR", "USD", rate("EUR", "USD", "1.1", "2028-02-29")))
+      .toEqual({ ok: true, value: 110 })
+  })
 })
 
 describe("crossRate", () => {
@@ -669,11 +685,21 @@ describe("crossRate", () => {
     })
   })
 
-  it("keeps 20 significant digits of a rate that does not end", () => {
+  it("rounds a rate that does not end up at its 20th significant digit", () => {
     const derived = crossRate(rate("EUR", "USD", "3"), rate("EUR", "VND", "1"))
-    expect(derived.ok && derived.value.rate).toBe("0.33333333333333333333")
+    expect(derived.ok && derived.value.rate).toBe("0.33333333333333333334")
     const back = crossRate(rate("EUR", "USD", "3"), rate("EUR", "VND", "2"))
     expect(back.ok && back.value.rate).toBe("0.66666666666666666667")
+    const exact = crossRate(rate("EUR", "USD", "4"), rate("EUR", "VND", "1"))
+    expect(exact.ok && exact.value.rate).toBe("0.25")
+  })
+
+  it("keeps an exact half-unit tie rounding away from zero through a derived rate", () => {
+    // One USD buys 1/12 VND, so $6 is exactly half a dong and $-6 minus half a dong.
+    const derived = crossRate(rate("EUR", "USD", "12"), rate("EUR", "VND", "1"))
+    if (!derived.ok) throw new Error(`expected a derived rate, got ${derived.error}`)
+    expect(convertMoney(600, "USD", "VND", derived.value)).toEqual({ ok: true, value: 1 })
+    expect(convertMoney(-600, "USD", "VND", derived.value)).toEqual({ ok: true, value: -1 })
   })
 
   it("returns wrong-pair for rates that share no currency, or both", () => {

@@ -761,7 +761,8 @@ export function allocate(amount: number, weights: readonly number[]): number[] {
     remainders[a] === remainders[b] ? a - b : remainders[a] > remainders[b] ? -1 : 1
   )
   for (let k = 0; left > 0n; k++, left--) parts[order[k]]++
-  return parts.map((part) => part === 0n ? 0 : Number(amount < 0 ? -part : part))
+  // Negating the BigInt, not the number: a BigInt has no -0, so a zero part stays a plain 0.
+  return parts.map((part) => Number(amount < 0 ? -part : part))
 }
 
 /**
@@ -802,7 +803,8 @@ export interface ConvertMoneyOptions {
  * result past `Number.MAX_SAFE_INTEGER` is `err("unsafe")`.
  *
  * @throws {RangeError} When `amount` is not a safe integer, a code is blank, or `rate` is
- * malformed: a rate that is not a decimal string above zero, or a date that is not `YYYY-MM-DD`.
+ * malformed: a rate that is not a decimal string above zero, or a date that is not a
+ * `YYYY-MM-DD` day the calendar has.
  */
 export function convertMoney(
   amount: number,
@@ -843,8 +845,10 @@ const CROSS_RATE_DIGITS = 20
  * The rate between the two other currencies of two rates that share one: from `EUR`→`USD` and
  * `EUR`→`VND` it derives `USD`→`VND`, `left`'s other currency as the base and `right`'s as the
  * quote. Either rate may be quoted either way round. Its `date` is the older of the two, and its
- * `source` is the one source, or both joined by `", "`. The derived rate is rounded half away from
- * zero to 20 significant digits, far below a unit of any safe amount.
+ * `source` is the one source, or both joined by `", "`. A derived rate that does not end in 20
+ * significant digits is rounded up at the 20th, far below a unit of any safe amount, so an exact
+ * half-unit tie of a base→quote conversion still rounds away from zero. Converting quote→base
+ * with such a rate can still miss a tie; convert through the two published rates when that matters.
  *
  * Rates that share no currency, or both, are `err("wrong-pair")`.
  *
@@ -888,7 +892,12 @@ function readRate(
   if (!match || units === 0n) {
     throw new RangeError(`an exchange rate is a decimal string above zero, got ${rate.rate}`)
   }
-  if (!DATE_PATTERN.test(rate.date)) {
+  // A round trip through `Date` refuses a day the calendar lacks, such as 2026-02-29.
+  const day = new Date(`${rate.date}T00:00:00Z`)
+  if (
+    !DATE_PATTERN.test(rate.date) || Number.isNaN(day.getTime()) ||
+    day.toISOString().slice(0, 10) !== rate.date
+  ) {
     throw new RangeError(`an exchange rate date is YYYY-MM-DD, got ${rate.date}`)
   }
   return { base, quote, units, scale: 10n ** BigInt(match[2]?.length ?? 0) }
@@ -909,14 +918,15 @@ function divideHalfAwayFromZero(numerator: bigint, denominator: bigint): bigint 
 
 /**
  * The positive fraction `numerator / denominator` as a decimal string with at least `digits`
- * significant digits, rounded half away from zero, without trailing zeros: `(1n, 3n, 4)` is
- * `"0.3333"`.
+ * significant digits, rounded up, without trailing zeros: `(1n, 3n, 4)` is `"0.3334"`. Rounding
+ * up, not to nearest, keeps a product that is exactly half a unit at or above the half.
  */
 function significantDecimal(numerator: bigint, denominator: bigint, digits: number): string {
   const floor = 10n ** BigInt(digits - 1)
   let places = 0
   while (numerator * 10n ** BigInt(places) / denominator < floor) places++
-  const scaled = divideHalfAwayFromZero(numerator * 10n ** BigInt(places), denominator)
+  const shifted = numerator * 10n ** BigInt(places)
+  const scaled = (shifted + denominator - 1n) / denominator
   const text = scaled.toString().padStart(places + 1, `0`)
   const cut = text.length - places
   const fraction = text.slice(cut).replace(/0+$/, ``)
