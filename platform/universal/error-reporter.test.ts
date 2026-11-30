@@ -8,6 +8,7 @@ import {
   scrubText,
   scrubUrl,
 } from "./error-reporter.ts"
+import { SCHEMELESS_CREDENTIALS, SPACE_IN_PASSWORD } from "./error-reporter-patterns.ts"
 
 const DSN = "https://abc123@errors.example.com/7"
 
@@ -273,6 +274,16 @@ describe("a report's free text", () => {
     expect(body).not.toContain("REST")
   })
 
+  it("sends nothing of a password in a message line read as a Firefox frame", async () => {
+    for (const line of ["postgres://app:12/REST@db/app:1:2", "app:12/REST@db/app:1:2"]) {
+      const { sent, reporter } = setup()
+
+      await reporter.report(new Error(`boom\n${line}`))
+
+      expect(String(sent[0].init.body)).not.toContain("REST")
+    }
+  })
+
   it("masks a secret in the name of the thrown error type", async () => {
     const { sent, reporter } = setup()
     const error = new Error("x")
@@ -440,6 +451,56 @@ describe("scrubUrl", () => {
     expect(scrubUrl("/assets/a.js?v=SECRETX")).toBe("/assets/a.js")
     expect(scrubUrl("a.js#SECRETX")).toBe("a.js")
   })
+
+  it("keeps a Vite dev address whose path starts with an at sign after the port", () => {
+    expect(scrubUrl("http://localhost:5173/@fs/app/src/main.ts")).toBe(
+      "http://localhost:5173/@fs/app/src/main.ts",
+    )
+    expect(scrubUrl("http://localhost:5173/node_modules/.pnpm/react@18.3.1/index.js")).toBe(
+      "http://localhost:5173/node_modules/.pnpm/react@18.3.1/index.js",
+    )
+  })
+
+  it("keeps the origin and path of an address with a colon and an at sign in its query", () => {
+    expect(scrubUrl("https://app.example.com/page?t=12:30&u=bob@x.com")).toBe(
+      "https://app.example.com/page",
+    )
+    expect(scrubUrl("http://host/x?a=1:2@b")).toBe("http://host/x")
+  })
+
+  it("shows nothing of a password with a question mark or an at sign before a slash", () => {
+    expect(scrubUrl("https://app:12?REST@db/app")).toBe("https://<REDACTED>")
+    expect(scrubUrl("https://app:12@RE/ST@db/app")).toBe("https://<REDACTED>")
+  })
+
+  it("shows nothing of a non-web address whose at sign stands in a later segment", () => {
+    for (
+      const url of [
+        "postgres://app:12/x/REST@db/app",
+        "postgres://app:12//REST@db/app",
+        "postgres://app:12/REST/@db",
+        "postgres://app:12/@REST@db",
+        "postgres://a/b/c:REST@db",
+      ]
+    ) expect(scrubUrl(url)).toBe("postgres://<REDACTED>")
+  })
+
+  // The price of keeping Vite addresses: the platform reads this as host, port and path.
+  it("keeps an https address with a port and an at sign in a later segment", () => {
+    expect(scrubUrl("https://app:12/x/REST@db/app")).toBe("https://app:12/x/REST@db/app")
+  })
+
+  it("checks 100,000 characters of colons and slashes in under a second", () => {
+    const started = performance.now()
+    for (const scheme of ["a", "https"]) {
+      scrubUrl(`${scheme}://${":".repeat(100_000)}`)
+      scrubUrl(`${scheme}://x/${":".repeat(100_000)}`)
+      scrubUrl(`${scheme}://x:${"/".repeat(100_000)}`)
+      scrubUrl(`${scheme}://x:1/${"@".repeat(100_000)}`)
+    }
+
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
 })
 
 describe("scrubText", () => {
@@ -474,6 +535,78 @@ describe("scrubText", () => {
       expect(scrubText(text)).toBe("connect postgres://<REDACTED> failed")
     })
   }
+
+  const leaking: [string, string][] = [
+    ["an authorization value after an equals sign", "authorization=Basic abc,REST"],
+    ["a password with a space in a URL", "connect postgres://app:pa ssREST@db/app failed"],
+    ["a quoted password whose quote never closes", 'password="a REST'],
+    ["a single-quoted password whose quote never closes", "password='a REST"],
+    ["an address that starts with two slashes", "connect //app:REST@db/app failed"],
+    ["an address without a scheme", "connect app:REST@db.example.com:5432/app failed"],
+    ["an address whose scheme follows an underscore", "x _postgres://app:REST@db/app"],
+    ["an address whose scheme follows a digit", "x 1postgres://app:REST@db/app"],
+    ["a password named after an address", "postgres://host,password: REST"],
+  ]
+  for (const [name, text] of leaking) {
+    it(`shows nothing of ${name}`, () => {
+      expect(scrubText(text)).not.toContain("REST")
+    })
+  }
+
+  it("keeps the host of an address without a scheme, and package specifiers", () => {
+    expect(scrubText("connect app:REST@db.example.com:5432/app failed")).toBe(
+      "connect <REDACTED>@db.example.com:5432/app failed",
+    )
+    expect(scrubText("cannot load npm:react@18.3.1 or jsr:@std/assert@1.0.0")).toBe(
+      "cannot load npm:react@18.3.1 or jsr:@std/assert@1.0.0",
+    )
+    expect(scrubText("load node:fs@x or write to mailto:bob@example.com")).toBe(
+      "load node:fs@x or write to mailto:bob@example.com",
+    )
+  })
+
+  it("keeps the field name before an address without a scheme", () => {
+    expect(scrubText("url=app:REST@db")).toBe("url=<REDACTED>@db")
+  })
+
+  for (const [name, space] of [["spaces", " "], ["tabs", "\t"]]) {
+    it(`masks an address followed by 4,000 ${name} in under a second`, () => {
+      const started = performance.now()
+      scrubText(`invalid redirect a://a:${space.repeat(4000)}`)
+
+      expect(performance.now() - started).toBeLessThan(1000)
+    })
+  }
+
+  it("matches 100,000 characters of the worst shapes with each new pattern in under a second", () => {
+    const inputs = [
+      ...`=,;:"'({ \t`.split("").map((c) => c.repeat(100_000)),
+      ...["a:", "a=", "=a:", "a://a: ", "a://a:\t", "_a://", "//a:", " a:/"].map((unit) =>
+        unit.repeat(100_000 / unit.length)
+      ),
+      `a://a:${" ".repeat(100_000)}`,
+    ]
+    const slow: string[] = []
+    for (const pattern of [SPACE_IN_PASSWORD, SCHEMELESS_CREDENTIALS]) {
+      for (const input of inputs) {
+        const started = performance.now()
+        input.replace(pattern, "")
+        const elapsed = performance.now() - started
+        if (elapsed > 1000) slow.push(`${pattern.source} on ${JSON.stringify(input.slice(0, 8))}`)
+      }
+    }
+
+    expect(slow).toEqual([])
+  })
+
+  it("masks 100,000 characters of the new shapes, cut to 4,000, in under a second", () => {
+    const started = performance.now()
+    for (const unit of ["a:", "a://a: ", 'password="', "_a://", "a ", "//a:"]) {
+      scrubText(unit.repeat(100_000 / unit.length))
+    }
+
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
 
   it("masks 4,000 characters of repeated secret names in under 200 ms", () => {
     const started = performance.now()
@@ -871,15 +1004,10 @@ describe("scrubText on generated messages", () => {
 
   /**
    * The shapes in which a marker is shown, on `main` as well as here. `shape` is matched against
-   * the message, and `shows` lists the markers that message may show.
+   * the message, and `shows` lists the markers that message may show. None is left: a space in the
+   * password, the last one, is masked since #982.
    */
-  const STILL_SHOWN: { why: string; shape: RegExp; shows: string[] }[] = [
-    {
-      why: "a space in the password ends the address, and no pattern takes the next word for one",
-      shape: /app:40917 zqpwtail@/,
-      shows: ["40917", "zqpwtail", "zqinva", "zqinvb", "zqcode", "zqmail", "zqdom"],
-    },
-  ]
+  const STILL_SHOWN: { why: string; shape: RegExp; shows: string[] }[] = []
 
   it("shows no marker of a secret position, but in the shapes listed as still shown", () => {
     const messages = generatedMessages()

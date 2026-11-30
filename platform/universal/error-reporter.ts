@@ -12,6 +12,7 @@
  * @module
  */
 
+import { SCHEMELESS_CREDENTIALS, SPACE_IN_PASSWORD } from "./error-reporter-patterns.ts"
 import { uuidV7 } from "./uuid.ts"
 
 /** Where a report goes: the envelope URL and the public key a DSN carries. */
@@ -110,18 +111,43 @@ const SECRET_NAME = String
   .raw`(?:pass(?:word|wd)?|pwd|token|secret|api[_-]?key|auth(?:orization)?|cookie|session|otp)`
 
 /**
+ * An http(s) or ws(s) address whose password may hold a `/`, `?`, `#` or `\`: a host with a `:`
+ * followed by a first part (path segment, query or fragment) with an `@` after its start, or a
+ * first part with a `:` and then an `@`. Each run stops at its first `:` or break, so the pattern
+ * takes linear time.
+ */
+const PASSWORD_IN_WEB_PATH =
+  /^[a-z][a-z\d+.-]*:\/\/(?:[^/?#\\:]*:[^/?#\\]*[/?#\\][^/?#\\@]+@|[^/?#\\]*[/?#\\][^/?#\\:]*:[^/?#\\@]*@)/i
+/** Schemes whose addresses the platform parses as the web does, with a host, port and path. */
+const WEB_SCHEMES = ["http:", "https:", "ws:", "wss:"]
+
+/**
  * `url` as origin and path only, with credentials, query and fragment dropped.
  *
  * A password that holds a `/`, `?`, `#` or `\` ends the host early, so the platform reads the rest
- * of it as the path. So an address with a `:` and one of those characters between its `://` and
- * its last `@` is masked whole, as `scheme://<REDACTED>`: `postgres://app:12/a@db/app` shows
- * nothing. An `@` in a path without a `:` before it, as in `https://jsr.io/@std/…`, stays.
+ * of it as the path or query. So an address is masked whole, as `scheme://<REDACTED>`, when a `:`
+ * and one of those characters stand anywhere between its `://` and its last `@`
+ * (`postgres://app:12/x/a@db/app`, `postgres://ap/p:12@db/app`, `postgres://a/b/c:REST@db`).
+ *
+ * An http(s) or ws(s) address is masked so only when the `@` stands in the first part after the
+ * host and not at its start: `https://app:12/a@db/app`. Such an address with a port and an `@`
+ * at the start of a segment (`http://localhost:5173/@fs/…`), in a later segment
+ * (`…/.pnpm/react@18.3.1/…`) or in a query after a path (`/page?t=12:30&u=bob@x.com`) is a page or
+ * a dev server's module, and stays. The price: an http(s) or ws(s) password that starts with a
+ * port number, holds a `/` and has its `@` in a later segment or at the start of one still shows
+ * its part after the first `/`: `https://app:12/x/REST@db/app`, `https://app:12/REST/@db`,
+ * `https://app:12/@REST@db`. The platform reads each as host `app`, port 12 and a path, the same
+ * as a Vite address. Every other scheme is masked in these shapes.
  */
 export function scrubUrl(url: string, redactPathAfter: string[] = []): string {
   try {
     const parsed = new URL(url)
+    // Any other scheme: a `:` and one of those characters anywhere before the last `@`.
     const beforeAt = /^[a-z][a-z\d+.-]*:\/\/(.*)@/is.exec(url)?.[1] ?? ""
-    if (beforeAt.includes(":") && /[/?#\\]/.test(beforeAt)) return `${parsed.protocol}//${MASK}`
+    const hidesPassword = WEB_SCHEMES.includes(parsed.protocol)
+      ? PASSWORD_IN_WEB_PATH.test(url)
+      : beforeAt.includes(":") && /[/?#\\]/.test(beforeAt)
+    if (hidesPassword) return `${parsed.protocol}//${MASK}`
     const segments = parsed.pathname.split("/")
     for (let i = 1; i < segments.length; i++) {
       if (redactPathAfter.includes(segments[i - 1]) && segments[i]) segments[i] = MASK
@@ -138,8 +164,12 @@ export function scrubUrl(url: string, redactPathAfter: string[] = []): string {
   }
 }
 
-/** An address in free text: its scheme and `://`, then all up to a space, quote or bracket. */
-const ADDRESS = /\b([a-z][a-z\d+.-]{0,30}:\/\/)[^\s"'<>)]+/gi
+/**
+ * An address in free text: its scheme and `://`, then all up to a space, quote or bracket, but a
+ * last `:`, which may start the value of a secret name (`postgres://host,password: …`). The scheme
+ * may follow a `_` or a digit, as in `_postgres://…`.
+ */
+const ADDRESS = /([a-z][a-z\d+.-]{0,30}:\/\/)[^\s"'<>)]*[^\s"'<>):]/gi
 /**
  * Text up to its last character that may end an address or its host: the start of a path, query or
  * fragment, a separator between fields, a quote or a bracket.
@@ -153,13 +183,13 @@ const UNSURE = "://@"
 /** An address marked `UNSURE`, with the rest of its word. */
 const UNSURE_TO_END = /:\/\/@\S*/g
 /**
- * Anything named like a secret, then its value: quoted, with escaped quotes inside, or else up to
- * the end of its word. The runs around the name are bounded, so that a long run of names such as
- * `otp-otp-…` takes linear time.
+ * Anything named like a secret, then its value: quoted, with escaped quotes inside, to the end of
+ * its line when the quote never closes, or else up to the end of its word. The runs around the
+ * name are bounded, so that a long run of names such as `otp-otp-…` takes linear time.
  */
 const SECRET_VALUE = new RegExp(
   String
-    .raw`(["']?[\w-]{0,40}${SECRET_NAME}[\w-]{0,40}["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)`,
+    .raw`(["']?[\w-]{0,40}${SECRET_NAME}[\w-]{0,40}["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|["'][^\n]*|\S+)`,
   "gi",
 )
 
@@ -293,17 +323,20 @@ export function scrubCommand(command: string): string {
  * Free text with the secrets it may carry masked: URLs lose their query, `Bearer` values, and the
  * value of anything named like a password, token, cookie or key.
  *
- * Such a value is masked up to its closing quote when quoted, past any escaped quote (`\"`), and
- * otherwise up to the end of its word, past a `,`, `;`, `&` or brace: `password=a,b` loses `a,b`.
- * An unquoted value at the end of a JSON object written without spaces takes the closing brace
- * with it.
+ * Such a value is masked up to its closing quote when quoted, past any escaped quote (`\"`), to the
+ * end of its line when the quote never closes, and otherwise up to the end of its word, past a `,`,
+ * `;`, `&` or brace: `password=a,b` loses `a,b`. An unquoted value at the end of a JSON object
+ * written without spaces takes the closing brace with it. A header written as `authorization=` is
+ * masked to the end of its line, as one written with `:`.
  *
  * A URL's credentials go too. Where they end cannot always be told, so a URL is masked with the
  * rest of its word, as `scheme://<REDACTED>`, when a `/`, `?`, `#`, `&`, `=`, `,`, `;`, `\`, quote
  * or bracket stands after its `://` and an `@` stands later in the same word. That is a password
  * that holds such a character, and also a URL with an `@` in its path or query, or one followed
- * without a space by text that holds an `@`. A password with a space in it is not found: the
- * address ends at the space.
+ * without a space by text that holds an `@`. A password with up to three spaces is dropped when
+ * no `/`, `?`, `#` or `@` stands before its `@`. Credentials without a scheme (`//app:pass@db`,
+ * `app:pass@db.example.com`) become `<REDACTED>@`, except after `npm:`, `jsr:`, `node:` and
+ * `mailto:`.
  *
  * Secrets known by their shape go whatever names them: a PEM private key block to its end line
  * (or the end of the text), an age secret key, and tokens known by their prefix
@@ -313,7 +346,13 @@ export function scrubText(text: string, redactPathAfter: string[] = []): string 
   return cutAtWord(text)
     .replace(PEM_PRIVATE_KEY, MASK)
     // A header line is secret to its end: `Cookie: a=1; b=2`, `Authorization: Basic …`.
-    .replace(/\b(authorization|proxy-authorization|set-cookie|cookie)\s*:[^\n]*/gi, `$1: ${MASK}`)
+    .replace(
+      /\b(authorization|proxy-authorization|set-cookie|cookie)\s*[:=][^\n]*/gi,
+      `$1: ${MASK}`,
+    )
+    .replace(SPACE_IN_PASSWORD, "$1@")
+    // Before the addresses: their unsure marker `://@` reads as credentials without a scheme.
+    .replace(SCHEMELESS_CREDENTIALS, `$1$2${MASK}@`)
     .replace(/\S+/g, (word) => scrubAddresses(word, redactPathAfter))
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]*/g, MASK)
     .replace(AGE_SECRET_KEY, MASK)
@@ -352,7 +391,9 @@ function parseFrames(stack: string, redactPathAfter: string[]): Frame[] {
     // below slow down sharply on long input.
     const line = raw.trim().slice(0, MAX_FRAME_LINE)
     const v8 = /^at (?:(.*?) \()?(.*?):(\d+):(\d+)\)?$/.exec(line)
-    const gecko = /^(.*?)@(.*?):(\d+):(\d+)$/.exec(line)
+    // A function name never holds a `:`; an address with credentials in a message line does
+    // (`postgres://app:12/a@db/app:1:2`), and its part before the `@` would be kept as the name.
+    const gecko = /^([^:]*?)@(.*?):(\d+):(\d+)$/.exec(line)
     const match = v8 ?? gecko
     if (!match) continue
     const [, fn, file, lineno, colno] = match
