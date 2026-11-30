@@ -227,6 +227,8 @@ describe("createTranslator", () => {
       catalogs: [{ source: { by: "By {name}" }, translation: { by: "كتبه {name}" } }],
     })
     expect(t("by", { name: "\u2068Team (EU)\u2069" })).toBe("كتبه \u2068Team (EU)\u2069")
+    expect(t("by", { name: "\u2068a\u2069b\u2069" })).toBe("كتبه \u2068\u2068a\u2069b\u2069\u2069")
+    expect(t("by", { name: "\u2068\u2067a\u2069" })).toBe("كتبه \u2068\u2068\u2067a\u2069\u2069")
   })
 
   it("leaves inserted values unwrapped in English", () => {
