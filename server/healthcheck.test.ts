@@ -2,15 +2,18 @@ import { assertEquals, assertRejects, assertStrictEquals, assertThrows } from "@
 import {
   DEFAULT_PORT,
   DEFAULT_TIMEOUT_MS,
+  denoConnector,
   healthcheckExitCode,
   HealthcheckTimeoutError,
   LOOPBACK_HOSTS,
+  nodeConnector,
   type ProbeConnection,
   type ProbeConnector,
   type ProbeFetcher,
   probeLoopback,
   resolveHealthcheckPort,
   runHealthcheck,
+  runtimeConnector,
   withDeadline,
 } from "./healthcheck.ts"
 
@@ -150,6 +153,21 @@ Deno.test("healthcheck: a hanging connect fails when the deadline fires", async 
   await manual.fire()
   assertEquals(await pending, { healthy: false, reason: "connect_failed" })
   assertEquals(manual.cleared.length, 1, "the deadline timer was not cleared")
+})
+
+Deno.test("healthcheck: a socket that opens after the deadline fired is closed", async () => {
+  const manual = manualTimer()
+  const socket = closableSocket()
+  let open: (connection: ProbeConnection) => void = () => {}
+  const connector: ProbeConnector = {
+    connect: () => new Promise<ProbeConnection>((resolve) => open = resolve),
+  }
+  const pending = probeLoopback({ port: 3000, connector, timeoutMs: 50, timer: manual.timer })
+  await manual.fire()
+  assertEquals(await pending, { healthy: false, reason: "connect_failed" })
+  open(socket.connection)
+  await Promise.resolve()
+  assertEquals(socket.closed, true, "the late socket was left open")
 })
 
 Deno.test("healthcheck: a zero timeout disables the deadline", async () => {
@@ -299,6 +317,88 @@ Deno.test("healthcheck: runHealthcheck passes the exit code to the process exit"
     },
   }).catch(() => undefined)
   assertEquals(exits, [0, 1])
+})
+
+/**
+ * Runs `fn` with the named properties of `target` replaced, `undefined` removing one, and restores
+ * every one after `fn` settles, even when it throws.
+ */
+async function withProperties<T>(
+  target: object,
+  values: Record<string, unknown>,
+  fn: () => T | Promise<T>,
+): Promise<T> {
+  const saved = Object.keys(values).map((name) =>
+    [name, Object.getOwnPropertyDescriptor(target, name)] as const
+  )
+  for (const [name, value] of Object.entries(values)) {
+    if (value === undefined) delete (target as Record<string, unknown>)[name]
+    else Object.defineProperty(target, name, { value, configurable: true, writable: true })
+  }
+  try {
+    return await fn()
+  } finally {
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(target, name, descriptor)
+    }
+  }
+}
+
+Deno.test("healthcheck: runHealthcheck exits through Deno.exit by default on Deno", async () => {
+  const exits: number[] = []
+  const socket = closableSocket()
+  await withProperties(
+    Deno,
+    { exit: (code: number) => void exits.push(code) },
+    () =>
+      runHealthcheck({ port: 3000, connector: staticConnector(socket.connection), timeoutMs: 0 }),
+  )
+  assertEquals(exits, [0])
+})
+
+Deno.test("healthcheck: runHealthcheck exits through process.exit by default without Deno", async () => {
+  const exits: number[] = []
+  const socket = closableSocket()
+  const process = { exit: (code: number) => void exits.push(code) }
+  await withProperties(
+    globalThis,
+    { Deno: undefined, process },
+    () =>
+      runHealthcheck({ port: 3000, connector: staticConnector(socket.connection), timeoutMs: 0 }),
+  )
+  assertEquals(exits, [0])
+})
+
+/** Replaces the connect of both runtime connectors, recording which one the call reached. */
+function recordConnectors(fn: () => Promise<unknown>) {
+  const reached: string[] = []
+  const fake = (name: string) => () => {
+    reached.push(name)
+    return Promise.resolve(closableSocket().connection)
+  }
+  return withProperties(
+    denoConnector,
+    { connect: fake("deno") },
+    () => withProperties(nodeConnector, { connect: fake("node") }, fn),
+  ).then(() => reached)
+}
+
+Deno.test("healthcheck: runtimeConnector connects through Deno.connect on Deno", async () => {
+  const reached = await recordConnectors(() =>
+    runtimeConnector.connect({ hostname: "127.0.0.1", port: 3000 })
+  )
+  assertEquals(reached, ["deno"])
+})
+
+Deno.test("healthcheck: runtimeConnector connects through node:net without Deno", async () => {
+  const reached = await recordConnectors(() =>
+    withProperties(
+      globalThis,
+      { Deno: undefined },
+      () => runtimeConnector.connect({ hostname: "127.0.0.1", port: 3000 }),
+    )
+  )
+  assertEquals(reached, ["node"])
 })
 
 Deno.test("healthcheck: the probe port comes from HEALTHCHECK_PORT, then PORT", () => {

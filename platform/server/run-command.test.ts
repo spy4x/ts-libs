@@ -259,4 +259,37 @@ describe("nodeSpawner", () => {
       error: "spawn tool ENOENT",
     })
   })
+
+  it("hands the abort signal to node's spawn", async () => {
+    const { calls, spawn } = fakeNode((child) => child.emit("close", 0, null))
+    const signal = new AbortController().signal
+    await runCommand(["tool"], { spawn, signal })
+    expect(calls[0].options.signal).toBe(signal)
+  })
+})
+
+describe("runCommand without an injected spawner", () => {
+  // Only the Deno side is tested: the Node side loads the real `node:child_process`, and
+  // `run-command.ts` has no seam to fake that loader for the default spawner.
+  it("runs the command through Deno.Command on Deno", async () => {
+    const built: { command: string; args: string[] }[] = []
+    class FakeCommand {
+      constructor(command: string, options: SpawnOptions) {
+        built.push({ command, args: options.args })
+      }
+      output() {
+        return Promise.resolve({ success: true, code: 0, ...bytes("from deno", "") })
+      }
+    }
+    const saved = Object.getOwnPropertyDescriptor(Deno, "Command")!
+    Object.defineProperty(Deno, "Command", { value: FakeCommand, configurable: true })
+    let result
+    try {
+      result = runCommand(["tool", "a"])
+    } finally {
+      Object.defineProperty(Deno, "Command", saved)
+    }
+    expect(await result).toMatchObject({ success: true, stdout: "from deno" })
+    expect(built).toEqual([{ command: "tool", args: ["a"] }])
+  })
 })

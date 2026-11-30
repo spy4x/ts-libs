@@ -256,7 +256,12 @@ export async function probeLoopback(options: HealthcheckOptions): Promise<ProbeR
     connection = await withDeadline(
       firstAnswer(
         loopbackAddresses(hostname),
-        (address) => connector.connect({ hostname: address, port }),
+        // A socket that opens after the deadline fired has lost the race: nobody else closes it.
+        (address) =>
+          connector.connect({ hostname: address, port }).then((connection) => {
+            if (timedOut) connection.close()
+            return connection
+          }),
         () => timedOut,
       ),
       timeoutMs,

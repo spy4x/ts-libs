@@ -168,3 +168,53 @@ describe("shutdownSignal", () => {
     expect(reported.map((error) => (error as Error).message)).toEqual(["cannot remove SIGINT"])
   })
 })
+
+/**
+ * Runs `fn` with the named globals replaced, `undefined` removing one, and restores every one
+ * before returning, even when `fn` throws.
+ */
+function withGlobals<T>(globals: Record<string, unknown>, fn: () => T): T {
+  const saved = Object.keys(globals).map((name) =>
+    [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  )
+  for (const [name, value] of Object.entries(globals)) {
+    if (value === undefined) delete (globalThis as Record<string, unknown>)[name]
+    else Object.defineProperty(globalThis, name, { value, configurable: true })
+  }
+  try {
+    return fn()
+  } finally {
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+    }
+  }
+}
+
+describe("shutdownSignal without injected listeners", () => {
+  it("listens through Deno.addSignalListener on Deno", () => {
+    const fake = fakeSignals()
+    const Deno = {
+      addSignalListener: fake.addSignalListener,
+      removeSignalListener: fake.removeSignalListener,
+    }
+    withGlobals({ Deno, process: { on: () => {}, off: () => {} } }, () => {
+      const signal = shutdownSignal()
+      expect(fake.listening()).toEqual(["SIGINT", "SIGTERM"])
+      fake.fire("SIGTERM")
+      expect(signal.aborted).toBe(true)
+      expect(fake.count()).toBe(0)
+    })
+  })
+
+  it("listens through process.on on a runtime without Deno, as Node and Bun are", () => {
+    const fake = fakeSignals()
+    const process = { on: fake.addSignalListener, off: fake.removeSignalListener }
+    withGlobals({ Deno: undefined, process }, () => {
+      const signal = shutdownSignal()
+      expect(fake.listening()).toEqual(["SIGINT", "SIGTERM"])
+      fake.fire("SIGINT")
+      expect(signal.aborted).toBe(true)
+      expect(fake.count()).toBe(0)
+    })
+  })
+})
