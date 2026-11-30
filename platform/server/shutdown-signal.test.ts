@@ -1,28 +1,29 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
+import type { OsSignal } from "./process.ts"
 import { shutdownSignal, ShutdownSignalError } from "./shutdown-signal.ts"
 
-/** An in-memory stand-in for `Deno.addSignalListener`/`Deno.removeSignalListener`. */
-function fakeSignals(options: { refuse?: Deno.Signal; stuck?: Deno.Signal } = {}) {
-  const listeners = new Map<Deno.Signal, Set<() => void>>()
+/** An in-memory stand-in for a runtime's `addSignalListener` and `removeSignalListener`. */
+function fakeSignals(options: { refuse?: OsSignal; stuck?: OsSignal } = {}) {
+  const listeners = new Map<OsSignal, Set<() => void>>()
   return {
-    addSignalListener(signal: Deno.Signal, handler: () => void) {
+    addSignalListener(signal: OsSignal, handler: () => void) {
       if (signal === options.refuse) throw new TypeError(`${signal} is not supported`)
       const set = listeners.get(signal) ?? new Set()
       set.add(handler)
       listeners.set(signal, set)
     },
-    removeSignalListener(signal: Deno.Signal, handler: () => void) {
+    removeSignalListener(signal: OsSignal, handler: () => void) {
       if (signal === options.stuck) throw new Error(`cannot remove ${signal}`)
       listeners.get(signal)?.delete(handler)
     },
     /** Deliver `signal` to every listener registered for it now. */
-    fire(signal: Deno.Signal) {
+    fire(signal: OsSignal) {
       for (const handler of [...(listeners.get(signal) ?? [])]) handler()
     },
     /** How many listeners are registered for `signal`. */
-    countFor(signal: Deno.Signal): number {
+    countFor(signal: OsSignal): number {
       return listeners.get(signal)?.size ?? 0
     },
     /** How many listeners are registered across every signal. */
@@ -31,7 +32,7 @@ function fakeSignals(options: { refuse?: Deno.Signal; stuck?: Deno.Signal } = {}
       for (const set of listeners.values()) total += set.size
       return total
     },
-    listening(): Deno.Signal[] {
+    listening(): OsSignal[] {
       return [...listeners].filter(([, set]) => set.size > 0).map(([signal]) => signal)
     },
   }

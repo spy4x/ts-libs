@@ -108,6 +108,15 @@ describe("isFsError", () => {
     expect(isFsError(fsError("AlreadyExists", "there"), "AlreadyExists")).toBe(true)
   })
 
+  it("recognises IsADirectory and NotADirectory from Node's EISDIR and ENOTDIR", () => {
+    const folder = Object.assign(new Error("EISDIR: illegal operation"), { code: "EISDIR" })
+    const file = Object.assign(new Error("ENOTDIR: not a directory"), { code: "ENOTDIR" })
+    expect(isFsError(folder, "IsADirectory")).toBe(true)
+    expect(isFsError(file, "NotADirectory")).toBe(true)
+    expect(isFsError(folder, "NotADirectory")).toBe(false)
+    expect(isFsError(file, "IsADirectory")).toBe(false)
+  })
+
   it("rejects another kind, another code and anything that is not an Error", () => {
     expect(isFsError(new Deno.errors.NotFound("gone"), "AlreadyExists")).toBe(false)
     expect(isFsError(Object.assign(new Error("denied"), { code: "EACCES" }), "NotFound")).toBe(
