@@ -94,16 +94,23 @@ export function sitemapXml(entries: readonly SitemapEntry[]): string {
     `${urls.join("")}</urlset>\n`
 }
 
-/** `lang` in its canonical form (case fixed, deprecated codes replaced), or `x-default`; anything else is refused. */
+/**
+ * `lang` in its canonical form (case fixed, deprecated codes replaced), or `x-default` given in any
+ * case; anything else is refused.
+ */
 function hreflangTag(lang: string): string {
-  if (lang === "x-default") return lang
+  if (lang.toLowerCase() === "x-default") return "x-default"
   try {
     const [tag] = Intl.getCanonicalLocales(lang)
     if (tag !== undefined) return tag
   } catch {
     // RangeError: not a BCP 47 tag; refused below with the value named.
   }
-  throw new Error(`sitemap alternate lang must be a BCP 47 language tag, received: ${lang}`)
+  // `Intl` rejects grandfathered tags such as `i-klingon`; say so, since they look valid.
+  const reason = /^i-/i.test(lang) ? " (grandfathered tags are not supported)" : ""
+  throw new Error(
+    `sitemap alternate lang must be a BCP 47 language tag or x-default${reason}, received: ${lang}`,
+  )
 }
 
 /** `value` safe inside an XML element body or a double- or single-quoted attribute. */

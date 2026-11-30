@@ -624,9 +624,11 @@ describe("sitemapXml images", () => {
       { url: "https://shop.example/shirt", images: ["https://cdn.shop.example/a.jpg?w=1&h=2"] },
     ])
 
+    const urlset = `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"` +
+      ` xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">`
     expect(xml).toBe(
       `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+${urlset}
   <url>
     <loc>https://shop.example/shirt</loc>
     <image:image>
@@ -699,8 +701,41 @@ describe("sitemapXml alternates", () => {
     ]
     const xml = sitemapXml(without.map((entry) => ({ ...entry, alternates: [] })))
 
-    expect(xml).toBe(sitemapXml(without))
-    expect(xml).not.toContain("xmlns:xhtml")
+    const urlset = `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"` +
+      ` xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">`
+    expect(xml).toBe(
+      `<?xml version="1.0" encoding="UTF-8"?>
+${urlset}
+  <url>
+    <loc>https://shop.example/</loc>
+    <image:image>
+      <image:loc>https://cdn.shop.example/a.jpg</image:loc>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://shop.example/en/</loc>
+  </url>
+</urlset>
+`,
+    )
+  })
+
+  it("writes x-default in lower case whatever case it is given in", () => {
+    const xml = sitemapXml([{
+      url: "https://shop.example/",
+      alternates: [{ lang: "X-Default", url: "https://shop.example/" }],
+    }])
+
+    expect(xml).toContain(`hreflang="x-default"`)
+  })
+
+  it("names the reason when it refuses a grandfathered tag", () => {
+    expect(() =>
+      sitemapXml([{
+        url: "https://shop.example/",
+        alternates: [{ lang: "i-klingon", url: "https://shop.example/" }],
+      }])
+    ).toThrow("grandfathered")
   })
 
   it("refuses a language tag that is not BCP 47", () => {
@@ -709,7 +744,7 @@ describe("sitemapXml alternates", () => {
         url: "https://shop.example/",
         alternates: [{ lang: "en_US!", url: "https://shop.example/" }],
       }])
-    ).toThrow("sitemap alternate lang must be a BCP 47 language tag, received: en_US!")
+    ).toThrow("sitemap alternate lang must be a BCP 47 language tag or x-default, received: en_US!")
   })
 
   it("refuses a relative alternate address", () => {
