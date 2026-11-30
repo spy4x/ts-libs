@@ -338,3 +338,46 @@ Deno.test("emailButton refuses a javascript: href, a relative href and a non-hex
     "EmailButtonOptions.color",
   )
 })
+
+/** Links whose scheme is fine but which carry a character a plain-text part would print raw. */
+const UNPRINTABLE_LINKS = [
+  "https://example.com/u\nSite: https://evil.example",
+  "https://example.com/u\r\nx",
+  "https://example.com/u\tx",
+  "https://example.com/u x",
+  "https://example.com/u\u0000x",
+  "https://example.com/u\u007fx",
+  "https://example.com/u x",
+  "https://example.com/u\u0085x",
+  "https://example.com/u‮x",
+]
+
+Deno.test("emailButton refuses an href with a character outside printable ASCII", () => {
+  const ok = { href: "https://example.com", label: "Go", background: "#000", color: "#fff" }
+  for (const href of UNPRINTABLE_LINKS) {
+    assertThrows(
+      () => emailButton({ ...ok, href }),
+      TypeError,
+      "EmailButtonOptions.href must contain only printable ASCII",
+      `href ${JSON.stringify(href)} must be refused`,
+    )
+  }
+})
+
+Deno.test("refuses a brand link with a character outside printable ASCII", () => {
+  for (const brandUrl of UNPRINTABLE_LINKS) {
+    assertThrows(
+      () => htmlWrap({ body: "<p>hi</p>", brand: "Ben & Co", brandUrl }),
+      TypeError,
+      "HtmlShellOptions.brandUrl must contain only printable ASCII",
+      `brandUrl ${JSON.stringify(brandUrl)} must be refused`,
+    )
+  }
+})
+
+Deno.test("takes an international brand link once serialised with URL", () => {
+  const raw = "https://bücher.example/straße"
+  assertThrows(() => htmlWrap({ body: "", brand: "B", brandUrl: raw }), TypeError, "printable")
+  const html = htmlWrap({ body: "", brand: "B", brandUrl: new URL(raw).href })
+  assertStringIncludes(html, `<a href="https://xn--bcher-kva.example/stra%C3%9Fe"`)
+})
