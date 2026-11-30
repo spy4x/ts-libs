@@ -216,6 +216,14 @@ describe("startIntervalRunner", () => {
     }
   })
 
+  it("accepts an interval of exactly 2 147 483 647 ms, the longest a timer takes", () => {
+    const timers = fakeTimers()
+
+    startIntervalRunner({ task: () => {}, intervalMs: 2_147_483_647, onError: () => {}, timers })
+
+    expect(timers.scheduled).toEqual([2_147_483_647])
+  })
+
   it("with tickTimeoutMs, reports a task that never settles and runs the next tick", async () => {
     const timers = fakeTimers()
     const reported: unknown[] = []

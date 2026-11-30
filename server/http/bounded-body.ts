@@ -282,8 +282,8 @@ export const FORM_BODY_INVALID = "Request body is not a form"
  * `timeoutMs`.
  * @throws {HTTPException} 400 ({@link FORM_BODY_INVALID}) when the request has no `content-type`,
  * names a type that is not a form, or its body does not parse as that form.
- * @throws TypeError when the body was already read: that is a mistake in the server, not in the
- * request, so it is not turned into a 400.
+ * @throws TypeError when the body was already read, or another reader holds its stream: that is a
+ * mistake in the server, not in the request, so it is not turned into a 400.
  * @throws Any other error unchanged, such as the `RangeError` for a `maxBytes` that is not a
  * positive finite number (`0`, a negative value, `NaN` or `Infinity`), which Hono answers with 500,
  * not 413, because the cap is the server's mistake.
@@ -292,7 +292,10 @@ export async function readFormBody(
   request: Request,
   options: BodyReadOptions = {},
 ): Promise<FormData> {
-  if (request.bodyUsed) throw new TypeError("readFormBody: the request body was already read")
+  // A locked body is being read elsewhere: as much the server's mistake as one read to the end.
+  if (request.bodyUsed || request.body?.locked) {
+    throw new TypeError("readFormBody: the request body was already read")
+  }
   try {
     return await parseBoundedFormData(request, options)
   } catch (error) {

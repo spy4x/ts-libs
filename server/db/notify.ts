@@ -44,13 +44,16 @@
  *   `NotifyPayloadTooLargeError` before it sends anything. A value with no JSON form throws a
  *   `TypeError`.
  * - **A channel name is 1 to 63 bytes.** Postgres cuts a longer name short in `LISTEN` and refuses it
- *   in `pg_notify`, so both functions throw a `RangeError` for one.
+ *   in `pg_notify`, so both functions throw a `RangeError` for one. They also refuse the name of an
+ *   `Object.prototype` member (`constructor`, `toString`, `__proto__`): postgres.js keeps its
+ *   channels in a plain object and fails on such a name with an unrelated `TypeError`.
  * - **The listener trusts nothing.** Anyone who can reach the database can send on a channel. A
  *   payload that is not JSON, or that the arktype `schema` refuses, is dropped, and `onMessage` gets
  *   the schema's output.
- * - **A failing handler does not end the process.** An error `onMessage` throws, or a promise it
- *   rejects, goes to `onError` (default `console.error`): thrown further, it would surface in the
- *   client's socket handler.
+ * - **A failing handler does not end the process.** An error `onMessage` throws, or a promise or
+ *   other thenable it rejects, goes to `onError`. Without an `onError`, the error goes to
+ *   `console.error`. Thrown further, it would surface in the client's socket handler, so an
+ *   `onError` that throws is caught too, and its error goes to `console.error`.
  * - **Reconnecting is postgres.js's.** The client keeps one connection of its own for listening and
  *   subscribes again when it drops. After such a reconnect its own `unlisten` no longer removes the
  *   handler, so the returned stop function also switches the handler off itself. The listening
@@ -94,12 +97,20 @@ export class NotifyPayloadTooLargeError extends RangeError {
 
 const encoder = new TextEncoder()
 
-/** Throws a `RangeError` unless both `LISTEN` and `pg_notify` take `channel` as it is. */
+/**
+ * Throws a `RangeError` unless both `LISTEN` and `pg_notify` take `channel` as it is, and
+ * postgres.js can keep it: its `channels` is a plain object, so a name like `constructor` already
+ * "exists" there and the client fails with an unrelated `TypeError`.
+ */
 function assertChannel(channel: string): void {
   const bytes = typeof channel === "string" ? encoder.encode(channel).length : 0
-  if (bytes === 0 || bytes > MAX_NOTIFY_CHANNEL_BYTES || channel.includes("\0")) {
+  if (
+    bytes === 0 || bytes > MAX_NOTIFY_CHANNEL_BYTES || channel.includes("\0") ||
+    channel in Object.prototype
+  ) {
     throw new RangeError(
-      `a channel name is 1 to ${MAX_NOTIFY_CHANNEL_BYTES} bytes long and holds no NUL character`,
+      `a channel name is 1 to ${MAX_NOTIFY_CHANNEL_BYTES} bytes long, holds no NUL character ` +
+        `and is not the name of an Object.prototype member`,
     )
   }
 }
@@ -121,8 +132,9 @@ function assertChannel(channel: string): void {
  *
  * @throws NotifyPayloadTooLargeError when the JSON text is over the limit.
  * @throws TypeError when `payload` has no JSON form (`undefined`, a function, a cycle, a `BigInt`).
- * @throws RangeError when `channel` is empty, longer than {@link MAX_NOTIFY_CHANNEL_BYTES} bytes
- * or holds a NUL character.
+ * @throws RangeError when `channel` is empty, longer than {@link MAX_NOTIFY_CHANNEL_BYTES} bytes,
+ * holds a NUL character or is the name of an `Object.prototype` member, as {@link listenJson}
+ * refuses it.
  */
 export async function announceJson(
   sql: Sql | Transaction,
@@ -149,8 +161,8 @@ export interface JsonListenerOptions<S extends Type> {
   onMessage: (message: S["infer"]) => void | Promise<void>
   /**
    * Called when `onMessage` or `onListen` throws or rejects. The error is never rethrown: it would
-   * surface inside the database client's socket handler and could end the process. Default:
-   * `console.error`.
+   * surface inside the database client's socket handler and could end the process. For the same
+   * reason, an error `onError` throws goes to `console.error`. Default: `console.error`.
    */
   onError?: (error: unknown) => void
   /**
@@ -182,8 +194,9 @@ export interface JsonListenerOptions<S extends Type> {
  * including the `onError` for an async `onMessage` or `onListen` that rejects later.
  * The listening connection closes with `sql.end()`.
  *
- * @throws RangeError when `channel` is empty, longer than {@link MAX_NOTIFY_CHANNEL_BYTES} bytes
- * or holds a NUL character.
+ * @throws RangeError when `channel` is empty, longer than {@link MAX_NOTIFY_CHANNEL_BYTES} bytes,
+ * holds a NUL character or is the name of an `Object.prototype` member (`constructor`,
+ * `toString`, `__proto__`), which postgres.js cannot keep apart from its own.
  */
 export async function listenJson<S extends Type>(
   sql: Sql,
@@ -196,9 +209,16 @@ export async function listenJson<S extends Type>(
     ((error: unknown) => console.error(`listenJson: the handler of ${channel} failed`, error))
   let stopped = false
   // An async `onMessage` or `onListen` can reject after the stop function ran; that failure
-  // belongs to a listener the caller already closed, so it is not reported.
+  // belongs to a listener the caller already closed, so it is not reported. A throwing reporter
+  // is caught too: this runs inside the client's socket callback, or in a `catch` handler where a
+  // throw would become an unhandled rejection.
   const onError = (error: unknown) => {
-    if (!stopped) handleError(error)
+    if (stopped) return
+    try {
+      handleError(error)
+    } catch (failure) {
+      console.error(`listenJson: the onError of ${channel} threw`, error, failure)
+    }
   }
 
   const subscription = await sql.listen(channel, (payload) => {
@@ -212,8 +232,8 @@ export async function listenJson<S extends Type>(
     try {
       const message = schema(value)
       if (isArkErrors(message)) return
-      const done = onMessage(message as S["infer"])
-      if (done instanceof Promise) done.catch(onError)
+      // `Promise.resolve` also adopts a thenable that is not a native `Promise`.
+      Promise.resolve(onMessage(message as S["infer"])).catch(onError)
     } catch (error) {
       onError(error)
     }

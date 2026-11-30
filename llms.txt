@@ -633,7 +633,7 @@ deviceName	function	@spy4x/net/user-agent	A short name a person recognises their
 @spy4x/platform	module	@spy4x/platform	`@spy4x/platform` — universal helpers only.
 @spy4x/platform/api	module	@spy4x/platform/api	`@spy4x/platform/api` — the browser side of the API result convention.
 ApiError	interface	@spy4x/platform/api	One failure `apiFetch` can report: an HTTP status, a message meant to be shown as-is, and the server's machine-readable `code` when the error body carried one.
-ApiFetchInit	interface	@spy4x/platform/api	The options apiFetch takes: every `fetch` option plus a timeout.
+ApiFetchInit	interface	@spy4x/platform/api	The options apiFetch takes: every `fetch` option, a timeout and the `fetch` to call.
 ApiResult	type	@spy4x/platform/api	Outcome of apiFetch: the parsed body on success, or a typed error on failure.
 DEFAULT_TIMEOUT_MS	constant	@spy4x/platform/api	How long apiFetch waits for an answer by default, in milliseconds: 30 seconds.
 INVALID_REPLY_CODE	constant	@spy4x/platform/api	The `code` of the error result for a reply that does not match the schema.
@@ -2612,4 +2612,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 e26f01f28df94c4a2bacbf78008510ae10c26b9294caf411203d45d2cbf4a917
+# export surface: sha256 75e0d2126f586989b2ba9d08a059d37b02fe4db27a2dc5e10a25e27a86a31ebc

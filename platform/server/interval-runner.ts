@@ -10,7 +10,10 @@ import { systemTimerPort, type TimerPort } from "./throttled-saver.ts"
 export interface IntervalRunnerOptions {
   /** The work of one tick. A rejection or a throw is reported, and the next tick still runs. */
   task: () => unknown
-  /** Milliseconds between the end of one tick and the start of the next. Positive and finite. */
+  /**
+   * Milliseconds between the end of one tick and the start of the next. Positive and at most
+   * 2 147 483 647 (about 24.8 days), the longest delay a timer takes.
+   */
   intervalMs: number
   /**
    * Called with the error of every failed tick. It must not throw; if it does, the error is
