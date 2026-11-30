@@ -99,7 +99,8 @@ export type ReminderNotifyResult = "delivered" | "retry" | "drop"
  * What a reader says about one source of tasks, such as one CalDAV list: its tasks' iCalendar
  * texts, or the error its read failed with. The error goes to `onError` unchanged, with the step
  * `"list-tasks"`, so name the source in it. The other sources' reminders are sent in the same
- * tick; this one's are sent on its next successful read, once.
+ * tick; this one's are sent on its next successful read, once. An entry with an `error` key
+ * counts as failed, whatever the key holds.
  */
 export type ReminderSourceResult =
   | { source: string; tasks: readonly string[] }
@@ -113,7 +114,8 @@ export interface ReminderRunnerOptions {
    *
    * A reader of several sources, such as several CalDAV lists, may instead answer one
    * {@link ReminderSourceResult} per source, so that one failing source does not hold back the
-   * others. A rejection still fails the whole read.
+   * others. A rejection still fails the whole read. Answer a source you could not read as
+   * `{ source, error }`: a source left out counts as one with no tasks, and is not retried.
    */
   listTasks: (
     signal: AbortSignal,
