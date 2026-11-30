@@ -1,7 +1,68 @@
-import { assert, assertEquals } from "@std/assert"
-import { cleanText, createJsonTransport, REDACTED, sendJson } from "./_json-request.ts"
+import { assert, assertEquals, assertStringIncludes } from "@std/assert"
+import {
+  cleanText,
+  createJsonTransport,
+  type JsonRequest,
+  PUBLIC_READ,
+  REDACTED,
+  sendJson,
+} from "./_json-request.ts"
 
 const SECRET = "s3cr3t/TOKEN+value="
+
+const READ: JsonRequest = {
+  ...PUBLIC_READ,
+  service: "test",
+  url: "https://api.example.com/x",
+  headers: new Headers(),
+  maxBytes: 16,
+}
+
+/** A transport whose fetch answers `respond()` and counts calls. */
+const transportFor = (respond: () => Response) => {
+  let calls = 0
+  const transport = createJsonTransport({
+    fetch: (() => (calls++, Promise.resolve(respond()))) as typeof fetch,
+    sleep: () => Promise.resolve(),
+  })
+  if (typeof transport === "string") throw new Error(transport)
+  return { transport, calls: () => calls }
+}
+
+Deno.test("fails an answer over the byte cap without retrying it", async () => {
+  const { transport, calls } = transportFor(() => new Response(JSON.stringify("x".repeat(64))))
+  const result = await sendJson(transport, READ)
+  assertEquals(result.ok, false)
+  assertStringIncludes(result.ok ? "" : result.message, "test answer unreadable (")
+  assertEquals(calls(), 1)
+})
+
+Deno.test("reads an answer under the byte cap", async () => {
+  const { transport } = transportFor(() => new Response(`{"a":1}`))
+  const result = await sendJson(transport, READ)
+  assertEquals(result.ok ? result.body : result.message, { a: 1 })
+})
+
+Deno.test("a public read keeps provider text out of the message and adds the hint", async () => {
+  const { transport } = transportFor(() =>
+    new Response(`{"error":"echo ${SECRET}"}`, { status: 403 })
+  )
+  const result = await sendJson(transport, { ...READ, hints: { 403: "no access" } })
+  assertEquals(result.ok ? "" : result.message, "test answered HTTP 403: no access")
+})
+
+Deno.test("replaces a secret with the request's own marker", async () => {
+  const { transport } = transportFor(() =>
+    new Response(`{"error":"bad ${SECRET}"}`, { status: 401 })
+  )
+  const result = await sendJson(transport, {
+    ...READ,
+    secrets: [SECRET],
+    redactAs: "<REDACTED:API_KEY>",
+    detail: undefined,
+  })
+  assertEquals(result.ok ? "" : result.message, "test answered HTTP 401: bad <REDACTED:API_KEY>")
+})
 
 Deno.test("turns each run of control characters in provider text into one space", () => {
   assertEquals(cleanText("bad\u0000\u001b[31m\ntoken\u007fend\r\n", []), "bad [31m token end")

@@ -19,7 +19,12 @@
  */
 
 import { type } from "arktype"
-import { createReadTransport, getJson, type ReadClientOptions } from "./_read.ts"
+import {
+  createJsonTransport,
+  type JsonClientOptions,
+  PUBLIC_READ,
+  sendJson,
+} from "./_json-request.ts"
 import type { ShareResults } from "./share-results.ts"
 
 const API = "https://hn.algolia.com/api/v1"
@@ -29,13 +34,13 @@ const MAX_BYTES = 4 * 1024 * 1024
 export const HACKERNEWS_SEARCH_LIMIT = 100
 
 /** Options for {@link readHackerNewsItemResults}: the story's id or its discussion address. */
-export interface ReadHackerNewsItemResultsOptions extends ReadClientOptions {
+export interface ReadHackerNewsItemResultsOptions extends JsonClientOptions {
   id?: number | string
   url?: string
 }
 
 /** Options for {@link findHackerNewsStoriesByUrl}. */
-export interface FindHackerNewsStoriesByUrlOptions extends ReadClientOptions {
+export interface FindHackerNewsStoriesByUrlOptions extends JsonClientOptions {
   /** The address the stories link to, `http` or `https`. */
   url: string
 }
@@ -146,10 +151,11 @@ export const readHackerNewsItemResults = async (
         : "invalid options: id must be a positive integer",
     )
   }
-  const transport = createReadTransport(options)
+  const transport = createJsonTransport(options)
   if (typeof transport === "string") return failure(transport)
 
-  const outcome = await getJson(transport, {
+  const outcome = await sendJson(transport, {
+    ...PUBLIC_READ,
     service: "hacker news",
     url: `${API}/search?tags=story,story_${id}&hitsPerPage=1`,
     headers: new Headers(HEADERS),
@@ -184,7 +190,7 @@ export const findHackerNewsStoriesByUrl = async (
   }
   const wanted = normalise(options.url)
   if (wanted === undefined) return failure("invalid options: url must be an http or https URL")
-  const transport = createReadTransport(options)
+  const transport = createJsonTransport(options)
   if (typeof transport === "string") return failure(transport)
 
   const query = new URLSearchParams({
@@ -193,7 +199,8 @@ export const findHackerNewsStoriesByUrl = async (
     tags: "story",
     hitsPerPage: String(HACKERNEWS_SEARCH_LIMIT),
   })
-  const outcome = await getJson(transport, {
+  const outcome = await sendJson(transport, {
+    ...PUBLIC_READ,
     service: "hacker news",
     url: `${API}/search?${query}`,
     headers: new Headers(HEADERS),
