@@ -185,6 +185,85 @@ function scrubAddresses(word: string, redactPathAfter: string[]): string {
   })
 }
 
+/** The longest word a cut drops whole: longer than any token, shorter than a blob of text. */
+const MAX_CUT_WORD = 200
+
+/**
+ * `text` cut to `MAX_TEXT` characters. A word of at most `MAX_CUT_WORD` characters that the cut
+ * splits is dropped, so the first part of a token, too short for its pattern, is never kept; a
+ * longer one stays, so a message without spaces is not emptied.
+ */
+function cutAtWord(text: string): string {
+  if (text.length <= MAX_TEXT) return text
+  const cut = text.slice(0, MAX_TEXT)
+  const last = /\S+$/.exec(cut)?.[0] ?? ""
+  return /\S/.test(text[MAX_TEXT]) && last.length <= MAX_CUT_WORD
+    ? cut.slice(0, cut.length - last.length)
+    : cut
+}
+
+/** A PEM private key block, to its end line or, cut short, to the end of the text. */
+const PEM_PRIVATE_KEY =
+  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g
+/** An age secret key, as `age-keygen` prints it. */
+const AGE_SECRET_KEY = /\bAGE-SECRET-KEY-1[0-9A-Z]+/gi
+/**
+ * Tokens known by their prefix: GitHub (`ghp_`, `gho_`, `ghs_`, `ghu_`, `ghr_`, `github_pat_`),
+ * GitLab (`glpat-`), Anthropic and OpenAI (`sk-`), Stripe (`sk_live_`, `sk_test_`, `rk_live_`,
+ * `rk_test_`), Slack (`xoxb-` and the like), npm (`npm_`) and AWS access key ids (`AKIA`, `ASIA`).
+ */
+const PREFIXED_TOKEN =
+  /\b(?:gh[opsur]_\w{16,}|github_pat_\w{16,}|glpat-[\w-]{16,}|sk-[\w-]{16,}|[rs]k_(?:live|test)_\w{8,}|xox[abeprs]-[\w-]{8,}|npm_\w{16,}|(?:AKIA|ASIA)[A-Z0-9]{16})/g
+
+/** A value in a command: quoted, past escaped quotes, or else up to the next space. */
+const COMMAND_VALUE = String.raw`("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`
+/** Where a command word starts: the text's start, a space or a shell separator. */
+const WORD_START = String.raw`(^|[\s;&|(])`
+/** Words that make a name secret in a command, wider than `SECRET_NAME`: `KEY`, `PASS`, `AUTH`. */
+const COMMAND_SECRET_NAME = String
+  .raw`(?:key|token|secret|pass(?:word|wd)?|pwd|credentials?|auth|cookie|session|otp)`
+/** `NAME=value` whose name holds a secret word: `GH_TOKEN=…`, `DB_PASS=…`, `NTFY_KEY=…`. */
+const SECRET_ASSIGNMENT = new RegExp(
+  String
+    .raw`${WORD_START}([A-Za-z_][\w.-]{0,60}?${COMMAND_SECRET_NAME}[\w.-]{0,60}=)${COMMAND_VALUE}`,
+  "gi",
+)
+/** A flag that names a secret and its value, after `=` or a space: `--token x`, `--api-key=x`. */
+const SECRET_FLAG = new RegExp(
+  String
+    .raw`${WORD_START}(--?[\w-]{0,40}(?:password|passwd|token|secret|api-key|auth-token)[\w-]{0,40}(?:=|\s+))${COMMAND_VALUE}`,
+  "gi",
+)
+/** `-u user:password`, `--user user:password` and `--user=user:password`, as curl takes them. */
+const USER_FLAG = new RegExp(
+  String.raw`${WORD_START}((?:-u|--user)(?:=|\s+))("[^"]*"|'[^']*'|[^\s:]+:\S+)`,
+  "g",
+)
+/** The password MySQL's tools take attached to `-p`: `mysql -pX`, `mysqldump -u a -pX`. */
+const MYSQL_PASSWORD = /(\bmysql\w*\b[^|;&\n]*?\s-p)([^\s-]\S*)/g
+/** The password after `-p`, for the tools whose `-p` is one: `sshpass`, `docker login`. */
+const PASSWORD_P_FLAG = new RegExp(
+  String
+    .raw`(\b(?:sshpass|(?:docker|podman|nerdctl|buildah|skopeo|helm registry|oras) login)\b[^|;&\n]*?\s-p\s+)${COMMAND_VALUE}`,
+  "g",
+)
+
+/**
+ * A shell command with the secrets it may carry masked: everything {@link scrubText} masks, then
+ * what only a command says: `NAME=value` whose name holds a secret word, flags that name a secret
+ * (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of
+ * `sshpass` and the registry logins. Kept apart from `scrubText`, which masks error text: there a
+ * `-p` or a `key=` means something else, and masking it would hide what the error says.
+ */
+export function scrubCommand(command: string): string {
+  return scrubText(command)
+    .replace(SECRET_ASSIGNMENT, `$1$2${MASK}`)
+    .replace(SECRET_FLAG, `$1$2${MASK}`)
+    .replace(USER_FLAG, `$1$2${MASK}`)
+    .replace(MYSQL_PASSWORD, `$1${MASK}`)
+    .replace(PASSWORD_P_FLAG, `$1${MASK}`)
+}
+
 /**
  * Free text with the secrets it may carry masked: URLs lose their query, `Bearer` values, and the
  * value of anything named like a password, token, cookie or key.
@@ -200,13 +279,20 @@ function scrubAddresses(word: string, redactPathAfter: string[]): string {
  * that holds such a character, and also a URL with an `@` in its path or query, or one followed
  * without a space by text that holds an `@`. A password with a space in it is not found: the
  * address ends at the space.
+ *
+ * Secrets known by their shape go whatever names them: a PEM private key block to its end line
+ * (or the end of the text), an age secret key, and tokens known by their prefix
+ * ({@link PREFIXED_TOKEN}). Text longer than 4,000 characters is cut there ({@link cutAtWord}).
  */
 export function scrubText(text: string, redactPathAfter: string[] = []): string {
-  return text.slice(0, MAX_TEXT)
+  return cutAtWord(text)
+    .replace(PEM_PRIVATE_KEY, MASK)
     // A header line is secret to its end: `Cookie: a=1; b=2`, `Authorization: Basic …`.
     .replace(/\b(authorization|proxy-authorization|set-cookie|cookie)\s*:[^\n]*/gi, `$1: ${MASK}`)
     .replace(/\S+/g, (word) => scrubAddresses(word, redactPathAfter))
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]*/g, MASK)
+    .replace(AGE_SECRET_KEY, MASK)
+    .replace(PREFIXED_TOKEN, MASK)
     .replace(/\bBearer\s+[\w.~+/=-]+/gi, `Bearer ${MASK}`)
     .replace(
       SECRET_VALUE,

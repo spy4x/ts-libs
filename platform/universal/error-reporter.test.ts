@@ -4,6 +4,7 @@ import {
   createErrorReporter,
   type ErrorReporterOptions,
   parseDsn,
+  scrubCommand,
   scrubText,
   scrubUrl,
 } from "./error-reporter.ts"
@@ -897,5 +898,90 @@ describe("scrubText on generated messages", () => {
     expect(messages.length).toBe(9600)
     expect({ count: shown.length, first: shown.slice(0, 5) }).toEqual({ count: 0, first: [] })
     expect(STILL_SHOWN.filter((s) => !used.has(s.why)).map((s) => s.why)).toEqual([])
+  })
+})
+
+// Every secret below is made up; each holds "S3CR" so a test can look for any part left.
+describe("secrets known by their shape", () => {
+  // Prefix and rest are joined at run time, so no whole token stands in the source for a secret
+  // scanner to refuse.
+  const tokens: [string, string, string][] = [
+    ["a GitHub token", "ghp_", "S3CRabcdefghijklmnop0123"],
+    ["a GitHub fine-grained token", "github_pat_", "11S3CRabcdefghijklmnop"],
+    ["a GitLab token", "glpat-", "S3CRabcdefghijklmnop"],
+    ["an Anthropic key", "sk-", "ant-api03-S3CRabcdefghijklmnop"],
+    ["a Stripe live key", "sk_live_", "S3CRabcdefgh"],
+    ["a Slack token", "xoxb-", "123-S3CRabcdef"],
+    ["an npm token", "npm_", "S3CRabcdefghijklmnop0123"],
+    ["an AWS access key id", "AKIA", "S3CRABCDEFGHIJKL"],
+    ["an age secret key", "AGE-SECRET-KEY-1", "S3CRQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"],
+  ]
+  for (const [name, prefix, rest] of tokens) {
+    const token = prefix + rest
+    it(`masks ${name} in free text`, () => {
+      expect(scrubText(`failed with ${token} here`)).toBe(`failed with <REDACTED> here`)
+    })
+  }
+
+  it("masks a Stripe key behind a bare key= and an npm token after _authToken", () => {
+    expect(scrubText(`key=${"sk_live_"}S3CRabcdefgh`)).not.toContain("S3CR")
+    expect(scrubText(`npm config set //registry.npmjs.org/:_authToken ${"npm_"}S3CRabcdefghijklm`))
+      .not.toContain("S3CR")
+  })
+
+  it("masks a PEM private key block to its end line, and one cut short to the end", () => {
+    const kind = "OPENSSH PRIVATE"
+    const pem = `-----BEGIN ${kind} KEY-----\nS3CRabc\nS3CRdef\n-----END ${kind} KEY-----`
+    expect(scrubText(`echo '${pem}' > k`)).toBe(`echo '<REDACTED>' > k`)
+    expect(scrubText(`x -----BEGIN ${"RSA PRIVATE"} KEY-----\nS3CRabc`)).toBe("x <REDACTED>")
+  })
+
+  it("keeps words that only look like a prefix", () => {
+    const text = "task-runner ask_live_x ghp_short sk-learn AKIA"
+    expect(scrubText(text)).toBe(text)
+  })
+
+  it("drops a short word the 4,000-character cut splits, and keeps a long one", () => {
+    const padded = `${" ".repeat(3990)}${"ghp_"}S3CRabcdefghijklmnop`
+    expect(scrubText(padded)).not.toContain("ghp_")
+    expect(scrubText("a-".repeat(50_000))).toHaveLength(4000)
+  })
+})
+
+describe("scrubCommand", () => {
+  const leaks: [string, string, string][] = [
+    ["an env assignment", "GH_TOKEN=S3CR1 gh api x", "GH_TOKEN=<REDACTED> gh api x"],
+    ["a quoted assignment", `DB_PASS="S3CR 2" psql`, "DB_PASS=<REDACTED> psql"],
+    ["a bare KEY name", "NTFY_KEY=S3CR3 curl x", "NTFY_KEY=<REDACTED> curl x"],
+    ["a secret flag and its value", "gh api --token S3CR4 x", "gh api --token <REDACTED> x"],
+    ["a secret flag with =", "deno task x --api-key=S3CR5 y", "deno task x --api-key=<REDACTED> y"],
+    ["curl's -u user:password", "curl -u admin:S3CR6 h", "curl -u <REDACTED> h"],
+    ["curl's --user=user:password", "curl --user=admin:S3CR7 h", "curl --user=<REDACTED> h"],
+    ["MySQL's attached -p", "mysql -u app -pS3CR8 db", "mysql -u app -p<REDACTED> db"],
+    ["docker login's -p", "docker login -u a -p S3CR9 r", "docker login -u a -p <REDACTED> r"],
+    ["sshpass's -p", "sshpass -p 'S3CR 10' ssh h", "sshpass -p <REDACTED> ssh h"],
+  ]
+  for (const [name, command, masked] of leaks) {
+    it(`masks ${name}`, () => {
+      expect(scrubCommand(command)).toBe(masked)
+    })
+  }
+
+  it("keeps the flags and values that hold no secret", () => {
+    const command =
+      "git push -u origin main && mkdir -p d && docker run -p 8080:80 x && mysql -P 3306"
+    expect(scrubCommand(command)).toBe(command)
+  })
+
+  it("matches a secret flag only at the start of a word", () => {
+    expect(scrubCommand("echo x-secret-y > k")).toBe("echo x-secret-y > k")
+  })
+
+  it("masks 4,000 characters of repeated flags and names in under 200 ms", () => {
+    const started = performance.now()
+    scrubCommand("--token-".repeat(500))
+    scrubCommand("a_key_".repeat(700))
+    scrubCommand(`mysql ${" -x".repeat(1300)}`)
+    expect(performance.now() - started).toBeLessThan(200)
   })
 })
