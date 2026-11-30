@@ -308,25 +308,104 @@ describe("apiFetch — other init fields", () => {
     expect(seenCredentials).toBe("omit")
   })
 
-  it("still forwards every other init field (method, body, signal) to fetch", async () => {
+  it("still forwards every other init field (method, body) to fetch", async () => {
     let seenInit: RequestInit | undefined
-    const controller = new AbortController()
     await withFakeFetch(
       (_input, init) => {
         seenInit = init
         return jsonResponse({})
       },
       async () => {
-        await apiFetch("/x", {
-          method: "POST",
-          body: JSON.stringify({ a: 1 }),
-          signal: controller.signal,
-        })
+        await apiFetch("/x", { method: "POST", body: JSON.stringify({ a: 1 }) })
       },
     )
     expect(seenInit?.method).toBe("POST")
     expect(seenInit?.body).toBe(JSON.stringify({ a: 1 }))
-    expect(seenInit?.signal).toBe(controller.signal)
+  })
+})
+
+/** A fake `fetch` answer that never comes: it rejects with the signal's reason once it aborts. */
+function neverAnswers(_input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    const signal = init?.signal
+    if (!signal) return
+    if (signal.aborted) return reject(signal.reason)
+    signal.addEventListener(`abort`, () => reject(signal.reason), { once: true })
+  })
+}
+
+describe("apiFetch — timeout", () => {
+  it("passes fetch a signal by default and still returns the answer", async () => {
+    let seenInit: RequestInit | undefined
+    await withFakeFetch(
+      (_input, init) => {
+        seenInit = init
+        return jsonResponse({ id: 1 })
+      },
+      async () => {
+        expect(await apiFetch("/x")).toEqual({ ok: true, status: 200, data: { id: 1 } })
+      },
+    )
+    expect(seenInit?.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it("rejects with a TimeoutError when fetch never answers within timeoutMs", async () => {
+    await withFakeFetch(neverAnswers, async () => {
+      const error = await apiFetch("/x", { timeoutMs: 20 }).catch((e) => e)
+      expect(error).toBeInstanceOf(DOMException)
+      expect(error.name).toBe(`TimeoutError`)
+    })
+  })
+
+  it("rejects with the caller's reason, not a TimeoutError, when the caller aborts", async () => {
+    const controller = new AbortController()
+    const reason = new Error(`caller stopped`)
+    await withFakeFetch(neverAnswers, async () => {
+      const pending = apiFetch("/x", { timeoutMs: 1000, signal: controller.signal })
+      controller.abort(reason)
+      await expect(pending).rejects.toBe(reason)
+    })
+  })
+
+  it("rejects with the caller's reason when the caller's signal is aborted before the call", async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await withFakeFetch(neverAnswers, async () => {
+      const error = await apiFetch("/x", { signal: controller.signal }).catch((e) => e)
+      expect(error).toBe(controller.signal.reason)
+      expect(error.name).toBe(`AbortError`)
+    })
+  })
+
+  it("passes no signal, or the caller's own signal unchanged, when timeoutMs is 0", async () => {
+    const seen: Array<AbortSignal | null | undefined> = []
+    const controller = new AbortController()
+    await withFakeFetch(
+      (_input, init) => {
+        seen.push(init?.signal)
+        return jsonResponse({})
+      },
+      async () => {
+        await apiFetch("/x", { timeoutMs: 0 })
+        await apiFetch("/x", { timeoutMs: 0, signal: controller.signal })
+      },
+    )
+    expect(seen).toEqual([undefined, controller.signal])
+    expect(seen[1]).toBe(controller.signal)
+  })
+
+  it("never passes timeoutMs on to fetch", async () => {
+    let seenInit: RequestInit | undefined
+    await withFakeFetch(
+      (_input, init) => {
+        seenInit = init
+        return jsonResponse({})
+      },
+      async () => {
+        await apiFetch("/x", { timeoutMs: 500 })
+      },
+    )
+    expect(seenInit && `timeoutMs` in seenInit).toBe(false)
   })
 })
 
