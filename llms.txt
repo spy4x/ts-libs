@@ -3207,7 +3207,7 @@ monthLabel	function	@spy4x/time/locale	Localised "August 2026" for the month `da
 monthLabels	function	@spy4x/time/locale	Twelve localised month names, January first, as `Intl` writes a month on its own (without a day, so Russian gives the nominative `сентябрь`, not `сентября`).
 relativeDayLabel	function	@spy4x/time/locale	A day as a person says it: "Yesterday", "Today", "Tomorrow", otherwise shortDayLabel.
 shortDayLabel	function	@spy4x/time/locale	Localised "Thu 15 Oct": weekday, day and month, no year.
-weekdayLabels	function	@spy4x/time/locale	Seven localised weekday labels, starting on the locale's own first day.
+weekdayLabels	function	@spy4x/time/locale	Seven localised weekday labels, starting on the locale's own first day or on a chosen one.
 Period	interface	@spy4x/time/period	A week or a month: an inclusive range of `YYYY-MM-DD` dates and the unit it spans.
 PeriodNow	interface	@spy4x/time/period	The instant and the zone that decide which calendar date "today" is.
 PeriodOptions	interface	@spy4x/time/period	How a week is laid out.
@@ -3322,4 +3322,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 a34b6a2deb1c0ba4a31e45d37e70695a0b86b0630666015382cfd57c747746f5
+# export surface: sha256 ec59807e93e7956968a757d1e0ccaf7d564053ccae99a2c0b02baf24bc818e40

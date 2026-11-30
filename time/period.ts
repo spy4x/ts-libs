@@ -50,6 +50,7 @@ import {
   startOfMonth,
   startOfWeek,
 } from "./date.ts"
+import { checkFirstWeekday } from "./first-weekday.ts"
 import { monthLabel } from "./locale.ts"
 import { addDays, isoDateInTz } from "./tz.ts"
 
@@ -90,12 +91,6 @@ export interface PeriodNow {
 function checkUnit(unit: PeriodUnit): void {
   if (unit !== PeriodUnit.Week && unit !== PeriodUnit.Month) {
     throw new RangeError(`Unknown period unit: ${unit}`)
-  }
-}
-
-function checkFirstWeekday(firstWeekday: number): void {
-  if (!Number.isInteger(firstWeekday) || firstWeekday < 1 || firstWeekday > 7) {
-    throw new RangeError(`firstWeekday must be a whole number from 1 to 7, got ${firstWeekday}`)
   }
 }
 
