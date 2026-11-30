@@ -46,7 +46,9 @@ import { uuidV7 } from "@spy4x/platform/universal/uuid"
 /**
  * The event kinds a repository claims: only the listed ones, or every kind except the listed ones.
  */
-export type OutboxKindFilter = { only: readonly string[] } | { except: readonly string[] }
+export type OutboxKindFilter =
+  | { only: readonly string[]; except?: never }
+  | { except: readonly string[]; only?: never }
 
 /** Options of a {@link PostgresOutboxRepository}. */
 export interface PostgresOutboxRepositoryOptions {
@@ -59,7 +61,8 @@ export interface PostgresOutboxRepositoryOptions {
    * claimed by both, and a kind in neither is never claimed. The other methods act on rows by id,
    * and `removeProcessed` purges processed rows of every kind.
    *
-   * An empty `except` filters nothing. An empty `only` throws, since it would claim nothing.
+   * An empty `except` filters nothing. An empty `only` throws, since it would claim nothing, and so
+   * does a filter with both keys or with neither.
    * The kinds travel as one array parameter, never as SQL text.
    */
   kinds?: OutboxKindFilter
@@ -70,15 +73,18 @@ export class PostgresOutboxRepository implements OutboxRepository {
   /** The `event_kind` condition of `claimBatch` and `findLost`, empty without a filter. */
   readonly #kindFilter
 
-  /** @throws {RangeError} When `kinds.only` is empty. */
+  /** @throws {RangeError} When `kinds` sets both keys or neither, or `kinds.only` is empty. */
   constructor(private readonly sql: Sql, options: PostgresOutboxRepositoryOptions = {}) {
     const kinds = options.kinds
-    if (kinds && "only" in kinds) {
+    if (kinds && (kinds.only == null) === (kinds.except == null)) {
+      throw new RangeError("kinds must set exactly one of only and except")
+    }
+    if (kinds?.only) {
       if (kinds.only.length === 0) {
         throw new RangeError(`kinds.only must list at least one event kind`)
       }
       this.#kindFilter = sql`AND event_kind = ANY(${kinds.only}::text[])`
-    } else if (kinds) {
+    } else if (kinds?.except) {
       this.#kindFilter = sql`AND event_kind <> ALL(${kinds.except}::text[])`
     } else {
       this.#kindFilter = sql``
