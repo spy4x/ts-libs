@@ -61,9 +61,10 @@
     // integration tier, which the root `test.exclude` lets in. A package alone: `deno task test net/`.
     //
     // `platform/universal/core-bundle.test.ts` runs on its own, as `test:bundle`, with
-    // `--allow-run=deno` added: it runs `deno bundle` to prove the `money-core` and `color-core`
-    // subpaths carry no arktype into a browser bundle (#863). No other test gets that grant. It is a
-    // task of its own so that `deno task test net/` adds `net/` to the one `deno test` command.
+    // `--allow-run=deno` added: it runs `deno bundle` to prove the `money-core`, `color-core` and
+    // `seo` subpaths carry no arktype into a browser bundle (#863). No other test gets that grant.
+    // It is a task of its own so that `deno task test net/` adds `net/` to the one `deno test`
+    // command.
     "test": "deno test --no-prompt --unstable-kv --allow-read --allow-env --ignore=**/*.integration.test.ts,**/*.vips.test.ts,.volumes,platform/universal/core-bundle.test.ts",
     "test:bundle": "deno test --no-prompt --allow-read --allow-env --allow-run=deno platform/universal/core-bundle.test.ts",
     // The integration tier. The glob is the only thing that selects it, so a file

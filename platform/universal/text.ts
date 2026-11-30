@@ -642,8 +642,9 @@ const LATIN_SPELLINGS =
 const CYRILLIC_LETTER = /[а-яґєі]/g
 
 /**
- * Folded text with each Cyrillic letter spelled in Latin letters: `ж` becomes `zh`, `щ` becomes
- * `shch`, and `ь` and `ъ` disappear. Everything else stays as it is.
+ * Folded text with each Russian, Ukrainian and Belarusian letter spelled in Latin letters: `ж`
+ * becomes `zh`, `щ` becomes `shch`, and `ь` and `ъ` disappear. Everything else stays as it is,
+ * the Serbian and Macedonian letters `ђ ј љ њ ћ џ ѕ` included; `asciiSlug` spells those.
  *
  * It expects text that {@link fold} has already folded: lower case, with `й` and `ё` turned into
  * `и` and `е`. Capital and unfolded letters pass through unchanged.

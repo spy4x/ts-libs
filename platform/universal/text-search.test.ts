@@ -213,6 +213,12 @@ describe("cyrillicToLatin", () => {
     expect(cyrillicToLatin("gosuslugi 2024")).toBe("gosuslugi 2024")
   })
 
+  it("leaves the Serbian and Macedonian letters, which only asciiSlug spells", () => {
+    expect(cyrillicToLatin("ђак јеж љубав њива ћерка џеп ѕвезда")).toBe(
+      "ђak јezh љubav њiva ћerka џep ѕvezda",
+    )
+  })
+
   it("passes unfolded й and ё through unchanged", () => {
     expect(cyrillicToLatin("йод ёж")).toBe("йod ёzh")
   })

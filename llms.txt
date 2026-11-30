@@ -985,7 +985,7 @@ commandOk	function	@spy4x/platform	Build the success arm of a CommandEnvelope.
 connectionError	function	@spy4x/platform	Wrap a message the caller already has into a ConnectionError.
 convertToKebabCase	function	@spy4x/platform	Convert a free-form identifier to kebab-case.
 createErrorReporter	function	@spy4x/platform	Creates the reporter.
-cyrillicToLatin	function	@spy4x/platform	Folded text with each Cyrillic letter spelled in Latin letters: `ж` becomes `zh`, `щ` becomes `shch`, and `ь` and `ъ` disappear.
+cyrillicToLatin	function	@spy4x/platform	Folded text with each Russian, Ukrainian and Belarusian letter spelled in Latin letters: `ж` becomes `zh`, `щ` becomes `shch`, and `ь` and `ъ` disappear.
 debounce	function	@spy4x/platform	Wrap `fn` in a trailing-edge debounce.
 err	function	@spy4x/platform	Wrap a failure.
 faqPageJsonLd	function	@spy4x/platform	The `FAQPage` node for the questions a page shows, in the order it shows them.
@@ -1854,7 +1854,7 @@ SearchMatchKind	type	@spy4x/platform/universal/text	How a query matched an entry
 UnsafeTextOptions	interface	@spy4x/platform/universal/text	Options of hasUnsafeTextCharacters.
 asciiSlug	function	@spy4x/platform/universal/text	A slug of only `a-z`, digits and single dashes, for an address that refuses other scripts.
 convertToKebabCase	function	@spy4x/platform/universal/text	Convert a free-form identifier to kebab-case.
-cyrillicToLatin	function	@spy4x/platform/universal/text	Folded text with each Cyrillic letter spelled in Latin letters: `ж` becomes `zh`, `щ` becomes `shch`, and `ь` and `ъ` disappear.
+cyrillicToLatin	function	@spy4x/platform/universal/text	Folded text with each Russian, Ukrainian and Belarusian letter spelled in Latin letters: `ж` becomes `zh`, `щ` becomes `shch`, and `ь` and `ъ` disappear.
 filterRows	function	@spy4x/platform/universal/text	Keep the rows that every word of the query matches.
 fold	function	@spy4x/platform/universal/text	Fold text for matching: accents removed and lower-cased.
 hasUnsafeTextCharacters	function	@spy4x/platform/universal/text	Whether text a person typed holds one of a fixed list of characters that a display name must not: control characters, which a database may refuse, and the common invisible and text-direction characters.
@@ -3333,4 +3333,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 dd671eb205c0592b9b63e578085413805122bd1433d4517ac64a54b6e2f44ede
+# export surface: sha256 e1a5829af727118db6a967093e98defb972744eeaa9c6529e6a9e66ba3c4741b

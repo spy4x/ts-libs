@@ -41,7 +41,7 @@ async function bundle(entry: string): Promise<string> {
   return new TextDecoder().decode(stdout)
 }
 
-describe(`a browser bundle of the money and colour helpers`, () => {
+describe(`a browser bundle of the money, colour and seo helpers`, () => {
   it(`carries arktype when it imports universal/money, so the marker is real`, async () => {
     expect((await bundle(`island-money.ts`)).includes(ARKTYPE_MARKER)).toBe(true)
   })
