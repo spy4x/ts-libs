@@ -138,7 +138,10 @@ export function defineSettings<T extends object>(
       if (stored === null || stored === undefined) return structuredClone(initial)
       const merged = isRecord(stored.value) ? { ...initial.value, ...stored.value } : stored.value
       const result = parse(merged)
-      return { version: stored.version, value: result.ok ? result.value : initial.value }
+      return {
+        version: stored.version,
+        value: result.ok ? result.value : structuredClone(initial.value),
+      }
     },
     save(current, request) {
       const shape = validate(saveRequest, request)
