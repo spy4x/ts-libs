@@ -237,6 +237,10 @@ export function withScriptNonce(
  * same options, replacing a header of the same name the route set, and removes `X-Powered-By`.
  * The one exception is a Content-Security-Policy the route set itself: it is kept, so a route can
  * tighten its own policy, such as `sandbox; default-src 'none'` for an uploaded file.
+ *
+ * A response whose headers cannot change, such as one from `fetch` or `Response.redirect`, is
+ * replaced by a copy made with {@link withSecurityHeaders}, which keeps its status, status text,
+ * body and other headers.
  */
 export async function securityHeaders(
   options: SecurityHeadersOptions = {},
@@ -244,7 +248,17 @@ export async function securityHeaders(
   const headers = await securityHeaderList(options)
   return async function securityHeaders(c, next) {
     await next()
-    applyHeaders(c.res.headers, headers)
+    try {
+      applyHeaders(c.res.headers, headers)
+    } catch (error) {
+      // A response from `fetch` or `Response.redirect` refuses header changes on the first `set`,
+      // before any header changed, so a copy takes the headers instead. `c.res` is cleared first:
+      // Hono's setter would put the old response's headers back over the copy's.
+      if (!(error instanceof TypeError)) throw error
+      const copy = withSecurityHeaders(c.res, headers)
+      c.res = undefined
+      c.res = copy
+    }
   }
 }
 
