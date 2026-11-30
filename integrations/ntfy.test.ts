@@ -1,3 +1,4 @@
+import { decodeBase64 } from "@std/encoding"
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { NotificationSeverity, NtfyClient, ntfyConfigFromEnv, NtfyPriority } from "./ntfy.ts"
@@ -9,6 +10,17 @@ const BASE_URL = "https://ntfy.example.invalid"
 const TOPIC = "test-topic-not-real"
 const TOKEN = "test-token-not-real"
 const ENDPOINT = `${BASE_URL}/${TOPIC}`
+
+/**
+ * Decodes space-separated RFC 2047 `B` encoded words the way ntfy's Go decoder does: the space
+ * between two encoded words is dropped. Throws on a word that is not one, or on invalid UTF-8.
+ */
+const decodeEncodedWords = (header: string): string =>
+  header.split(" ").map((word) => {
+    const match = /^=\?UTF-8\?B\?([A-Za-z0-9+/=]+)\?=$/.exec(word)
+    if (!match) throw new Error(`not an encoded word: ${word}`)
+    return new TextDecoder("utf-8", { fatal: true }).decode(decodeBase64(match[1]))
+  }).join("")
 
 interface RecordedRequest {
   url: string
@@ -663,16 +675,50 @@ describe("NtfyClient non-ASCII handling", () => {
     expect(transport.requests.length).toBe(1)
   })
 
-  it("emits an ASCII-safe title header", async () => {
+  it("sends a non-ASCII title as encoded words that decode back to the same text", async () => {
     const { client, transport } = clientFor([{ status: 200 }])
-    await client.push({
+    const result = await client.push({
       title: hostileTitle,
       message: "body",
       severity: NotificationSeverity.Failure,
     })
     const title = transport.requests[0].headers.get("Title") ?? ""
-    expect(/^[\x20-\x7E]*$/.test(title)).toBe(true)
-    expect(title).toBe("Backup Caf? ????? ?????? ? - done...")
+    expect(title).toMatch(/^=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?=( =\?UTF-8\?B\?[A-Za-z0-9+/=]+\?=)*$/)
+    expect(decodeEncodedWords(title)).toBe(hostileTitle)
+    expect(result.ok && result.status === "pushed" && result.title).toBe(title)
+  })
+
+  it("keeps each encoded word within 75 characters and whole UTF-8 characters", async () => {
+    const { client, transport } = clientFor([{ status: 200 }])
+    const longTitle = `${"Бакап ".repeat(20)}✅\u{1F680} Café`
+    await client.push({ title: longTitle, message: "body", severity: NotificationSeverity.Failure })
+    const words = (transport.requests[0].headers.get("Title") ?? "").split(" ")
+    expect(words.length).toBeGreaterThan(1)
+    for (const word of words) {
+      expect(word.length).toBeLessThanOrEqual(75)
+      // A fatal decoder throws on a word that ends inside a multi-byte character.
+      expect(() => decodeEncodedWords(word)).not.toThrow()
+    }
+    expect(decodeEncodedWords(words.join(" "))).toBe(longTitle)
+  })
+
+  it("sends an ASCII-only title unchanged, not encoded", async () => {
+    const { client, transport } = clientFor([{ status: 200 }])
+    const title = `Backup done - 3 of 5 ok: "repo-a" (100%) ~ #42`
+    await client.push({ title, message: "body", severity: NotificationSeverity.Failure })
+    expect(transport.requests[0].headers.get("Title")).toBe(title)
+  })
+
+  it("folds line breaks to a space before it encodes a non-ASCII title", async () => {
+    const { client, transport } = clientFor([{ status: 200 }])
+    await client.push({
+      title: "Café\r\nready\tnow",
+      message: "body",
+      severity: NotificationSeverity.Failure,
+    })
+    const title = transport.requests[0].headers.get("Title") ?? ""
+    expect(title).not.toMatch(/[\r\n\t]/)
+    expect(decodeEncodedWords(title)).toBe("Café ready now")
   })
 
   it("leaves the message body as UTF-8, transliterating only the header", async () => {

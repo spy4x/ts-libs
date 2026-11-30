@@ -6,8 +6,8 @@
  *
  * Each pinned by a test:
  *
- *  - Only headers are transliterated; the body is UTF-8 end to end, so
- *    `Café ☕` arrives as written.
+ *  - The body is UTF-8 end to end, so `Café ☕` arrives as written; a
+ *    non-ASCII title goes out as RFC 2047 encoded words, which ntfy decodes.
  *  - Every method returns a discriminated result, so a caller can tell a
  *    delivered push from a dropped one.
  *  - The gate is an explicit `NotificationSeverity`.
@@ -54,15 +54,20 @@
  * surfaces from inside `fetch` as an opaque `TypeError: Value is not a valid ByteString`. Two
  * different needs follow:
  *
- * - A **header value** must be transliterated to printable ASCII. `toAsciiHeaderValue` maps the
- *   characters that matter for readability (`—` → `-`, `"` → `"`, `…` → `...`, non-breaking space →
- *   space) and replaces everything else — Latin-1 accents, Cyrillic, CJK, emoji — with `?`. Each run
- *   of HT, LF and CR becomes one space, because `Headers.set` throws on a line break inside a value.
+ * - A **title** that is not printable ASCII is sent as RFC 2047 encoded words (`=?UTF-8?B?…?=`,
+ *   base64 of its UTF-8, each within 75 characters), which ntfy decodes, so it arrives as written.
+ *   Line breaks are folded to spaces first; an ASCII title is sent unchanged.
+ * - Every **other header value** must be transliterated to printable ASCII. `toAsciiHeaderValue`
+ *   maps the characters that matter for readability (`—` → `-`, `"` → `"`, `…` → `...`,
+ *   non-breaking space → space) and replaces everything else — Latin-1 accents, Cyrillic, CJK,
+ *   emoji — with `?`. Each run of HT, LF and CR becomes one space, because `Headers.set` throws on
+ *   a line break inside a value.
  * - A **message body** must be left alone: through the same sanitiser, `Café ☕` would reach ntfy
- *   as `Caf? ?`. Only headers are transliterated here.
+ *   as `Caf? ?`. Only headers other than the title are transliterated here.
  *
- * `createAsciiHeaders` applies the transliteration to every value, so the failure cannot come back
- * through a new call site. Both halves are pinned by tests, including the body round-trip.
+ * `createAsciiHeaders` applies the transliteration to every value (an encoded title is already
+ * ASCII and passes through unchanged), so the failure cannot come back through a new call site.
+ * Both halves are pinned by tests, including the body round-trip.
  *
  * @module
  */
@@ -78,6 +83,39 @@ import { type BackoffFn, releaseResponseBody, type RetryPolicy, type Sleeper } f
 import { processEnv } from "@spy4x/platform/server/process"
 import type { RandomSource } from "@spy4x/platform/universal/async"
 import type { NowFn } from "@spy4x/platform/universal/time"
+import { encodeBase64 } from "@std/encoding"
+
+/**
+ * UTF-8 bytes per encoded word: 45 bytes are 60 base64 characters, 72 with `=?UTF-8?B?` and
+ * `?=`.
+ */
+const ENCODED_WORD_BYTES = 45
+
+/**
+ * Prepares a title for the `Title` header, which ntfy decodes as RFC 2047.
+ *
+ * Each run of HT, LF and CR is folded to one space first. A title that is then printable ASCII is
+ * returned as it is. Any other title becomes space-separated `=?UTF-8?B?…?=` encoded words, each
+ * within RFC 2047's 75 characters and each holding whole characters, so no word ends inside a
+ * multi-byte UTF-8 sequence. ntfy drops the space between two encoded words when it decodes them.
+ */
+const encodeTitle = (title: string): string => {
+  const folded = title.replace(/[\t\r\n]+/g, " ")
+  if (/^[\x20-\x7E]*$/.test(folded)) return folded
+  const encoder = new TextEncoder()
+  const words: string[] = []
+  let chunk: number[] = []
+  for (const character of folded) {
+    const bytes = encoder.encode(character)
+    if (chunk.length + bytes.length > ENCODED_WORD_BYTES) {
+      words.push(`=?UTF-8?B?${encodeBase64(new Uint8Array(chunk))}?=`)
+      chunk = []
+    }
+    chunk.push(...bytes)
+  }
+  words.push(`=?UTF-8?B?${encodeBase64(new Uint8Array(chunk))}?=`)
+  return words.join(" ")
+}
 
 /**
  * Severity gate.
@@ -120,7 +158,10 @@ export interface NtfyClientConfig {
 
 /** One notification to send through {@link NtfyClient.push}. */
 export interface NtfyPush {
-  /** Goes into the `Title` header, so it is transliterated to ASCII. */
+  /**
+   * Goes into the `Title` header. Line breaks become spaces; a title that is not printable ASCII
+   * is sent as RFC 2047 encoded words, which ntfy decodes, so non-ASCII survives.
+   */
   title: string
   /** Goes into the body verbatim, so non-ASCII survives. */
   message: string
@@ -159,7 +200,8 @@ export interface NtfyPushed {
   /** Attempts it took to get accepted, including the first. */
   attempts: number
   /**
-   * The header values a caller may need, already transliterated to ASCII.
+   * The header values a caller may need, as sent: the title as RFC 2047 encoded words when it is
+   * not printable ASCII, the tags transliterated to ASCII.
    *
    * Deliberately *not* the whole header map. Returning it verbatim also
    * returned `authorization: "Bearer <token>"`, so any caller that logged a
@@ -350,7 +392,7 @@ export class NtfyClient {
         `NtfyClient: baseUrl is not a valid absolute URL: ${describeUrlShape(rawBaseUrl)}`,
       )
     }
-    // Header values are folded and transliterated before sending, which is
+    // Header values are folded and encoded or transliterated before sending, which is
     // right for a title but would silently alter a credential: `abc\ndef`
     // would go out as `abc def` and come back as a 401 that looks like a
     // revoked token. Refuse it here instead. The message never echoes the token.
@@ -376,9 +418,9 @@ export class NtfyClient {
   /**
    * Sends a push, or records that the gate suppressed it.
    *
-   * The title, priority, tags and click URL become headers and are therefore
-   * transliterated to ASCII; the message becomes the body and is sent as UTF-8
-   * bytes untouched.
+   * The title, priority, tags and click URL become headers. A non-ASCII title is
+   * sent as RFC 2047 encoded words; the other headers are transliterated to
+   * ASCII. The message becomes the body and is sent as UTF-8 bytes untouched.
    */
   async push(push: NtfyPush): Promise<NtfyResult> {
     const gate = push.gate ?? this.gate
@@ -386,7 +428,7 @@ export class NtfyClient {
       return { ok: true, status: "skipped", reason: "below-gate", attempts: 0 }
     }
 
-    const headerValues: Record<string, string> = { "Title": push.title }
+    const headerValues: Record<string, string> = { "Title": encodeTitle(push.title) }
     if (this.config.token) {
       headerValues["Authorization"] = `Bearer ${this.config.token}`
     }
@@ -402,7 +444,7 @@ export class NtfyClient {
     const headers = createAsciiHeaders(headerValues)
 
     // The body is re-encoded from the string by the platform, so UTF-8 survives; only the header
-    // values were transliterated above.
+    // values were encoded or transliterated above.
     const { settled, attempts } = await postWithRetry(this.transport, {
       service: "ntfy",
       urlSetting: "base URL",
