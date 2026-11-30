@@ -17,7 +17,8 @@
  *
  * In a right-to-left language, each inserted value is wrapped in a first-strong isolate (U+2068 …
  * U+2069), so an English title, a duration or a negative sum keeps its own order and sign inside
- * the sentence. Left-to-right languages get the value as is. A plural form is picked from the number
+ * the sentence. A value that already is one such isolate is inserted as is, so it is never wrapped
+ * twice. Left-to-right languages get the value as is. A plural form is picked from the number
  * in `values.count`, never from its formatted digits.
  *
  * The checks that keep translations complete and current (`checkCatalogs`, `findUnusedKeys`,
@@ -147,7 +148,8 @@ function numberFormat(locale: string): Intl.NumberFormat {
  * calls `onMissing` in both cases. A plural message picks its form with `Intl.PluralRules` and the
  * number in `values.count`; a form the catalog lacks falls back to `other`, because older locale
  * data can pick a category the catalog does not have. When `language` is right to left, each
- * inserted value is wrapped in U+2068 … U+2069 (first-strong isolate), in `t` and `parts` alike.
+ * inserted value is wrapped in U+2068 … U+2069 (first-strong isolate), in `t` and `parts` alike,
+ * unless it already is one such isolate with no other isolate mark inside.
  *
  * `Key` types the keys `t` and `parts` accept: `keyof typeof en`, or the union of every
  * namespace's English keys when there are several (`keyof typeof uiEn | keyof typeof appEn`).
@@ -201,7 +203,8 @@ export function createTranslator<Key extends string = string>(
       if (!Object.hasOwn(values, name)) return whole
       const value = values[name]
       const shown = typeof value === "number" ? numberFormat(numberLocale).format(value) : value
-      return dir === "rtl" ? `\u2068${shown}\u2069` : shown
+      const isolated = /^\u2068[^\u2066-\u2069]*\u2069$/.test(shown)
+      return dir === "rtl" && !isolated ? `\u2068${shown}\u2069` : shown
     })
   }
 
