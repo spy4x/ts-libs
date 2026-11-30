@@ -335,6 +335,19 @@ describe("redactor", () => {
     assertEquals(redact("plain text"), "plain text")
   })
 
+  it("skips a secret of 1 to 3 characters, so the line stays readable", () => {
+    assertEquals(redactor(["p"])("caldav-mcp stopped"), "caldav-mcp stopped")
+    assertEquals(redactor(["123"])("pin 123"), "pin 123")
+  })
+
+  it("replaces a secret of 4 characters or more everywhere it appears", () => {
+    assertEquals(
+      redactor(["1234"])("a 1234 b 1234"),
+      `a ${REDACTED_TOKEN} b ${REDACTED_TOKEN}`,
+    )
+    assertEquals(redactor(["hunter2"])("password hunter2"), `password ${REDACTED_TOKEN}`)
+  })
+
   it("redacts several secrets in one line", () => {
     const redact = redactor([FAKE_TOKEN, FAKE_TOKEN_WRONG])
     const line = redact(`${FAKE_TOKEN} and ${FAKE_TOKEN_WRONG}`)
