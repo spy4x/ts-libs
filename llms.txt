@@ -1932,9 +1932,13 @@ MAX_BATCH_SIZE	constant	@spy4x/server/mcp	Most messages one batch may hold; a la
 META_CLIENT_CAPABILITIES	constant	@spy4x/server/mcp	The `_meta` key a 2026-07-28 request carries the client's capabilities in.
 META_PROTOCOL_VERSION	constant	@spy4x/server/mcp	The `_meta` key a 2026-07-28 request names its revision with.
 MODERN_PROTOCOL_VERSION	constant	@spy4x/server/mcp	The current, stateless protocol revision.
+McpCommandTool	interface	@spy4x/server/mcp	A tool that sends one command class through the command bus.
+McpCqrsOptions	interface	@spy4x/server/mcp	Options for registerCqrsTools.
+McpCqrsTool	type	@spy4x/server/mcp	One tool: a name, a schema, and the one command or query class it sends.
 McpErrorCode	enum	@spy4x/server/mcp	JSON-RPC and MCP error codes this handler answers with.
 McpHandleOptions	interface	@spy4x/server/mcp	What `handle` passes along with a message.
 McpHttpOptions	interface	@spy4x/server/mcp	Options for createMcpHttpHandler.
+McpQueryTool	interface	@spy4x/server/mcp	A tool that sends one query class through the query bus.
 McpServer	interface	@spy4x/server/mcp	A protocol server: register tools, then hand it parsed JSON-RPC messages.
 McpServerInfo	interface	@spy4x/server/mcp	Who the server says it is.
 McpSession	interface	@spy4x/server/mcp	Legacy state: the revision `initialize` negotiated.
@@ -1944,6 +1948,7 @@ McpToolFn	type	@spy4x/server/mcp	A tool's function.
 SUPPORTED_PROTOCOL_VERSIONS	constant	@spy4x/server/mcp	Every revision this handler speaks, newest first.
 createMcpHttpHandler	function	@spy4x/server/mcp	Serve an MCP endpoint over Streamable HTTP: POST only, one JSON answer per request, no sessions.
 createMcpServer	function	@spy4x/server/mcp	Create an MCP server that speaks 2026-07-28 statelessly and the `initialize` handshake of the older revisions.
+registerCqrsTools	function	@spy4x/server/mcp	Expose chosen commands and queries of the CQRS buses as tools of `server`.
 serveMcpStdio	function	@spy4x/server/mcp	Serve an MCP server over newline-delimited stdio.
 @spy4x/server/mcp-oauth	module	@spy4x/server/mcp-oauth	Single-user OAuth 2.1 for remote MCP connectors: the authorization server, the resource-server guard, and the pieces they are built from.
 APPROVAL_CODE_PREFIX	constant	@spy4x/server/mcp-oauth	What every approval code starts with, so a typed password is never taken for one.
@@ -2593,4 +2598,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 f59c2221834e915b3af29700b329be0210df348929047bd1115f4d33d3a62161
+# export surface: sha256 2690165fa0269a23e3eff2814805dcf3f2418e8faff9fc3c9cfaf93d978308d4
