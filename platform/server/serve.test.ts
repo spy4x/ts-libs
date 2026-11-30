@@ -1,4 +1,4 @@
-import { assertEquals, assertThrows } from "@std/assert"
+import { assert, assertEquals, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 
 import {
@@ -192,7 +192,8 @@ describe("upgradeWebSocket on Node and Bun", () => {
 })
 
 /** A fake `node:http`, `node:stream` and `ws`, driven by the test. */
-function fakeNode() {
+/** A fake Node host; its server finishes closing once `closed` settles, at once without it. */
+function fakeNode(closed?: Promise<void>) {
   const listeners = new Map<string, (...args: never[]) => unknown>()
   const handled: NodeWs[] = []
   let chooseProtocol: (req: NodeIncoming) => string | false = () => false
@@ -210,7 +211,8 @@ function fakeNode() {
       address: () => ({ address: "127.0.0.1", port: 8000 }),
       close: (done) => {
         closes++
-        done()
+        if (closed) closed.then(done)
+        else done()
       },
       closeIdleConnections: () => {},
     }),
@@ -307,18 +309,30 @@ function rawSocket() {
   return { socket, written, hangUp: () => listeners.get("close")?.() }
 }
 
-/** A fake `ws` socket that keeps its listeners and what `close` was called with. */
+/**
+ * A fake `ws` socket that keeps its listeners and what `close` was called with. Like a client
+ * that never answers, `close` never ends it; `terminate` does, and settles `terminated`.
+ */
 function fakeWs() {
   const on = new Map<string, (...args: never[]) => void>()
   const sent: unknown[] = []
   const closed: unknown[] = []
+  let ended = () => {}
+  const terminated = new Promise<void>((resolve) => ended = resolve)
   const ws = {
     bufferedAmount: 0,
     send: (data) => void sent.push(data),
     close: (...args) => void closed.push(args),
+    terminate: () => {
+      ;(on.get("close") as ((code: number, reason: Uint8Array) => void) | undefined)?.(
+        1006,
+        new Uint8Array(),
+      )
+      ended()
+    },
     on: (event: string, listener: (...args: never[]) => void) => void on.set(event, listener),
   } as NodeWs
-  return { ws, on, sent, closed }
+  return { ws, on, sent, closed, terminated }
 }
 
 /** A handler that upgrades every request and hands its socket to `keep`. */
@@ -521,6 +535,49 @@ describe("serve on Node", () => {
     await server.shutdown()
 
     assertEquals(ws.closed, [[1001, "server shutting down"]])
+  })
+
+  it("drops a socket whose client never answers the close 2 seconds into shutdown", async () => {
+    const ws = fakeWs()
+    const node = fakeNode(ws.terminated)
+    node.handled.push(ws.ws)
+    const server = await serveOver(node.host)(upgrading(node.host, () => {}), OPTIONS)
+    await node.upgrade()(
+      incoming({ host: "app.test", upgrade: "websocket" }),
+      rawSocket().socket,
+      new Uint8Array(),
+    )
+
+    const started = Date.now()
+    await server.shutdown()
+    const elapsed = Date.now() - started
+
+    assertEquals(ws.closed, [[1001, "server shutting down"]])
+    // Not before the 2 seconds, and nowhere near `ws`'s 30, even on a loaded machine.
+    assert(elapsed >= 1900 && elapsed < 10000, `shutdown took ${elapsed} ms`)
+  })
+
+  it("stops the shutdown timer once the server has closed", async () => {
+    const ws = fakeWs()
+    const node = fakeNode()
+    node.handled.push(ws.ws)
+    const server = await serveOver(node.host)(upgrading(node.host, () => {}), OPTIONS)
+    await node.upgrade()(
+      incoming({ host: "app.test", upgrade: "websocket" }),
+      rawSocket().socket,
+      new Uint8Array(),
+    )
+
+    await server.shutdown()
+    // Past the 2 seconds: a timer left running would terminate the socket and hold Node open.
+    let waited: ReturnType<typeof setTimeout> | undefined
+    const outcome = await Promise.race([
+      ws.terminated.then(() => "terminated"),
+      new Promise((resolve) => waited = setTimeout(() => resolve("left alone"), 2100)),
+    ])
+    clearTimeout(waited)
+
+    assertEquals(outcome, "left alone")
   })
 
   it("closes the server once, when the signal aborts and again on shutdown", async () => {

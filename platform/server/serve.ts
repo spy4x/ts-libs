@@ -18,9 +18,11 @@
  * - On Node, the response to any request with an `Upgrade` header, such as `Upgrade: h2c`, is
  *   buffered in full before it is written, and the connection closes after it. Only a WebSocket
  *   handshake can be upgraded.
- * - On Node, `shutdown()` can wait up to 30 seconds, the `ws` package's close timeout, for a
- *   client that never answers the closing handshake. A socket still in its handshake is not
- *   closed by `shutdown()`; it ends when its connection does.
+ * - On Node, `shutdown()` gives its open sockets 2 seconds to finish closing, then drops the
+ *   connections still open, so a client that never answers the closing handshake holds it no
+ *   longer than that. A large message still on its way to a slow client can lose its tail then.
+ *   A socket still in its handshake is not closed by `shutdown()`; it ends when its connection
+ *   does.
  *
  * @example
  * ```ts
