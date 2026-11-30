@@ -1,6 +1,7 @@
 /**
- * Writes the synthetic PDF fixtures: `statement.pdf`, `scanned.pdf` and `encrypted.pdf`. Every
- * byte is built here, from made-up rows, so no real statement and no PDF tool is involved.
+ * Writes the synthetic PDF fixtures: `statement.pdf`, `wrapped.pdf`, `scanned.pdf` and
+ * `encrypted.pdf`. Every byte is built here, from made-up rows, so no real statement and no PDF
+ * tool is involved.
  *
  * ```bash
  * deno run --allow-write=bank-statements/fixtures bank-statements/fixtures/make-pdfs.ts
@@ -43,14 +44,21 @@ function text(x: number, y: number, value: string): string {
   return `BT /F1 10 Tf ${x} ${y} Td (${value}) Tj ET\n`
 }
 
-/** A page's statement rows: date, description, amount, balance, each at its own x. */
+/** One statement row at `y`: date, description, amount, balance, each at its own x. */
+function row(y: number, [date, description, amount, balance]: string[]): string {
+  // Amounts are right-aligned, as banks print them: a longer number starts further left.
+  return text(50, y, date) + text(130, y, description) +
+    text(400 - amount.length * 5, y, amount) + text(500 - balance.length * 5, y, balance)
+}
+
+/** A page's statement rows, 16 points apart from `top` down. */
 function rows(lines: string[][], top: number): string {
-  return lines.map(([date, description, amount, balance], index) => {
-    const y = top - index * 16
-    // Amounts are right-aligned, as banks print them: a longer number starts further left.
-    return text(50, y, date) + text(130, y, description) +
-      text(400 - amount.length * 5, y, amount) + text(500 - balance.length * 5, y, balance)
-  }).join("")
+  return lines.map((cells, index) => row(top - index * 16, cells)).join("")
+}
+
+/** A balance line: its label in the description column, its amount in the balance column. */
+function balanceLine(y: number, label: string, amount: string): string {
+  return text(130, y, label) + text(500 - amount.length * 5, y, amount)
 }
 
 /**
@@ -89,6 +97,27 @@ export function statementPdf(): Uint8Array {
       ["07.01.2026", "Grocery Store", "-85.20", "2,210.30"],
       ["09.01.2026", "Refund Online Shop", "19.99", "2,230.29"],
     ], 700) + text(50, 40, "Page 2 of 2"),
+  ]))
+}
+
+/**
+ * A statement that wraps long descriptions onto the next line and prints its opening and
+ * closing balances, over two pages. Lines in the description column that belong to no row sit
+ * after a page footer and at the top of the second page.
+ */
+export function wrappedPdf(): Uint8Array {
+  const header = text(50, 750, "Example Bank") + text(50, 700, "Date") +
+    text(130, 700, "Description") + text(360, 700, "Amount") + text(450, 700, "Balance")
+  return pdfFile(document([
+    header + balanceLine(684, "Opening balance", "1,000.00") +
+    row(668, ["02.01.2026", "Salary Example", "2,500.00", "3,500.00"]) +
+    text(130, 652, "Employer January") + text(130, 636, "payroll") +
+    row(620, ["03.01.2026", "Coffee Shop", "-4.50", "3,495.50"]) +
+    text(50, 40, "Page 1 of 2") + text(130, 24, "Thank you for banking with us"),
+    text(50, 750, "Example Bank") + text(130, 734, "Statement continued") +
+    row(700, ["05.01.2026", "Rent January Flat", "-1,200.00", "2,295.50"]) +
+    text(130, 684, "4B Example Street") +
+    balanceLine(668, "Closing balance", "2,295.50") + text(50, 40, "Page 2 of 2"),
   ]))
 }
 
@@ -203,6 +232,7 @@ export async function encryptedPdf(): Promise<Uint8Array> {
 if (import.meta.main) {
   const folder = new URL("./", import.meta.url)
   await Deno.writeFile(new URL("statement.pdf", folder), statementPdf())
+  await Deno.writeFile(new URL("wrapped.pdf", folder), wrappedPdf())
   await Deno.writeFile(new URL("scanned.pdf", folder), scannedPdf())
   await Deno.writeFile(new URL("encrypted.pdf", folder), await encryptedPdf())
 }

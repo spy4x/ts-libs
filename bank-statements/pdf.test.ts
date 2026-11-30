@@ -428,6 +428,164 @@ describe("parsePdfStatement", () => {
   })
 })
 
+describe("parsePdfStatement wrapped descriptions and stated balances", () => {
+  const settings = {
+    wrappedDescriptions: true,
+    openingBalanceLabel: "Opening balance",
+    closingBalanceLabel: "Closing balance",
+  }
+  const withSettings = (profile: StatementProfile, extra: object = settings): StatementProfile => ({
+    ...profile,
+    pdf: { ...profile.pdf!, ...extra },
+  })
+  const wrappedColumns = withSettings(byColumns)
+  const wrappedPattern = withSettings(byPattern)
+  const { balance: _, ...noBalanceColumn } = wrappedColumns
+  const word = (text: string, x: number, width = 20) => ({ text, x, width })
+  /** Line `number` on `page`, 16 points below the one before, as `extractPdfLines` groups it. */
+  const line = (number: number, page: number, words: ReturnType<typeof word>[]) => ({
+    line: number,
+    page,
+    y: 700 - number * 16,
+    text: words.map(({ text }) => text).join(" "),
+    words,
+  })
+
+  it("reads a description wrapped over the lines below its row into one memo", async () => {
+    const read = await pages("wrapped.pdf")
+    const statement = parsePdfStatement(read, wrappedColumns)
+    expect(statement.rowErrors).toEqual([])
+    expect(statement.rows.map(({ line, memo }) => [line, memo])).toEqual([
+      [4, "Salary Example Employer January payroll"],
+      [7, "Coffee Shop"],
+      [12, "Rent January Flat 4B Example Street"],
+    ])
+    expect(parsePdfStatement(read, wrappedPattern)).toEqual(statement)
+  })
+
+  it("glues no footer, line after a footer or next page's heading to the row above", async () => {
+    // In wrapped.pdf "Page 1 of 2" follows row 7, then "Thank you for banking with us" sits in the
+    // description column, and page 2 opens with "Statement continued" there too.
+    const memo = parsePdfStatement(await pages("wrapped.pdf"), wrappedColumns).rows[1].memo
+    expect(memo).toBe("Coffee Shop")
+    const hand: PdfPage[] = [
+      {
+        page: 1,
+        lines: [
+          line(1, 1, [word("02.01.2026", 50), word("Salary", 130), word("5.00", 360)]),
+          // A word in the amount column: a subtotal, not part of the description.
+          line(2, 1, [word("Subtotal", 130), word("5.00", 360)]),
+          line(3, 1, [word("payroll", 130)]),
+        ],
+      },
+      { page: 2, lines: [line(4, 2, [word("continued", 130)])] },
+    ]
+    const { balance: __, ...noBalance } = base
+    const profile = withSettings({ ...noBalance, pdf: byColumns.pdf }, {
+      wrappedDescriptions: true,
+    })
+    expect(parsePdfStatement(hand, profile).rows.map((row) => row.memo)).toEqual(["Salary"])
+    const nextPage: PdfPage[] = [{ ...hand[0], lines: [hand[0].lines[0]] }, hand[1]]
+    expect(parsePdfStatement(nextPage, profile).rows.map((row) => row.memo)).toEqual(["Salary"])
+  })
+
+  it("glues no page total whose wider amount starts inside a pattern's description", () => {
+    // Amounts are right-aligned: the total's wider number starts left of the row's amount, inside
+    // the description's range, but ends past it.
+    const hand: PdfPage[] = [{
+      page: 1,
+      lines: [
+        line(1, 1, [
+          word("03.01.2026", 50),
+          word("Coffee", 130),
+          word("Shop", 165),
+          word("-4.50", 375, 25),
+        ]),
+        line(2, 1, [word("Page", 130), word("total", 160), word("-1,204.50", 355, 45)]),
+      ],
+    }]
+    const { balance: __, ...noBalance } = base
+    const profile = withSettings({
+      ...noBalance,
+      pdf: { pattern: [{ type: "date" }, { type: "text" }, { type: "amount" }] },
+    }, { wrappedDescriptions: true })
+    expect(parsePdfStatement(hand, profile).rows.map((row) => row.memo)).toEqual(["Coffee Shop"])
+  })
+
+  it("reads the first opening balance line and the last closing one", () => {
+    const hand: PdfPage[] = [{
+      page: 1,
+      lines: [
+        line(1, 1, [word("Opening", 130), word("balance", 170), word("10.00", 460)]),
+        line(2, 1, [
+          word("02.01.2026", 50),
+          word("Salary", 130),
+          word("5.00", 360),
+          word("15.00", 460),
+        ]),
+        // A later page repeating the balances it carries over.
+        line(3, 1, [word("Opening", 130), word("balance", 170), word("99.00", 460)]),
+        line(4, 1, [word("Closing", 130), word("balance", 170), word("1.00", 460)]),
+        line(5, 1, [word("Closing", 130), word("balance", 170), word("15.00", 460)]),
+      ],
+    }]
+    const statement = parsePdfStatement(hand, wrappedColumns)
+    expect(statement.openingBalance).toEqual({ amount: 1000, line: 1 })
+    expect(statement.closingBalance).toEqual({ amount: 1500, line: 5 })
+    expect(verifyStatement(statement)).toEqual({ status: "verified" })
+  })
+
+  it("reads the wrapped fixture as before without the new settings", async () => {
+    const statement = parsePdfStatement(await pages("wrapped.pdf"), byColumns)
+    expect(statement.rows.map((row) => row.memo)).toEqual([
+      "Salary Example",
+      "Coffee Shop",
+      "Rent January Flat",
+    ])
+    expect("openingBalance" in statement || "closingBalance" in statement).toBe(false)
+  })
+
+  it("reads the opening and closing balances from the lines that state them", async () => {
+    const statement = parsePdfStatement(await pages("wrapped.pdf"), wrappedColumns)
+    expect(statement.openingBalance).toEqual({ amount: 100000, line: 3 })
+    expect(statement.closingBalance).toEqual({ amount: 229550, line: 14 })
+    expect(statement.rows).toHaveLength(3)
+    expect(verifyStatement(statement)).toEqual({ status: "verified" })
+  })
+
+  it("checks the first row against the opening balance, so a changed amount fails", async () => {
+    const changed = await pages("wrapped.pdf", ["(2,500.00)", "(2,400.00)"])
+    for (const profile of [wrappedColumns, wrappedPattern]) {
+      expect(verifyStatement(parsePdfStatement(changed, profile))).toEqual({
+        status: "failed",
+        failures: [{ type: "running", line: 4, expected: 340000, found: 350000 }],
+      })
+    }
+    // Without the opening balance nothing states what came before the first row.
+    const unlabelled = withSettings(byColumns, { wrappedDescriptions: true })
+    expect(verifyStatement(parsePdfStatement(changed, unlabelled))).toEqual({ status: "verified" })
+  })
+
+  it("checks the last row against the closing balance when rows carry no balance", async () => {
+    expect(verifyStatement(parsePdfStatement(await pages("wrapped.pdf"), noBalanceColumn)))
+      .toEqual({ status: "verified" })
+    const changed = await pages("wrapped.pdf", ["(-1,200.00)", "(-1,100.00)"])
+    expect(verifyStatement(parsePdfStatement(changed, noBalanceColumn))).toEqual({
+      status: "failed",
+      failures: [{ type: "closing", line: 14, expected: 239550, found: 229550 }],
+    })
+  })
+
+  it("turns a balance line whose amount does not read into a row error", async () => {
+    const changed = await pages("wrapped.pdf", ["(1,000.00)", "(n/a)"])
+    const statement = parsePdfStatement(changed, wrappedColumns)
+    expect(statement.rowErrors).toEqual([
+      { line: 3, reason: `opening balance line "Opening balance n/a" has no amount` },
+    ])
+    expect(statement.openingBalance).toBeUndefined()
+  })
+})
+
 describe("statementProfile pdf layout", () => {
   const isRejected = (pdf: unknown) => statementProfile({ ...base, pdf }) instanceof type.errors
 
@@ -476,6 +634,24 @@ describe("statementProfile pdf layout", () => {
     expect(rejects({ amount: { column: 3 } }, 3, noBalance)).toBe(true)
     // A line pattern has no column ranges, so the columns are not checked against them.
     expect(isRejected({ pattern: [{ type: "date" }] })).toBe(false)
+  })
+
+  it("accepts wrapped descriptions and balance labels, and refuses them malformed", () => {
+    const pdf = { ...byColumns.pdf, openingBalanceLabel: "Opening balance" }
+    expect(isRejected({ ...pdf, wrappedDescriptions: true, closingBalanceLabel: "Closing" }))
+      .toBe(false)
+    expect(isRejected({ ...byPattern.pdf, wrappedDescriptions: false })).toBe(false)
+    expect(isRejected({ ...pdf, openingBalanceLabel: "two  spaces" })).toBe(true)
+    expect(isRejected({ ...pdf, closingBalanceLabel: "x".repeat(101) })).toBe(true)
+    expect(isRejected({ ...pdf, wrappedDescriptions: "yes" })).toBe(true)
+  })
+
+  it("rejects wrapped descriptions in a profile without a description column", () => {
+    const { description: _, ...noDescription } = base
+    const pdf = { ...byColumns.pdf, wrappedDescriptions: true }
+    expect(statementProfile({ ...noDescription, pdf }) instanceof type.errors).toBe(true)
+    expect(statementProfile({ ...noDescription, pdf: byColumns.pdf }) instanceof type.errors)
+      .toBe(false)
   })
 })
 

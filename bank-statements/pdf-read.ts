@@ -10,6 +10,7 @@ import { parseAmount } from "@spy4x/platform/universal/money"
 import { err, ok, type Result } from "@spy4x/platform/universal/result"
 import { parseDateWithPattern } from "@spy4x/time/date"
 import {
+  type PdfColumnRange,
   type PdfToken,
   readRow,
   type StatementPdfLayout,
@@ -285,6 +286,12 @@ const MAX_PATTERN_FILE_WORDS = 50_000
  * with a `pattern`, when the first token accepts its first word. Other lines (headings, page
  * footers) are skipped. A row that then does not read becomes a row error with its line.
  *
+ * With `wrappedDescriptions`, the lines a description wraps onto join its row's memo; with
+ * `openingBalanceLabel` and `closingBalanceLabel`, the lines that state the balances become the
+ * statement's `openingBalance` and `closingBalance`, so `verifyStatement` checks the first and
+ * last rows too (`PdfLayoutOptions`). A balance is read in the profile's fixed currency,
+ * or else in the first row's.
+ *
  * The profile is checked against {@link statementProfile} first; a bad one, or one without a
  * `pdf` layout, throws a `TypeError`.
  */
@@ -300,24 +307,59 @@ export function parsePdfStatement(
   if (!profile.pdf) throw new TypeError("bad profile: it has no pdf layout")
   const layout = profile.pdf
   const accepts = tokenTest(profile)
+  const wrapColumn = layout.wrappedDescriptions ? profile.description : undefined
   // Each line that starts like a row, with its cells or the reason it has none.
   const candidates: { line: PdfLine; cells: string[] | string }[] = []
+  let opening: PdfLine | undefined
+  let closing: PdfLine | undefined
+  // Where the words of a line that continues the last row's description must start; null when
+  // the next line cannot continue one.
+  let wrap: PdfColumnRange | null = null
+  /** Join `line` to the last row's description when it continues it, and say whether it did. */
+  const joinWrapped = (line: PdfLine) => {
+    const cells = candidates.at(-1)?.cells
+    if (!wrap || wrapColumn === undefined || typeof cells !== "object") return false
+    const { from, to } = wrap
+    // Whole words: a right-aligned total wider than the row's amount starts inside the range.
+    if (!line.words.every(({ x, width }) => x >= from && x + width <= to)) return false
+    cells[wrapColumn] = `${cells[wrapColumn] ?? ""} ${line.text}`.trim()
+    return true
+  }
   let budget = MAX_PATTERN_FILE_WORDS
   for (const { lines } of pages) {
+    // A page break ends a description.
+    wrap = null
     for (const line of lines) {
-      if ("columns" in layout) {
-        const cells = columnCells(line.words, layout)
-        if (accepts("date", cells[profile.date.column] ?? "")) candidates.push({ line, cells })
+      if (layout.openingBalanceLabel && holdsWords(line, layout.openingBalanceLabel)) {
+        opening ??= line
+        wrap = null
         continue
       }
-      if (!startsPattern(line.words, layout.pattern[0], accepts)) continue
+      if (layout.closingBalanceLabel && holdsWords(line, layout.closingBalanceLabel)) {
+        closing = line
+        wrap = null
+        continue
+      }
+      if ("columns" in layout) {
+        const cells = columnCells(line.words, layout)
+        if (accepts("date", cells[profile.date.column] ?? "")) {
+          candidates.push({ line, cells })
+          wrap = wrapColumn === undefined ? null : layout.columns[wrapColumn] ?? null
+        } else if (!joinWrapped(line)) wrap = null
+        continue
+      }
+      if (!startsPattern(line.words, layout.pattern[0], accepts)) {
+        if (!joinWrapped(line)) wrap = null
+        continue
+      }
       budget -= line.words.length
       const overBudget = budget < 0
-      const cells = overBudget ? null : patternCells(line.words, layout.pattern, accepts)
+      const match = overBudget ? null : patternCells(line.words, layout.pattern, accepts)
       const why = overBudget
         ? `is past the file's ${MAX_PATTERN_FILE_WORDS}-word pattern budget`
         : "does not match the pattern"
-      candidates.push({ line, cells: cells ?? `line ${quote(line.text)} ${why}` })
+      candidates.push({ line, cells: match?.cells ?? `line ${quote(line.text)} ${why}` })
+      wrap = wrapColumn === undefined ? null : match?.ranges[wrapColumn] ?? null
     }
   }
   checkRowCount(candidates.length, limits.maxRows)
@@ -328,7 +370,41 @@ export function parsePdfStatement(
     if (typeof row === "string") rowErrors.push({ line: line.line, reason: row })
     else rows.push(row)
   }
-  return { format: "pdf", rows, rowErrors }
+  const statement: ParsedStatement = { format: "pdf", rows, rowErrors }
+  const currency = "code" in profile.currency ? profile.currency.code : rows[0]?.currency
+  const stated = [["opening", opening], ["closing", closing]] as const
+  for (const [which, line] of stated) {
+    if (!line || currency === undefined) continue
+    const amount = lastAmount(line.words, currency, profile)
+    if (amount === null) {
+      rowErrors.push({
+        line: line.line,
+        reason: `${which} balance line ${quote(line.text)} has no amount`,
+      })
+    } else statement[`${which}Balance`] = { amount, line: line.line }
+  }
+  return statement
+}
+
+/** Whether `line` holds `label`'s words, one after another. */
+function holdsWords(line: PdfLine, label: string): boolean {
+  return ` ${line.text} `.includes(` ${label} `)
+}
+
+/** The amount the last one to three words of `words` write, longest first; null when none. */
+function lastAmount(
+  words: readonly PdfWord[],
+  currency: string,
+  profile: StatementProfile,
+): number | null {
+  for (let length = Math.min(MAX_TOKEN_WORDS, words.length); length > 0; length--) {
+    const text = joined(words, words.length - length, words.length)
+    const read = parseAmount(text, currency, profile.numberFormat, {
+      negatives: profile.negatives,
+    })
+    if (read.ok) return read.value
+  }
+  return null
 }
 
 /** Whether a piece of text reads as a date or an amount in the profile's formats. */
@@ -397,12 +473,15 @@ function tokenLengths(
  * table filled from the end of the line, so the work is tokens times words times
  * {@link MAX_TOKEN_WORDS}, and each run of each distinct token is tested once. A line longer than
  * {@link MAX_PATTERN_LINE_WORDS} does not match.
+ *
+ * Each cell comes with its range: from its first word's x to the next word's, or on to the end
+ * of the page for the last cell.
  */
 function patternCells(
   words: readonly PdfWord[],
   pattern: readonly PdfToken[],
   accepts: TokenTest,
-): string[] | null {
+): { cells: string[]; ranges: PdfColumnRange[] } | null {
   if (words.length > MAX_PATTERN_LINE_WORDS) return null
   const width = words.length + 1
   // reaches[index * width + at]: tokens from `index` on match the words from `at` to the end.
@@ -438,16 +517,20 @@ function patternCells(
   }
   if (!reaches[0]) return null
   const cells: string[] = []
+  const ranges: PdfColumnRange[] = []
   let at = 0
   for (let index = 0; index < pattern.length; index++) {
     const option = options[index]
     let length = 1
     if (!option) { while (!fits(index, at, length)) length++ }
     else length = option.at(at).find((run) => fits(index, at, run)) ?? 0
-    if (!("literal" in pattern[index])) cells.push(joined(words, at, at + length))
+    if (!("literal" in pattern[index])) {
+      cells.push(joined(words, at, at + length))
+      ranges.push({ from: words[at].x, to: words[at + length]?.x ?? Infinity })
+    }
     at += length
   }
-  return cells
+  return { cells, ranges }
 }
 
 const joined = (words: readonly PdfWord[], from: number, to: number) =>

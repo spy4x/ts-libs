@@ -12,6 +12,7 @@ DEFAULT_MAX_BYTES	constant	@spy4x/bank-statements	The default `maxBytes`: 10 MiB
 DEFAULT_MAX_ROWS	constant	@spy4x/bank-statements	The default `maxRows`.
 ParsedStatement	interface	@spy4x/bank-statements	What a parser read from one file.
 PdfColumnRange	interface	@spy4x/bank-statements	The x range of one column on a PDF page, in PDF points from the left edge.
+PdfLayoutOptions	interface	@spy4x/bank-statements	Settings both kinds of StatementPdfLayout take, each off when left out.
 PdfToken	type	@spy4x/bank-statements	One step of a PDF line pattern.
 ProfileMatch	interface	@spy4x/bank-statements	A profile and how well a file fits it, from 0 (not at all) to 1 (every header name).
 RowError	interface	@spy4x/bank-statements	A row the parser could not read, and why.
@@ -2603,4 +2604,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 3a19da7f9c56ee007f83785b9b5d69d13227ca51f51d5bb0880697d549a45138
+# export surface: sha256 6c5cb14856eb27ccb013930be978aaa47e270987b8bb60f42662f03f9c55368e

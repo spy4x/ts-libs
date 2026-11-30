@@ -57,6 +57,28 @@ export type PdfToken =
   | { type: "date" | "amount" | "text" }
   | { literal: string }
 
+/** Settings both kinds of {@link StatementPdfLayout} take, each off when left out. */
+export interface PdfLayoutOptions {
+  /**
+   * Read a description the bank wraps onto the lines below its row. A line that does not start
+   * like a row joins the memo of the row above, after one space, when it is on the same page,
+   * follows that row or its last joined line directly, and every word of it, left and right edge,
+   * lies inside the row's description: the description column's range with `columns`, and with a
+   * `pattern` from
+   * the description's first word to the word after it. Any other line ends the description, so a
+   * footer, the lines after it and the next page's heading stay out. Needs `description`.
+   */
+  wrappedDescriptions?: boolean
+  /**
+   * The words of the line that states the balance before the first row: `"Opening balance"`. The
+   * first line that holds them is the statement's `openingBalance`, read from the amount in its
+   * last words, and is never a row. A line whose amount does not read becomes a row error.
+   */
+  openingBalanceLabel?: string
+  /** Like `openingBalanceLabel`, for the balance after the last row; the last line counts. */
+  closingBalanceLabel?: string
+}
+
 /**
  * How a PDF statement's lines become the columns the rest of the profile names.
  *
@@ -64,8 +86,8 @@ export type PdfToken =
  * - `pattern`: each token but a literal fills the next column, in order.
  */
 export type StatementPdfLayout =
-  | { columns: PdfColumnRange[] }
-  | { pattern: PdfToken[] }
+  & ({ columns: PdfColumnRange[] } | { pattern: PdfToken[] })
+  & PdfLayoutOptions
 
 /**
  * One bank's CSV export format. Columns are 0-based indexes into a row, so a file with two columns
@@ -120,6 +142,12 @@ const literalWords = type("string <= 100").and(/^\S+( \S+)*$/)
 const pdfToken = type({ "+": "reject", type: "'date' | 'amount' | 'text'" })
   .or({ "+": "reject", literal: literalWords })
 
+const pdfLayoutOptions = {
+  "wrappedDescriptions?": "boolean",
+  "openingBalanceLabel?": literalWords,
+  "closingBalanceLabel?": literalWords,
+} as const
+
 const pdfLayout = type({
   "+": "reject",
   columns: type({ "+": "reject", from: "number >= 0", to: "number >= 0" })
@@ -127,9 +155,11 @@ const pdfLayout = type({
     .array()
     .moreThanLength(0)
     .atMostLength(MAX_PDF_LAYOUT),
+  ...pdfLayoutOptions,
 }).or({
   "+": "reject",
   pattern: pdfToken.array().moreThanLength(0).atMostLength(MAX_PDF_LAYOUT),
+  ...pdfLayoutOptions,
 })
 
 /** The arktype schema of {@link StatementProfile}, for a profile read from storage or an AI. */
@@ -165,6 +195,9 @@ export const statementProfile: Type<StatementProfile> = type({
   },
   "pdf?": pdfLayout,
 }).narrow((profile, ctx) => {
+  if (profile.pdf?.wrappedDescriptions && profile.description === undefined) {
+    return ctx.mustBe("a profile with a description column when its pdf wraps descriptions")
+  }
   // A PDF row has one cell per column range, so a column past them reads as empty on every row.
   if (!profile.pdf || !("columns" in profile.pdf)) return true
   const ranges = profile.pdf.columns.length

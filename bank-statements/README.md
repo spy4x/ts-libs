@@ -29,7 +29,10 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
   card numbers and references.
 - [`@spy4x/bank-statements/pdf`](pdf.ts): `extractPdfLines`, which reads a PDF's text into lines
   of positioned words, and `parsePdfStatement`, which reads those lines with a profile's `pdf`
-  layout. A separate entry, so pdf.js stays out of apps that do not read PDF.
+  layout. A separate entry, so pdf.js stays out of apps that do not read PDF. The layout can join
+  a description the bank wraps onto the next lines (`wrappedDescriptions`) and read the opening
+  and closing balance lines by their words (`openingBalanceLabel`, `closingBalanceLabel`), so
+  `verifyStatement` checks the first and last rows too.
 - [`@spy4x/bank-statements/infer`](infer.ts): `inferProfile`, which asks a language model for a
   profile when no known one reads a file, `maskSample` and `profilePrompt`. The model is a port the
   app passes in, so this package sends nothing by itself.
