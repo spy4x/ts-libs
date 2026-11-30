@@ -15,7 +15,7 @@
  * runs every test in this file. That is not only a permission convenience: the port is
  * also what lets a consumer keep migrations in a bundled asset or a database.
  *
- * `denoMigrationReader`, the default reader, is exercised against a directory of real
+ * `fileMigrationReader`, the default reader, is exercised against a directory of real
  * `*.sql` files read from this repo — `server/db/testing/migrations/` — so the
  * filesystem path is covered without a write.
  */
@@ -110,7 +110,7 @@ function memoryReader(files: Record<string, string>): MigrationReader {
   }
 }
 
-/** The on-disk fixtures read by the `denoMigrationReader` test. */
+/** The on-disk fixtures read by the `fileMigrationReader` test. */
 const FIXTURE_FOLDER = fromFileUrl(new URL("./testing/migrations", import.meta.url))
 
 /** The recorded names of a driver's history, for the assertions that only need those. */
@@ -249,20 +249,24 @@ Deno.test("discoverMigrations filters by extension and sorts by name", async () 
   ])
 })
 
-Deno.test("denoMigrationReader reads a real migrations directory", async () => {
+Deno.test("fileMigrationReader reads a real migrations directory", async () => {
   assertEquals(await discoverMigrations({ folder: FIXTURE_FOLDER }), [
     "0001_fixture.sql",
     "0002_fixture.no_transaction.sql",
   ])
   assertEquals(
-    await denoMigrationReader.readText(FIXTURE_FOLDER, "0001_fixture.sql"),
+    await fileMigrationReader.readText(FIXTURE_FOLDER, "0001_fixture.sql"),
     "CREATE TABLE IF NOT EXISTS fixture (id INTEGER PRIMARY KEY) STRICT;\n",
   )
 })
 
-Deno.test("denoMigrationReader skips a directory entry", async () => {
-  const entries = await denoMigrationReader.list(FIXTURE_FOLDER)
+Deno.test("fileMigrationReader skips a directory entry", async () => {
+  const entries = await fileMigrationReader.list(FIXTURE_FOLDER)
   assertEquals(entries.includes("nested"), false)
+})
+
+Deno.test("denoMigrationReader, deprecated, is the same reader", () => {
+  assertStrictEquals(denoMigrationReader, fileMigrationReader)
 })
 
 Deno.test("fileMigrationReader throws for a missing folder instead of listing nothing", async () => {

@@ -343,8 +343,8 @@ export interface DiscoverMigrationsOptions {
   /** Extension to accept. Defaults to `.sql`. */
   extension?: string
   /**
-   * Directory listing and file reading. Defaults to `Deno.readDir` /
-   * `Deno.readTextFile`, so a caller that does nothing gets real files.
+   * Directory listing and file reading. Defaults to {@link fileMigrationReader}, which reads
+   * real files on Deno, Node and Bun, so a caller that does nothing gets real files.
    */
   reader?: MigrationReader
 }
