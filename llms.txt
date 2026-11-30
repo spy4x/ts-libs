@@ -510,7 +510,7 @@ TelegramWebhookOptions	interface	@spy4x/integrations/telegram	Options of createT
 createTelegramWebhookHandler	function	@spy4x/integrations/telegram	Builds a webhook endpoint: `(request) => response`, for any server that speaks `Request`.
 parseTelegramUpdate	function	@spy4x/integrations/telegram	Checks an untrusted value against TelegramUpdate.
 pollTelegramUpdates	function	@spy4x/integrations/telegram	Long polling for development, where Telegram cannot reach a webhook.
-@spy4x/integrations/umami	module	@spy4x/integrations/umami	A small client for a self-hosted Umami (v3): short links, a reachability check, and reads of a website's numbers (totals, breakdowns, series and event properties).
+@spy4x/integrations/umami	module	@spy4x/integrations/umami	A small client for a self-hosted Umami (v3): short links, a reachability check, reads of a website's numbers (totals, breakdowns, series and event properties), and its saved goals and funnels kept as code.
 UMAMI_FILTER_NAMES	constant	@spy4x/integrations/umami	The filters Umami's website reports take.
 UMAMI_LINK_NAME_MAX	constant	@spy4x/integrations/umami	Umami's limits for a link: a name of 100 characters, a url of 500, a slug of 8 to 100.
 UMAMI_LINK_URL_MAX	constant	@spy4x/integrations/umami	The longest destination URL Umami accepts for a short link: 500 characters.
@@ -520,6 +520,8 @@ UMAMI_SLUG_PATTERN	constant	@spy4x/integrations/umami	A slug this client sends: 
 UmamiCheckResult	interface	@spy4x/integrations/umami	Outcome of checkUmami: `output` says what was seen on success, `error` on failure.
 UmamiConnection	interface	@spy4x/integrations/umami	Where an Umami instance is, and how to reach it.
 UmamiFilterName	type	@spy4x/integrations/umami	One of UMAMI_FILTER_NAMES.
+UmamiFunnelReport	interface	@spy4x/integrations/umami	A saved Funnel report: of the visitors who did the first step, how many went on to each next.
+UmamiGoalReport	interface	@spy4x/integrations/umami	A saved Goal report: how many visitors did one thing.
 UmamiLink	interface	@spy4x/integrations/umami	A link as Umami stores it.
 UmamiLinkCreateOptions	interface	@spy4x/integrations/umami	Options for createUmamiLink.
 UmamiLinkResult	type	@spy4x/integrations/umami	Outcome of createUmamiLink: the link on success, why not on failure.
@@ -529,8 +531,13 @@ UmamiPageviews	interface	@spy4x/integrations/umami	UmamiSeries, with the previou
 UmamiPoint	interface	@spy4x/integrations/umami	One point of a series: the start of its unit as Umami prints it (`x`), and a count (`y`).
 UmamiPropertyValue	interface	@spy4x/integrations/umami	How many events carried one value of a property.
 UmamiReadResult	type	@spy4x/integrations/umami	Outcome of a read.
+UmamiReport	type	@spy4x/integrations/umami	A Goal or Funnel report as code wants it to exist in Umami.
+UmamiReportChange	interface	@spy4x/integrations/umami	What syncUmamiReports did, or would do in a dry run, to one report.
+UmamiReportsResult	type	@spy4x/integrations/umami	Outcome of syncUmamiReports: the changes in order, or why not, with the HTTP status.
+UmamiReportsSync	interface	@spy4x/integrations/umami	Options for syncUmamiReports.
 UmamiSeries	interface	@spy4x/integrations/umami	Page views and visitors per unit of time.
 UmamiStats	interface	@spy4x/integrations/umami	UmamiTotals of the period and of the period of the same length just before it.
+UmamiStep	interface	@spy4x/integrations/umami	One thing a visitor does: views a page (`path`; a leading or trailing `*` matches any text there, so `/docs/*` is every docs page) or sends a custom event (`event`, by its name).
 UmamiTotals	interface	@spy4x/integrations/umami	A website's totals over a period: Umami's `/stats`.
 UmamiWebsiteCheck	type	@spy4x/integrations/umami	Outcome of checkUmamiWebsite.
 UmamiWebsiteProblem	type	@spy4x/integrations/umami	Why checkUmamiWebsite failed: `settings` for options that cannot work (no `http`/`https` base address, an empty token, a bad timeout), `website` for a website id that is no UUID or that the token cannot see, `token` for a token Umami refuses, `unreachable` for anything else.
@@ -542,6 +549,7 @@ readUmamiEventValues	function	@spy4x/integrations/umami	Reads how many custom ev
 readUmamiMetrics	function	@spy4x/integrations/umami	Reads a breakdown of a website's period by `type`, largest first (Umami's `GET /api/websites/<id>/metrics`).
 readUmamiPageviews	function	@spy4x/integrations/umami	Reads page views and visitors per `unit` of a period, in `timezone` (Umami's `GET /api/websites/<id>/pageviews`).
 readUmamiStats	function	@spy4x/integrations/umami	Reads a website's totals over a period, and the same totals over the period of the same length just before it (Umami's `GET /api/websites/<id>/stats`).
+syncUmamiReports	function	@spy4x/integrations/umami	Makes a website's saved Goal and Funnel reports match `reports`, and returns what it changed.
 umamiLinkUrl	function	@spy4x/integrations/umami	The public address of a link: `<baseUrl>/q/<slug>`, which counts the visit and redirects.
 @spy4x/integrations/webhooks	module	@spy4x/integrations/webhooks	Inbound webhook verification: HMAC-SHA256 over a timestamp and the raw request body, signed with a shared secret.
 CombinedSignatureHeader	interface	@spy4x/integrations/webhooks	One header that carries the timestamp and the signatures together, as a list of `key=value` pairs: Stripe's `Stripe-Signature: t=1492774577,v1=5257…,v0=6ffb…` is `{ name: "Stripe-Signature", pairSeparator: ",", timestampKey: "t", signatureKey: "v1" }`.
@@ -2604,4 +2612,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 6c5cb14856eb27ccb013930be978aaa47e270987b8bb60f42662f03f9c55368e
+# export surface: sha256 5f04eab64dd2d20b37f1d170360b3bf63eeb7ddcbd777e73b99ac6abba059c03
