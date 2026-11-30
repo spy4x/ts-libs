@@ -1139,6 +1139,7 @@ isDebitCreditPair	function	@spy4x/platform/universal/money-core	Whether two colu
 moneyDecimalString	function	@spy4x/platform/universal/money-core	`amount`, in `currency`'s smallest unit, as the exact base-ten string `Intl.NumberFormat` should format — `moneyDecimalString(12345, 2)` is `"123.45"`, `moneyDecimalString(-500, 0)` is `"-500"`, `moneyDecimalString(0, 2)` is `"0.00"`, `moneyDecimalString(0, 0)` is `"0"` — a zero amount gets `decimals` zero digits after the point, same as any other amount, never a bare `"0"` for a currency that has decimals.
 parseAmount	function	@spy4x/platform/universal/money-core	Read an amount from a file column written in `format` as a whole number of `currency`'s smallest unit, like parseMoney does for typed text: `parseAmount("(1.234,56)", "EUR", { decimal: ",", group: "." }, { negatives: ["parentheses"] })` is `ok(-123456)`.
 parseMoney	function	@spy4x/platform/universal/money-core	Parse text typed in `locale` into a whole number of `currency`'s smallest unit — `parseMoney("12,5", "EUR", "de")` is `ok(1250)`, `parseMoney("1.234,56", "EUR", "de")` is `ok(123456)`.
+plainDecimal	function	@spy4x/platform/universal/money-core	`value` as a plain decimal string, or `undefined` unless it is a finite number above zero: `plainDecimal(1.2907e-5)` is `"0.000012907"`, `plainDecimal(1.5e21)` is `"1500000000000000000000"`.
 sumMoney	function	@spy4x/platform/universal/money-core	The total of `items`, all in `currency`.
 @spy4x/platform/universal/quick-add	module	@spy4x/platform/universal/quick-add	Parse one quick-add line such as `Call Anna @phone #work tomorrow 3pm !high` into a title, tags, contexts, a due date and a priority, plus the position of every recognised token so a field can highlight them as the person types.
 @spy4x/platform/universal/result	module	@spy4x/platform/universal/result	`Result` — the narrow success/failure sum used inside a function body, and the `{ success, output, error }` envelope used at a command boundary.
@@ -2601,4 +2602,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 1ee586f8273d2b2ab925249b5d3a1fa156b13e8a8557addc594cfad5757ef4e4
+# export surface: sha256 8a385fca1c3172f9d738bcf46bb906e81a1401bc87b976b4badcea939d236912

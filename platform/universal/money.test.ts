@@ -22,6 +22,7 @@ import {
   NUMBER_FORMATS,
   parseAmount,
   parseMoney,
+  plainDecimal,
   sumMoney,
 } from "./money.ts"
 import { seededRandom } from "./statistics.ts"
@@ -500,6 +501,21 @@ describe("currencyOptions", () => {
     })
   })
 
+  it("shows a custom currency's own symbol and finds it by that symbol", () => {
+    const options = currencyOptions("en", [
+      { code: "BTC", name: "Bitcoin", decimals: 8, symbol: "₿" },
+    ])
+    expect(options.find((option) => option.code === "BTC")).toEqual({
+      code: "BTC",
+      name: "Bitcoin",
+      symbol: "₿",
+      decimals: 8,
+      aliases: ["BTC", "₿"],
+    })
+    expect(() => currencyOptions("en", [{ code: "BTC", name: "Bitcoin", decimals: 8, symbol: "" }]))
+      .toThrow(RangeError)
+  })
+
   it("refuses a custom currency that is ISO, repeated, unnamed, badly coded or past 8 decimals", () => {
     const bad = [
       [{ code: "EUR", name: "Euro", decimals: 2 }],
@@ -707,6 +723,53 @@ describe("crossRate", () => {
       .toEqual({ ok: false, error: "wrong-pair" })
     expect(crossRate(rate("EUR", "USD", "1.1"), rate("USD", "EUR", "0.9")))
       .toEqual({ ok: false, error: "wrong-pair" })
+  })
+})
+
+describe("money with a custom currency symbol", () => {
+  const bitcoin = { code: "BTC", name: "Bitcoin", decimals: 8, symbol: "₿" }
+
+  it("prints a sign-shaped symbol where the locale puts the euro sign", () => {
+    expect(formatMoney(150_000_000, "BTC", "en", bitcoin)).toBe("₿1.50000000")
+    expect(formatMoney(-150_000_000, "BTC", "en", bitcoin)).toBe("-₿1.50000000")
+    expect(formatMoney(150_000_000, "BTC", "de", bitcoin)).toBe("1,50000000 ₿")
+    expect(formatMoney(150_000_000, "BTC", "en", { ...bitcoin, signDisplay: "exceptZero" }))
+      .toBe("+₿1.50000000")
+  })
+
+  it("spaces a letter-shaped symbol from the digits as the locale spaces a code", () => {
+    const points = { decimals: 0, symbol: "pts" }
+    expect(formatMoney(1200, "PTS", "en", points)).toBe("pts 1,200")
+    expect(formatMoney(1200, "PTS", "de", points)).toBe("1.200 pts")
+    expect(formatMoney(100, "CAD", "en", { symbol: "CA$" })).toBe("CA$1.00")
+  })
+
+  it("returns the symbol as the currency part", () => {
+    expect(formatMoneyParts(100_000_000, "BTC", "en", bitcoin)[0]).toEqual({
+      type: "currency",
+      value: "₿",
+    })
+  })
+
+  it("refuses a blank symbol", () => {
+    expect(() => formatMoney(1, "BTC", "en", { decimals: 8, symbol: " " })).toThrow(RangeError)
+  })
+})
+
+describe("plainDecimal", () => {
+  it("writes small and huge numbers as digits instead of an exponent", () => {
+    expect(plainDecimal(1.2907e-5)).toBe("0.000012907")
+    expect(plainDecimal(5.0112e-10)).toBe("0.00000000050112")
+    expect(plainDecimal(1.5e21)).toBe("1500000000000000000000")
+    expect(plainDecimal(1.2345e22)).toBe("12345000000000000000000")
+    expect(plainDecimal(0.5)).toBe("0.5")
+    expect(plainDecimal(1234.5)).toBe("1234.5")
+  })
+
+  it("gives undefined unless the value is a finite number above zero", () => {
+    for (const value of [0, -0, -1.2, "1.2", Infinity, NaN, null, undefined]) {
+      expect(plainDecimal(value)).toBeUndefined()
+    }
   })
 })
 

@@ -79,6 +79,7 @@
 import { type } from "arktype"
 import { BodyReadTimeoutError, readBoundedJson } from "@spy4x/net/bounded-body"
 import type { ExchangeRate } from "@spy4x/platform/universal/money"
+import { plainDecimal } from "@spy4x/platform/universal/money-core"
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   describeTransportError,
@@ -149,23 +150,6 @@ export interface ExchangeRateClientOptions {
 const MAX_REPLY_BYTES = 256 * 1024
 const CODE = /^[A-Z][A-Z0-9]{1,9}$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
-
-/**
- * `value` as a plain decimal string, or `undefined` unless it is a finite number above zero.
- * `String` gives the shortest text that reads back as the same number, and uses exponent
- * notation below `1e-6` and from `1e21`; the digits are moved around the point instead.
- */
-const plainDecimal = (value: unknown): string | undefined => {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined
-  const text = String(value)
-  const match = /^(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(text)
-  if (!match) return text
-  const digits = match[1] + (match[2] ?? "")
-  const point = 1 + Number(match[3])
-  if (point <= 0) return `0.${"0".repeat(-point)}${digits}`
-  if (point >= digits.length) return digits + "0".repeat(point - digits.length)
-  return `${digits.slice(0, point)}.${digits.slice(point)}`
-}
 
 /** The calendar date `days` after `date`, both `YYYY-MM-DD`. */
 const addDays = (date: string, days: number): string =>
