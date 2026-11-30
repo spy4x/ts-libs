@@ -18,6 +18,9 @@
  *  - A failure is reported through `onError` and never stops the next tick. When the tasks cannot
  *    be read, or `notify` fails, the window is tried again on the next tick; what was sent is not
  *    sent twice. A reminder that keeps failing is dropped once it is older than `catchUpMs`.
+ *  - A reader of several sources (several task lists) may answer per source. Then one source
+ *    that fails does not hold back the others: their reminders go out in the same tick, and the
+ *    failed source's go out on its next successful read, once.
  *  - A tick has a deadline (`tickTimeoutMs`, two minutes by default). A `listTasks`, `notify` or
  *    state call that has not settled by then is abandoned and reported, its abort signal fires,
  *    and the next tick runs as usual. So a call that never settles cannot stop the runner.
@@ -92,13 +95,32 @@ export type ReminderRunnerStep = "load-state" | "list-tasks" | "notify" | "save-
  */
 export type ReminderNotifyResult = "delivered" | "retry" | "drop"
 
+/**
+ * What a reader says about one source of tasks, such as one CalDAV list: its tasks' iCalendar
+ * texts, or the error its read failed with. The error goes to `onError` unchanged, with the step
+ * `"list-tasks"`, so name the source in it. The other sources' reminders are sent in the same
+ * tick; this one's are sent on its next successful read, once.
+ */
+export type ReminderSourceResult =
+  | { source: string; tasks: readonly string[] }
+  | { source: string; error: unknown }
+
 /** Options of {@link createReminderRunner}. */
 export interface ReminderRunnerOptions {
   /**
    * The iCalendar text of every task that may carry a reminder, read fresh on each call. The
    * signal aborts when the tick's deadline passes or the runner is stopped: hand it to `fetch`.
+   *
+   * A reader of several sources, such as several CalDAV lists, may instead answer one
+   * {@link ReminderSourceResult} per source, so that one failing source does not hold back the
+   * others. A rejection still fails the whole read.
    */
-  listTasks: (signal: AbortSignal) => Promise<readonly string[]> | readonly string[]
+  listTasks: (
+    signal: AbortSignal,
+  ) =>
+    | Promise<readonly string[] | readonly ReminderSourceResult[]>
+    | readonly string[]
+    | readonly ReminderSourceResult[]
   /**
    * Delivers one due reminder and says how it went; see {@link ReminderNotifyResult}.
    *
@@ -287,17 +309,29 @@ export function createReminderRunner(options: ReminderRunnerOptions): ReminderRu
     // A key at or before the floor can never be in a later window, so it is forgotten.
     for (const [key, at] of memory.sent) if (at <= floor) memory.sent.delete(key)
 
-    let tasks: readonly string[]
+    let listed: readonly (string | ReminderSourceResult)[]
     try {
-      tasks = await within(() => listTasks(signal))
+      listed = await within(() => listTasks(signal))
     } catch (error) {
       return report(error, "list-tasks")
     }
+    // A source that failed keeps the window open, as a failed notify does: the next tick reads
+    // it again, `sent` skips what the healthy sources already delivered, and the failed source's
+    // reminders go out once.
+    let delivered = true
+    const tasks = listed.flatMap((entry) => {
+      if (typeof entry === "string") return [entry]
+      if ("error" in entry) {
+        report(entry.error, "list-tasks")
+        delivered = false
+        return []
+      }
+      return entry.tasks
+    })
     const window = { after: new Date(after), upTo: new Date(now) }
     const due = tasks.flatMap((ics) => dueReminders(ics, window, reading))
       .sort((left, right) => left.at.getTime() - right.at.getTime())
 
-    let delivered = true
     for (const reminder of due) {
       if (memory.sent.has(reminder.key)) continue
       let result: ReminderNotifyResult | void
@@ -323,7 +357,7 @@ export function createReminderRunner(options: ReminderRunnerOptions): ReminderRu
       await save(state, after, memory.sent)
       if (late.aborted) return
     }
-    // The window is closed only when everything in it was delivered.
+    // The window is closed only when every source was read and everything in it was delivered.
     memory.lastRunAt = delivered ? now : after
     await save(state, memory.lastRunAt, memory.sent)
   }
