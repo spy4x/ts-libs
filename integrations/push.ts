@@ -22,7 +22,8 @@
  *    browser, not the app, chose it. Redirects are never followed (`redirect: "manual"`): a
  *    3xx answer is a failure, so a push service cannot send the request to a private address.
  *    `safeFetch` was not used because it cannot carry a request body.
- *  - One deadline covers the DNS check and the request, and it aborts the request.
+ *  - One deadline covers the DNS check and the request, and it aborts the request. The
+ *    caller's `signal` ({@link PushOptions}) ends it sooner, as "cancelled", not "timed out".
  *  - `error` and `output` never contain an endpoint (its path is a capability), a key, or
  *    a response body: statuses and error class names only.
  *
@@ -99,6 +100,12 @@ export interface PushOptions {
   ttl?: number
   /** Replaces a pending message with the same topic. */
   topic?: string
+  /**
+   * Cancels the send, for a server shutting down: each delivery still pending ends at once as
+   * `failed` with "request cancelled by the caller" and keeps its subscription. Already aborted,
+   * nothing is sent. The per-subscription timeout still applies.
+   */
+  signal?: AbortSignal
 }
 
 /** What the app implements over its own database. */
@@ -171,6 +178,7 @@ export const vapidPublicKey = async (keys: VapidKeys): Promise<string> =>
 
 const GONE_STATUSES = new Set([404, 410])
 const MAX_PAYLOAD_ERROR_CHARS = 200
+const CANCELLED = "request cancelled by the caller"
 /**
  * The most bytes a message may take as JSON text in UTF-8; `send` refuses a longer one. It is the
  * 4096-byte push body minus the 86-byte header, 16-byte tag and 1-byte padding delimiter.
@@ -260,11 +268,16 @@ export const createWebPushSender = async (
       return fail("malformed subscription keys or endpoint")
     }
 
+    // Checked here, with no await before the listener below: an abort that already happened
+    // fires no event, so the deadline would never reject.
+    const caller = pushOptions.signal
+    if (caller?.aborted) return fail(CANCELLED)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
-    // Rejects when the deadline passes, so a DNS lookup that ignores it cannot outlast it.
+    const signal = caller ? AbortSignal.any([controller.signal, caller]) : controller.signal
+    // Rejects on the deadline or a cancel, so a DNS lookup that ignores them cannot outlast it.
     const deadline = new Promise<never>((_, reject) => {
-      controller.signal.addEventListener(
+      signal.addEventListener(
         "abort",
         () => reject(new DOMException("timed out", "TimeoutError")),
         { once: true },
@@ -278,7 +291,7 @@ export const createWebPushSender = async (
           deadline,
         ])
       } catch (cause) {
-        if (controller.signal.aborted) throw cause
+        if (signal.aborted) throw cause
         return fail("endpoint is not a public HTTPS address")
       }
       const headers: Record<string, string> = {
@@ -294,7 +307,7 @@ export const createWebPushSender = async (
         headers,
         body,
         redirect: "manual",
-        signal: controller.signal,
+        signal,
       })
       await releaseResponseBody(response).catch(() => undefined)
       if (response.ok) return { endpoint, status: "sent", error: "", deleted: false }
@@ -323,11 +336,8 @@ export const createWebPushSender = async (
         response.status,
       )
     } catch (cause) {
-      return fail(
-        controller.signal.aborted
-          ? `request timed out after ${timeoutMs} ms`
-          : describeTransportError(cause),
-      )
+      if (controller.signal.aborted) return fail(`request timed out after ${timeoutMs} ms`)
+      return fail(signal.aborted ? CANCELLED : describeTransportError(cause))
     } finally {
       clearTimeout(timer)
     }
