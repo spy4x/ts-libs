@@ -110,6 +110,7 @@ CalDavObject	interface	@spy4x/caldav	One calendar object resource: an iCalendar 
 CalDavResult	type	@spy4x/caldav	The outcome of a call: the value, or why it failed.
 CalDavSubscriptionEvent	interface	@spy4x/caldav	One event of a calendar subscription, as CalDavClient.readSubscription returns it: every component of the feed with this UID (the master and its `RECURRENCE-ID` overrides) in one `VCALENDAR`, with the `VTIMEZONE`s they name.
 CalDavWrite	interface	@spy4x/caldav	The outcome of a write: where the object is and its new etag.
+CallOptions	interface	@spy4x/caldav	Options every method of CalDavClient takes.
 CreateObjectOptions	interface	@spy4x/caldav	Options of CalDavClient.createObject.
 ListCalendarsOptions	interface	@spy4x/caldav	Options of CalDavClient.listCalendars.
 ListObjectsOptions	interface	@spy4x/caldav	Options of CalDavClient.listObjects.
@@ -3324,4 +3325,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 4eb9a7fc67e5c55d2a6eec2c95b810b5930786cddfc84ff9ba2d0c014835ec29
+# export surface: sha256 697295f59f7c207ba5f7da3a6527dffb61d05972ff3472d4e4bf17c593ad5a5c

@@ -273,8 +273,18 @@ export interface CalDavWrite {
   etag: string | null
 }
 
+/** Options every method of {@link CalDavClient} takes. */
+export interface CallOptions {
+  /**
+   * Ends this call early. The client's `timeoutMs` still applies; whichever comes first ends the
+   * call. When this signal aborts, before or during the call, the call rejects with its reason
+   * instead of returning a result; the client's own timeout still returns `Timeout`.
+   */
+  signal?: AbortSignal
+}
+
 /** Options of {@link CalDavClient.listObjects}. */
-export interface ListObjectsOptions {
+export interface ListObjectsOptions extends CallOptions {
   /** The component to list, such as `VTODO` or `VEVENT`. */
   component: string
   /** Only objects overlapping this range. */
@@ -303,7 +313,7 @@ export interface NewCalendar {
 }
 
 /** Options of {@link CalDavClient.createObject}. */
-export interface CreateObjectOptions {
+export interface CreateObjectOptions extends CallOptions {
   /**
    * The object's file name, such as `<uuid>.ics`: letters, digits, `.`, `_`, `~` and `-` only,
    * else the call fails with `InvalidArgument`. Never the display name. Default: a fresh UUID.
@@ -312,7 +322,7 @@ export interface CreateObjectOptions {
 }
 
 /** Options of {@link CalDavClient.listCalendars}. */
-export interface ListCalendarsOptions {
+export interface ListCalendarsOptions extends CallOptions {
   /**
    * Also list calendar subscriptions: collections whose `resourcetype` is
    * `{http://calendarserver.org/ns/}subscribed`, as Nextcloud and other sabre/dav servers and
@@ -345,10 +355,13 @@ export interface CalDavSubscriptionEvent {
   data: string
 }
 
-/** A CalDAV client bound to one server and one user. See {@link createCalDavClient}. */
+/**
+ * A CalDAV client bound to one server and one user. See {@link createCalDavClient}. Every method
+ * takes {@link CallOptions} last, so a caller can end one call early with its own `signal`.
+ */
 export interface CalDavClient {
   /** Find the principal and calendar homes: `.well-known/caldav`, the server URL, then the principal. */
-  discover(): Promise<CalDavResult<CalDavDiscovery>>
+  discover(options?: CallOptions): Promise<CalDavResult<CalDavDiscovery>>
   /**
    * The calendar collections directly under a calendar home, and its calendar subscriptions when
    * `options.subscriptions` is `true`.
@@ -369,9 +382,10 @@ export interface CalDavClient {
   getObjects(
     calendarUrl: string | URL,
     urls: (string | URL)[],
+    options?: CallOptions,
   ): Promise<CalDavResult<CalDavMultiget>>
   /** One object. */
-  getObject(url: string | URL): Promise<CalDavResult<CalDavObject>>
+  getObject(url: string | URL, options?: CallOptions): Promise<CalDavResult<CalDavObject>>
   /**
    * Add an object under a new random name, or under `options.name` when given; fails with
    * `AlreadyExists` rather than overwrite. A caller that may repeat the call (an offline queue)
@@ -387,21 +401,24 @@ export interface CalDavClient {
     url: string | URL,
     ics: string,
     etag: string,
+    options?: CallOptions,
   ): Promise<CalDavResult<CalDavWrite>>
   /** Delete an object if it still has `etag`; a stale etag fails with `Conflict`. */
-  deleteObject(url: string | URL, etag: string): Promise<CalDavResult<null>>
+  deleteObject(url: string | URL, etag: string, options?: CallOptions): Promise<CalDavResult<null>>
   /** Create a calendar under a calendar home, named by a random UUID. */
   makeCalendar(
     homeUrl: string | URL,
     calendar: NewCalendar,
+    options?: CallOptions,
   ): Promise<CalDavResult<{ url: string }>>
   /** Change a calendar's display name or colour. */
   updateCalendar(
     url: string | URL,
     changes: { displayName?: string; color?: string },
+    options?: CallOptions,
   ): Promise<CalDavResult<null>>
   /** Delete a calendar and everything in it. Refuses anything that is not a calendar collection. */
-  deleteCalendar(url: string | URL): Promise<CalDavResult<null>>
+  deleteCalendar(url: string | URL, options?: CallOptions): Promise<CalDavResult<null>>
   /**
    * What the signed-in user may do with a calendar or an object: the names of the `DAV:`
    * privileges in its `current-user-privilege-set` (RFC 3744), such as `read`, `write`,
@@ -409,7 +426,7 @@ export interface CalDavClient {
    * `PROPFIND` of depth 0. The client {@link createCalDavClient} returns always has it; it is
    * optional so that a hand-written stand-in for the client stays valid.
    */
-  getPrivileges?(url: string | URL): Promise<CalDavResult<string[] | null>>
+  getPrivileges?(url: string | URL, options?: CallOptions): Promise<CalDavResult<string[] | null>>
   /**
    * The events of a calendar subscription, one entry per UID. A sabre/dav server such as Nextcloud
    * answers `PROPFIND` and `REPORT` on a subscription with no objects, so this reads the whole feed
@@ -419,7 +436,10 @@ export interface CalDavClient {
    * the time zones it references. Never fetches the feed's own source URL. Optional for the same
    * reason as `getPrivileges`.
    */
-  readSubscription?(calendarUrl: string | URL): Promise<CalDavResult<CalDavSubscriptionEvent[]>>
+  readSubscription?(
+    calendarUrl: string | URL,
+    options?: CallOptions,
+  ): Promise<CalDavResult<CalDavSubscriptionEvent[]>>
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -686,20 +706,29 @@ async function send(settings: Settings, call: Call, exchange: Exchange): Promise
   }
 }
 
-/** Run one public call: one deadline for all its requests, failures turned into results. */
+/**
+ * Run one public call: one deadline for all its requests, failures turned into results. When the
+ * caller's `signal` aborts, before or during the call, the call rejects with its reason instead.
+ */
 async function run<T>(
   timeoutMs: number,
   work: (call: Call) => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<CalDavResult<T>> {
+  signal?.throwIfAborted()
   const controller = new AbortController()
   const timer = setTimeout(
     () => controller.abort(new DOMException("timed out", "TimeoutError")),
     timeoutMs,
   )
+  const joined = signal === undefined
+    ? controller.signal
+    : AbortSignal.any([controller.signal, signal])
   try {
-    const output = await work({ signal: controller.signal, deadline: Date.now() + timeoutMs })
+    const output = await work({ signal: joined, deadline: Date.now() + timeoutMs })
     return { success: true, output, error: null }
   } catch (cause) {
+    signal?.throwIfAborted()
     if (cause instanceof CallFailure) return { success: false, output: null, error: cause.error }
     throw cause
   } finally {
@@ -1075,7 +1104,8 @@ function privilegeNames(set: XmlElement): string[] {
 export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
   const settings = settingsOf(options)
   const { server, maxBytes } = settings
-  const call = <T>(work: (call: Call) => Promise<T>) => run(settings.timeoutMs, work)
+  const call = <T>(options: CallOptions | undefined, work: (call: Call) => Promise<T>) =>
+    run(settings.timeoutMs, work, options?.signal)
   const put = async (call: Call, target: URL, headers: Record<string, string>, body: string) =>
     await send(settings, call, {
       method: "PUT",
@@ -1085,23 +1115,25 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
     })
 
   return {
-    discover: () => call((c) => discover(settings, c)),
+    discover: (options) => call(options, (c) => discover(settings, c)),
 
     listCalendars: (homeUrl, listOptions) =>
-      call((c) =>
+      call(listOptions, (c) =>
         listCalendars(
           settings,
           c,
           own(server, homeUrl, "homeUrl"),
           listOptions?.subscriptions === true,
-        )
-      ),
+        )),
 
     listObjects: (calendarUrl, listOptions) =>
-      call((c) => listObjects(settings, c, own(server, calendarUrl, "calendarUrl"), listOptions)),
+      call(
+        listOptions,
+        (c) => listObjects(settings, c, own(server, calendarUrl, "calendarUrl"), listOptions),
+      ),
 
-    getObjects: (calendarUrl, urls) =>
-      call(async (c) => {
+    getObjects: (calendarUrl, urls, options) =>
+      call(options, async (c) => {
         const calendar = own(server, calendarUrl, "calendarUrl")
         const targets = urls.map((url) => own(server, url, "an object URL"))
         if (targets.length === 0) return { objects: [], missing: [] }
@@ -1111,8 +1143,8 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
         return { objects, missing }
       }),
 
-    getObject: (url) =>
-      call(async (c) => {
+    getObject: (url, options) =>
+      call(options, async (c) => {
         const target = own(server, url, "url")
         const reply = expectStatus(
           await send(settings, c, {
@@ -1126,7 +1158,7 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
       }),
 
     createObject: (calendarUrl, ics, createOptions) =>
-      call(async (c) => {
+      call(createOptions, async (c) => {
         const calendar = own(server, calendarUrl, "calendarUrl")
         const body = requireIcs(ics)
         const name = createOptions?.name
@@ -1138,8 +1170,8 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
         return { url: reply.url.href, etag: entityTag(reply.headers.get("ETag")) }
       }),
 
-    updateObject: (url, ics, etag) =>
-      call(async (c) => {
+    updateObject: (url, ics, etag, options) =>
+      call(options, async (c) => {
         const target = requireNoFragment(own(server, url, "url"))
         const ifMatch = requireEtag(etag)
         const body = requireIcs(ics)
@@ -1148,8 +1180,8 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
         return { url: reply.url.href, etag: entityTag(reply.headers.get("ETag")) }
       }),
 
-    deleteObject: (url, etag) =>
-      call(async (c) => {
+    deleteObject: (url, etag, options) =>
+      call(options, async (c) => {
         const target = requireNoFragment(own(server, url, "url"))
         const ifMatch = requireEtag(etag)
         const reply = await send(settings, c, {
@@ -1161,8 +1193,8 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
         return null
       }),
 
-    makeCalendar: (homeUrl, calendar) =>
-      call(async (c) => {
+    makeCalendar: (homeUrl, calendar, options) =>
+      call(options, async (c) => {
         const home = own(server, homeUrl, "homeUrl")
         const target = childUrl(home, uuidV7())
         target.pathname += "/"
@@ -1177,8 +1209,8 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
         return { url: target.href }
       }),
 
-    updateCalendar: (url, changes) =>
-      call(async (c) => {
+    updateCalendar: (url, changes, options) =>
+      call(options, async (c) => {
         const target = own(server, url, "url")
         const body = bodyFrom(() => proppatchBody(changes))
         const reply = await send(settings, c, {
@@ -1192,8 +1224,8 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
         return null
       }),
 
-    deleteCalendar: (url) =>
-      call(async (c) => {
+    deleteCalendar: (url, options) =>
+      call(options, async (c) => {
         const target = own(server, url, "url")
         const { responses } = await propfind(settings, c, target, "0", [CALENDAR_PROPS[0]])
         const self = selfOf(server, responses, target)
@@ -1204,8 +1236,8 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
         return null
       }),
 
-    getPrivileges: (url) =>
-      call(async (c) => {
+    getPrivileges: (url, options) =>
+      call(options, async (c) => {
         const target = own(server, url, "url")
         const { responses } = await propfind(settings, c, target, "0", PRIVILEGE_PROPS)
         const self = selfOf(server, responses, target)
@@ -1213,8 +1245,8 @@ export function createCalDavClient(options: CalDavClientOptions): CalDavClient {
         return set === undefined ? null : privilegeNames(set)
       }),
 
-    readSubscription: (calendarUrl) =>
-      call((c) => readSubscription(settings, c, own(server, calendarUrl, "calendarUrl"))),
+    readSubscription: (calendarUrl, options) =>
+      call(options, (c) => readSubscription(settings, c, own(server, calendarUrl, "calendarUrl"))),
   }
 }
 
