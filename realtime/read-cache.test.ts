@@ -161,6 +161,50 @@ describe("cachedRead", () => {
 
     expect(touched).toBe(0)
   })
+
+  it("keeps the newer answer when an older overlapping read of the key answers last", async () => {
+    const clock = handClock(1000)
+    const cache = createReadCache({ name: "reads:u1", indexedDB: freshFactory(), clock })
+    const older = Promise.withResolvers<string[]>()
+    const newer = Promise.withResolvers<string[]>()
+    const first = cachedRead(cache, "groups", () => older.promise)
+    const second = cachedRead(cache, "groups", () => newer.promise)
+
+    newer.resolve(["new"])
+    expect(await second).toEqual({ value: ["new"], fresh: true, savedAt: 1000 })
+    clock.time = 2000
+    older.resolve(["old"])
+    const late = await first
+
+    expect(late.value).toEqual(["old"])
+    expect(late.fresh).toBe(true)
+    expect(await cache.get("groups")).toEqual({ value: ["new"], savedAt: 1000 })
+  })
+
+  it("saves an older overlapping answer when the newer read did not answer", async () => {
+    const cache = createReadCache({ name: "reads:u1", indexedDB: freshFactory() })
+    const older = Promise.withResolvers<string[]>()
+    const first = cachedRead(cache, "groups", () => older.promise)
+
+    await expect(cachedRead(cache, "groups", lost)).rejects.toBeInstanceOf(ConnectionLostError)
+    older.resolve(["old"])
+    await first
+
+    expect((await cache.get("groups"))?.value).toEqual(["old"])
+  })
+
+  it("lets an older read of one key save after a newer read of another key", async () => {
+    const cache = createReadCache({ name: "reads:u1", indexedDB: freshFactory() })
+    const groups = Promise.withResolvers<string[]>()
+    const first = cachedRead(cache, "groups", () => groups.promise)
+
+    await cachedRead(cache, "notes", answer(["n"]))
+    groups.resolve(["g"])
+    await first
+
+    expect((await cache.get("groups"))?.value).toEqual(["g"])
+    expect((await cache.get("notes"))?.value).toEqual(["n"])
+  })
 })
 
 describe("readCopy", () => {
@@ -407,6 +451,18 @@ describe("createLocalReads", () => {
     const result = await reads.through("list", answer(["new"]))
 
     expect(result).toEqual({ value: ["new"], fresh: true, savedAt: 100 })
+    expect((await cache.get("list"))?.value).toEqual(["new"])
+  })
+
+  it("keeps the newer answer when an older overlapping read answers last", async () => {
+    const { cache, reads } = await device()
+    const older = Promise.withResolvers<string[]>()
+    const first = reads.through("list", () => older.promise)
+
+    await reads.through("list", answer(["new"]))
+    older.resolve(["old"])
+
+    expect((await first).value).toEqual(["old"])
     expect((await cache.get("list"))?.value).toEqual(["new"])
   })
 

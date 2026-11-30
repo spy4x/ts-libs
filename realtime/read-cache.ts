@@ -37,7 +37,8 @@
  * await cache.clear() // sign-out, or a start that finds no session: every copy of this user
  * ```
  *
- * - Every answer replaces the copy under its key. A read that cannot reach the server
+ * - Every answer replaces the copy under its key, except one that arrives after a newer read of
+ *   that key has its answer: the read started last wins. A read that cannot reach the server
  *   (`ConnectionLostError`, a `RequestTimeoutError`, or the `TypeError` a failed `fetch` rejects with)
  *   answers from the copy,
  *   or throws the connection error when there is none. A `TypeError` thrown by your own `read`
@@ -202,36 +203,60 @@ export async function readCopy<T>(
   }
 }
 
+/** The reads of one key in flight: how many, the last one started and the last one that saved. */
+interface KeyReads {
+  inFlight: number
+  started: number
+  saved: number
+}
+
+/** Per cache, the reads in flight by key. An entry goes when its last read settles. */
+const readsInFlight = new WeakMap<ReadCache, Map<string, KeyReads>>()
+
 /**
  * Asks the server with `read`, keeps the answer under `key` and returns it as fresh. When the
  * server is unreachable it returns the copy (`fresh: false`), or throws the connection error when
  * there is no copy. Any other error is thrown and the copy is left as it was.
  *
- * A device that cannot save (storage blocked, disk full) does not fail the read: the answer is
- * returned and the copy stays as it was. With no `cache` this only calls `read`.
+ * When reads of one key overlap, the one started last wins: an older read that answers after a
+ * newer one has its answer returns its own answer (fresh, `savedAt` the time it answered) and keeps
+ * nothing. A device that cannot save (storage blocked, disk full) does not fail the read: the
+ * answer is returned and the copy stays as it was. With no `cache` this only calls `read`.
  */
 export async function cachedRead<T>(
   cache: ReadCache | undefined,
   key: string,
   read: () => Promise<T>,
 ): Promise<ReadResult<T>> {
-  let value: T
+  if (!cache) return { value: await read(), fresh: true, savedAt: Date.now() }
+  let byKey = readsInFlight.get(cache)
+  if (!byKey) readsInFlight.set(cache, byKey = new Map())
+  let reads = byKey.get(key)
+  if (!reads) byKey.set(key, reads = { inFlight: 0, started: 0, saved: 0 })
+  const order = ++reads.started
+  reads.inFlight++
   try {
-    value = await read()
-  } catch (error) {
-    if (!cache || !isUnreachable(error)) throw error
-    const copy = await readCopy<T>(cache, key)
-    if (copy) return copy
-    throw error
+    let value: T
+    try {
+      value = await read()
+    } catch (error) {
+      if (!isUnreachable(error)) throw error
+      const copy = await readCopy<T>(cache, key)
+      if (copy) return copy
+      throw error
+    }
+    let savedAt = Date.now()
+    if (reads.saved > order) return { value, fresh: true, savedAt }
+    reads.saved = order
+    try {
+      savedAt = await cache.set(key, value)
+    } catch {
+      // The answer is good; only the copy is lost.
+    }
+    return { value, fresh: true, savedAt }
+  } finally {
+    if (--reads.inFlight === 0) byKey.delete(key)
   }
-  if (!cache) return { value, fresh: true, savedAt: Date.now() }
-  let savedAt = Date.now()
-  try {
-    savedAt = await cache.set(key, value)
-  } catch {
-    // The answer is good; only the copy is lost.
-  }
-  return { value, fresh: true, savedAt }
 }
 
 /**
