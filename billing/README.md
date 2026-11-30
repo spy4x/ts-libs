@@ -12,7 +12,7 @@ or at the period's end. Stripe is the first adapter, over its REST API with `fet
 deno add jsr:@spy4x/billing
 ```
 
-Runs on: server (Deno).
+Runs on: server.
 
 ## Re-read on webhook
 

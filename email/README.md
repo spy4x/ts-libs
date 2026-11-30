@@ -9,7 +9,7 @@ RFC 6376 DKIM verifier.
 deno add jsr:@spy4x/email
 ```
 
-Runs on: server (Deno).
+Runs on: server.
 
 ## Modules
 
