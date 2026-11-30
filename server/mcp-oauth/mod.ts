@@ -43,6 +43,18 @@
  * mcpApp.use("/mcp", rs.guard)
  * ```
  *
+ * An MCP server that is not Hono, a plain `fetch` handler, makes the guard's check with
+ * `rs.authenticate`: it returns the grant, or the `401` response to send as it is.
+ *
+ * ```ts
+ * const handler = async (request: Request) => {
+ *   if (new URL(request.url).pathname === rs.metadataPath) return Response.json(rs.metadata)
+ *   const result = await rs.authenticate(request)
+ *   if ("response" in result) return result.response
+ *   return handleMcp(request, result.token) // the app's MCP handler, given the grant
+ * }
+ * ```
+ *
  * Forward-auth on the MCP host would break Claude, so `as.app` must not be reachable there. If it
  * were, anyone could send `Remote-User: owner` and approve themselves. As a second line,
  * `/authorize` answers `403` to any request whose host is not the issuer's. In a real deployment the
