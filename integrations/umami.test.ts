@@ -525,3 +525,52 @@ Deno.test("checkUmamiWebsite calls options that cannot work a settings problem",
   assert(!noToken.success && noToken.problem === "settings")
   assertEquals(calls.length, 0)
 })
+
+Deno.test("checkUmamiWebsite reports bad settings before a website id that is no UUID", async () => {
+  const { calls, fetcher } = stub(() => json({}))
+  const noUrl = await checkUmamiWebsite({
+    baseUrl: "ftp://stats.example.com",
+    token: TOKEN,
+    websiteId: "not-a-uuid",
+    fetch: fetcher,
+  })
+  const noToken = await checkUmamiWebsite({
+    baseUrl: BASE,
+    token: "",
+    websiteId: "not-a-uuid",
+    fetch: fetcher,
+  })
+  assert(!noUrl.success && noUrl.problem === "settings")
+  assert(!noToken.success && noToken.problem === "settings")
+  assertEquals(calls.length, 0)
+})
+
+Deno.test("checkUmamiWebsite calls a 404 unreachable when the heartbeat fails too", async () => {
+  const { calls, fetcher } = stub(() => new Response("Not Found", { status: 404 }))
+  const result = await checkUmamiWebsite({
+    baseUrl: `${BASE}/wrong-path`,
+    token: TOKEN,
+    websiteId: WEBSITE,
+    fetch: fetcher,
+  })
+  assert(!result.success && result.problem === "unreachable")
+  assertStringIncludes(result.error, "404")
+  assertEquals(calls.map((call) => new URL(call.url).pathname), [
+    `/wrong-path/api/websites/${WEBSITE}`,
+    "/wrong-path/api/heartbeat",
+  ])
+  assertEquals(calls[1].authorization, null)
+})
+
+Deno.test("checkUmamiWebsite blames the website id for a 404 when the heartbeat answers", async () => {
+  const { fetcher } = stub((call) =>
+    call.url.endsWith("/api/heartbeat") ? json({ ok: true }) : json({}, 404)
+  )
+  const result = await checkUmamiWebsite({
+    baseUrl: BASE,
+    token: TOKEN,
+    websiteId: WEBSITE,
+    fetch: fetcher,
+  })
+  assert(!result.success && result.problem === "website")
+})

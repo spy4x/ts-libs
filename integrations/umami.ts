@@ -68,7 +68,8 @@
  *   property, such as the item of an `order-telegram` event.
  * - **`checkUmamiWebsite({ baseUrl, token, websiteId })`** says why a website cannot be read:
  *   `problem` is `settings` (a base address or token that cannot work), `token` (Umami refuses it),
- *   `website` (an id that is no UUID, or one the working token does not see) or `unreachable`.
+ *   `website` (an id that is no UUID, or one the working token does not see) or `unreachable`
+ *   (including a 404 at a base address where Umami's heartbeat does not answer either).
  *
  * @module
  */
@@ -105,9 +106,13 @@ export interface UmamiConnection {
 
 /** A link as Umami stores it. */
 export interface UmamiLink {
+  /** The link's id, a UUID. */
   id: string
+  /** What Umami's Links list shows. */
   name: string
+  /** Where a visit goes after Umami counts it. */
   url: string
+  /** The link's address part, after `/q/`. */
   slug: string
 }
 
@@ -134,8 +139,11 @@ export type UmamiLinkResult =
 
 /** Outcome of {@link checkUmami}: `output` says what was seen on success, `error` on failure. */
 export interface UmamiCheckResult {
+  /** `true` when the heartbeat answered `ok`. */
   success: boolean
+  /** What was seen on success; empty on failure. */
   output: string
+  /** Why the check failed; empty on success. */
   error: string
 }
 
@@ -426,11 +434,13 @@ export type UmamiReadResult<T> =
 
 /** A website's totals over a period: Umami's `/stats`. */
 export interface UmamiTotals {
+  /** Pages viewed. */
   pageviews: number
   /** People, each counted once. */
   visitors: number
   /** Sessions: one person's pages until 30 minutes pass without one. */
   visits: number
+  /** Visits that viewed only one page. */
   bounces: number
   /** Seconds spent, summed over the visits. */
   totaltime: number
@@ -438,12 +448,15 @@ export interface UmamiTotals {
 
 /** {@link UmamiTotals} of the period and of the period of the same length just before it. */
 export interface UmamiStats extends UmamiTotals {
+  /** The totals of the period of the same length just before. */
   comparison: UmamiTotals
 }
 
 /** One row of a breakdown: a value (`x`, such as a path or an event name) and its count (`y`). */
 export interface UmamiMetric {
+  /** The value counted, such as a path or an event name; empty when Umami has none. */
   x: string
+  /** How many times the value was counted. */
   y: number
 }
 
@@ -478,12 +491,15 @@ export const UMAMI_SERIES_UNITS = ["hour", "day", "month"] as const
 
 /** One point of a series: the start of its unit as Umami prints it (`x`), and a count (`y`). */
 export interface UmamiPoint {
+  /** The start of the unit, as Umami prints it. */
   x: string
+  /** The count in that unit. */
   y: number
 }
 
 /** Page views and visitors per unit of time. */
 export interface UmamiSeries {
+  /** Pages viewed per unit. */
   pageviews: UmamiPoint[]
   /** People per unit, each counted once in it. */
   sessions: UmamiPoint[]
@@ -491,12 +507,15 @@ export interface UmamiSeries {
 
 /** {@link UmamiSeries}, with the previous period's when `compare` was asked for. */
 export interface UmamiPageviews extends UmamiSeries {
+  /** The previous period's series, or `null` when `compare` was not asked for. */
   compare: UmamiSeries | null
 }
 
 /** How many events carried one value of a property. */
 export interface UmamiPropertyValue {
+  /** The property's value. */
   value: string
+  /** How many events carried it. */
   total: number
 }
 
@@ -519,7 +538,10 @@ const readFailure = (error: string, status: number | null = null) => ({
   status,
 })
 
-/** A count as Umami prints it: a number, or a whole number in a string. `undefined` otherwise. */
+/**
+ * A count as Umami prints it: a finite number, or a decimal number in a string (`"12"`, `"4.5"`,
+ * `"-3"`), since Postgres sends sums as strings. `undefined` otherwise.
+ */
 const toCount = (value: unknown): number | undefined => {
   if (typeof value === "number" && Number.isFinite(value)) return value
   if (typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value)) return Number(value)
@@ -778,7 +800,10 @@ export const readUmamiEventValues = (
 /**
  * Checks that the token is accepted and can view the website, and says which of the two failed:
  * `token` when Umami refuses the token, `website` when the token works but no website with that id
- * is visible to it, `unreachable` for anything else. Never throws.
+ * is visible to it, `unreachable` for anything else. Options that cannot work are `settings`, and
+ * are checked before the website id. A 404 counts as `website` only when Umami's heartbeat answers
+ * at the same base address; otherwise the base address is wrong, and it is `unreachable`. Never
+ * throws.
  */
 export const checkUmamiWebsite = async (
   options: UmamiConnection & { token: string; websiteId: string },
@@ -792,12 +817,12 @@ export const checkUmamiWebsite = async (
   if (typeof options !== "object" || options === null) {
     return fail("invalid options: expected an options object", "settings")
   }
-  if (typeof options.websiteId !== "string" || !UUID_PATTERN.test(options.websiteId)) {
-    return fail("invalid options: websiteId must be a UUID", "website")
-  }
   const connection = checkConnection(options)
   if (typeof connection === "string") return fail(connection, "settings")
   if (!isName(options.token)) return fail("invalid options: token is empty", "settings")
+  if (typeof options.websiteId !== "string" || !UUID_PATTERN.test(options.websiteId)) {
+    return fail("invalid options: websiteId must be a UUID", "website")
+  }
   const website = await getJson(
     options,
     `websites/${options.websiteId}`,
@@ -812,7 +837,12 @@ export const checkUmamiWebsite = async (
   }
   // An admin's token answers `null` for an id that does not exist.
   if (website.success) return fail("no website with this id", "website")
-  if (website.status === 404) return fail(website.error, "website")
+  // A 404 is either Umami's answer for the id or a proxy's for a wrong base path; only Umami
+  // answers the heartbeat.
+  if (website.status === 404) {
+    const umami = await checkUmami(options)
+    return fail(website.error, umami.success ? "website" : "unreachable")
+  }
   if (website.status !== 401 && website.status !== 403) return fail(website.error, "unreachable")
   const me = await getJson(options, "me", {}, (body) => body ?? null)
   if (me.success) return fail("the token cannot view this website", "website")
