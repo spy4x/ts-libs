@@ -1411,6 +1411,7 @@ ReminderNotifyResult	type	@spy4x/platform/server	What `notify` says about one re
 ReminderRunner	interface	@spy4x/platform/server	A runner built by createReminderRunner.
 ReminderRunnerState	interface	@spy4x/platform/server	What the runner remembers between ticks and across restarts.
 ReminderRunnerStep	type	@spy4x/platform/server	Which part of a tick failed, as ReminderRunnerOptions.onError is told.
+ReminderSourceResult	type	@spy4x/platform/server	What a reader says about one source of tasks, such as one CalDAV list: its tasks' iCalendar texts, or the error its read failed with.
 ReminderStatePort	interface	@spy4x/platform/server	Where the runner keeps its ReminderRunnerState.
 RunCommandOutput	interface	@spy4x/platform/server	What a finished child process reports; the subset of `Deno.CommandOutput` this module reads.
 RunCommandResult	interface	@spy4x/platform/server	The outcome of runCommand.
@@ -1501,6 +1502,7 @@ ReminderNotifyResult	type	@spy4x/platform/server/reminder-runner	Deprecated: Imp
 ReminderRunner	interface	@spy4x/platform/server/reminder-runner	Deprecated: Import from `@spy4x/tasks/reminder-runner`. A runner built by createReminderRunner.
 ReminderRunnerState	interface	@spy4x/platform/server/reminder-runner	Deprecated: Import from `@spy4x/tasks/reminder-runner`. What the runner remembers between ticks and across restarts.
 ReminderRunnerStep	type	@spy4x/platform/server/reminder-runner	Deprecated: Import from `@spy4x/tasks/reminder-runner`. Which part of a tick failed, as ReminderRunnerOptions.onError is told.
+ReminderSourceResult	type	@spy4x/platform/server/reminder-runner	Deprecated: Import from `@spy4x/tasks/reminder-runner`. What a reader says about one source of tasks, such as one CalDAV list: its tasks' iCalendar texts, or the error its read failed with.
 ReminderStatePort	interface	@spy4x/platform/server/reminder-runner	Deprecated: Import from `@spy4x/tasks/reminder-runner`. Where the runner keeps its ReminderRunnerState.
 createReminderRunner	function	@spy4x/platform/server/reminder-runner	Deprecated: Import from `@spy4x/tasks/reminder-runner`. Builds a runner; nothing runs until ReminderRunner.start or ReminderRunner.tick.
 CommandSpawner	type	@spy4x/platform/server/run-command	A `Deno.Command`-shaped factory: builds a command whose `output()` runs it to completion.
@@ -3019,6 +3021,7 @@ ReminderNotifyResult	type	@spy4x/tasks/reminder-runner	What `notify` says about 
 ReminderRunner	interface	@spy4x/tasks/reminder-runner	A runner built by createReminderRunner.
 ReminderRunnerState	interface	@spy4x/tasks/reminder-runner	What the runner remembers between ticks and across restarts.
 ReminderRunnerStep	type	@spy4x/tasks/reminder-runner	Which part of a tick failed, as ReminderRunnerOptions.onError is told.
+ReminderSourceResult	type	@spy4x/tasks/reminder-runner	What a reader says about one source of tasks, such as one CalDAV list: its tasks' iCalendar texts, or the error its read failed with.
 ReminderStatePort	interface	@spy4x/tasks/reminder-runner	Where the runner keeps its ReminderRunnerState.
 createReminderRunner	function	@spy4x/tasks/reminder-runner	Builds a runner; nothing runs until ReminderRunner.start or ReminderRunner.tick.
 DueReminder	interface	@spy4x/tasks/reminders	One reminder of one task, placed in time.
@@ -3329,4 +3332,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 545daf47afd7ceffda08f69a9163da3b89237194545cbc9cb5455ab1c919f0a1
+# export surface: sha256 130cc4efd862a3d4d0286f87bb3a49c145d95861f5338c144a8c5feee1341d1f
