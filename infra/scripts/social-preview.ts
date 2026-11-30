@@ -23,9 +23,9 @@ const WIDTH = 1280
 const HEIGHT = 640
 
 const NAME = "ts-libs"
-const DESCRIPTION = "Modern TypeScript libraries built on web standards (Fetch, Web Crypto, " +
-  "Streams, ES modules), published to JSR as @spy4x/*: validation, platform primitives, " +
-  "server adapters, SSRF guards, email, time, realtime, integrations."
+const DESCRIPTION = "Small TypeScript libraries on web standards, for the server and the " +
+  "browser, published to JSR as @spy4x/*: validation, time zones, email, SSRF guards, " +
+  "realtime, integrations."
 
 interface ImportLine {
   name: string

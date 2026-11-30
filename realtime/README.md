@@ -11,7 +11,7 @@ correlation, heartbeat, jittered reconnect and a cursor-based sync handshake.
 deno add jsr:@spy4x/realtime
 ```
 
-Runs on: both halves: `./registry` and `./notify` on the server, `./client` in the browser.
+Runs on: server and browser entries: `./registry` and `./notify` on the server, `./client` in the browser.
 
 ## Modules
 

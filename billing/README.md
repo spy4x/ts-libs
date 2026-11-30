@@ -12,7 +12,7 @@ REST API with `fetch` and no SDK. Paddle is planned behind the same interface
 deno add jsr:@spy4x/billing
 ```
 
-Runs on: server (Deno).
+Runs on: server.
 
 ## Modules
 
