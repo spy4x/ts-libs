@@ -20,6 +20,29 @@ export interface SitemapEntry {
    * the other page does not return.
    */
   alternates?: readonly SitemapAlternate[]
+  /** The videos the page shows, written as Google's video sitemap extension. */
+  videos?: readonly SitemapVideo[]
+}
+
+/**
+ * One video on a page in a `sitemap.xml`. Give `contentUrl`, `playerUrl` or both: Google needs at
+ * least one, and neither may be the page's own address.
+ */
+export interface SitemapVideo {
+  /** Absolute `http`/`https` address of the video's thumbnail image. */
+  thumbnailUrl: string
+  /** Title of the video, the one the page shows. Must not be blank. */
+  title: string
+  /** What the video shows, as plain text of at most 2048 characters. Must not be blank. */
+  description: string
+  /** Absolute `http`/`https` address of the media file itself, such as an `.mp4`. */
+  contentUrl?: string
+  /** Absolute `http`/`https` address of an embeddable player for this one video. */
+  playerUrl?: string
+  /** Length in whole seconds, from 1 to 28800 (8 hours). */
+  duration?: number
+  /** When the video was first published, written as an ISO 8601 timestamp in UTC. */
+  publicationDate?: Date
 }
 
 /** One language version of a page in a `sitemap.xml`. */
@@ -36,15 +59,23 @@ const SITEMAP_IMAGE_NS = "http://www.google.com/schemas/sitemap-image/1.1"
 /** The XHTML namespace of the `hreflang` links, declared once any entry lists an alternate. */
 const SITEMAP_XHTML_NS = "http://www.w3.org/1999/xhtml"
 
+/** The namespace of Google's video sitemap extension, declared once any entry lists a video. */
+const SITEMAP_VIDEO_NS = "http://www.google.com/schemas/sitemap-video/1.1"
+
+/** Google's limits for a video's `description` (characters) and `duration` (seconds). */
+const VIDEO_DESCRIPTION_MAX = 2048
+const VIDEO_DURATION_MAX = 28800
+
 /**
  * The text of a `sitemap.xml` that lists `entries` in the order given.
  *
- * Only `loc`, `lastmod`, the language versions and the images are written: search engines ignore
- * `priority` and `changefreq`. Each address is normalised like a canonical one and XML-escaped;
- * `lastmod` is written as an ISO 8601 timestamp in UTC. An entry's `alternates` become
- * `xhtml:link rel="alternate"` elements, each language tag in its canonical form (`iw` becomes `he`), and its `images`
- * become `image:image` elements of Google's image extension. Each namespace is declared on `urlset`
- * only when an element of it is written.
+ * Only `loc`, `lastmod`, the language versions, the images and the videos are written: search
+ * engines ignore `priority` and `changefreq`. Each address is normalised like a canonical one and
+ * XML-escaped; `lastmod` is written as an ISO 8601 timestamp in UTC. An entry's `alternates` become
+ * `xhtml:link rel="alternate"` elements, each language tag in its canonical form (`iw` becomes
+ * `he`), its `images` become `image:image` elements of Google's image extension, and its `videos` become `video:video`
+ * elements of Google's video extension. Each namespace is declared on `urlset` only when an
+ * element of it is written.
  *
  * @example A page in English and Vietnamese
  * ```ts
@@ -60,13 +91,16 @@ const SITEMAP_XHTML_NS = "http://www.w3.org/1999/xhtml"
  * ```
  *
  * @throws When an address is not an absolute `http`/`https` URL, a `lastmod` is an invalid date, or
- * an alternate's `lang` is neither a BCP 47 language tag nor `x-default`.
+ * an alternate's `lang` is neither a BCP 47 language tag nor `x-default`, or a video breaks one of
+ * Google's rules listed on {@link SitemapVideo}.
  */
 export function sitemapXml(entries: readonly SitemapEntry[]): string {
   let withImages = false
   let withAlternates = false
-  const urls = entries.map(({ url, lastmod, images = [], alternates = [] }) => {
-    let body = `    <loc>${escapeXml(webUrl(url, "sitemap url").href)}</loc>\n`
+  let withVideos = false
+  const urls = entries.map(({ url, lastmod, images = [], alternates = [], videos = [] }) => {
+    const pageLoc = webUrl(url, "sitemap url").href
+    let body = `    <loc>${escapeXml(pageLoc)}</loc>\n`
     if (lastmod !== undefined) {
       if (Number.isNaN(lastmod.getTime())) {
         throw new Error(`sitemap lastmod must be a valid date, received one for: ${url}`)
@@ -84,14 +118,79 @@ export function sitemapXml(entries: readonly SitemapEntry[]): string {
       const loc = escapeXml(webUrl(image, "sitemap image").href)
       body += `    <image:image>\n      <image:loc>${loc}</image:loc>\n    </image:image>\n`
     }
+    for (const video of videos) {
+      withVideos = true
+      body += videoXml(video, pageLoc)
+    }
     return `  <url>\n${body}  </url>\n`
   })
 
   const imageNs = withImages ? ` xmlns:image="${SITEMAP_IMAGE_NS}"` : ""
   const xhtmlNs = withAlternates ? ` xmlns:xhtml="${SITEMAP_XHTML_NS}"` : ""
+  const videoNs = withVideos ? ` xmlns:video="${SITEMAP_VIDEO_NS}"` : ""
   return `<?xml version="1.0" encoding="UTF-8"?>\n` +
-    `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"${imageNs}${xhtmlNs}>\n` +
+    `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"${imageNs}${xhtmlNs}${videoNs}>\n` +
     `${urls.join("")}</urlset>\n`
+}
+
+/**
+ * One `video:video` element for the page at the normalised address `pageLoc`; throws when the
+ * video breaks one of Google's rules.
+ */
+function videoXml(video: SitemapVideo, pageLoc: string): string {
+  const { title, description, contentUrl, playerUrl, duration, publicationDate } = video
+  if (contentUrl === undefined && playerUrl === undefined) {
+    throw new Error(
+      `sitemap video needs a contentUrl or a playerUrl, received neither for: ${title}`,
+    )
+  }
+  if (title.trim() === "") throw new Error(`sitemap video title must not be empty`)
+  if (description.trim() === "") {
+    throw new Error(`sitemap video description must not be empty, received one for: ${title}`)
+  }
+  if ([...description].length > VIDEO_DESCRIPTION_MAX) {
+    throw new Error(
+      `sitemap video description must be at most ${VIDEO_DESCRIPTION_MAX} characters: ${title}`,
+    )
+  }
+  const thumbnail = escapeXml(webUrl(video.thumbnailUrl, "sitemap video thumbnail").href)
+  let body = `      <video:thumbnail_loc>${thumbnail}</video:thumbnail_loc>\n` +
+    `      <video:title>${xmlText(title)}</video:title>\n` +
+    `      <video:description>${xmlText(description)}</video:description>\n`
+  if (contentUrl !== undefined) {
+    const content = mediaLoc(contentUrl, "content", pageLoc)
+    body += `      <video:content_loc>${content}</video:content_loc>\n`
+  }
+  if (playerUrl !== undefined) {
+    const player = mediaLoc(playerUrl, "player", pageLoc)
+    body += `      <video:player_loc>${player}</video:player_loc>\n`
+  }
+  if (duration !== undefined) {
+    if (!Number.isInteger(duration) || duration < 1 || duration > VIDEO_DURATION_MAX) {
+      throw new Error(
+        `sitemap video duration must be a whole number of seconds from 1 to ` +
+          `${VIDEO_DURATION_MAX}, received: ${duration}`,
+      )
+    }
+    body += `      <video:duration>${duration}</video:duration>\n`
+  }
+  if (publicationDate !== undefined) {
+    if (Number.isNaN(publicationDate.getTime())) {
+      throw new Error(
+        `sitemap video publicationDate must be a valid date, received one for: ${title}`,
+      )
+    }
+    const date = publicationDate.toISOString()
+    body += `      <video:publication_date>${date}</video:publication_date>\n`
+  }
+  return `    <video:video>\n${body}    </video:video>\n`
+}
+
+/** `url` normalised and escaped, refused when it is the page's own address. */
+function mediaLoc(url: string, kind: "content" | "player", pageLoc: string): string {
+  const href = webUrl(url, `sitemap video ${kind}`).href
+  if (href === pageLoc) throw new Error(`sitemap video ${kind}Url must differ from the page url`)
+  return escapeXml(href)
 }
 
 /**
