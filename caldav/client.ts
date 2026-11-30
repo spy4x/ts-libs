@@ -520,9 +520,12 @@ interface Reply {
   text: string
 }
 
-/** What one call shares between its requests: the deadline. */
+/** What one call shares between its requests: the deadline and the caller's signal. */
 interface Call {
+  /** Aborts at the deadline or when the caller's signal does, whichever comes first. */
   signal: AbortSignal
+  /** The caller's own signal, when it gave one. */
+  caller: AbortSignal | undefined
   deadline: number
 }
 
@@ -604,17 +607,19 @@ function ownHref(server: URL, href: string, base: URL): URL {
   return url
 }
 
-/** Reject when the call's deadline passes, so a stalled body read cannot outlive it. */
-function beforeDeadline<T>(call: Call, work: Promise<T>): Promise<T> {
-  if (call.signal.aborted) return Promise.reject(call.signal.reason)
+/**
+ * Settle with `work`, or reject with the signal's reason as soon as it aborts. Work that ignores
+ * the signal is left behind, so only race work that ends by itself, or that nothing can end.
+ */
+function untilAborted<T>(signal: AbortSignal | undefined, work: Promise<T>): Promise<T> {
+  if (signal === undefined) return work
+  if (signal.aborted) return Promise.reject(signal.reason)
   let onAbort: () => void = () => {}
   const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => reject(call.signal.reason)
-    call.signal.addEventListener("abort", onAbort, { once: true })
+    onAbort = () => reject(signal.reason)
+    signal.addEventListener("abort", onAbort, { once: true })
   })
-  return Promise.race([work, aborted]).finally(() =>
-    call.signal.removeEventListener("abort", onAbort)
-  )
+  return Promise.race([work, aborted]).finally(() => signal.removeEventListener("abort", onAbort))
 }
 
 /** Send one request, following same-origin redirects by hand, and read the body bounded. */
@@ -637,8 +642,10 @@ async function send(settings: Settings, call: Call, exchange: Exchange): Promise
     if (isSameOrigin(url, server)) headers.set("Authorization", settings.authorization)
     let response: Response
     try {
-      response = await beforeDeadline(
-        call,
+      // Raced against the call's signal because an injected `fetch` may ignore its signal, and then
+      // nothing else ends the call at its deadline or at the caller's abort.
+      response = await untilAborted(
+        call.signal,
         doFetch(url.href, {
           method,
           headers,
@@ -688,11 +695,16 @@ async function send(settings: Settings, call: Call, exchange: Exchange): Promise
     }
     let text: string
     try {
-      text = await beforeDeadline(
-        call,
+      // The reader's own deadline ends the read, and cancels the body, when the call's time is up.
+      // The stall budget is off: the deadline is the only time bound this client promises. The race
+      // is for the caller's abort alone, so a body that ignores the fetch's signal still lets the
+      // call reject at once; the reader left behind is cancelled at the deadline.
+      text = await untilAborted(
+        call.caller,
         readBoundedText(response, {
           maxBytes,
-          timeoutMs: Math.max(1, call.deadline - Date.now()),
+          timeoutMs: 0,
+          deadlineMs: Math.max(1, call.deadline - Date.now()),
         }),
       )
     } catch (cause) {
@@ -727,7 +739,7 @@ async function run<T>(
     ? controller.signal
     : AbortSignal.any([controller.signal, signal])
   try {
-    const output = await work({ signal: joined, deadline: Date.now() + timeoutMs })
+    const output = await work({ signal: joined, caller: signal, deadline: Date.now() + timeoutMs })
     return { success: true, output, error: null }
   } catch (cause) {
     signal?.throwIfAborted()
@@ -735,6 +747,9 @@ async function run<T>(
     throw cause
   } finally {
     clearTimeout(timer)
+    // The body reader's own deadline can end the call a moment before the timer above fires, so
+    // abort here too: no fetch outlives its call, and a fetch already read to the end ignores it.
+    controller.abort(new DOMException("the call ended", "AbortError"))
   }
 }
 

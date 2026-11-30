@@ -1169,6 +1169,16 @@ describe("limits", () => {
     assertEquals(failure(await client.getObject(TASK)).code, CalDavErrorCode.TooLarge)
   })
 
+  it("aborts the fetch when the call ends before its timeout, so no request outlives it", async () => {
+    // The body reader ends this call long before the client's timeout would abort the fetch.
+    const { client, seen } = setup(() => new Response("x".repeat(2048), { status: 200 }), {
+      maxResponseBytes: 1024,
+      timeoutMs: 3_000,
+    })
+    assertEquals(failure(await client.getObject(TASK)).code, CalDavErrorCode.TooLarge)
+    assert(seen[0].signal?.aborted, "the fetch was not aborted, so its socket stays open")
+  })
+
   it("times out a slow trickle at the call deadline and aborts the fetch", async () => {
     // Each chunk arrives well inside a per-chunk budget, so only a whole-call deadline stops it.
     // The stream errors when the fetch's signal aborts, as a real fetch body does.
@@ -1198,6 +1208,60 @@ describe("limits", () => {
     assertEquals(error.code, CalDavErrorCode.Timeout)
     assert(Date.now() - started < 1000, "the call outlived its deadline")
     assert(seen[0].signal?.aborted, "the fetch was not aborted, so its socket stays open")
+  })
+
+  it("times out a body that stalls past the call deadline, even when it ignores the fetch's signal", async () => {
+    // The body sends nothing for well past the deadline, then ends. It never watches the fetch's
+    // signal, so only the body reader's own deadline can stop the read in time.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const { client } = setup(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull: (controller) =>
+              new Promise<void>((resolve) => {
+                timer = setTimeout(() => {
+                  controller.close()
+                  resolve()
+                }, 600)
+              }),
+            cancel: () => clearTimeout(timer),
+          }),
+          { status: 200 },
+        ),
+      { timeoutMs: 60 },
+    )
+    const started = Date.now()
+    assertEquals(failure(await client.getObject(TASK)).code, CalDavErrorCode.Timeout)
+    assert(Date.now() - started < 400, "the call outlived its deadline")
+  })
+
+  it("times out a trickle past the call deadline, even when it ignores the fetch's signal", async () => {
+    // One byte every 5 ms, far inside any per-chunk budget, ending only after 600 ms: a stall
+    // budget alone lets it finish, so only a whole-read deadline stops it at 60 ms.
+    let sent = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const { client } = setup(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull: (controller) =>
+              new Promise<void>((resolve) => {
+                timer = setTimeout(() => {
+                  if (++sent > 120) controller.close()
+                  else controller.enqueue(new TextEncoder().encode("X"))
+                  resolve()
+                }, 5)
+              }),
+            cancel: () => clearTimeout(timer),
+          }),
+          { status: 200 },
+        ),
+      { timeoutMs: 60 },
+    )
+    const started = Date.now()
+    assertEquals(failure(await client.getObject(TASK)).code, CalDavErrorCode.Timeout)
+    assert(Date.now() - started < 400, "the call outlived its deadline")
   })
 
   it("times out a request that never answers", async () => {
