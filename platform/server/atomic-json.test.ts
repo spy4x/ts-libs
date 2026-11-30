@@ -88,6 +88,24 @@ describe("atomicWriteJson", () => {
     expect(fs.files.has("/dir/state.json.1234.0.tmp")).toBe(false)
   })
 
+  it("flushes the temp file to disk before the rename, so a crash cannot leave it empty", async () => {
+    const fs = fakeFs()
+    await atomicWriteJson(fs, "/state.json", { version: 2 }, options)
+    const ops = fs.calls.filter((call) => call.op !== "mkdirp")
+    expect(ops.map((call) => [call.op, call.path])).toEqual([
+      ["writeText", "/state.json.1234.0.tmp"],
+      ["sync", "/state.json.1234.0.tmp"],
+      ["rename", "/state.json.1234.0.tmp"],
+    ])
+  })
+
+  it("still writes and renames on a port that cannot sync", async () => {
+    const { sync: _, ...port } = fakeFs()
+    await atomicWriteJson(port, "/state.json", { version: 2 }, options)
+    expect(port.files.get("/state.json")).toBe(`{\n  "version": 2\n}`)
+    expect(port.calls.map((call) => call.op)).toEqual(["mkdirp", "writeText", "rename"])
+  })
+
   it("creates the parent directory first", async () => {
     const fs = fakeFs()
     await atomicWriteJson(fs, "/deep/nested/state.json", 1, options)

@@ -339,6 +339,7 @@ export function fileSystemOver(
     makeTempDir: (parent) => pick().makeTempDir!(parent),
     removeTree: (path) => pick().removeTree!(path),
     stat: (path) => pick().stat!(path),
+    sync: (path) => pick().sync!(path),
   }
 }
 

@@ -157,6 +157,12 @@ export interface FileSystemPort {
    * {@link FileSystemPort.readBytes} is.
    */
   stat?(path: string): Promise<FileStat | null>
+  /**
+   * Flush the content of the file at `path` to the storage device (fsync), so a crash after this
+   * call cannot leave it empty or half written. A missing file rejects with `NotFound`. Optional,
+   * as {@link FileSystemPort.readBytes} is.
+   */
+  sync?(path: string): Promise<void>
 }
 
 /** A held file lock. Releasing twice is a no-op. */

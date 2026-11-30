@@ -182,6 +182,18 @@ export const denoFileSystem: FileSystemPort = {
     }
   },
 
+  async sync(path) {
+    // Read-only, so a file its owner may only read (`0o444`) syncs too: Linux and macOS flush any
+    // descriptor. Windows flushes only a handle opened for writing. Neither creates the file.
+    const windows = Deno.build.os === "windows"
+    const file = await Deno.open(path, windows ? { write: true } : { read: true })
+    try {
+      await file.sync()
+    } finally {
+      file.close()
+    }
+  },
+
   async lock(path): Promise<LockHandle | null> {
     const file = await Deno.open(path, { create: true, write: true, read: false })
     if (!file.tryLockSync(true)) {

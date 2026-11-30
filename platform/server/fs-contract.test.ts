@@ -317,6 +317,23 @@ export function describeFileSystemContract(
       })
     })
 
+    it("sync keeps a written file's content, and a missing file rejects with NotFound", async () => {
+      await withFixture(open, async (fs, root) => {
+        await fs.writeText(`${root}/a.txt`, "kept")
+        await fs.sync!(`${root}/a.txt`)
+        expect(await fs.readText(`${root}/a.txt`)).toBe("kept")
+        await expectNotFound(fs.sync!(`${root}/absent.txt`))
+      })
+    })
+
+    it("sync flushes a file its owner may only read", async () => {
+      await withFixture(open, async (fs, root) => {
+        await fs.writeText(`${root}/ro.txt`, "kept", { mode: 0o444 })
+        await fs.sync!(`${root}/ro.txt`)
+        expect(await fs.readText(`${root}/ro.txt`)).toBe("kept")
+      })
+    })
+
     it("removeTree removes a folder with everything in it, and a missing path is not an error", async () => {
       await withFixture(open, async (fs, root) => {
         await fs.mkdirp(`${root}/job/nested`)

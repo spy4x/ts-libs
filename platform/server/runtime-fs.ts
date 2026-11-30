@@ -43,6 +43,7 @@ interface NodeFileHandle extends ChunkWriter {
     length: number,
     position: number | null,
   ): Promise<{ bytesRead: number }>
+  sync(): Promise<void>
   close(): Promise<void>
 }
 
@@ -229,6 +230,18 @@ export const nodeFileSystem: FileSystemPort = {
       size: info.size,
       // Whole milliseconds, as Deno's `Date` gives them; Node adds a fraction.
       mtimeMs: Math.trunc(info.mtimeMs),
+    }
+  },
+
+  async sync(path) {
+    // Read-only, so a file its owner may only read (`0o444`) syncs too: Linux and macOS flush any
+    // descriptor. Windows flushes only a handle opened for writing (`r+`). Neither creates the file.
+    const { process } = globalThis as { process?: { platform?: string } }
+    const file = await (await nodeFs()).open(path, process?.platform === "win32" ? "r+" : "r")
+    try {
+      await file.sync()
+    } finally {
+      await file.close()
     }
   },
 }

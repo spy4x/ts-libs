@@ -339,6 +339,12 @@ export function memoryFileSystem(initial: Record<string, string> = {}): MemoryFi
       return Promise.resolve(path)
     },
 
+    sync(path) {
+      calls.push({ op: "sync", path })
+      if (files.has(path)) return Promise.resolve()
+      return Promise.reject(fsError("NotFound", `no such file: ${path}`))
+    },
+
     removeTree(path) {
       calls.push({ op: "removeTree", path })
       const inside = (candidate: string) => candidate === path || candidate.startsWith(`${path}/`)

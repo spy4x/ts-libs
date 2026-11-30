@@ -26,6 +26,7 @@ describe("fileSystemOver", () => {
     await fs.writeBytes!(`${dir}/b.bin`, new Uint8Array([1, 2]))
     expect(await fs.readBytes!(`${dir}/b.bin`, { offset: 1 })).toEqual(new Uint8Array([2]))
     expect(await fs.stat!(`${dir}/b.bin`)).toMatchObject({ isFile: true, size: 2 })
+    await fs.sync!(`${dir}/b.bin`)
     await fs.removeTree!("/job")
     expect(both.node.calls.map((call) => call.op)).toEqual([
       "mkdirp",
@@ -33,6 +34,7 @@ describe("fileSystemOver", () => {
       "writeBytes",
       "readBytes",
       "stat",
+      "sync",
       "removeTree",
     ])
     expect(both.deno.calls).toEqual([])

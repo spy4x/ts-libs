@@ -404,6 +404,32 @@ describe("web push sender", () => {
     expect(requests).toEqual([])
   })
 
+  it("refuses a plain HTTP endpoint on a public host and never contacts it", async () => {
+    const plain = { ...(await subscription("a")), endpoint: "http://push.example.com/send/a" }
+    const { sender, requests } = await build([plain], answering(201))
+    const result = await sender.send(USER, MESSAGE)
+    expect(result.error).toBe("endpoint is not a public HTTPS address")
+    expect(requests).toEqual([])
+  })
+
+  it("reports a timeout that is not a positive number as such and sends nothing", async () => {
+    for (const requestTimeoutMs of [0, -1, NaN]) {
+      const { sender, requests } = await build([await subscription("a")], answering(201), {
+        requestTimeoutMs,
+      })
+      const result = await sender.send(USER, MESSAGE)
+      expect(result.error).toBe("requestTimeoutMs must be a positive number of milliseconds")
+      expect(requests).toEqual([])
+    }
+  })
+
+  it("reports a topic with a line break as a bad header value and sends nothing", async () => {
+    const { sender, requests } = await build([await subscription("a")], answering(201))
+    const result = await sender.send(USER, MESSAGE, { topic: "a\nb" })
+    expect(result.error).toBe("urgency or topic is not a valid header value")
+    expect(requests).toEqual([])
+  })
+
   it("refuses an endpoint that is not public HTTPS and never contacts it", async () => {
     const bad = { ...(await subscription("a")), endpoint: "http://169.254.169.254/x" }
     const { sender, requests, calls } = await build([bad], answering(201))
