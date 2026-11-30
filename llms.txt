@@ -659,6 +659,7 @@ vapidPublicKey	function	@spy4x/integrations/push	The public key of stored VAPID 
 DEFAULT_MAX_PUSH_SUBSCRIPTIONS_PER_USER	constant	@spy4x/integrations/push-file-store	How many subscriptions one user keeps unless `maxPerUser` says otherwise.
 FilePushSubscriptionStore	interface	@spy4x/integrations/push-file-store	A PushSubscriptionStore kept in one JSON file.
 FileStateSlot	interface	@spy4x/integrations/push-file-store	One named value kept in the store's file; see FilePushSubscriptionStore.state.
+PushFileStoreDroppedEntry	interface	@spy4x/integrations/push-file-store	A stored entry a read dropped; see FilePushSubscriptionStoreOptions.onInvalidEntry.
 PushFileStoreError	class	@spy4x/integrations/push-file-store	A failure of FilePushSubscriptionStore, safe to log: it carries no endpoint or key.
 PushFileStoreErrorCode	type	@spy4x/integrations/push-file-store	Why a call on the store failed: the file cannot be read as this module's document (`corrupt`), or an argument was refused (`invalid-subscription`, `invalid-user`, `invalid-name`).
 createFilePushSubscriptionStore	function	@spy4x/integrations/push-file-store	Builds the store.
@@ -3324,4 +3325,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 4eb9a7fc67e5c55d2a6eec2c95b810b5930786cddfc84ff9ba2d0c014835ec29
+# export surface: sha256 946cf96ab5ea4e4ee0bc9fc4c8beacd772b0cbedf48f08a52e30a6683aabd207
