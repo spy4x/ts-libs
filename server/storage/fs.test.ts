@@ -1,5 +1,6 @@
 import { assertEquals, assertRejects, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import type { FileSystemPort } from "@spy4x/platform/server/ports"
 import {
   createDenoObjectFs,
@@ -185,17 +186,14 @@ describe("ensureDirectoryWith, behind ensureFileDirectory", () => {
 describe("ensureFileDirectory", () => {
   it("makes the file's parent directory through the runtime's file system", async () => {
     const made: string[] = []
-    const real = runtimeFileSystem.mkdirp
-    runtimeFileSystem.mkdirp = (path) => {
+    const mkdirp = (path: string) => {
       made.push(path)
       return Promise.resolve()
     }
-    try {
+    await withProperties(runtimeFileSystem, { mkdirp }, async () => {
       await ensureFileDirectory("a/b/file.bin")
       await ensureFileDirectory("file.bin")
-    } finally {
-      runtimeFileSystem.mkdirp = real
-    }
+    })
     assertEquals(made, ["a/b"])
   })
 })

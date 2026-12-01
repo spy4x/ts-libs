@@ -2,6 +2,7 @@ import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert"
 import { encodeHex } from "@std/encoding/hex"
 import { describe, it } from "@std/testing/bdd"
 import { FakeTime } from "@std/testing/time"
+import { withProperties } from "@integration-testing"
 import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import { sha256Hex } from "@spy4x/platform/tokens"
 import { StorageError } from "./errors.ts"
@@ -865,22 +866,21 @@ describe("S3Storage deadlines", () => {
 describe("S3Storage without an fs", () => {
   it("downloads through the running runtime's file system, which works on Node and Bun too", async () => {
     const written: string[] = []
-    const { writeStream, rename } = runtimeFileSystem
-    runtimeFileSystem.writeStream = async (path, source) => {
-      written.push(path)
-      return (await new Response(source).arrayBuffer()).byteLength
+    const fakes: Pick<typeof runtimeFileSystem, "writeStream" | "rename"> = {
+      writeStream: async (path, source) => {
+        written.push(path)
+        return (await new Response(source).arrayBuffer()).byteLength
+      },
+      rename: (from, to) => {
+        written.push(`${from} -> ${to}`)
+        return Promise.resolve()
+      },
     }
-    runtimeFileSystem.rename = (from, to) => {
-      written.push(`${from} -> ${to}`)
-      return Promise.resolve()
-    }
-    try {
+    await withProperties(runtimeFileSystem, fakes, async () => {
       const { fetch } = fakeFetch(() => new Response(new Uint8Array([1, 2, 3])))
       // A bare file name has no parent folder to make, so `mkdirp` stays out of it.
       assertEquals(await garage(fetch).download("uploads", "a.png", "copy.png"), 3)
-    } finally {
-      Object.assign(runtimeFileSystem, { writeStream, rename })
-    }
+    })
     assertEquals(written.length, 2)
     assertEquals(written[1], `${written[0]} -> copy.png`)
   })
