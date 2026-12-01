@@ -47,7 +47,10 @@ export interface SitemapVideo {
 
 /** One language version of a page in a `sitemap.xml`. */
 export interface SitemapAlternate {
-  /** BCP 47 language tag of the version, such as `en` or `pt-BR`, or `x-default` for the fallback. */
+  /**
+   * BCP 47 language tag of the version, such as `en` or `pt-BR`, or `x-default` for the fallback.
+   * The 26 grandfathered tags (`i-klingon`, `en-GB-oed`, `zh-guoyu`) are refused.
+   */
   lang: string
   /** Absolute `http`/`https` address of the version. */
   url: string
@@ -199,18 +202,54 @@ function mediaLoc(url: string, kind: "content" | "player", pageLoc: string): str
  */
 function hreflangTag(lang: string): string {
   if (lang.toLowerCase() === "x-default") return "x-default"
+  // Refused before `Intl` sees them: runtimes disagree on them (Deno writes `zh-guoyu` as `zh`,
+  // Bun as `cmn`), so the same sitemap would differ by runtime.
+  if (GRANDFATHERED.has(lang.toLowerCase())) {
+    throw new Error(
+      `sitemap alternate lang must be a BCP 47 language tag or x-default (grandfathered tags ` +
+        `are not supported), received: ${lang}`,
+    )
+  }
   try {
     const [tag] = Intl.getCanonicalLocales(lang)
     if (tag !== undefined) return tag
   } catch {
     // RangeError: not a BCP 47 tag; refused below with the value named.
   }
-  // `Intl` rejects grandfathered tags such as `i-klingon`; say so, since they look valid.
-  const reason = /^i-/i.test(lang) ? " (grandfathered tags are not supported)" : ""
   throw new Error(
-    `sitemap alternate lang must be a BCP 47 language tag or x-default${reason}, received: ${lang}`,
+    `sitemap alternate lang must be a BCP 47 language tag or x-default, received: ${lang}`,
   )
 }
+
+/** The 26 grandfathered tags of RFC 5646, section 2.2.8, in lower case. */
+const GRANDFATHERED: ReadonlySet<string> = new Set([
+  "en-gb-oed",
+  "i-ami",
+  "i-bnn",
+  "i-default",
+  "i-enochian",
+  "i-hak",
+  "i-klingon",
+  "i-lux",
+  "i-mingo",
+  "i-navajo",
+  "i-pwn",
+  "i-tao",
+  "i-tay",
+  "i-tsu",
+  "sgn-be-fr",
+  "sgn-be-nl",
+  "sgn-ch-de",
+  "art-lojban",
+  "cel-gaulish",
+  "no-bok",
+  "no-nyn",
+  "zh-guoyu",
+  "zh-hakka",
+  "zh-min",
+  "zh-min-nan",
+  "zh-xiang",
+])
 
 /** `value` safe inside an XML element body or a double- or single-quoted attribute. */
 function escapeXml(value: string): string {
