@@ -7,6 +7,16 @@
  *
  * @example
  * ```ts
+ * import { completeTask, createTask } from "@spy4x/tasks/edit"
+ * import type { Task } from "@spy4x/tasks/model"
+ * import { uuidV7 } from "@spy4x/platform/universal/uuid"
+ *
+ * declare const task: Task
+ * const uid = uuidV7()
+ * const now = new Date()
+ * const prodid = "-//Example//Tasks//EN"
+ * const listHref = "/dav/tasks/"
+ *
  * const created = createTask({ title: "Water the plants" }, { uid, now, prodid, listHref })
  * const done = completeTask(task, new Date(), { timeZone: "Europe/Berlin" })
  * ```
