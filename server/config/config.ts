@@ -70,6 +70,7 @@ export interface ConfigIssue {
  * the same order; none of their values, valid or not, appear anywhere on this error.
  */
 export class ConfigError extends Error {
+  /** An error naming every failed variable, never a value. */
   constructor(
     public readonly variables: readonly string[],
     public readonly issues: readonly ConfigIssue[] = [],

@@ -249,6 +249,7 @@ export interface RegistrationOptionsInput {
   user: { id: string; name: string; displayName?: string }
   /** The person's existing passkeys, so the same authenticator is not registered twice. */
   exclude?: readonly Pick<WebAuthnCredential, "id" | "transports">[]
+  /** The time source for the challenge's expiry. Defaults to the system clock. */
   now?: NowFn
 }
 
@@ -263,6 +264,7 @@ export interface AuthenticationOptionsInput {
    * site.
    */
   allow?: readonly Pick<WebAuthnCredential, "id" | "transports">[]
+  /** The time source for the challenge's expiry. Defaults to the system clock. */
   now?: NowFn
 }
 
@@ -270,17 +272,25 @@ const base64Url: Type<string> = type(/^[A-Za-z0-9_-]{1,65536}$/)
 
 /** A registration response that passed {@link registrationResponseSchema}. */
 export interface RegistrationResponse {
+  /** The credential id, base64url. */
   id: string
+  /** The same id, as the browser sent it raw, base64url. */
   rawId: string
+  /** Always `"public-key"`. */
   type: "public-key"
+  /** What the authenticator answered, each part base64url. */
   response: { clientDataJSON: string; attestationObject: string; transports?: string[] }
 }
 
 /** An authentication response that passed {@link authenticationResponseSchema}. */
 export interface AuthenticationResponse {
+  /** The credential id, base64url. */
   id: string
+  /** The same id, as the browser sent it raw, base64url. */
   rawId: string
+  /** Always `"public-key"`. */
   type: "public-key"
+  /** What the authenticator answered, each part base64url. */
   response: {
     clientDataJSON: string
     authenticatorData: string
@@ -324,6 +334,7 @@ const clientDataSchema = type({
 
 /** What {@link verifyRegistration} returns on success: store all of it. */
 export interface RegisteredPasskey {
+  /** The new passkey; the app adds the user id and stores it. */
   credential: Omit<WebAuthnCredential, "userId">
   /** The passkey can be synced to the person's other devices (backup eligible). */
   multiDevice: boolean

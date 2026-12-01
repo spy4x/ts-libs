@@ -86,6 +86,7 @@ export const MAX_NOTIFY_CHANNEL_BYTES = 63
 
 /** The payload is over {@link MAX_NOTIFY_PAYLOAD_BYTES}. Nothing was sent. */
 export class NotifyPayloadTooLargeError extends RangeError {
+  /** An error naming the channel and the payload's size. */
   constructor(
     /** The channel the payload was for. */
     readonly channel: string,

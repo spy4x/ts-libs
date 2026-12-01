@@ -156,15 +156,21 @@ export const DEFAULT_POOL_OPTIONS: Required<
 
 /** Connection fields, read from the caller's environment rather than from `Deno.env` here. */
 export interface PostgresConnectionConfig {
+  /** The server's host name or address. */
   host: string
+  /** The server's port. Defaults to 5432. */
   port?: number
+  /** The user to connect as. */
   user: string
+  /** That user's password. */
   password: string
+  /** The database to open. */
   database: string
 }
 
 /** A connection config plus the pool options and `application_name` to use. */
 export interface CreateSqlOptions extends PoolOptions {
+  /** Where to connect, and as whom. */
   connection: PostgresConnectionConfig
 }
 
