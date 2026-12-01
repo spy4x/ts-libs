@@ -445,11 +445,12 @@ export function createCalDavWriteTransport<P, S>(
             // Another task holds the name. `already-exists` would let the outbox offer "Keep
             // mine" as an update with the etag of that task, overwriting it; a refusal cannot be
             // turned into one. A fresh file name is not used: a repeat after a lost answer
-            // would take the name again and leave a duplicate. A copy with no readable UID is
-            // refused the same way, but its message says the copy could not be read.
+            // would take the name again and leave a duplicate. A copy that cannot be parsed is
+            // refused the same way, but its message says the copy could not be read; one that
+            // parses without a UID is another object, like one with another UID.
             const error: CalDavError = {
               code: CalDavErrorCode.InvalidArgument,
-              message: theirUid === null
+              message: !parseIcal(existing.output.data).success
                 ? "This task cannot be saved: the server's copy at its file name cannot be read."
                 : "This task cannot be saved: its file name is already used by a different task.",
             }

@@ -298,14 +298,15 @@ describe("create", () => {
     expect(seen.map((s) => s.method)).toEqual(["PUT", "PUT", "GET"])
   })
 
-  it("refuses a create whose file name holds a readable copy with no UID as unreadable", async () => {
+  it("refuses a create whose file name holds a readable copy with no UID as a different task", async () => {
     const { send, objects, failureOf } = setup()
     const path = new URL(`${CALENDAR}e1.ics`).pathname
     const noUid = ics("milk", "e1").replace("UID:e1\r\n", "")
+    expect(noUid).not.toContain("UID:")
     objects.set(path, { ics: noUid, etag: 7 })
     expect(await failureOf(send("create", "e1", "milk", 0))).toEqual({
       kind: "rejected",
-      message: "This task cannot be saved: the server's copy at its file name cannot be read.",
+      message: "This task cannot be saved: its file name is already used by a different task.",
     })
     expect(objects.get(path)).toEqual({ ics: noUid, etag: 7 })
   })
