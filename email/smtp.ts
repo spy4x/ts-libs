@@ -15,15 +15,15 @@
  *    closure*, and two senders never share one, so a second configuration never
  *    reuses the first one's connection.
  * 2. **nodemailer is imported lazily**, on the first send through the default
- *    factory. Its ESM entry reads `process.env.ETHEREAL_API` while loading, so a
- *    static import would make the bare import of this module require `--allow-env`.
- *    With the dynamic import, a caller that injects a factory never loads it, and
- *    nothing here reads the environment.
+ *    factory. A caller that injects a factory never loads it, so importing this
+ *    module costs nothing, and nothing here reads the environment.
  * 3. **Credentials are redacted, not just unlogged.** `debug` and `logger` are
  *    never set — nodemailer's `debug` passes the whole SMTP conversation,
  *    AUTH exchange included, to the logger — and every string that leaves this
  *    module through `error` is scrubbed of the password, the `user:pass` pair,
- *    and their base64 AUTH-LOGIN encodings.
+ *    and their base64 AUTH-LOGIN encodings. A send error counts the recipients
+ *    and masks any address of theirs the server echoes; the addresses
+ *    themselves come back only in `accepted` and `rejected`.
  *
  * The repo dependency policy is _own the small, keep the huge_ — and it names an
  * SMTP lib among the things to keep rather than write, because SMTP is a tarpit:
@@ -60,11 +60,10 @@
  * STARTTLS upgrade is stripped by any on-path attacker, who then reads the AUTH exchange. A
  * relay that genuinely cannot do STARTTLS needs `requireTls: false`.
  *
- * If your process runs the default transport factory, it needs `--allow-env`:
- * nodemailer's module body reads `process.env.ETHEREAL_API` while loading. This
- * package imports it lazily, on the first send through the default factory, so a
- * process that injects its own factory never loads nodemailer _through this package_
- * and needs no permission beyond the ones it already has. (This package's own test
+ * This package imports nodemailer lazily, on the first send through the default factory,
+ * so a process that injects its own factory never loads nodemailer _through this
+ * package_. Since nodemailer 10.1.0, loading it no longer reads the environment, so the
+ * default factory needs no `--allow-env` either. (This package's own test
  * suite does import nodemailer statically, to compile real MIME offline through its
  * `streamTransport`; that is a test-only path.)
  *
@@ -237,8 +236,8 @@ export function createSmtpSender(
             rejected,
             duplicates: recipients.duplicates,
             error: redact(
-              `SMTP send failed (${options.host}, to=${envelope.join(",")}): server rejected ` +
-                `${rejected.length} recipient(s): ${rejected.join(", ")}`,
+              `SMTP send failed (${options.host}): server rejected ${rejected.length} of ` +
+                `${envelope.length} recipient(s)`,
               matcher,
             ),
           }
@@ -257,7 +256,8 @@ export function createSmtpSender(
           rejected: [],
           duplicates: recipients.duplicates,
           error: redact(
-            `SMTP send failed (${options.host}, to=${envelope.join(",")}): ${describeError(error)}`,
+            `SMTP send failed (${options.host}, ${envelope.length} recipient(s)): ` +
+              hideAddresses(describeError(error), envelope),
             matcher,
           ),
         }
@@ -547,6 +547,19 @@ function tryDecodePercent(value: string): string | undefined {
   }
 }
 
+/** Placeholder for a recipient address in an error: callers log that text. */
+const REDACTED_EMAIL = "<REDACTED:EMAIL>"
+
+/** `text` with every address of `addresses` replaced, in any letter case, as a server echoes it. */
+function hideAddresses(text: string, addresses: readonly string[]): string {
+  let hidden = text
+  for (const address of addresses) {
+    const pattern = new RegExp(address.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi")
+    hidden = hidden.replace(pattern, REDACTED_EMAIL)
+  }
+  return hidden
+}
+
 /** A message for a thrown value that may not be an `Error`. */
 function describeError(error: unknown): string {
   if (error instanceof Error) return error.message === "" ? error.name : error.message
@@ -563,10 +576,9 @@ function requireSetting(value: string, name: string): void {
 /**
  * Load nodemailer and build a transport, on first use.
  *
- * The dynamic import is load-bearing: nodemailer's module body reads
- * `process.env.ETHEREAL_API`, so a static import would make importing this module
- * require `--allow-env` even for a caller that injects its own factory. Loaded
- * here, it costs one module evaluation on the first real send and nothing else.
+ * The import is dynamic so that a caller that injects its own factory never evaluates
+ * nodemailer. Loaded here, it costs one module evaluation on the first real send and
+ * nothing else.
  */
 async function loadNodemailerTransport(config: SMTPTransportOptions): Promise<SmtpTransport> {
   const { default: nodemailer } = await import("nodemailer")

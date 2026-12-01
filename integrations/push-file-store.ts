@@ -14,12 +14,17 @@
  *  - A missing file means "no subscriptions". A file that is not JSON, or not this module's
  *    document, is reported with a {@link PushFileStoreError} on every call and is never
  *    overwritten: repair or remove it by hand.
+ *  - One stored entry that fails `pushSubscriptionSchema` (say, saved before the schema grew
+ *    stricter) is dropped from what a read returns and reported through `onInvalidEntry`; the
+ *    user's other entries are still served. A read leaves the file as it is, but the next write
+ *    (`save`, `deleteByEndpoint`, a state `save`) writes the document without the dropped entries.
  *  - A user keeps at most `maxPerUser` subscriptions (20 by default). Saving one more drops the
  *    one saved longest ago, so a signed-in script cannot grow the file without bound.
  *  - Saving an endpoint the user already has replaces that entry, and counts as the newest.
  *  - `save` checks the subscription against `pushSubscriptionSchema` and takes an `https:`
- *    endpoint only: the browser chose it, not the app. The sender checks again that the address
- *    is public before it connects.
+ *    endpoint only, whose host is not a loopback, private, link-local or local name
+ *    (`localhost`, `*.local`) or address: the browser chose it, not the app. A host name is not
+ *    resolved here; the sender checks every address it resolves to before it connects.
  *  - No error message carries an endpoint, a key or any content of the file.
  *
  * The store has no `Deno.*`: file access goes through a `FileSystemPort`, such as
@@ -36,6 +41,8 @@
  * @module
  */
 import { type } from "arktype"
+import { parseIp } from "@spy4x/net/ip"
+import { isLocalHostname, isPublicAddress } from "@spy4x/net/url-policy"
 import type { PushSubscriptionJson } from "@spy4x/platform/model"
 import { pushSubscriptionSchema } from "@spy4x/platform/model"
 import { atomicWriteJson, readJsonFile } from "@spy4x/platform/server/atomic-json"
@@ -80,6 +87,22 @@ export interface FilePushSubscriptionStoreOptions {
   path: string
   /** Most subscriptions one user keeps; the oldest goes first. Default 20. */
   maxPerUser?: number
+  /**
+   * Called when a read drops a stored entry because it fails `pushSubscriptionSchema`, such as
+   * one saved before the schema grew stricter: once per user and reason for the life of the
+   * store, however often the file is read. The report names the user and the failing fields
+   * only, never an endpoint or a key. By default it goes to `console.warn`. An error it
+   * throws is ignored, so a broken logger never stops the valid entries from being served.
+   */
+  onInvalidEntry?: (entry: PushFileStoreDroppedEntry) => void
+}
+
+/** A stored entry a read dropped; see {@link FilePushSubscriptionStoreOptions.onInvalidEntry}. */
+export interface PushFileStoreDroppedEntry {
+  /** The user the entry was stored under. */
+  userId: string
+  /** Which fields fail the schema, such as `keys.auth`; no value of the entry. */
+  reason: string
 }
 
 /** One named value kept in the store's file; see {@link FilePushSubscriptionStore.state}. */
@@ -96,7 +119,8 @@ export interface FilePushSubscriptionStore extends PushSubscriptionStore {
    * Adds this device's subscription to `userId`, or replaces the entry with the same endpoint.
    *
    * @throws {PushFileStoreError} `invalid-subscription` when it is not a subscription with an
-   * `https:` endpoint, `invalid-user` for an empty or oversized id, `corrupt` for a bad file.
+   * `https:` endpoint on a public host, `invalid-user` for an empty or oversized id, `corrupt` for a
+   * bad file.
    */
   save(userId: string | number, subscription: PushSubscriptionJson): Promise<void>
   /**
@@ -112,10 +136,24 @@ export interface FilePushSubscriptionStore extends PushSubscriptionStore {
 const documentSchema = type({
   "+": "reject",
   version: "1",
-  // Each user's subscriptions, in the order they were saved: the first is the oldest.
-  users: type.Record("string", pushSubscriptionSchema.array()),
+  // Each user's subscriptions, in the order they were saved: the first is the oldest. Each entry
+  // is checked on its own in `read`, so one bad entry does not make the whole file unreadable.
+  users: type.Record("string", "unknown[]"),
   state: "Record<string, unknown>",
 })
+
+/** The fields a report may name; any other path is a key of the file, so it is not quoted. */
+const KNOWN_FIELDS = new Set(["endpoint", "expirationTime", "keys", "keys.auth", "keys.p256dh"])
+
+/** Which fields of a stored entry fail the schema, without any value or unknown key name. */
+function failingFields(errors: InstanceType<typeof type.errors>): string {
+  const fields = new Set(errors.map((error) => {
+    const path = error.path.join(".")
+    if (path === "") return "the entry itself"
+    return KNOWN_FIELDS.has(path) ? path : "an unknown field"
+  }))
+  return [...fields].join(", ")
+}
 
 /** The file's content, with maps in place of objects so no key can reach a prototype. */
 interface StoreDocument {
@@ -140,16 +178,24 @@ function checkedSubscription(value: unknown): PushSubscriptionJson {
   if (parsed instanceof type.errors) {
     throw new PushFileStoreError("invalid-subscription", "not a push subscription")
   }
-  let protocol = ""
+  let url: URL | null = null
   try {
-    protocol = new URL(parsed.endpoint).protocol
+    url = new URL(parsed.endpoint)
   } catch {
     // Not a URL: refused below.
   }
-  if (protocol !== "https:") {
+  if (url?.protocol !== "https:") {
     throw new PushFileStoreError(
       "invalid-subscription",
       "a push subscription needs an https endpoint",
+    )
+  }
+  // `URL` has already turned every spelling of an IPv4 address (`0x7f000001`) into dotted form.
+  const host = url.hostname.replace(/^\[|\]$/g, "")
+  if (isLocalHostname(host) || (parseIp(host) !== null && !isPublicAddress(host))) {
+    throw new PushFileStoreError(
+      "invalid-subscription",
+      "a push subscription needs a public endpoint",
     )
   }
   return parsed
@@ -172,6 +218,7 @@ export function createFilePushSubscriptionStore(
   // Sets this store's temporary files apart from another process's; no runtime-specific pid.
   const instance = crypto.getRandomValues(new Uint32Array(1))[0]
   let sequence = 0
+  const reported = new Set<string>()
 
   const corrupt = (what: string) =>
     new PushFileStoreError("corrupt", `the push subscription file ${what}; it was left as it is`)
@@ -182,9 +229,35 @@ export function createFilePushSubscriptionStore(
     if (file.kind === "invalid") throw corrupt("is not JSON")
     const document = documentSchema(file.value)
     if (document instanceof type.errors) throw corrupt("is not a subscription document")
-    return {
-      users: new Map(Object.entries(document.users)),
-      state: new Map(Object.entries(document.state)),
+    const users = new Map<string, PushSubscriptionJson[]>()
+    for (const [userId, entries] of Object.entries(document.users)) {
+      const kept: PushSubscriptionJson[] = []
+      for (const entry of entries) {
+        const parsed = pushSubscriptionSchema(entry)
+        if (parsed instanceof type.errors) report({ userId, reason: failingFields(parsed) })
+        else kept.push(parsed)
+      }
+      if (kept.length > 0) users.set(userId, kept)
+    }
+    return { users, state: new Map(Object.entries(document.state)) }
+  }
+
+  function report(entry: PushFileStoreDroppedEntry): void {
+    // Reads repeat until a write drops the entry, so each user and reason is reported only once.
+    const reportKey = JSON.stringify([entry.userId, entry.reason])
+    if (reported.has(reportKey)) return
+    reported.add(reportKey)
+    try {
+      if (options.onInvalidEntry) options.onInvalidEntry(entry)
+      else {
+        console.warn(
+          `push subscription file: dropped an entry of user ${
+            JSON.stringify(entry.userId)
+          } (${entry.reason})`,
+        )
+      }
+    } catch {
+      // A failing logger must not stop the valid entries from being served.
     }
   }
 

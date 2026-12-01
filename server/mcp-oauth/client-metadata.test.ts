@@ -108,7 +108,9 @@ describe("createClientMetadataFetcher", () => {
     const started = Date.now()
     try {
       expect(await source.load(CLIENT_ID)).toBeUndefined()
-      expect(Date.now() - started).toBeLessThan(1_000)
+      // Five seconds of slack for a loaded machine. Without the 200 ms budget the whole document
+      // arrives after about 3 seconds and loads, which the line above already catches.
+      expect(Date.now() - started).toBeLessThan(5_000)
       expect(cancelled).toBe(true)
     } finally {
       clearInterval(timer)

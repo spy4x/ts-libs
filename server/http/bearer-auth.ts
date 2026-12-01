@@ -12,8 +12,8 @@
  * The token is never read from the environment at module scope and never compared with `===`.
  * Both sides of the comparison are SHA-256 digested before
  * `timingSafeEqual`, so neither the presented token's length nor a shared prefix is observable by
- * timing. `redactor`/`formatLogLine` strip every configured secret from a log line, so a raw
- * `Authorization` header cannot reach a log by accident.
+ * timing. `redactor`/`formatLogLine` strip every configured secret of 4 characters or more from a
+ * log line, so a raw `Authorization` header cannot reach a log by accident.
  *
  * `createTokenVerifier(token)` returns `verify` (async) and `verifySync`. Both refuse an empty
  * token and compare two SHA-256 digests with `timingSafeEqual`; `verifySync` digests the configured
@@ -142,15 +142,25 @@ export function bearerTokenFromEnv(name: string, env: EnvReader): string {
 }
 
 /**
+ * The shortest secret {@link redactor} replaces. A shorter one matches inside ordinary words, so
+ * replacing it would garble every log line and show the secret by the pattern of replacements.
+ */
+const MIN_REDACTED_LENGTH = 4
+
+/**
  * Redact every occurrence of `secrets` in one log line. Returns a replacement function
  * suitable for `String.prototype.replace` and for `formatLogLine`, so no log path can
  * emit a credential by forgetting to call it.
+ *
+ * A secret of 1 to 3 characters is skipped and stays readable in the log: replacing it would
+ * garble every line, a one-letter password every such letter. Such a secret is only realistic in a
+ * test. A secret of 4 characters or more, such as a short real password, is always replaced.
  */
 export function redactor(
   secrets: ReadonlyArray<string | undefined>,
 ): (input: string) => string {
   const known = secrets.filter((secret): secret is string =>
-    typeof secret === "string" && secret.length > 0
+    typeof secret === "string" && secret.length >= MIN_REDACTED_LENGTH
   )
   return (input: string): string => {
     let output = input

@@ -12,6 +12,7 @@
 // - Expiry is `expiresAt <= now`, and a value that is not a valid `Date` stops the request.
 
 import { constantTimeEquals, randomBase64Url } from "@spy4x/platform/tokens"
+import { removeUnsafeTextCharacters } from "@spy4x/platform/universal/text"
 import { type Clock, systemClock } from "@spy4x/platform/universal/time"
 import { encodeHex } from "@std/encoding/hex"
 import { requireSecret } from "./secret.ts"
@@ -473,16 +474,13 @@ function missingStoreMethod(name: string): TypeError {
   return new TypeError(`the session store does not implement ${name}`)
 }
 
-/** ASCII control characters, which no label needs and Postgres refuses in part (NUL). */
-// deno-lint-ignore no-control-regex
-const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/g
-
 /**
- * A {@link SessionDevice} that any store can hold, from whatever the app passed: control
- * characters removed, lone surrogates replaced, the name cut to {@link MAX_DEVICE_NAME_LENGTH}
- * and the hint to {@link MAX_IP_HINT_LENGTH}. A name that is not a string becomes `""`; a hint
- * that is not a string, or is empty, becomes `null`. It never throws: a display label must not be
- * able to fail a sign-in.
+ * A {@link SessionDevice} that any store can hold, from whatever the app passed: control,
+ * text-direction and invisible characters and lone surrogates removed
+ * (`removeUnsafeTextCharacters` from `@spy4x/platform`), the name cut to
+ * {@link MAX_DEVICE_NAME_LENGTH} and the hint to {@link MAX_IP_HINT_LENGTH}. A name that is not
+ * a string becomes `""`; a hint that is not a string, or is empty, becomes `null`. It never
+ * throws: a display label must not be able to fail a sign-in.
  */
 export function cleanSessionDevice(device: SessionDevice): SessionDevice {
   const raw = (device ?? {}) as { deviceName?: unknown; ipHint?: unknown }
@@ -493,6 +491,6 @@ export function cleanSessionDevice(device: SessionDevice): SessionDevice {
 
 function cleanLabel(value: unknown, maxLength: number): string {
   if (typeof value !== "string") return ""
-  // Cut first, then repair: a cut through a surrogate pair leaves a lone half to replace.
-  return value.replace(CONTROL_CHARACTERS, "").slice(0, maxLength).toWellFormed()
+  // Clean, cut, then repair: a cut through a surrogate pair leaves a lone half to replace.
+  return removeUnsafeTextCharacters(value).slice(0, maxLength).toWellFormed()
 }

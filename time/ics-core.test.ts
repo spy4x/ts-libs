@@ -346,3 +346,9 @@ Deno.test("formatIcsUtc pads single-digit fields and rejects an invalid Date", (
   assertEquals(formatIcsUtc(new Date(Date.UTC(2026, 0, 2, 3, 4, 5))), "20260102T030405Z")
   assertThrows(() => formatIcsUtc(new Date(Number.NaN)), TypeError, "valid Date")
 })
+
+Deno.test("formatIcsUtc refuses a year that does not fit four digits", () => {
+  assertEquals(formatIcsUtc(new Date("9999-12-31T23:59:59Z")), "99991231T235959Z")
+  assertThrows(() => formatIcsUtc(new Date("+010000-01-01T00:00:00Z")), RangeError, "10000")
+  assertThrows(() => formatIcsUtc(new Date("-000006-01-01T00:00:00Z")), RangeError, "-6")
+})

@@ -1,12 +1,13 @@
 /**
- * `deno task check`: format, lint, types and the unit tier, run in parallel, with quiet output.
+ * `deno task check`: format, lint, types, docs and the unit tier, run in parallel, with quiet
+ * output.
  *
  * A passing check prints one line per task, and the test summary. A failing task also prints its
  * own output: for the tests, Deno's ` ERRORS ` section and what follows, since the report before it
  * lists every passing test (over a megabyte for this workspace).
  */
 
-const TASKS = ["fmt:check", "lint", "ts:check", "test", "test:bundle"]
+const TASKS = ["fmt:check", "lint", "ts:check", "doc:examples", "doc:lint", "test", "test:bundle"]
 
 /** The result of one task, as the report needs it. */
 export interface TaskRun {

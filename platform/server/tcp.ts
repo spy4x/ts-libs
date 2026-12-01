@@ -46,7 +46,9 @@ export interface NodeNet {
 }
 
 async function loadNodeNet(): Promise<NodeNet> {
-  // A computed specifier keeps `deno check` from pulling in `@types/node`.
+  // A computed specifier keeps `deno check` from pulling in `@types/node`. `deno publish` warns that
+  // it cannot analyze this import; that is expected and harmless, since a `node:` specifier needs
+  // no rewriting, and Deno has no comment that silences the warning.
   return await import(["node", "net"].join(":")) as NodeNet
 }
 
@@ -127,6 +129,11 @@ export function nodeTcpConnect(load: () => Promise<NodeNet> = loadNodeNet): TcpC
 /**
  * Opens a TCP connection to `hostname:port`: `Deno.connect` on Deno, {@link nodeTcpConnect} on
  * Node and Bun. The runtime is checked on each call, not at import.
+ *
+ * Closing `writable` differs by runtime. On Deno it ends the whole connection, so the peer's
+ * reply after that is lost. On Node and Bun it closes only the writable half (a TCP half-close),
+ * and `readable` keeps delivering until the peer closes. Call `close()` to release the socket the
+ * same way everywhere.
  *
  * @example
  * ```ts

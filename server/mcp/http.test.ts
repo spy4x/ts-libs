@@ -236,6 +236,36 @@ describe("legacy requests", () => {
     assertEquals([res.status, await errorCode(res)], [400, -32022])
   })
 
+  const callEcho = { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "echo" } }
+
+  for (const version of [...LEGACY_PROTOCOL_VERSIONS, undefined]) {
+    const era: Record<string, string> = version === undefined
+      ? {}
+      : { "MCP-Protocol-Version": version }
+    it(`refuse an Mcp-Name that names another tool with 400 under ${version ?? "no header"}`, async () => {
+      const res = await demoHandler()(post(callEcho, { ...era, "Mcp-Name": "other" }))
+      assertEquals([res.status, await errorCode(res)], [400, -32020])
+    })
+  }
+
+  it("refuse an Mcp-Method that disagrees with the body with 400", async () => {
+    const res = await demoHandler()(post(callEcho, { "Mcp-Method": "tools/list" }))
+    assertEquals([res.status, await errorCode(res)], [400, -32020])
+  })
+
+  it("refuse a batch whose item disagrees with Mcp-Method or Mcp-Name with 400", async () => {
+    const methods = await demoHandler()(post(batch, { "Mcp-Method": "tools/list" }))
+    assertEquals([methods.status, await errorCode(methods)], [400, -32020])
+    const names = await demoHandler()(post([batch[0], callEcho], { "Mcp-Name": "other" }))
+    assertEquals([names.status, await errorCode(names)], [400, -32020])
+  })
+
+  it("serve a call whose Mcp-Method and Mcp-Name match the body", async () => {
+    const headers = { "Mcp-Method": "tools/call", "Mcp-Name": "echo" }
+    const res = await demoHandler()(post(callEcho, headers))
+    assertEquals([res.status, (await res.json()).result.isError], [200, undefined])
+  })
+
   it("accept a notification with 202", async () => {
     const res = await demoHandler()(post({ jsonrpc: "2.0", method: "notifications/initialized" }))
     assertEquals(res.status, 202)

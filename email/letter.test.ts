@@ -166,6 +166,12 @@ Deno.test("renders a preheader as a hidden span when given", () => {
   assertStringIncludes(html, "Preview line")
 })
 
+Deno.test("passes the title on to the shell's head, escaped", () => {
+  const { html } = renderLetter({ blocks: [], title: "Tom & Jerry", footer: { reason: "r" } })
+  assertStringIncludes(html, "<title>Tom &amp; Jerry</title></head>")
+  assertFalse(renderLetter({ blocks: [], footer: { reason: "r" } }).html.includes("<title>"))
+})
+
 Deno.test("applies a custom theme and column width", () => {
   const { html } = renderLetter({
     blocks: [],

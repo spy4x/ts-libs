@@ -134,7 +134,9 @@ export interface NodeChildProcess {
 }
 
 async function loadNodeChildProcess(): Promise<NodeChildProcess> {
-  // Computed specifiers keep `deno check` from pulling in `@types/node`.
+  // Computed specifiers keep `deno check` from pulling in `@types/node`. `deno publish` warns that
+  // it cannot analyze these imports; that is expected and harmless, since a `node:` specifier needs
+  // no rewriting, and Deno has no comment that silences the warning.
   const [childProcess, os] = await Promise.all([
     import(["node", "child_process"].join(":")),
     import(["node", "os"].join(":")),

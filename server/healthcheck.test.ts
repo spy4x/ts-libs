@@ -2,15 +2,18 @@ import { assertEquals, assertRejects, assertStrictEquals, assertThrows } from "@
 import {
   DEFAULT_PORT,
   DEFAULT_TIMEOUT_MS,
+  denoConnector,
   healthcheckExitCode,
   HealthcheckTimeoutError,
   LOOPBACK_HOSTS,
+  nodeConnector,
   type ProbeConnection,
   type ProbeConnector,
   type ProbeFetcher,
   probeLoopback,
   resolveHealthcheckPort,
   runHealthcheck,
+  runtimeConnector,
   withDeadline,
 } from "./healthcheck.ts"
 
@@ -150,6 +153,21 @@ Deno.test("healthcheck: a hanging connect fails when the deadline fires", async 
   await manual.fire()
   assertEquals(await pending, { healthy: false, reason: "connect_failed" })
   assertEquals(manual.cleared.length, 1, "the deadline timer was not cleared")
+})
+
+Deno.test("healthcheck: a socket that opens after the deadline fired is closed", async () => {
+  const manual = manualTimer()
+  const socket = closableSocket()
+  let open: (connection: ProbeConnection) => void = () => {}
+  const connector: ProbeConnector = {
+    connect: () => new Promise<ProbeConnection>((resolve) => open = resolve),
+  }
+  const pending = probeLoopback({ port: 3000, connector, timeoutMs: 50, timer: manual.timer })
+  await manual.fire()
+  assertEquals(await pending, { healthy: false, reason: "connect_failed" })
+  open(socket.connection)
+  await Promise.resolve()
+  assertEquals(socket.closed, true, "the late socket was left open")
 })
 
 Deno.test("healthcheck: a zero timeout disables the deadline", async () => {
@@ -301,6 +319,88 @@ Deno.test("healthcheck: runHealthcheck passes the exit code to the process exit"
   assertEquals(exits, [0, 1])
 })
 
+/**
+ * Runs `fn` with the named properties of `target` replaced, `undefined` removing one, and restores
+ * every one after `fn` settles, even when it throws.
+ */
+async function withProperties<T>(
+  target: object,
+  values: Record<string, unknown>,
+  fn: () => T | Promise<T>,
+): Promise<T> {
+  const saved = Object.keys(values).map((name) =>
+    [name, Object.getOwnPropertyDescriptor(target, name)] as const
+  )
+  for (const [name, value] of Object.entries(values)) {
+    if (value === undefined) delete (target as Record<string, unknown>)[name]
+    else Object.defineProperty(target, name, { value, configurable: true, writable: true })
+  }
+  try {
+    return await fn()
+  } finally {
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(target, name, descriptor)
+    }
+  }
+}
+
+Deno.test("healthcheck: runHealthcheck exits through Deno.exit by default on Deno", async () => {
+  const exits: number[] = []
+  const socket = closableSocket()
+  await withProperties(
+    Deno,
+    { exit: (code: number) => void exits.push(code) },
+    () =>
+      runHealthcheck({ port: 3000, connector: staticConnector(socket.connection), timeoutMs: 0 }),
+  )
+  assertEquals(exits, [0])
+})
+
+Deno.test("healthcheck: runHealthcheck exits through process.exit by default without Deno", async () => {
+  const exits: number[] = []
+  const socket = closableSocket()
+  const process = { exit: (code: number) => void exits.push(code) }
+  await withProperties(
+    globalThis,
+    { Deno: undefined, process },
+    () =>
+      runHealthcheck({ port: 3000, connector: staticConnector(socket.connection), timeoutMs: 0 }),
+  )
+  assertEquals(exits, [0])
+})
+
+/** Replaces the connect of both runtime connectors, recording which one the call reached. */
+function recordConnectors(fn: () => Promise<unknown>) {
+  const reached: string[] = []
+  const fake = (name: string) => () => {
+    reached.push(name)
+    return Promise.resolve(closableSocket().connection)
+  }
+  return withProperties(
+    denoConnector,
+    { connect: fake("deno") },
+    () => withProperties(nodeConnector, { connect: fake("node") }, fn),
+  ).then(() => reached)
+}
+
+Deno.test("healthcheck: runtimeConnector connects through Deno.connect on Deno", async () => {
+  const reached = await recordConnectors(() =>
+    runtimeConnector.connect({ hostname: "127.0.0.1", port: 3000 })
+  )
+  assertEquals(reached, ["deno"])
+})
+
+Deno.test("healthcheck: runtimeConnector connects through node:net without Deno", async () => {
+  const reached = await recordConnectors(() =>
+    withProperties(
+      globalThis,
+      { Deno: undefined },
+      () => runtimeConnector.connect({ hostname: "127.0.0.1", port: 3000 }),
+    )
+  )
+  assertEquals(reached, ["node"])
+})
+
 Deno.test("healthcheck: the probe port comes from HEALTHCHECK_PORT, then PORT", () => {
   assertEquals(
     resolveHealthcheckPort({ get: (name) => ({ HEALTHCHECK_PORT: "8080" })[name] }),
@@ -446,6 +546,90 @@ Deno.test("healthcheck: a hanging HTTP request is aborted when the deadline fire
   assertEquals(await pending, { healthy: false, reason: "request_failed" })
   assertEquals(signal?.aborted, true, "the timed-out request was not aborted")
   assertEquals(manual.cleared.length, 1, "the deadline timer was not cleared")
+})
+
+Deno.test("healthcheck: a body whose cancel never settles still ends at the deadline", async () => {
+  const cases = [
+    { status: 200, expected: { healthy: true } },
+    { status: 503, expected: { healthy: false, reason: "unexpected_status" } },
+  ]
+  for (const { status, expected } of cases) {
+    const manual = manualTimer()
+    let cancelling = false
+    const fetcher: ProbeFetcher = {
+      fetch: () => {
+        const body = new ReadableStream({
+          cancel: () => {
+            cancelling = true
+            return new Promise<void>(() => {})
+          },
+        })
+        return Promise.resolve(new Response(body, { status }))
+      },
+    }
+    const pending = probeLoopback({
+      port: 8080,
+      path: "/api/health",
+      fetcher,
+      timeoutMs: 50,
+      timer: manual.timer,
+    })
+    // Fire the deadline only once the cancel is under way, so it is the cancel that is stuck.
+    for (let attempt = 0; !cancelling && attempt < 100; attempt++) await Promise.resolve()
+    assertEquals(cancelling, true, "the probe never cancelled the body")
+    await manual.fire()
+    assertEquals(await pending, expected, "the status, not the stuck cancel, decides the result")
+    assertEquals(manual.armed, 1, "the cancel got a deadline of its own")
+    assertEquals(manual.cleared.length, 1, "the deadline timer was not cleared")
+  }
+})
+
+Deno.test("healthcheck: localhost and 0.0.0.0 connect to 127.0.0.1, not the resolver", async () => {
+  for (const hostname of ["localhost", "0.0.0.0"]) {
+    const targets: string[] = []
+    const connector: ProbeConnector = {
+      connect: (options) => {
+        targets.push(options.hostname)
+        return Promise.resolve(closableSocket().connection)
+      },
+    }
+    await probeLoopback({ port: 8080, hostname, connector })
+    const http = recordingFetcher(200)
+    await probeLoopback({ port: 8080, hostname, path: "/api/health", fetcher: http.fetcher })
+    assertEquals(targets, ["127.0.0.1"], `the TCP probe for ${hostname}`)
+    assertEquals(http.calls[0]?.url, "http://127.0.0.1:8080/api/health", `HTTP for ${hostname}`)
+  }
+})
+
+Deno.test("healthcheck: localhost falls back to ::1 when 127.0.0.1 refuses", async () => {
+  const targets: string[] = []
+  const connector: ProbeConnector = {
+    connect: (options) => {
+      targets.push(options.hostname)
+      return options.hostname === "::1"
+        ? Promise.resolve(closableSocket().connection)
+        : Promise.reject(new Error("connection refused"))
+    },
+  }
+  assertEquals(await probeLoopback({ port: 8080, hostname: "localhost", connector }), {
+    healthy: true,
+  })
+  assertEquals(targets, ["127.0.0.1", "::1"])
+
+  const urls: string[] = []
+  const fetcher: ProbeFetcher = {
+    fetch: (url) => {
+      urls.push(url)
+      return url.includes("[::1]")
+        ? Promise.resolve(new Response(null, { status: 200 }))
+        : Promise.reject(new TypeError("connection refused"))
+    },
+  }
+  assertEquals(
+    await probeLoopback({ port: 8080, hostname: "localhost", path: "/up", fetcher }),
+    { healthy: true },
+  )
+  assertEquals(urls, ["http://127.0.0.1:8080/up", "http://[::1]:8080/up"])
 })
 
 Deno.test("healthcheck: an HTTP probe brackets an IPv6 loopback host", async () => {

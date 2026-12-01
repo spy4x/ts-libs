@@ -3,6 +3,7 @@
  * with nothing to run beside the app. Open the database on a mounted volume:
  *
  * ```ts
+ * /// <reference lib="deno.unstable" />
  * const kv = await Deno.openKv("/data/oauth.kv") // needs --unstable-kv
  * const store = new KvOAuthStore(kv)
  * ```

@@ -216,7 +216,9 @@ interface SendRow {
  * `lock` takes a session-scoped `pg_try_advisory_lock` on a connection it reserves from the pool
  * for as long as the lock is held. One connection per lock matters: advisory locks are re-entrant
  * within a session, so two locks on one connection would both succeed. A crashed holder loses its
- * connection and with it the lock. Because the connection is held for the whole send, the pool
+ * connection and with it the lock. A holder whose connection dropped mid-send cannot learn it
+ * sooner, so its `release` rejects with an error that says the lock was lost and another run may
+ * have sent at the same time. Because the connection is held for the whole send, the pool
  * needs at least two connections, or the send's own queries wait for it forever.
  */
 export function createPostgresSendLog(
@@ -262,19 +264,27 @@ export function createPostgresSendLog(
         throw error
       }
       let held = true
+      const lost = `send lock for ${issue} was lost while it was held, so another run may have ` +
+        `sent this issue at the same time`
       return {
         async release() {
           if (!held) return
           held = false
+          let rows: { unlocked: boolean }[]
           try {
-            await connection`
+            rows = await connection<{ unlocked: boolean }[]>`
               SELECT pg_advisory_unlock(
                 hashtextextended(current_schema() || ':' || ${key}::text, 0)
-              )
+              ) AS unlocked
             `
+          } catch (error) {
+            // The lock lives in the connection's session: a connection that fails took it along.
+            throw new Error(`${lost}: its connection failed`, { cause: error })
           } finally {
             connection.release()
           }
+          // `false`: this session no longer held the lock, as after a reconnect.
+          if (rows[0]?.unlocked !== true) throw new Error(`${lost}: the session no longer held it`)
         },
       }
     },

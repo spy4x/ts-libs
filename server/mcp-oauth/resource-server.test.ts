@@ -109,6 +109,101 @@ describe("createResourceServer", () => {
   })
 })
 
+describe("ResourceServer.authenticate", () => {
+  const rs = createResourceServer({ resource: RESOURCE, issuer: ISSUER, verifier })
+  const post = (authorization?: string) =>
+    new Request(RESOURCE, {
+      method: "POST",
+      headers: authorization === undefined ? {} : { authorization },
+    })
+
+  async function refusal(request: Request) {
+    const result = await rs.authenticate(request)
+    if (!("response" in result)) throw new Error("expected a refusal, got a token")
+    return result.response
+  }
+
+  it("refuses a request without a token with 401 and no error code", async () => {
+    const response = await refusal(post())
+    expect(response.status).toBe(401)
+    expect(response.headers.get("www-authenticate")).toBe(
+      `Bearer resource_metadata="${METADATA_URL}"`,
+    )
+    expect(await response.text()).toBe("Authentication required")
+  })
+
+  it("treats a blank Authorization header as no credentials", async () => {
+    const response = await refusal(post("   "))
+    expect(response.status).toBe(401)
+    expect(response.headers.get("www-authenticate")).toBe(
+      `Bearer resource_metadata="${METADATA_URL}"`,
+    )
+  })
+
+  it("refuses a malformed Authorization header with invalid_token", async () => {
+    const response = await refusal(post("Basic dXNlcjpwYXNz"))
+    expect(response.status).toBe(401)
+    expect(response.headers.get("www-authenticate")).toContain(`error="invalid_token"`)
+  })
+
+  it("refuses an unknown token with invalid_token", async () => {
+    const response = await refusal(post("Bearer bad"))
+    expect(response.status).toBe(401)
+    expect(response.headers.get("www-authenticate")).toBe(
+      `Bearer error="invalid_token", resource_metadata="${METADATA_URL}"`,
+    )
+    expect(await response.json()).toEqual({
+      error: "invalid_token",
+      error_description: "Token invalid or expired",
+    })
+  })
+
+  it("refuses a token issued for another resource with invalid_token", async () => {
+    const response = await refusal(post("Bearer other"))
+    expect(response.status).toBe(401)
+    expect(response.headers.get("www-authenticate")).toContain(`error="invalid_token"`)
+  })
+
+  it("refuses a token once the store's verifier sees it expired", async () => {
+    let now = 1_000
+    const store = new MemoryOAuthStore({ clock: { now: () => now } })
+    await store.saveAccessToken(await sha256Hex("tok"), {
+      grantId: "g",
+      clientId: "c",
+      resource: RESOURCE,
+      scope: "",
+      expiresAt: 2_000,
+    })
+    const stored = createResourceServer({
+      resource: RESOURCE,
+      issuer: ISSUER,
+      verifier: createAccessTokenVerifier(store, { now: () => now }),
+    })
+    expect("token" in await stored.authenticate(post("Bearer tok"))).toBe(true)
+    now = 2_000
+    const result = await stored.authenticate(post("Bearer tok"))
+    if (!("response" in result)) throw new Error("expected a refusal, got a token")
+    expect(result.response.headers.get("www-authenticate")).toContain(`error="invalid_token"`)
+  })
+
+  it("returns the grant of a valid token", async () => {
+    const result = await rs.authenticate(post("Bearer good"))
+    expect(result).toEqual({
+      token: { clientId: "c", resource: RESOURCE, scope: "", expiresAt: 9e15 },
+    })
+  })
+
+  it("gives the same refusal as the guard for the same request", async () => {
+    for (const authorization of [undefined, "Bearer bad", "Bearer other"]) {
+      const direct = await refusal(post(authorization))
+      const guarded = await app().request(post(authorization))
+      expect(guarded.status).toBe(direct.status)
+      expect([...guarded.headers]).toEqual([...direct.headers])
+      expect(await guarded.text()).toBe(await direct.text())
+    }
+  })
+})
+
 describe("createAccessTokenVerifier", () => {
   it("finds a token by its digest and refuses it once expired", async () => {
     let now = 1_000

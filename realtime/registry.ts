@@ -168,12 +168,16 @@ export interface RequestContext {
  */
 export type RequestDispatcher = (context: RequestContext) => unknown | Promise<unknown>
 
+/** Registered with `onOpen`; called when a WebSocket connection opens. */
 export type OpenHandler = (handle: ConnectionHandle) => void
+/** Registered with `onClose`; called when a WebSocket connection closes, with code and reason. */
 export type CloseHandler = (
   handle: ConnectionHandle,
   info: RegistryCloseInfo,
 ) => void
+/** Registered with `onFrame`; called with a frame the registry does not answer itself. */
 export type FrameHandler = (context: FrameContext) => void
+/** Registered with `onMalformedFrame`; called with a frame that could not be parsed. */
 export type MalformedFrameHandler = (frame: MalformedFrame) => void
 
 /** Options for {@link ConnectionRegistry}. */

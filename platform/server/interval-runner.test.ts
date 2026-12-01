@@ -216,6 +216,14 @@ describe("startIntervalRunner", () => {
     }
   })
 
+  it("accepts an interval of exactly 2 147 483 647 ms, the longest a timer takes", () => {
+    const timers = fakeTimers()
+
+    startIntervalRunner({ task: () => {}, intervalMs: 2_147_483_647, onError: () => {}, timers })
+
+    expect(timers.scheduled).toEqual([2_147_483_647])
+  })
+
   it("with tickTimeoutMs, reports a task that never settles and runs the next tick", async () => {
     const timers = fakeTimers()
     const reported: unknown[] = []
@@ -259,6 +267,33 @@ describe("startIntervalRunner", () => {
     // Only the next tick is pending; the finished tick's timeout is gone.
     expect(timers.pending).toBe(1)
     expect(reported).toEqual([])
+  })
+
+  it("with tickTimeoutMs, an abandoned tick settling late keeps the next tick's timeout", async () => {
+    const timers = fakeTimers()
+    const reported: unknown[] = []
+    const finishers: (() => void)[] = []
+    startIntervalRunner({
+      task: () => new Promise<void>((resolve) => finishers.push(resolve)),
+      intervalMs: HOUR,
+      tickTimeoutMs: 60_000,
+      onError: (error) => reported.push(error),
+      timers,
+    })
+
+    timers.runAll() // first tick starts
+    await settle()
+    timers.runAll() // its timeout fires; the next tick is scheduled
+    await settle()
+    timers.runAll() // second tick starts, with its own timeout
+    await settle()
+    finishers[0]() // the abandoned first tick settles late
+    await settle()
+    timers.runAll()
+    await settle()
+
+    expect(finishers.length).toBe(2)
+    expect(reported.length).toBe(2)
   })
 
   it("stop clears the timeout of a running tick", async () => {

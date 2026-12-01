@@ -1,4 +1,5 @@
 import {
+  assertLeaseBelowRetention,
   assertPositiveFinite,
   type BeginOutcome,
   IDEMPOTENCY_LEASE_SECONDS,
@@ -44,6 +45,7 @@ export class MemoryIdempotencyStore implements IdempotencyStore<IdempotencyUserI
     const retentionDays = options.retentionDays ?? IDEMPOTENCY_RETENTION_DAYS
     assertPositiveFinite("leaseSeconds", leaseSeconds)
     assertPositiveFinite("retentionDays", retentionDays)
+    assertLeaseBelowRetention(leaseSeconds, retentionDays)
     this.leaseMs = leaseSeconds * 1000
     this.retentionMs = retentionDays * 86_400_000
     this.now = options.now ?? Date.now

@@ -88,3 +88,28 @@ Deno.test(`a zoned due date is refused because a new text has no time zone defin
   expect(result.success).toBe(false)
   expect(result.output).toBeNull()
 })
+
+Deno.test(`a new task's href encodes a UID with a space, ? or #`, () => {
+  const output = created({ title: `Buy milk` }, { uid: `a b?c#d/e` })
+  expect(output.href).toBe(`/dav/tasks/errands/a%20b%3Fc%23d%2Fe.ics`)
+  expect(new URL(output.href, `https://dav.example`).pathname).toBe(output.href)
+  expect(readBack(output).uid).toBe(`a b?c#d/e`)
+})
+
+Deno.test(`a new task's href keeps the @ and other characters a path segment allows`, () => {
+  const uid = `abc@example.com:1;x=y!$&'()*+,`
+  expect(created({ title: `Buy milk` }, { uid }).href).toBe(`/dav/tasks/errands/${uid}.ics`)
+  expect(created({ title: `Buy milk` }, { uid: `50%-ü` }).href).toBe(
+    `/dav/tasks/errands/50%25-%C3%BC.ics`,
+  )
+})
+
+Deno.test(`a new task with a UID that is not valid Unicode fails instead of throwing`, () => {
+  const result = createTask({ title: `Buy milk` }, {
+    uid: `a\uD800`,
+    now: NOW,
+    prodid: `-//example//app//EN`,
+    listHref: LIST_HREF,
+  })
+  expect(result.success).toBe(false)
+})

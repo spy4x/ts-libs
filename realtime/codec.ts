@@ -143,10 +143,9 @@ export interface ServerAckMessage {
  * A hint that a group moved to `sequence`. Carries no entity payload by design — the payload is what
  * the REST pull returns.
  *
- * `aggregate` is optional so the minimal frame the design doc specifies
- * (`sync.hint { groupId, sequence }`, `docs/design/realtime-websockets.md:90`) decodes here too. It
- * is an addition, not a requirement: a server that routes by aggregate server-side does not have to
- * name it on the wire.
+ * `aggregate` is optional so a minimal hint that carries only `groupId` and `sequence` decodes here
+ * too. It is an addition, not a requirement: a server that routes by aggregate server-side does not
+ * have to name it on the wire.
  */
 export interface ChangeHint {
   groupId: string
@@ -454,7 +453,7 @@ export function createJsonCodec(): MessageCodec {
       } catch (error) {
         return { ok: false, reason: `frame is not JSON: ${describeError(error)}` }
       }
-      const parsed = wireMessageSchema(json)
+      const parsed = wireMessageSchema(withoutBadErrorExtras(json))
       if (parsed instanceof type.errors) {
         return { ok: false, reason: redactIssues(parsed).summary }
       }
@@ -465,6 +464,22 @@ export function createJsonCodec(): MessageCodec {
       return { ok: true, message: parsed }
     },
   }
+}
+
+const errorReasonSchema = type("0 < string <= 128")
+
+/**
+ * A received `server.error` frame without the `reason` or `fields` that break the protocol (an
+ * empty `reason` included), so a malformed detail costs only that detail: dropping the whole frame
+ * would leave the call waiting for its timeout. Any other value comes back as it is.
+ */
+function withoutBadErrorExtras(json: unknown): unknown {
+  if (typeof json !== "object" || json === null || Array.isArray(json)) return json
+  const frame: Record<string, unknown> = { ...json }
+  if (frame.kind !== "server.error") return json
+  if ("reason" in frame && !errorReasonSchema.allows(frame.reason)) delete frame.reason
+  if ("fields" in frame && !fieldErrorsSchema.allows(frame.fields)) delete frame.fields
+  return frame
 }
 
 /** Snapshot of the cursors a handshake advertises, in wire form. */

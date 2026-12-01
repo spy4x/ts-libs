@@ -7,17 +7,9 @@
 import { join } from "@std/path"
 
 import { checkRange, readUpTo } from "./_read-range.ts"
+// `isFsError` itself lives in `runtime-fs.ts`, which imports this file.
+import { matchesFsError as isFsError } from "./_runtime-host.ts"
 import type { ByteReader, FileSystemPort, LockHandle, WalkEntry } from "./ports.ts"
-
-/** Node/Deno error shape carrying a string code — `ENOENT`, `EEXIST`, … */
-interface CodedError {
-  code?: string
-}
-
-function isNotFound(error: unknown): boolean {
-  if (error instanceof Deno.errors.NotFound) return true
-  return (error as CodedError | null)?.code === "ENOENT"
-}
 
 /**
  * {@link FileSystemPort} backed by Deno's filesystem APIs.
@@ -37,7 +29,7 @@ export const denoFileSystem: FileSystemPort = {
       await Deno.stat(path)
       return true
     } catch (error) {
-      if (isNotFound(error)) return false
+      if (isFsError(error, "NotFound")) return false
       throw error
     }
   },
@@ -46,7 +38,7 @@ export const denoFileSystem: FileSystemPort = {
     try {
       return await Deno.readTextFile(path)
     } catch (error) {
-      if (isNotFound(error)) return null
+      if (isFsError(error, "NotFound")) return null
       throw error
     }
   },
@@ -67,7 +59,7 @@ export const denoFileSystem: FileSystemPort = {
     try {
       await Deno.remove(path)
     } catch (error) {
-      if (isNotFound(error)) return
+      if (isFsError(error, "NotFound")) return
       throw error
     }
   },
@@ -89,7 +81,7 @@ export const denoFileSystem: FileSystemPort = {
         })
       }
     } catch (error) {
-      if (isNotFound(error)) return []
+      if (isFsError(error, "NotFound")) return []
       throw error
     }
     return Promise.all(
@@ -102,7 +94,7 @@ export const denoFileSystem: FileSystemPort = {
       try {
         return await Deno.readFile(path)
       } catch (error) {
-        if (isNotFound(error)) return null
+        if (isFsError(error, "NotFound")) return null
         throw error
       }
     }
@@ -111,7 +103,7 @@ export const denoFileSystem: FileSystemPort = {
     try {
       file = await Deno.open(path, { read: true })
     } catch (error) {
-      if (isNotFound(error)) return null
+      if (isFsError(error, "NotFound")) return null
       throw error
     }
     try {
@@ -131,18 +123,25 @@ export const denoFileSystem: FileSystemPort = {
       // The stream closes the file when it is read to the end or cancelled.
       return (await Deno.open(path, { read: true })).readable
     } catch (error) {
-      if (isNotFound(error)) return null
+      if (isFsError(error, "NotFound")) return null
       throw error
     }
   },
 
   async writeStream(path, source, options) {
-    const file = await Deno.open(path, {
-      write: true,
-      create: true,
-      truncate: true,
-      ...modeOption(options?.mode),
-    })
+    let file: Deno.FsFile
+    try {
+      file = await Deno.open(path, {
+        write: true,
+        create: true,
+        truncate: true,
+        ...modeOption(options?.mode),
+      })
+    } catch (error) {
+      // Nothing will read the source now: cancel it, so its producer stops and frees what it holds.
+      await source.cancel(error).catch(() => {})
+      throw error
+    }
     let written = 0
     const counter = new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
@@ -163,7 +162,7 @@ export const denoFileSystem: FileSystemPort = {
     try {
       await Deno.remove(path, { recursive: true })
     } catch (error) {
-      if (isNotFound(error)) return
+      if (isFsError(error, "NotFound")) return
       throw error
     }
   },
@@ -178,8 +177,20 @@ export const denoFileSystem: FileSystemPort = {
         mtimeMs: info.mtime?.getTime() ?? 0,
       }
     } catch (error) {
-      if (isNotFound(error)) return null
+      if (isFsError(error, "NotFound")) return null
       throw error
+    }
+  },
+
+  async sync(path) {
+    // Read-only, so a file its owner may only read (`0o444`) syncs too: Linux and macOS flush any
+    // descriptor. Windows flushes only a handle opened for writing. Neither creates the file.
+    const windows = Deno.build.os === "windows"
+    const file = await Deno.open(path, windows ? { write: true } : { read: true })
+    try {
+      await file.sync()
+    } finally {
+      file.close()
     }
   },
 
@@ -222,7 +233,10 @@ async function withSize(path: string, entry: WalkEntry): Promise<WalkEntry> {
   }
 }
 
-/** {@link ByteReader} over one file, read in chunks so a large file never lands in memory at once. */
+/**
+ * {@link ByteReader} over one file, read in chunks so a large file never lands in memory at
+ * once.
+ */
 export function denoByteReader(path: string, chunkSize = 64 * 1024): ByteReader {
   return {
     async *chunks() {

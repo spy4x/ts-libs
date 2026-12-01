@@ -121,7 +121,7 @@ export function listZipEntries(bytes: Uint8Array): ZipEntry[] {
 /**
  * The bytes of `entry`, at most `maxBytes` of them. Throws a {@link StatementError}: `"too-large"`
  * when the entry declares more than `maxBytes` or inflates past its declared size, `"malformed"`
- * when its data is outside the file or does not inflate.
+ * when its data is outside the file, does not inflate, or inflates short of its declared size.
  */
 export async function readZipEntry(
   bytes: Uint8Array,
@@ -180,6 +180,10 @@ export async function readZipEntry(
   } catch (error) {
     if (error instanceof StatementError) throw error
     malformed(`${JSON.stringify(entry.name)} does not inflate`)
+  }
+  // A cut deflate stream can end without an error, so a short output is a truncated entry.
+  if (total < limit) {
+    malformed(`${JSON.stringify(entry.name)} inflates to ${total} of its declared ${limit} bytes`)
   }
   const out = new Uint8Array(total)
   let offset = 0

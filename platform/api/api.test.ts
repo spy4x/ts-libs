@@ -450,7 +450,7 @@ describe("apiFetch — result shape", () => {
         expect(result).toEqual({
           ok: false,
           status: 404,
-          error: { status: 404, message: "not found" },
+          error: { status: 404, message: "not found", body: { error: "not found" } },
         })
       },
     )
@@ -464,8 +464,19 @@ describe("apiFetch — result shape", () => {
         expect(result).toEqual({
           ok: false,
           status: 500,
-          error: { status: 500, message: "Request failed" },
+          error: { status: 500, message: "Request failed", body: { whatever: true } },
         })
+      },
+    )
+  })
+
+  it("keeps the whole parsed error body, so a caller can read a field such as a request id", async () => {
+    await withFakeFetch(
+      () => jsonResponse({ error: "boom", requestId: "r-1" }, 500),
+      async () => {
+        const result = await apiFetch("/x")
+        if (result.ok) throw new Error("expected a failure")
+        expect(result.error.body).toEqual({ error: "boom", requestId: "r-1" })
       },
     )
   })
@@ -527,7 +538,10 @@ function cutOffBody(error: Error): ReadableStream<Uint8Array> {
 }
 
 describe("apiFetch — error body shapes", () => {
-  /** Fetch `/x` against a fake that answers `body` with `status`, and return the error. */
+  /**
+   * Fetch `/x` against a fake that answers `body` with `status`, check that the error keeps that
+   * body, and return the error without it.
+   */
   async function errorFor(body: unknown, status = 502) {
     let result: Awaited<ReturnType<typeof apiFetch>> | undefined
     await withFakeFetch(
@@ -537,7 +551,9 @@ describe("apiFetch — error body shapes", () => {
       },
     )
     if (result === undefined || result.ok) throw new Error(`expected a failure, got ${result}`)
-    return result.error
+    const { body: kept, ...error } = result.error
+    expect(kept).toEqual(body)
+    return error
   }
 
   it("reads code and message from a { code, message } body", async () => {
@@ -613,6 +629,15 @@ describe("apiFetch — error body shapes", () => {
     expect(error).toEqual({ status: 502, message: "m", code: "bad_request" })
   })
 
+  it("answers Request failed for an empty error string", async () => {
+    expect(await errorFor({ error: "" }, 500)).toEqual({ status: 500, message: "Request failed" })
+  })
+
+  it("treats an empty reason as missing", async () => {
+    const error = await errorFor({ error: { code: "forbidden", message: "m", reason: "" } }, 403)
+    expect(error).toEqual({ status: 403, message: "m", code: "forbidden" })
+  })
+
   it("prefers the nested code and message over the top-level ones", async () => {
     expect(
       await errorFor({
@@ -652,6 +677,33 @@ describe("apiFetch — error body shapes", () => {
   it("leaves code absent when the body has none", async () => {
     const error = await errorFor({ error: "not found" }, 404)
     expect("code" in error).toBe(false)
+  })
+})
+
+describe("apiFetch — injected fetch", () => {
+  it("calls the injected fetch instead of the global one and does not pass it on", async () => {
+    const calls: [RequestInfo | URL, RequestInit | undefined][] = []
+    const injected = (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push([input, init])
+      return Promise.resolve(jsonResponse({ id: 1 }))
+    }
+    await withFakeFetch(
+      () => {
+        throw new Error("the global fetch was called")
+      },
+      async () => {
+        expect(await apiFetch("/x", { fetch: injected, method: "POST" })).toEqual({
+          ok: true,
+          status: 200,
+          data: { id: 1 },
+        })
+      },
+    )
+
+    expect(calls.length).toBe(1)
+    expect(calls[0][0]).toBe("/x")
+    expect(calls[0][1]?.method).toBe("POST")
+    expect(calls[0][1] !== undefined && "fetch" in calls[0][1]).toBe(false)
   })
 })
 

@@ -1251,6 +1251,14 @@ describe("createDenoObjectFs", () => {
     assertEquals(statCalls, ["/present", "/missing"])
   })
 
+  it("reads a Node-style ENOENT from the injected stat as absent", async () => {
+    // A host on Node or Bun throws an error with `code: "ENOENT"`, not `Deno.errors.NotFound`.
+    const enoent = Object.assign(new Error("no such file"), { code: "ENOENT" })
+    const fs = createDenoObjectFs(fakeDenoHost({ stat: () => Promise.reject(enoent) }))
+
+    assertEquals(await fs.existsObject("/missing"), false)
+  })
+
   it("rethrows a stat failure that is not NotFound, instead of reporting it absent", async () => {
     const fs = createDenoObjectFs(fakeDenoHost({
       stat: () => Promise.reject(new Deno.errors.PermissionDenied("denied")),

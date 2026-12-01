@@ -21,7 +21,15 @@ can be lost. So treat a subscription event as a signal and store what the provid
 
 ```ts
 const parsed = await billing.parseEvent(rawBody, request.headers)
-if (!parsed.ok) return new Response(null, { status: 400 }) // see the module doc for `malformed_payload`
+if (!parsed.ok && parsed.reason !== "malformed_payload") {
+  return new Response(null, { status: 400 }) // not signed by Stripe with this secret: refuse it
+}
+if (!parsed.ok) {
+  // Signed by Stripe, but in a shape this package cannot read. Log it and answer 2xx: a 4xx makes
+  // Stripe retry for days.
+  console.error(parsed.message)
+  return new Response(null, { status: 200 })
+}
 const event = parsed.event
 if (event === null || await seenEvent(event.id)) return new Response(null, { status: 200 })
 if ("subscription" in event) {

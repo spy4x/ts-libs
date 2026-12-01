@@ -30,6 +30,7 @@ export interface OutboxEvent {
   attemptCount: number
 }
 
+/** Delivers one outbox event to its transport, such as realtime or a queue. */
 export interface OutboxPublisher {
   publish(event: OutboxEvent): Promise<void>
 }
@@ -40,6 +41,7 @@ export interface OutboxPublisher {
  */
 export type OutboxNextRun = number | { at: Date }
 
+/** Where outbox events are stored: claimed in batches, then marked done, retried or given up. */
 export interface OutboxRepository {
   claimBatch(limit: number, maxAttempts: number, leaseSeconds: number): Promise<OutboxEvent[]>
   /**
@@ -74,9 +76,10 @@ export interface OutboxRepository {
    * event with an error code is one that was given up; `markProcessed` clears the code.
    *
    * With `repeat`, also writes the event's next run (a number of seconds from now, or `{ at }` a
-   * moment, as for `markProcessed`), in the same atomic step, unless another unprocessed event of the same kind and aggregate already
-   * waits. Closing and a repeating `markProcessed` must exclude each other on the row, so that a
-   * worker that outlived its lease and then succeeds writes no second next run.
+   * moment, as for `markProcessed`), in the same atomic step, unless another unprocessed event of
+   * the same kind and aggregate already waits. Closing and a repeating `markProcessed` must
+   * exclude each other on the row, so that a worker that outlived its lease and then succeeds
+   * writes no second next run.
    *
    * Resolves to `true` when this call closed the event, and to `false` when it was already
    * processed or given up; then it changes nothing.
@@ -219,7 +222,10 @@ export interface OutboxProcessorOptions {
    * Event kinds that repeat on a cron schedule in UTC (`0 3 * * *`, `@daily`; the syntax is
    * `parseCron` of `@spy4x/time/cron`). They behave as under `repeatEveryMs`, except that the next
    * run is the schedule's next minute after the moment the run finished, by the `now` clock, and
-   * reaches the repository as `{ at }`. Start a chain with {@link ensureScheduledOutboxEvent} and
+   * reaches the repository as `{ at }`. When that clock is behind the run time the row was due at
+   * (its `aggregateVersion`), the next run counts from that run time instead, so a slot never runs
+   * twice; a run made early for a later slot ("Run now") stands in for that slot, so that slot
+   * does not run again. Start a chain with {@link ensureScheduledOutboxEvent} and
    * `{ at: nextCronRun(expression, new Date()) }`.
    *
    * Needs a repository whose `markProcessed` (and `giveUp`, with `repeatAfterGiveUp`) accept
@@ -347,6 +353,7 @@ export function errorCodeOf(error: unknown): string {
   return code.slice(0, 64)
 }
 
+/** Drains the transactional outbox: claims events, publishes them and retries with backoff. */
 export class OutboxProcessor {
   readonly #batchSize: number
   readonly #maxAttempts: number
@@ -354,7 +361,7 @@ export class OutboxProcessor {
   readonly #maxRetryDelayMs: number
   readonly #leaseSeconds: number
   readonly #now: () => number
-  readonly #repeatEveryMs: Readonly<Record<string, number>>
+  readonly #repeatEveryMs: ReadonlyMap<string, number>
   readonly #repeatCron: ReadonlyMap<string, CronSchedule>
   readonly #slowestPublishMs: number
   readonly #onAttemptFailed: OutboxProcessorOptions["onAttemptFailed"]
@@ -375,15 +382,16 @@ export class OutboxProcessor {
     this.#maxRetryDelayMs = options.maxRetryDelayMs ?? DEFAULTS.maxRetryDelayMs
     this.#leaseSeconds = options.leaseSeconds ?? DEFAULTS.leaseSeconds
     this.#now = options.now ?? Date.now
-    this.#repeatEveryMs = options.repeatEveryMs ?? {}
-    for (const [kind, ms] of Object.entries(this.#repeatEveryMs)) {
+    // A Map, so a kind named like an `Object.prototype` member (`constructor`) finds nothing.
+    this.#repeatEveryMs = new Map(Object.entries(options.repeatEveryMs ?? {}))
+    for (const [kind, ms] of this.#repeatEveryMs) {
       if (!Number.isFinite(ms) || ms <= 0) {
         throw new RangeError(`repeatEveryMs for ${kind} must be a finite number above 0, got ${ms}`)
       }
     }
     const crons = new Map<string, CronSchedule>()
     for (const [kind, expression] of Object.entries(options.repeatCron ?? {})) {
-      if (Object.hasOwn(this.#repeatEveryMs, kind)) {
+      if (this.#repeatEveryMs.has(kind)) {
         throw new RangeError(`${kind} is in both repeatEveryMs and repeatCron`)
       }
       try {
@@ -451,7 +459,7 @@ export class OutboxProcessor {
       try {
         await this.publisher.publish(event)
         stage = "markProcessed"
-        const repeat = this.#nextRun(event.eventKind)
+        const repeat = this.#nextRun(event)
         if (repeat === undefined) await this.repository.markProcessed(event.id)
         else await this.repository.markProcessed(event.id, repeat)
         published++
@@ -495,16 +503,28 @@ export class OutboxProcessor {
 
   /** Gives the event up and, for a repeating kind with `repeatAfterGiveUp`, writes its next run. */
   async #giveUp(event: OutboxEvent, errorCode: string): Promise<boolean> {
-    const repeat = this.#repeatAfterGiveUp ? this.#nextRun(event.eventKind) : undefined
+    const repeat = this.#repeatAfterGiveUp ? this.#nextRun(event) : undefined
     if (repeat === undefined) return await this.repository.giveUp!(event.id, errorCode)
     return await this.repository.giveUp!(event.id, errorCode, repeat)
   }
 
-  /** The next run of a repeating kind, as the repository takes it; `undefined` for any other. */
-  #nextRun(kind: string): OutboxNextRun | undefined {
-    const cron = this.#repeatCron.get(kind)
-    if (cron !== undefined) return { at: nextCronRun(cron, new Date(this.#now())) }
-    const ms = this.#repeatEveryMs[kind]
+  /**
+   * The next run of a repeating kind, as the repository takes it; `undefined` for any other.
+   *
+   * A cron run counts from the later of this worker's clock and the row's own run time, its
+   * version in epoch milliseconds: a worker whose clock is behind the database would otherwise
+   * get the slot it just ran once more. A version that is no such number is ignored.
+   */
+  #nextRun(event: OutboxEvent): OutboxNextRun | undefined {
+    const cron = this.#repeatCron.get(event.eventKind)
+    if (cron !== undefined) {
+      const ranAt = /^\d+$/.test(event.aggregateVersion) ? Number(event.aggregateVersion) : NaN
+      // `Date` holds at most 8.64e15 ms; a larger or unparsed version gives an invalid date.
+      const valid = !Number.isNaN(new Date(ranAt).getTime())
+      const from = valid ? Math.max(this.#now(), ranAt) : this.#now()
+      return { at: nextCronRun(cron, new Date(from)) }
+    }
+    const ms = this.#repeatEveryMs.get(event.eventKind)
     return ms === undefined ? undefined : ms / 1000
   }
 

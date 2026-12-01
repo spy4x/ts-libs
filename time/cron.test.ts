@@ -83,6 +83,29 @@ Deno.test(`nextCronRun refuses an invalid date`, () => {
   assertThrows(() => nextCronRun(`* * * * *`, new Date(`nope`)), RangeError, `after`)
 })
 
+Deno.test(`nextCronRun throws instead of running past the largest date`, () => {
+  // 275760-09-13T00:00:00Z is the last moment a Date holds; a yearly job has no run after it.
+  assertThrows(
+    () => nextCronRun(`0 0 1 1 *`, new Date(`+275760-09-12T00:00:00Z`)),
+    RangeError,
+    `cron: the schedule never matches`,
+  )
+  assertThrows(
+    () => nextCronRun(`* * * * *`, new Date(8.64e15)),
+    RangeError,
+    `cron: the schedule never matches`,
+  )
+})
+
+Deno.test(`nextCronRun keeps a year below 100`, () => {
+  const after = new Date(Date.UTC(2000, 0, 1))
+  after.setUTCFullYear(50, 4, 10)
+  assertEquals(nextCronRun(`0 0 1 * *`, after).toISOString(), `0050-06-01T00:00:00.000Z`)
+  assertEquals(nextCronRun(`0 3 * * *`, after).toISOString(), `0050-05-10T03:00:00.000Z`)
+  assertEquals(nextCronRun(`0 0 11 * *`, after).toISOString(), `0050-05-11T00:00:00.000Z`)
+  assertEquals(nextCronRun(`0 0 1 1 *`, after).toISOString(), `0051-01-01T00:00:00.000Z`)
+})
+
 Deno.test(`parseCron refuses bad input with a RangeError naming the field`, () => {
   const cases: [string, string][] = [
     [`* * * *`, `expected 5 fields`],

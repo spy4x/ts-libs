@@ -539,6 +539,11 @@ describe("cleanSessionDevice", () => {
       .toEqual({ deviceName: "abcdef", ipHint: "12" })
   })
 
+  it("removes text-direction and invisible characters, so a label cannot reorder a list", () => {
+    expect(cleanSessionDevice({ deviceName: "Fire‮fox\u0085 ​on Mac", ipHint: "1⁦2" }))
+      .toEqual({ deviceName: "Firefox on Mac", ipHint: "12" })
+  })
+
   it("cuts the name and the hint to the lengths the schema allows", () => {
     const cleaned = cleanSessionDevice({ deviceName: "n".repeat(500), ipHint: "9".repeat(500) })
     expect(cleaned.deviceName).toHaveLength(MAX_DEVICE_NAME_LENGTH)

@@ -198,6 +198,28 @@ Deno.test("reuses one transport across sends from the same sender", async () => 
   assertEquals(recorded.messages.length, 2)
 })
 
+Deno.test("builds the transport again on the next send after building it failed", async () => {
+  const recorded: Recorded = { configs: [], messages: [] }
+  const working = recorder(recorded)
+  let builds = 0
+  // The first build rejects, the way the default factory's nodemailer import rejects when the
+  // module cannot be loaded; the cast lets the test hand back that rejected promise.
+  const flaky =
+    ((config: SMTPTransportOptions) =>
+      ++builds === 1
+        ? Promise.reject(new Error("module not found"))
+        : working(config)) as unknown as SmtpTransportFactory
+  const sender = createSmtpSender(BASE_OPTIONS, flaky)
+
+  assertStringIncludes(failure(await sender.send(MESSAGE)).error, "module not found")
+  const second = await sender.send(MESSAGE)
+  const third = await sender.send(MESSAGE)
+
+  assert(second.ok && third.ok)
+  assertEquals(builds, 2)
+  assertEquals(recorded.messages.length, 2)
+})
+
 Deno.test("has no module-scope environment read", async () => {
   // The behavioural half of this requirement is the two tests above: nothing is
   // constructed at import and no two senders share a transport. A subprocess
@@ -433,7 +455,7 @@ Deno.test("reports a per-recipient rejection as a failure, never a silent partia
   const failed = failure(result)
   assertEquals(failed.accepted, ["a@example.com"])
   assertEquals(failed.rejected, ["b@example.com"])
-  assertStringIncludes(failed.error, "server rejected 1 recipient(s): b@example.com")
+  assertStringIncludes(failed.error, "server rejected 1 of 2 recipient(s)")
 })
 
 // ---------- credential redaction ----------
@@ -621,7 +643,42 @@ Deno.test("keeps the diagnostic usable when nothing needs redacting", async () =
 
   assertStringIncludes(failed.error, "550 mailbox unavailable")
   assertStringIncludes(failed.error, "smtp.example.com")
-  assertStringIncludes(failed.error, "to=guest@example.com")
+  assertStringIncludes(failed.error, "1 recipient(s)")
+})
+
+// Callers log the error text, so it names how many recipients there were, never who.
+Deno.test("keeps recipient addresses out of a transport error", async () => {
+  const { sender } = makeSender({}, {
+    fail: new Error("550 5.1.1 <b@example.com>: mailbox unavailable"),
+  })
+  const failed = failure(await sender.send({ ...MESSAGE, to: ["a@example.com", "b@example.com"] }))
+
+  assertFalse(failed.error.includes("a@example.com"), failed.error)
+  assertFalse(failed.error.includes("b@example.com"), failed.error)
+  assertStringIncludes(failed.error, "2 recipient(s)")
+  assertStringIncludes(failed.error, "<<REDACTED:EMAIL>>: mailbox unavailable")
+})
+
+Deno.test("masks a recipient address the server echoes in another letter case", async () => {
+  const { sender } = makeSender({}, {
+    fail: new Error("550 5.1.1 <Guest@EXAMPLE.com>: mailbox unavailable"),
+  })
+  const failed = failure(await sender.send(MESSAGE))
+
+  assertFalse(failed.error.toLowerCase().includes("guest@example.com"), failed.error)
+  assertStringIncludes(failed.error, "<<REDACTED:EMAIL>>: mailbox unavailable")
+})
+
+Deno.test("keeps recipient addresses out of a rejection error, but returns them in rejected", async () => {
+  const { sender } = makeSender({}, {
+    info: { accepted: ["a@example.com"], rejected: ["b@example.com"] },
+  })
+  const failed = failure(await sender.send({ ...MESSAGE, to: ["a@example.com", "b@example.com"] }))
+
+  assertFalse(failed.error.includes("a@example.com"), failed.error)
+  assertFalse(failed.error.includes("b@example.com"), failed.error)
+  assertStringIncludes(failed.error, "server rejected 1 of 2 recipient(s)")
+  assertEquals(failed.rejected, ["b@example.com"])
 })
 
 // ---------- configuration errors ----------

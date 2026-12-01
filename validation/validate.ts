@@ -157,9 +157,10 @@ export function validate<T extends Type>(schema: T, value: unknown): ValidationR
  * `instanceof ArkErrors` only matches an instance built by the exact same loaded copy of arktype.
  * If the host application and this package resolve two different copies — a version mismatch
  * across packages is enough — an error built by one copy fails `instanceof` against the other's
- * class, and gets read as a successful value instead of a rejection. This checks the same public
- * shape every arktype build exposes on a rejection instead: an array of issues with a `summary`
- * string and a `throw` method.
+ * class, and gets read as a successful value instead of a rejection. This checks the public shape
+ * of a rejection instead: an array of issues with a `summary` string and a `throw` method.
+ * {@link toValidationError} also reads the rejection's `flatByPath`, which arktype has from 2.1.10
+ * on, so the copy that built the rejection must be arktype 2.1.10 or later.
  */
 export function isArkErrors(value: unknown): value is ArkErrors {
   return (

@@ -1,10 +1,10 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
-import { renderMarkdown, renderMarkdownSegments } from "./markdown.ts"
+import { type MarkdownOptions, renderMarkdown, renderMarkdownSegments } from "./markdown.ts"
 
 /** The rendered HTML of `markdown`. */
-const html = (markdown: string) => renderMarkdown(markdown).html
+const html = (markdown: string, options?: MarkdownOptions) => renderMarkdown(markdown, options).html
 
 describe("renderMarkdown: raw HTML", () => {
   it("shows a script block as text instead of running it", () => {
@@ -91,6 +91,43 @@ describe("renderMarkdown: links", () => {
   })
 })
 
+describe("renderMarkdown: httpsOnly", () => {
+  const httpsOnly = { httpsOnly: true }
+
+  for (
+    const href of [
+      "http://example.com",
+      "HTTP://example.com",
+      "<\u0001 http://example.com>",
+      "<ht\ttp://example.com>",
+      "//example.com",
+      "<\t//example.com>",
+      // A browser reads `\` as `/` in an http(s) address, so `/\host` is protocol-relative too.
+      "/\\\\example.com",
+    ]
+  ) {
+    it(`drops the address ${JSON.stringify(href)} and keeps the link text`, () => {
+      expect(html(`[click](${href})`, httpsOnly)).toBe("<p>click</p>\n")
+    })
+  }
+
+  it("turns an http image into its alt text", () => {
+    expect(html("![a cat](http://example.com/cat.png)", httpsOnly)).toBe("<p>a cat</p>\n")
+  })
+
+  it("drops a bare www autolink, which marked links over http", () => {
+    expect(html("www.example.com", httpsOnly)).toBe("<p>www.example.com</p>\n")
+  })
+
+  it("keeps https, mailto, relative and fragment links", () => {
+    expect(html("[a](https://example.com) [b](mailto:hi@example.com) [c](/x) [d](#y)", httpsOnly))
+      .toBe(
+        `<p><a href="https://example.com" rel="noopener noreferrer">a</a> ` +
+          `<a href="mailto:hi@example.com">b</a> <a href="/x">c</a> <a href="#y">d</a></p>\n`,
+      )
+  })
+})
+
 describe("renderMarkdown: images", () => {
   it("renders an allowed image lazily with escaped alt text", () => {
     expect(html(`![a" onerror="alert(1)](https://example.com/a.png)`)).toBe(
@@ -144,6 +181,32 @@ describe("renderMarkdown: headings", () => {
     expect(renderMarkdown("## Fish &amp; chips").headings[0].text).toBe("Fish & chips")
   })
 
+  it("decodes named entities in the heading text and slugs the decoded text", () => {
+    const { html: out, headings } = renderMarkdown("## Caf&eacute; &copy; 2026")
+    expect(headings[0]).toEqual({ depth: 2, id: "cafe-2026", text: "Café © 2026" })
+    expect(out).toBe(`<h2 id="cafe-2026">Caf&eacute; &copy; 2026</h2>\n`)
+  })
+
+  it("decodes an escaped ampersand only once, so the author's literal entity stays text", () => {
+    const { html: out, headings } = renderMarkdown("## &amp;eacute; &amp;#60;b>")
+    expect(headings[0].text).toBe("&eacute; &#60;b>")
+    expect(out).toContain("&amp;eacute; &amp;#60;b&gt;</h2>")
+  })
+
+  it("prefixes every heading id with idPrefix, in the HTML and in headings", () => {
+    const { html: out, headings } = renderMarkdown("# location\n\n## location", {
+      idPrefix: "h-",
+    })
+    expect(out).toContain(`<h1 id="h-location">location</h1>`)
+    expect(out).toContain(`<h2 id="h-location-2">location</h2>`)
+    expect(headings.map((h) => h.id)).toEqual(["h-location", "h-location-2"])
+  })
+
+  it("escapes an idPrefix that tries to open a second attribute", () => {
+    const out = html("## a", { idPrefix: `x" onclick="alert(1)` })
+    expect(out).toBe(`<h2 id="x&quot; onclick=&quot;alert(1)a">a</h2>\n`)
+  })
+
   it("starts ids over on every call", () => {
     expect(renderMarkdown("## A").headings[0].id).toBe("a")
     expect(renderMarkdown("## A").headings[0].id).toBe("a")
@@ -186,6 +249,19 @@ describe("renderMarkdownSegments: component tags", () => {
     expect(segments).toEqual([{ kind: "html", html: renderMarkdown(md).html }])
     expect(headings).toEqual(renderMarkdown(md).headings)
     expect(problems).toEqual([])
+  })
+
+  it("applies idPrefix and httpsOnly like renderMarkdown", () => {
+    const { segments, headings } = renderMarkdownSegments(
+      "## location\n\n<Chart />\n\n[a](http://example.com)",
+      { idPrefix: "h-", httpsOnly: true },
+    )
+    expect(headings.map((h) => h.id)).toEqual(["h-location"])
+    expect(segments).toEqual([
+      { kind: "html", html: `<h2 id="h-location">location</h2>\n` },
+      { kind: "component", tag: "Chart", props: {}, line: 3 },
+      { kind: "html", html: "<p>a</p>\n" },
+    ])
   })
 
   it("keeps heading ids unique across the chunks around a tag", () => {
@@ -283,5 +359,16 @@ describe("renderMarkdownSegments: problems", () => {
     )
     expect(problems.map((p) => [p.line, p.code])).toEqual([[1, "syntax"], [5, "syntax"]])
     expect(segments).toEqual([{ kind: "component", tag: "Good", props: {}, line: 3 }])
+  })
+})
+
+describe("renderMarkdown: task lists", () => {
+  it("names each box by its state, so a screen reader says more than checkbox", () => {
+    expect(html("- [x] Ship it\n- [ ] Write the post\n")).toBe(
+      `<ul>\n` +
+        `<li><input checked="" aria-label="Done" disabled="" type="checkbox"> Ship it</li>\n` +
+        `<li><input aria-label="Not done" disabled="" type="checkbox"> Write the post</li>\n` +
+        `</ul>\n`,
+    )
   })
 })

@@ -427,7 +427,8 @@ export function createCalDavWriteTransport<P, S>(
           const existing = await writer.getObject(objectAddress)
           if (existing.success) {
             const uid = uidOf(ics)
-            if (uid !== null && uid === uidOf(existing.output.data)) {
+            const theirUid = uidOf(existing.output.data)
+            if (uid !== null && uid === theirUid) {
               // Only the same content means the create arrived as it is now.
               if (sameLines(existing.output.data, ics)) {
                 return options.toEntity(existing.output, command.entityId)
@@ -444,11 +445,13 @@ export function createCalDavWriteTransport<P, S>(
             // Another task holds the name. `already-exists` would let the outbox offer "Keep
             // mine" as an update with the etag of that task, overwriting it; a refusal cannot be
             // turned into one. A fresh file name is not used: a repeat after a lost answer
-            // would take the name again and leave a duplicate.
+            // would take the name again and leave a duplicate. A copy with no readable UID is
+            // refused the same way, but its message says the copy could not be read.
             const error: CalDavError = {
               code: CalDavErrorCode.InvalidArgument,
-              message:
-                "This task cannot be saved: its file name is already used by a different task.",
+              message: theirUid === null
+                ? "This task cannot be saved: the server's copy at its file name cannot be read."
+                : "This task cannot be saved: its file name is already used by a different task.",
             }
             throw new CalDavWriteError(classifyCalDavError(error), error)
           } else if (existing.error.code !== CalDavErrorCode.NotFound) {

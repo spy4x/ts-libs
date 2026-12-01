@@ -1,5 +1,6 @@
 import type { Sql } from "../db/index.ts"
 import {
+  assertLeaseBelowRetention,
   assertPositiveFinite,
   type BeginOutcome,
   IDEMPOTENCY_LEASE_SECONDS,
@@ -116,6 +117,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore<IdempotencyUse
     this.retentionDays = options.retentionDays ?? IDEMPOTENCY_RETENTION_DAYS
     assertPositiveFinite("leaseSeconds", this.leaseSeconds)
     assertPositiveFinite("retentionDays", this.retentionDays)
+    assertLeaseBelowRetention(this.leaseSeconds, this.retentionDays)
   }
 
   async begin(claim: IdempotencyClaim<IdempotencyUserId>): Promise<BeginOutcome> {

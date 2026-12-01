@@ -126,7 +126,8 @@ const TXT_STRING_MAX = 255
  * back as two records, and neither parses. A long value is split into strings of the most a string
  * holds, so a string of that length is joined with the ones after it until a shorter one ends the
  * record. Records are left as they are when any of them has more than one string: that is the
- * shape of an answer this bug did not flatten.
+ * shape of an answer this bug did not flatten. A record its publisher split into shorter strings
+ * stays split on Bun: nothing in the answer says which records belonged together.
  */
 export function rejoinSplitTxt(records: string[][]): string[][] {
   if (records.some((record) => record.length !== 1)) return records

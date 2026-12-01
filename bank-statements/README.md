@@ -29,7 +29,10 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
   card numbers and references.
 - [`@spy4x/bank-statements/pdf`](pdf.ts): `extractPdfLines`, which reads a PDF's text into lines
   of positioned words, and `parsePdfStatement`, which reads those lines with a profile's `pdf`
-  layout. A separate entry, so pdf.js stays out of apps that do not read PDF.
+  layout. A separate entry, so pdf.js stays out of apps that do not read PDF. The layout can join
+  a description the bank wraps onto the next lines (`wrappedDescriptions`) and read the opening
+  and closing balance lines by their words (`openingBalanceLabel`, `closingBalanceLabel`), so
+  `verifyStatement` checks the first and last rows too.
 - [`@spy4x/bank-statements/infer`](infer.ts): `inferProfile`, which asks a language model for a
   profile when no known one reads a file, `maskSample` and `profilePrompt`. The model is a port the
   app passes in, so this package sends nothing by itself.
@@ -62,8 +65,9 @@ queries, after every table read is checked to be a plain table without generated
 read stops one row past `maxRows`, and that extra row refuses the file.
 
 A PDF is checked against `maxBytes` before pdf.js opens it, and against `maxPages` (50) before any
-page's text is read; the text read and the lines are capped too. pdf.js loads with
-`isEvalSupported: false` and renders nothing. A scan without a text layer is refused as
+page's text is read. Its text is capped at `maxCharacters` (1,000,000) as each page streams in, so
+a small compressed file cannot inflate into hundreds of megabytes of words, and its lines at
+`maxLines`. pdf.js loads with `isEvalSupported: false` and no fonts, and renders nothing. A scan without a text layer is refused as
 `"no-text-layer"` and a password-protected file as `"encrypted"`. A profile's line pattern is a list
 of typed tokens (`date`, `amount`, `text`, a literal), never a regular expression, because a
 profile can come from an AI reply.

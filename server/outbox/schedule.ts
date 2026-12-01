@@ -30,7 +30,9 @@ export type OutboxSchedule = { at: Date } | { inMs: number }
  * ```
  *
  * `aggregateVersion` is the run time in epoch milliseconds: the same job for the same thing at
- * the same moment is the unique-index conflict a caller who wants it once should expect.
+ * the same moment is the unique-index conflict a caller who wants it once should expect. A
+ * repeating job's next run takes its run time too, or one above the finished run's version when
+ * that is not later (a run made early for the slot it was due at), so its versions only grow.
  *
  * The row carries only the library's columns, so any extra column in the caller's table must be
  * nullable or have a default. `{ inMs }` is counted on the database clock, the one the claim reads.

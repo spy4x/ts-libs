@@ -1,11 +1,13 @@
-import { assertEquals, assertThrows } from "@std/assert"
+import { assert, assertEquals, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
+import { FakeTime } from "@std/testing/time"
 
 import {
   BridgedSocket,
   type BunServeOptions,
   type BunServer,
   type BunSocket,
+  currentServeHost,
   type NodeIncoming,
   type NodeModules,
   type NodeOutgoing,
@@ -191,7 +193,8 @@ describe("upgradeWebSocket on Node and Bun", () => {
 })
 
 /** A fake `node:http`, `node:stream` and `ws`, driven by the test. */
-function fakeNode() {
+/** A fake Node host; its server finishes closing once `closed` settles, at once without it. */
+function fakeNode(closed?: Promise<void>) {
   const listeners = new Map<string, (...args: never[]) => unknown>()
   const handled: NodeWs[] = []
   let chooseProtocol: (req: NodeIncoming) => string | false = () => false
@@ -209,7 +212,8 @@ function fakeNode() {
       address: () => ({ address: "127.0.0.1", port: 8000 }),
       close: (done) => {
         closes++
-        done()
+        if (closed) closed.then(done)
+        else done()
       },
       closeIdleConnections: () => {},
     }),
@@ -306,18 +310,30 @@ function rawSocket() {
   return { socket, written, hangUp: () => listeners.get("close")?.() }
 }
 
-/** A fake `ws` socket that keeps its listeners and what `close` was called with. */
+/**
+ * A fake `ws` socket that keeps its listeners and what `close` was called with. Like a client
+ * that never answers, `close` never ends it; `terminate` does, and settles `terminated`.
+ */
 function fakeWs() {
   const on = new Map<string, (...args: never[]) => void>()
   const sent: unknown[] = []
   const closed: unknown[] = []
+  let ended = () => {}
+  const terminated = new Promise<void>((resolve) => ended = resolve)
   const ws = {
     bufferedAmount: 0,
     send: (data) => void sent.push(data),
     close: (...args) => void closed.push(args),
+    terminate: () => {
+      ;(on.get("close") as ((code: number, reason: Uint8Array) => void) | undefined)?.(
+        1006,
+        new Uint8Array(),
+      )
+      ended()
+    },
     on: (event: string, listener: (...args: never[]) => void) => void on.set(event, listener),
   } as NodeWs
-  return { ws, on, sent, closed }
+  return { ws, on, sent, closed, terminated }
 }
 
 /** A handler that upgrades every request and hands its socket to `keep`. */
@@ -335,16 +351,50 @@ describe("serve on Node", () => {
     let info: ServeInfo | undefined
     await serveOver(node.host)((_request, given) => {
       info = given
+      return new Response("hello")
+    }, OPTIONS)
+
+    await node.request()(
+      incoming({ host: "app.test", "x-forwarded-for": "203.0.113.9" }),
+      outgoing(),
+    )
+
+    assertEquals(info?.remoteAddr, { hostname: "192.0.2.7", port: 40000 })
+  })
+
+  it("writes each Set-Cookie header on its own line, then the body", async () => {
+    const node = fakeNode()
+    await serveOver(node.host)(() => {
       const headers = new Headers([["set-cookie", "a=1"], ["set-cookie", "b=2"]])
       return new Response("hello", { headers })
     }, OPTIONS)
     const res = outgoing()
 
-    await node.request()(incoming({ host: "app.test", "x-forwarded-for": "203.0.113.9" }), res)
+    await node.request()(incoming({ host: "app.test" }), res)
 
-    assertEquals(info?.remoteAddr, { hostname: "192.0.2.7", port: 40000 })
     assertEquals(res.headers.filter((_, i) => res.headers[i - 1] === "set-cookie"), ["a=1", "b=2"])
     assertEquals(res.body, "hello")
+  })
+
+  it("refuses the upgrade and closes the app's socket when the handler upgrades, then answers 4xx", async () => {
+    const node = fakeNode()
+    const ws = fakeWs()
+    node.handled.push(ws.ws)
+    let socket: BridgedSocket | undefined
+    await serveOver(node.host)((request) => {
+      socket = upgradeOver(node.host)(request).socket as BridgedSocket
+      return new Response("no", { status: 403 })
+    }, OPTIONS)
+    const raw = rawSocket()
+
+    await node.upgrade()(
+      incoming({ host: "app.test", upgrade: "websocket" }),
+      raw.socket,
+      new Uint8Array(),
+    )
+
+    assertEquals(raw.written.at(0)?.startsWith("HTTP/1.1 403 Forbidden\r\n"), true)
+    assertEquals(socket?.readyState, 3)
   })
 
   it("refuses a Host header that would move the path, without calling the handler", async () => {
@@ -488,6 +538,50 @@ describe("serve on Node", () => {
     assertEquals(ws.closed, [[1001, "server shutting down"]])
   })
 
+  it("drops a socket whose client never answers the close 2 seconds into shutdown", async () => {
+    const ws = fakeWs()
+    const node = fakeNode(ws.terminated)
+    node.handled.push(ws.ws)
+    const server = await serveOver(node.host)(upgrading(node.host, () => {}), OPTIONS)
+    await node.upgrade()(
+      incoming({ host: "app.test", upgrade: "websocket" }),
+      rawSocket().socket,
+      new Uint8Array(),
+    )
+
+    using time = new FakeTime()
+    let done = false
+    const shutdown = server.shutdown().then(() => done = true)
+    // Not before the 2 seconds, then at once rather than after `ws`'s 30. With nothing left to
+    // fire, a shutdown that waits on would end the test with a pending promise.
+    await time.tickAsync(1999)
+    assertEquals([done, ws.closed], [false, [[1001, "server shutting down"]]])
+    await time.tickAsync(1)
+
+    assert(await shutdown)
+  })
+
+  it("stops the shutdown timer once the server has closed", async () => {
+    const ws = fakeWs()
+    const node = fakeNode()
+    node.handled.push(ws.ws)
+    const server = await serveOver(node.host)(upgrading(node.host, () => {}), OPTIONS)
+    await node.upgrade()(
+      incoming({ host: "app.test", upgrade: "websocket" }),
+      rawSocket().socket,
+      new Uint8Array(),
+    )
+
+    using time = new FakeTime()
+    await server.shutdown()
+    let outcome = "left alone"
+    ws.terminated.then(() => outcome = "terminated")
+    // Past the 2 seconds: a timer left running would terminate the socket and hold Node open.
+    await time.tickAsync(2100)
+
+    assertEquals(outcome, "left alone")
+  })
+
   it("closes the server once, when the signal aborts and again on shutdown", async () => {
     const node = fakeNode()
     const controller = new AbortController()
@@ -498,6 +592,16 @@ describe("serve on Node", () => {
     await server.finished
 
     assertEquals(node.closes(), 1)
+  })
+})
+
+describe("serve's Node modules", () => {
+  it("caps a WebSocket message at 64 MiB, as Deno does", async () => {
+    const node = await currentServeHost().loadNode!()
+
+    const wss = node.createWss(() => false) as unknown as { options: { maxPayload: number } }
+
+    assertEquals(wss.options.maxPayload, 64 * 1024 * 1024)
   })
 })
 

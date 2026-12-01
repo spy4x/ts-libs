@@ -5,9 +5,11 @@
  * The rules:
  *
  * - A relative trigger counts from `DTSTART` (`RELATED=START`, the default) or from `DUE`
- *   (`RELATED=END`). A week is seven days and a day is 24 hours. A trigger relative to a date the
- *   task does not have is skipped.
+ *   (`RELATED=END`), or from `DTSTART` plus `DURATION` when the task has no `DUE`. A week is seven
+ *   days and a day is 24 hours. A trigger relative to a date the task does not have is skipped.
  * - An absolute trigger (`TRIGGER;VALUE=DATE-TIME`) is its own moment.
+ * - A `VALARM` with `REPEAT` and a positive `DURATION` rings `REPEAT` more times, `DURATION`
+ *   apart; each ring is a reminder of its own. A `REPEAT` above 999 is ignored.
  * - `X-MOZ-SNOOZE-TIME` on the task is one more reminder at that moment. Tasks.org and Thunderbird
  *   write a snooze this way.
  * - A reminder is acknowledged, and so never due, when its moment is not after `X-MOZ-LASTACK` on
@@ -26,6 +28,9 @@
  * task as one VTODO whose `DUE` moves forward.
  *
  * Runs in the browser and on the server: web-platform APIs only, no `Deno.*`.
+ *
+ * @deprecated Import from `@spy4x/tasks/reminders`. `@spy4x/time/ical-tasks-reminders` hands out
+ * the same names and stays until 2.0.
  * @module
  */
 
@@ -49,6 +54,7 @@ import {
 } from "./ical-tasks.ts"
 import { dateInstant } from "./ical-tasks-model.ts"
 import { durationMs, readDuration } from "./ical-duration.ts"
+import { isValidTimeZone } from "./tz.ts"
 
 /** A half-open stretch of time: after `after`, up to and including `upTo`. */
 export interface ReminderWindow {
@@ -115,6 +121,7 @@ function anchorInstant(
 function triggerMoment(
   trigger: AlarmTrigger | undefined,
   todo: Todo,
+  component: IcalComponent,
   zone: string,
   dateOnlyTime: string,
   root: IcalComponent,
@@ -123,10 +130,37 @@ function triggerMoment(
   if (trigger.kind === AlarmTriggerKind.Absolute) {
     return resolveInstant(trigger.at, { zone, root })?.getTime()
   }
-  const anchor = trigger.related === AlarmRelated.End ? todo.due : todo.start
-  const duration = readDuration(trigger.duration)
-  if (!anchor || !duration) return undefined
-  return anchorInstant(anchor, zone, dateOnlyTime, root) + durationMs(duration)
+  const offset = readDuration(trigger.duration)
+  if (!offset) return undefined
+  if (trigger.related !== AlarmRelated.End || todo.due) {
+    const anchor = trigger.related === AlarmRelated.End ? todo.due : todo.start
+    if (!anchor) return undefined
+    return anchorInstant(anchor, zone, dateOnlyTime, root) + durationMs(offset)
+  }
+  // No DUE: the end is DTSTART plus DURATION, when the task has both.
+  const length = readDuration(getProperty(component, "DURATION")?.value ?? "")
+  if (!todo.start || !length) return undefined
+  return anchorInstant(todo.start, zone, dateOnlyTime, root) + durationMs(length) +
+    durationMs(offset)
+}
+
+/**
+ * The moments an alarm rings at that fall after `after` and up to `upTo`. It rings at `first`,
+ * then `REPEAT` more times, `DURATION` apart (RFC 5545); once without both, with a `DURATION` that
+ * is not positive, or with a `REPEAT` above 999. Only rings inside the bounds are built, so a call
+ * costs the rings it returns, however many the alarm has.
+ */
+function rings(valarm: IcalComponent, first: number, after: number, upTo: number): number[] {
+  const count = getProperty(valarm, "REPEAT")?.value.trim() ?? ""
+  const gap = readDuration(getProperty(valarm, "DURATION")?.value ?? "")
+  const step = gap ? durationMs(gap) : 0
+  if (!/^\d{1,3}$/.test(count) || step <= 0) return first > after && first <= upTo ? [first] : []
+  const from = Math.max(0, Math.floor((after - first) / step) + 1)
+  const to = Math.min(Number(count), Math.floor((upTo - first) / step))
+  // NaN bounds (an invalid window) make the loop run zero times.
+  const out: number[] = []
+  for (let k = from; k <= to; k++) out.push(first + k * step)
+  return out
 }
 
 function normaliseTimeOfDay(value: string | undefined): string {
@@ -138,11 +172,19 @@ function normaliseTimeOfDay(value: string | undefined): string {
 }
 
 /**
- * Every reminder of the task in `ics` that can be placed in time and is not acknowledged, earliest
- * first. Two reminders at the same moment are one.
+ * Every reminder of the task in `ics` that can be placed in time, is not acknowledged and rings
+ * after `after` and up to `upTo`, earliest first. Two reminders at the same moment are one.
  */
-function taskReminders(ics: string, options: DueRemindersOptions): DueReminder[] {
+function taskReminders(
+  ics: string,
+  after: number,
+  upTo: number,
+  options: DueRemindersOptions,
+): DueReminder[] {
   const dateOnlyTime = normaliseTimeOfDay(options.dateOnlyTime)
+  if (!isValidTimeZone(options.zone)) {
+    throw new TypeError(`zone must be a time zone this runtime knows, got "${options.zone}"`)
+  }
   const parsed = parseIcal(ics)
   if (!parsed.success) return []
   const component = findMaster(parsed.output, "VTODO")
@@ -159,17 +201,19 @@ function taskReminders(ics: string, options: DueRemindersOptions): DueReminder[]
   const moments = new Set<number>()
   // `todo.alarms` is read from the same VALARMs in the same order.
   todo.alarms.forEach((alarm, index) => {
-    const moment = triggerMoment(alarm.trigger, todo, zone, dateOnlyTime, root)
+    const moment = triggerMoment(alarm.trigger, todo, component, zone, dateOnlyTime, root)
     if (moment === undefined) return
     const ack = Math.max(
       taskAck,
       instantOf(valarms[index], "X-MOZ-LASTACK", zone, root) ?? -Infinity,
       instantOf(valarms[index], "ACKNOWLEDGED", zone, root) ?? -Infinity,
     )
-    if (moment > ack) moments.add(moment)
+    for (const ring of rings(valarms[index], moment, Math.max(after, ack), upTo)) moments.add(ring)
   })
   const snooze = instantOf(component, "X-MOZ-SNOOZE-TIME", zone, root)
-  if (snooze !== undefined && snooze > taskAck) moments.add(snooze)
+  if (snooze !== undefined && snooze > Math.max(after, taskAck) && snooze <= upTo) {
+    moments.add(snooze)
+  }
 
   const uid = todo.uid
   return [...moments]
@@ -189,7 +233,8 @@ function taskReminders(ics: string, options: DueRemindersOptions): DueReminder[]
  * module documentation for the rules.
  *
  * @param ics The iCalendar text of one task resource (a `VCALENDAR` with a `VTODO`).
- * @throws {TypeError} when `options.dateOnlyTime` is not a time of day. Never for the task.
+ * @throws {TypeError} when `options.dateOnlyTime` is not a time of day or `options.zone` is not a
+ *   zone this runtime knows. Never for the task.
  *
  * @example
  * ```ts
@@ -202,10 +247,5 @@ export function dueReminders(
   window: ReminderWindow,
   options: DueRemindersOptions,
 ): DueReminder[] {
-  const after = window.after.getTime()
-  const upTo = window.upTo.getTime()
-  return taskReminders(ics, options).filter((reminder) => {
-    const moment = reminder.at.getTime()
-    return moment > after && moment <= upTo
-  })
+  return taskReminders(ics, window.after.getTime(), window.upTo.getTime(), options)
 }

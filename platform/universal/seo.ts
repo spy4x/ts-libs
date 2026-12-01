@@ -74,6 +74,12 @@ export type {
   ProductVariant,
 } from "./seo-product.ts"
 export { rssXml, sitemapXml } from "./seo-xml.ts"
-export type { RssChannel, RssItem, SitemapAlternate, SitemapEntry } from "./seo-xml.ts"
+export type {
+  RssChannel,
+  RssItem,
+  SitemapAlternate,
+  SitemapEntry,
+  SitemapVideo,
+} from "./seo-xml.ts"
 export { llmsTxt } from "./seo-llms-txt.ts"
 export type { LlmsTxtDocument, LlmsTxtLink, LlmsTxtSection } from "./seo-llms-txt.ts"

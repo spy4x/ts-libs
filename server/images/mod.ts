@@ -8,18 +8,18 @@
  * `libheif-plugin-aomenc` (AVIF). The tools work on files, so the caller downloads the upload to
  * a file of its own, passes its path and a folder for the variants, and stores what comes back.
  *
- * Only JPEG (Ultra HDR too), PNG, WebP and HEIC (or AVIF) are read, whatever the file's name, and libvips's
- * untrusted loaders are blocked on every call. An image over `maxPixels` is refused before it is
- * decoded. Running it twice on the same file writes the same files. Check the upload's bytes with
- * `matchesContentType` of `@spy4x/server/storage` first: this module trusts libvips to tell a
- * format by its content, not the type the browser claimed.
+ * Only JPEG (Ultra HDR too), PNG, WebP and HEIC (or AVIF) are read, whatever the file's name, and
+ * libvips's untrusted loaders are blocked on every call. An image over `maxPixels` is refused
+ * before it is decoded. Running it twice on the same file writes the same files. Check the
+ * upload's bytes with `matchesContentType` of `@spy4x/server/storage` first: this module trusts
+ * libvips to tell a format by its content, not the type the browser claimed.
  *
  * `processImage(input, outputDir, options?)` turns the photo at `input`, a JPEG, PNG, WebP or HEIC,
  * into AVIF and WebP files at 480, 960 and 1600 pixels wide (`widths` names others), never wider
  * than the photo. Each is turned upright by the photo's orientation and keeps no metadata: no EXIF,
  * no XMP, no GPS position, no ICC profile (colours are turned to sRGB first). It answers
- * `{ success, output, error }`: the variants with their paths, types, widths and heights, AVIF first
- * and narrowest first, ready for `responsiveImage` of `@spy4x/platform/universal/srcset`.
+ * `{ success, output, error }`: the variants with their paths, types, widths and heights, AVIF
+ * first and narrowest first, ready for `responsiveImage` of `@spy4x/platform/universal/srcset`.
  *
  * ```ts
  * import { processImage } from "@spy4x/server/images"
@@ -33,13 +33,15 @@
  * - **A refusal** (`ImageRefusal`) is final: a file libvips cannot read, a format other than the
  *   four (libvips names its loader, whatever the file is called), or more than `maxPixels` (100
  *   million by default), refused before the pixels are decoded.
- * - **A throw** is worth a retry: `vips` missing, stopped by `signal`, or failing to write a
- *   variant. A job keeps the original until the variants exist. Variants written before the failure
- *   stay in `outputDir`; remove the folder or run again, which writes the same names.
- * - **Check the bytes first.** Run `matchesContentType` on the upload before `processImage`: libvips
- *   picks a loader by content and ignores the type the browser claimed.
+ * - **A throw** is worth a retry: `vips` missing, stopped by `signal` or killed, out of memory or
+ *   open files while reading the header, or failing to write a variant. A job keeps the original
+ *   until the variants exist. Variants written before the failure stay in `outputDir`; remove the
+ *   folder or run again, which writes the same names.
+ * - **Check the bytes first.** Run `matchesContentType` on the upload before `processImage`:
+ *   libvips picks a loader by content and ignores the type the browser claimed.
  * - **Header fields are read one at a time** (`vipsheader -f`), since `vipsheader -a` also prints
- *   the photo's EXIF text, where an uploader could forge an `orientation:` line.
+ *   the photo's EXIF text, where an uploader could forge an `orientation:` line, and a repeated
+ *   `-f` is not reliable across libvips versions: it stops at the first missing field.
  * - **Same input, same files.** A second run on the same photo writes the same bytes to the same
  *   names, so a retried job does not pile up variants.
  * - **What it needs.** libvips 8.15 or newer with its command-line tools and libheif. On Debian 13:
@@ -72,6 +74,14 @@ const FORMATS = [
  * reads an Ultra HDR JPEG (Android phones) with `uhdrload`; the variants drop its gain map.
  */
 const LOADERS = new Set(["jpegload", "uhdrload", "pngload", "webpload", "heifload"])
+
+/**
+ * What a failed `vipsheader` prints when the machine failed it, not the file: memory or file
+ * handles ran out (`out of memory`, `Cannot allocate memory`, `ENOMEM`, `Too many open files`,
+ * `EMFILE`), in any case, outside the input path it repeats. Such a read throws, since a retry may
+ * pass; any other failure refuses.
+ */
+const RESOURCE_FAULT = /out of memory|cannot allocate memory|enomem|too many open files|emfile/i
 
 /** Orientations (EXIF 5 to 8) that turn the image a quarter, so its width becomes its height. */
 const QUARTER_TURNS = new Set([5, 6, 7, 8])
@@ -117,9 +127,10 @@ export interface ProcessImageOptions {
  * by the image's orientation and keeps no metadata.
  *
  * @throws {Error} When a path starts with `-` or holds `[`, which `vips` would read as an option;
- * when a width is not a positive whole number; when `vips` cannot start, is stopped, or fails to
- * write a variant. Those are worth a retry; a refusal is not. The variants written before a
- * failure stay in `outputDir`: remove the folder, or run again, which writes the same names.
+ * when a width is not a positive whole number; when `vips` cannot start, is stopped or killed,
+ * runs out of memory or open files reading the header, or fails to write a variant. Those are
+ * worth a retry; a refusal is not. The variants written before a failure stay in `outputDir`:
+ * remove the folder, or run again, which writes the same names.
  */
 export async function processImage(
   input: string,
@@ -146,7 +157,10 @@ export async function processImage(
   // writes, so a forged `orientation: 6` line there could stand in for the real one.
   const field = async (name: string, path = input) => {
     const read = await vips(["vipsheader", "-f", name, path])
-    if (read.error !== undefined || read.signal !== undefined) throw vipsFailure(read)
+    // libvips repeats the path in its message, and a path can hold the uploader's file name.
+    const transient = read.signal !== undefined ||
+      RESOURCE_FAULT.test(read.stderr.replaceAll(input, ""))
+    if (read.error !== undefined || transient) throw vipsFailure(read)
     return read.success ? read.stdout.trim() : undefined
   }
   // libvips 8.17+ refuses a HEIC grid of more than 16 tiles, and every iPhone photo is one.

@@ -25,6 +25,28 @@ const ALWAYS_PUBLIC: DnsResolver = {
   },
 }
 
+/**
+ * The error `promise` rejects with, or a thrown failure when it is still pending after
+ * `limitMs`, so a call that hangs fails the test instead of stalling the run.
+ */
+async function settleWithin(promise: Promise<unknown>, limitMs = 1000): Promise<unknown> {
+  let guard: ReturnType<typeof setTimeout> | undefined
+  const pending = new Promise<"pending">((resolve) => {
+    guard = setTimeout(() => resolve("pending"), limitMs)
+  })
+  try {
+    const outcome = await Promise.race([
+      promise.then(() => "resolved" as const, (error: unknown) => ({ error })),
+      pending,
+    ])
+    if (outcome === "pending") throw new Error(`still pending after ${limitMs} ms`)
+    if (outcome === "resolved") throw new Error("resolved instead of rejecting")
+    return outcome.error
+  } finally {
+    clearTimeout(guard)
+  }
+}
+
 interface Step {
   url: string
   status?: number
@@ -762,6 +784,82 @@ describe("safeFetch", () => {
     assertEquals(abortCount >= 1, true)
   })
 
+  it("rejects with the timeout error when the first lookup never answers", async () => {
+    let calls = 0
+    const error = await settleWithin(
+      safeFetch("https://example.com/", {
+        fetcher: {
+          fetch: () => {
+            calls++
+            return Promise.resolve(new Response("x", { status: 200 }))
+          },
+        },
+        resolver: { resolve: () => new Promise<string[]>(() => {}) },
+        timeoutMs: 5,
+      }),
+    )
+    assertEquals(error instanceof DOMException && error.name, "AbortError")
+    assertEquals(calls, 0)
+  })
+
+  it("rejects with the timeout error when a redirect target's lookup never answers", async () => {
+    const urls: string[] = []
+    const error = await settleWithin(
+      safeFetch("https://example.com/", {
+        fetcher: {
+          fetch: (input) => {
+            urls.push(input)
+            return Promise.resolve(
+              new Response(null, { status: 302, headers: { location: "https://hang.test/" } }),
+            )
+          },
+        },
+        resolver: {
+          resolve: (host) =>
+            host === "hang.test" ? new Promise<string[]>(() => {}) : ALWAYS_PUBLIC.resolve(host),
+        },
+        timeoutMs: 5,
+      }),
+    )
+    assertEquals(error instanceof DOMException && error.name, "AbortError")
+    assertEquals(urls, ["https://example.com/"])
+  })
+
+  it("tells the resolver to stop its lookup when the timeout fires", async () => {
+    let lookupSignal: AbortSignal | undefined
+    await settleWithin(
+      safeFetch("https://example.com/", {
+        fetcher: { fetch: () => Promise.resolve(new Response("x", { status: 200 })) },
+        resolver: {
+          resolve: (_host, options) => {
+            lookupSignal = options?.signal
+            return new Promise<string[]>(() => {})
+          },
+        },
+        timeoutMs: 5,
+      }),
+    )
+    assertEquals(lookupSignal?.aborted, true)
+  })
+
+  it("rejects a lookup that answers after the timeout without an unhandled rejection", async () => {
+    // The lookup rejects after `safeFetch` already gave up: nothing may observe it as unhandled.
+    const error = await settleWithin(
+      safeFetch("https://example.com/", {
+        fetcher: { fetch: () => Promise.resolve(new Response("x", { status: 200 })) },
+        resolver: {
+          resolve: () =>
+            new Promise<string[]>((_, reject) =>
+              setTimeout(() => reject(new Error("dns offline")), 20)
+            ),
+        },
+        timeoutMs: 5,
+      }),
+    )
+    assertEquals(error instanceof DOMException && error.name, "AbortError")
+    await new Promise((r) => setTimeout(r, 30))
+  })
+
   it("clears the timer when the initial validation rejects", async () => {
     await assertRejects(
       () =>
@@ -774,9 +872,8 @@ describe("safeFetch", () => {
   })
 
   it("clears the timer when a slow resolver rejects", async () => {
-    // Trade-off documented on the module: a slow resolver blocks past the
-    // timeout — the timer cannot make an awaited DNS call return. This proves
-    // the rejection path still leaves no timer behind.
+    // A lookup that fails inside the budget leaves with its own error, and no
+    // timer or abort listener stays behind.
     const slowResolver: DnsResolver = {
       resolve: () =>
         new Promise<string[]>((_, reject) =>

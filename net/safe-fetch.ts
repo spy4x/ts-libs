@@ -6,15 +6,14 @@
  * followed, and keeps a single `AbortController` alive across the whole
  * redirect chain so one timeout governs the entire exchange.
  *
- * PRECISE TRADE-OFF — DNS latency is NOT bounded by the timeout:
- *   - The `AbortController` + timer are created before the first
- *     `validatePublicUrl` so a slow `fetcher.fetch()` can be aborted mid-call.
- *   - `DnsResolver.resolve()` does not accept an `AbortSignal` (see
- *     `url-policy.ts`). A slow resolver keeps `await validatePublicUrl(...)`
- *     blocked until the resolver itself settles, even after the timer fired.
- *     The timer is cleared in `finally` either way.
- *   - Callers that need a hard upper bound on DNS must enforce it inside their
- *     own `DnsResolver` implementation.
+ * THE TIMEOUT COVERS DNS TOO: the `AbortController` and its timer are created
+ * before the first `validatePublicUrl`, and every `validatePublicUrl` call is
+ * raced against that signal, so a lookup still pending at the deadline makes
+ * `safeFetch` reject at once with the signal's reason, the same error a slow
+ * response gives. The resolver also gets the signal: `defaultResolver` stops
+ * its lookup, while a resolver that ignores the signal keeps running in the
+ * background and its late answer is dropped. No request is sent to a target
+ * whose lookup did not finish. The timer is cleared in `finally` either way.
  *
  * Body-read timeouts (after headers arrive) are handled separately by
  * `net/bounded-body`: once `safeFetch` returns, its timer is gone and a stalled
@@ -276,7 +275,9 @@ export interface SafeFetchOptions {
   maxRedirects?: number
 
   /**
-   * Total timeout covering the in-flight fetcher, shared by every hop.
+   * Total timeout covering every DNS lookup and the in-flight fetcher, shared by every hop.
+   * When it fires, `safeFetch` rejects with the abort reason of its signal (an `AbortError`
+   * `DOMException` from the platform `fetch`).
    * Defaults to 10s. Must be a positive number of milliseconds.
    */
   timeoutMs?: number
@@ -382,9 +383,17 @@ export async function safeFetch(
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
+  // A resolver that honours the signal frees its lookup at the deadline; `untilAborted` below
+  // bounds the ones that ignore it.
+  const lookups: DnsResolver = {
+    resolve: (host) => resolver.resolve(host, { signal: controller.signal }),
+  }
 
   try {
-    let currentUrl = await validatePublicUrl(startUrl, { resolver })
+    let currentUrl = await untilAborted(
+      validatePublicUrl(startUrl, { resolver: lookups }),
+      controller.signal,
+    )
 
     for (let hop = 0; hop <= maxRedirects; hop++) {
       const response = await fetcher.fetch(currentUrl, {
@@ -442,7 +451,10 @@ export async function safeFetch(
           "Redirect Location is not a valid URL",
         )
       }
-      const target = await validatePublicUrl(next.href, { resolver })
+      const target = await untilAborted(
+        validatePublicUrl(next.href, { resolver: lookups }),
+        controller.signal,
+      )
       const nextMethod = methodAfterRedirect(response.status, method)
       if (body !== undefined) {
         if (isBodyless(nextMethod)) {
@@ -470,6 +482,31 @@ export async function safeFetch(
   } finally {
     clearTimeout(timer)
   }
+}
+
+/**
+ * Settles like `work`, or rejects with `signal.reason` once `signal` aborts first: the same
+ * error the platform `fetch` rejects with on that signal, so a lookup still pending at the
+ * deadline leaves exactly as a slow response does. `work` keeps running, and its late result or
+ * rejection is consumed here, never reported as unhandled. The abort listener is removed as
+ * soon as either side settles.
+ */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener("abort", onAbort, { once: true })
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(error)
+      },
+    )
+  })
 }
 
 /**

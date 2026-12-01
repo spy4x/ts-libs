@@ -10,6 +10,20 @@
  * `Deno.serve` passes it, so `serveRemoteAddr` from `@spy4x/platform/rate-limit/hono` reads the
  * peer's IP from the connection itself, never from a header.
  *
+ * Rare differences between the runtimes:
+ *
+ * - A handler that upgrades and then answers with a 4xx or 5xx status refuses the upgrade on Deno
+ *   and Node. Node sends the handler's response; Deno sends the client nothing. On Bun the upgrade
+ *   has already gone through by then, and the response is dropped.
+ * - On Node, the response to any request with an `Upgrade` header, such as `Upgrade: h2c`, is
+ *   buffered in full before it is written, and the connection closes after it. Only a WebSocket
+ *   handshake can be upgraded.
+ * - On Node, `shutdown()` gives its open sockets 2 seconds to finish closing, then drops the
+ *   connections still open, so a client that never answers the closing handshake holds it no
+ *   longer than that. A large message still on its way to a slow client can lose its tail then.
+ *   A socket still in its handshake is not closed by `shutdown()`; it ends when its connection
+ *   does.
+ *
  * @example
  * ```ts
  * import { Hono } from "hono"

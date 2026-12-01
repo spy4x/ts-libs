@@ -339,6 +339,47 @@ Deno.test("a split part that is a transfer pairs with its other half and keeps t
   }])
 })
 
+Deno.test("a split part on the receiving side of a transfer keeps its group id and memo", async () => {
+  const csv = register([
+    row("Checking", "2026-01-12", "Transfer : Savings", { Outflow: "$10.00" }),
+    row("Savings", "2026-01-12", "Transfer : Checking", {
+      Memo: "Split (1/2) From checking",
+      Inflow: "$10.00",
+    }),
+    row("Savings", "2026-01-12", "Aunt", { Memo: "Split (2/2) Gift", Inflow: "$5.00" }),
+  ])
+  const history = await parseYnab(csv, { currency: "USD" })
+  assertEquals(history.entries.map((entry) => entry.groupId), ["split:3"])
+  assertEquals(history.transfers, [{
+    line: 2,
+    date: "2026-01-12",
+    description: "Transfer : Savings",
+    tags: [],
+    notes: "From checking",
+    groupId: "split:3",
+    from: "Checking",
+    to: "Savings",
+    amount: 1000,
+    currency: "USD",
+  }])
+})
+
+Deno.test("account names with line breaks never pair transfers between other accounts", async () => {
+  // Joined with line breaks, `A\nB` to `C` and `B\nC` from `A` once built the same pairing key.
+  const csv = register([
+    row("A\nB", "2026-01-10", "Transfer : C", { Outflow: "$5.00" }),
+    row("B\nC", "2026-01-10", "Transfer : A", { Inflow: "$5.00" }),
+  ])
+  const history = await parseYnab(csv, { currency: "USD" })
+  assertEquals(
+    history.transfers.map(({ from, to, amount }) => ({ from, to, amount })),
+    [
+      { from: "A\nB", to: "C", amount: 500 },
+      { from: "A", to: "B\nC", amount: 500 },
+    ],
+  )
+})
+
 Deno.test("split parts out of sequence or on another account or date share no group", async () => {
   const csv = register([
     row("Checking", "2026-01-12", "A", { Memo: "Split (2/2) starts at two" }),
@@ -490,6 +531,22 @@ Deno.test("an amount that does not read is a row error with its line", async () 
     { line: 4, reason: `outflow "$12,34.00" is not an amount` },
   ])
   assertEquals(history.entries.map((entry) => entry.line), [5])
+})
+
+Deno.test("a row whose inflow minus outflow passes the largest safe integer is a row error", async () => {
+  // Each cell is exactly Number.MAX_SAFE_INTEGER cents; their difference is twice that.
+  const csv = register([
+    row("A", "2026-01-05", "P", {
+      Outflow: "-$90,071,992,547,409.91",
+      Inflow: "$90,071,992,547,409.91",
+    }),
+    row("A", "2026-01-05", "P", { Inflow: "$90,071,992,547,409.91" }),
+  ])
+  const history = await parseYnab(csv, { currency: "USD" })
+  assertEquals(history.rowErrors, [
+    { line: 2, reason: "inflow minus outflow is over the largest safe amount" },
+  ])
+  assertEquals(history.entries.map((entry) => entry.amount), [Number.MAX_SAFE_INTEGER])
 })
 
 Deno.test("the date order is read from the file: four digits first, a day over 12, a month second", async () => {
@@ -692,4 +749,40 @@ Deno.test("a broken zip is refused whole as malformed", async () => {
     uncompressedSize: 9,
   }
   await broken(zip([garbage]), `"${REGISTER}" does not inflate`)
+  // A second entry whose local header lost its signature.
+  const plan = stored(PLAN, "a,b")
+  const unsignedLocal = zip([plan, stored(REGISTER, csv)])
+  unsignedLocal[30 + PLAN.length + plan.data.length] = 0
+  await broken(unsignedLocal, `the local header of "${REGISTER}" is broken`)
+  // A central directory that claims more data than the file holds.
+  const long = good.slice()
+  new DataView(long.buffer).setUint32(
+    good.length - 22 - 46 - REGISTER.length + 20,
+    good.length,
+    true,
+  )
+  await broken(long, `the data of "${REGISTER}" is outside the file`)
+})
+
+Deno.test("a zip whose end record is followed by a comment reads", async () => {
+  const csv = register([row("A", "2026-01-05", "P")])
+  const plain = zip([stored(REGISTER, csv)])
+  const comment = encoder.encode("Exported by YNAB")
+  const file = new Uint8Array(plain.length + comment.length)
+  file.set(plain)
+  file.set(comment, plain.length)
+  new DataView(file.buffer).setUint16(plain.length - 2, comment.length, true)
+  const history = await parseYnab(file, { currency: "USD" })
+  assertEquals(history.entries.map((entry) => entry.line), [2])
+})
+
+Deno.test("a deflated register cut in the middle is refused whole, not read in part", async () => {
+  const rows = Array.from({ length: 200 }, (_, index) => row("A", "2026-01-05", `Payee ${index}`))
+  const text = register(rows)
+  const whole = await deflated(REGISTER, text)
+  const cut = { ...whole, data: whole.data.subarray(0, Math.floor(whole.data.length / 2)) }
+  // The code and the entry's name only: Deno's inflater ends the cut stream early ("inflates to N
+  // of its declared M bytes"), while Node's and Bun's throw ("does not inflate").
+  const error = await refused(zip([cut]), "malformed")
+  assertEquals(error.message.startsWith(`zip: "${REGISTER}" `), true, error.message)
 })

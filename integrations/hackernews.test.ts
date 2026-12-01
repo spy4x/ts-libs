@@ -87,6 +87,20 @@ Deno.test("refuses a bad id or address without a request", async () => {
   assertEquals(calls.length, 0)
 })
 
+Deno.test("reads the hit with the asked id, not the first hit the index answers", async () => {
+  const { fetcher } = stub(() =>
+    json({ hits: [hit(999, null), hit(5, null, { points: 7, num_comments: 2 })] })
+  )
+  const result = await readHackerNewsItemResults({ id: 5, fetch: fetcher })
+  assertEquals(result.output, { views: null, reactions: null, comments: 2, score: 7 })
+})
+
+Deno.test("answers null when the only hit has another id", async () => {
+  const { fetcher } = stub(() => json({ hits: [hit(999, null)] }))
+  const result = await readHackerNewsItemResults({ id: 5, fetch: fetcher })
+  assertEquals(result, { success: true, output: null, error: "" })
+})
+
 Deno.test("answers null when the index has no such story", async () => {
   const { fetcher } = stub(() => json({ hits: [] }))
   const result = await readHackerNewsItemResults({ id: 5, fetch: fetcher })

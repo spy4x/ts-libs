@@ -67,6 +67,58 @@ describe("dueReminders: where a trigger lands", () => {
     expect(moments(ics)).toEqual(["2026-10-13T10:00:00.000Z", "2026-10-19T07:56:56.000Z"])
   })
 
+  it("rings a repeating alarm REPEAT more times, DURATION apart", () => {
+    const ics = task([
+      "DUE:20261012T100000Z",
+      ...alarm("TRIGGER;RELATED=END:-PT30M", ["REPEAT:2", "DURATION:PT10M"]),
+    ])
+    expect(moments(ics)).toEqual([
+      "2026-10-12T09:30:00.000Z",
+      "2026-10-12T09:40:00.000Z",
+      "2026-10-12T09:50:00.000Z",
+    ])
+  })
+
+  it("rings once when REPEAT comes without a usable DURATION", () => {
+    for (const extra of [["REPEAT:2"], ["REPEAT:2", "DURATION:PT0S"], ["DURATION:PT10M"]]) {
+      const ics = task(["DUE:20261012T100000Z", ...alarm("TRIGGER;RELATED=END:-PT30M", extra)])
+      expect(moments(ics)).toEqual(["2026-10-12T09:30:00.000Z"])
+    }
+  })
+
+  it("gives only the rings of a repeating alarm inside the window, its edges as for any reminder", () => {
+    const ics = task([
+      "DUE:20261012T100000Z",
+      ...alarm("TRIGGER;RELATED=END:-PT30M", ["REPEAT:5", "DURATION:PT10M"]),
+    ])
+    // Rings at 09:30, 09:40 … 10:20; the window takes 09:40 out and 10:10 in.
+    const window = {
+      after: new Date("2026-10-12T09:40:00Z"),
+      upTo: new Date("2026-10-12T10:10:00Z"),
+    }
+    expect(moments(ics, BERLIN, window)).toEqual([
+      "2026-10-12T09:50:00.000Z",
+      "2026-10-12T10:00:00.000Z",
+      "2026-10-12T10:10:00.000Z",
+    ])
+    const late = { after: new Date("2026-10-12T10:15:00Z"), upTo: new Date("2027-01-01T00:00:00Z") }
+    expect(moments(ics, BERLIN, late)).toEqual(["2026-10-12T10:20:00.000Z"])
+  })
+
+  it("returns only the rings in the window for a file with thousands of repeating alarms", () => {
+    // 5,000 alarms of 1,000 rings each, two hours apart, each alarm a second later than the one
+    // before: five million rings in all, of which the window holds the first ring of each.
+    const lines = ["DUE:20261012T100000Z"]
+    for (let index = 0; index < 5_000; index++) {
+      lines.push(...alarm(`TRIGGER;RELATED=END:PT${index}S`, ["REPEAT:999", "DURATION:PT2H"]))
+    }
+    const window = {
+      after: new Date("2026-10-12T09:59:59Z"),
+      upTo: new Date("2026-10-12T11:23:19Z"),
+    }
+    expect(dueReminders(task(lines), window, BERLIN)).toHaveLength(5_000)
+  })
+
   it("takes an absolute trigger as its own moment, whatever the task's dates", () => {
     const ics = task([
       "DUE:20261012T100000Z",
@@ -182,6 +234,15 @@ describe("dueReminders: what has no reminder", () => {
     expect(moments(task(["STATUS:IN-PROCESS", ...live]))).toHaveLength(1)
   })
 
+  it("counts a RELATED=END trigger from the start plus DURATION when the task has no due date", () => {
+    const ics = task([
+      "DTSTART:20261012T100000Z",
+      "DURATION:PT2H",
+      ...alarm("TRIGGER;RELATED=END:-PT15M"),
+    ])
+    expect(moments(ics)).toEqual(["2026-10-12T11:45:00.000Z"])
+  })
+
   it("skips a trigger relative to a date the task lacks and keeps the others", () => {
     const ics = task([
       "DUE:20261012T100000Z",
@@ -221,6 +282,13 @@ describe("dueReminders: what has no reminder", () => {
     const everything = { after: new Date(-8.64e15), upTo: new Date(8.64e15) }
     expect(moments(far, BERLIN, everything)).toEqual([])
     expect(moments(far.replace(":P9", ":-P9"), BERLIN, everything)).toEqual([])
+  })
+
+  it("refuses a zone this runtime does not know instead of returning no reminders", () => {
+    const ics = task(["DUE;VALUE=DATE:20261012", ...alarm("TRIGGER;RELATED=END:PT0S")])
+    for (const zone of ["Mars/Olympus", ""]) {
+      expect(() => dueReminders(ics, ALL, { zone })).toThrow(TypeError)
+    }
   })
 
   it("refuses a dateOnlyTime that is not a time of day", () => {

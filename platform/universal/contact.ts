@@ -133,15 +133,24 @@ function isHttpsPage(value: string): boolean {
 }
 
 /**
- * The first path segment of `input` when it is a link to one of `hosts`, such as `my_shop` from
- * `https://t.me/my_shop`, else `input` unchanged.
+ * The first path segment of `input`, decoded, when it is a link to one of `hosts`, such as
+ * `my_shop` from `https://t.me/my_shop` or `https://t.me/s/my_shop` (a channel's preview page),
+ * else `input` unchanged.
  */
 function fromProfileLink(input: string, hosts: readonly string[]): string {
   const withScheme = /^[a-z]+:\/\//i.test(input) ? input : `https://${input}`
   if (!URL.canParse(withScheme)) return input
   const url = new URL(withScheme)
   if (!hosts.includes(url.hostname)) return input
-  return url.pathname.split("/").find((segment) => segment !== "") ?? input
+  const segments = url.pathname.split("/").filter((segment) => segment !== "")
+  if (PROFILE_HOSTS.telegram!.includes(url.hostname) && segments[0] === "s") segments.shift()
+  const segment = segments[0]
+  if (segment === undefined) return input
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment
+  }
 }
 
 /**
@@ -171,8 +180,17 @@ export function normalizeContactValue(kind: ContactKind, input: string): string 
  * it is one. Checks the value as given: normalise it first with {@link normalizeContactValue}.
  */
 export function contactValueProblem(kind: ContactKind, value: string): string | null {
-  const rule = RULES[kind]
-  return rule.valid(value) instanceof type.errors ? rule.problem : null
+  return contactValueProblemCode(kind, value) === null ? null : RULES[kind].problem
+}
+
+/**
+ * Which rule `value` breaks, as a code an app maps to its own words, or `null` when it is a valid
+ * {@link ContactKind} `kind`. Each kind has one rule, so the code is that kind: an app that shows
+ * the form in another language keeps one sentence per kind instead of the English one
+ * {@link contactValueProblem} returns. Checks the value as given, like {@link contactValueProblem}.
+ */
+export function contactValueProblemCode(kind: ContactKind, value: string): ContactKind | null {
+  return RULES[kind].valid(value) instanceof type.errors ? kind : null
 }
 
 /**
@@ -200,7 +218,9 @@ export function contactHref(kind: ContactKind, value: string): string {
     case "phone":
       return `tel:${value}`
     case "email":
-      return `mailto:${value}`
+      // `?`, `#`, `&` and `%` are legal in an address but would start a header, a fragment or an
+      // escape in the link.
+      return `mailto:${value.replace(/[?#&%]/g, encodeURIComponent)}`
     case "url":
       return new URL(value).href
   }

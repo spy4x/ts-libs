@@ -622,6 +622,29 @@ describe("createPasswordSignIn: requestReset and completeReset", () => {
     await provider.completeReset({ email: BOB, code: bobs.code, newPassword: "battery staple" })
   })
 
+  it("keeps the address's other reset codes when hashing the new password throws", async () => {
+    const real = createPasswordHasher({ pepper: PEPPER, iterations: ITERATIONS })
+    let hashFails = false
+    const hasher = {
+      hash: (password: string) =>
+        hashFails ? Promise.reject(new Error("hasher down")) : real.hash(password),
+      verify: (password: string, stored: string) => real.verify(password, stored),
+    } satisfies PasswordHasher
+    const { provider } = setup({ hasher })
+    await provider.signUp({ email: ANN, password: "correct horse" })
+    const first = await provider.requestReset({ email: ANN })
+    const second = await provider.requestReset({ email: ANN })
+
+    hashFails = true
+    await expect(
+      provider.completeReset({ email: ANN, code: first.code, newPassword: "battery staple" }),
+    ).rejects.toThrow("hasher down")
+    hashFails = false
+
+    await provider.completeReset({ email: ANN, code: second.code, newPassword: "battery staple" })
+    await provider.signIn({ email: ANN, password: "battery staple" })
+  })
+
   it("leaves the other codes working with a store that has no deleteChallenges", async () => {
     const memory = new MemoryAuthStore({ clock: createClock() })
     const { deleteChallenges: _, ...methods } = Object.fromEntries(

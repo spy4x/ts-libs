@@ -59,4 +59,15 @@ describe("MemoryIdempotencyStore options", () => {
       expect(() => new MemoryIdempotencyStore({ retentionDays: bad })).toThrow(RangeError)
     }
   })
+
+  it("refuses a lease at or above the retention, naming both values", () => {
+    expect(() => new MemoryIdempotencyStore({ leaseSeconds: 86_400, retentionDays: 1 })).toThrow(
+      "leaseSeconds (86400) must be below retentionDays (1 days = 86400 seconds)",
+    )
+    expect(() => new MemoryIdempotencyStore({ leaseSeconds: 90_000, retentionDays: 1 })).toThrow(
+      RangeError,
+    )
+    expect(() => new MemoryIdempotencyStore({ leaseSeconds: 86_399, retentionDays: 1 })).not
+      .toThrow()
+  })
 })

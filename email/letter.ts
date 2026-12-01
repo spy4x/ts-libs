@@ -89,6 +89,7 @@
  * @module
  */
 import { emailButton, escapeHtml, type HtmlShellTheme, htmlWrap } from "./html.ts"
+import { assertLink, IMAGE_SCHEMES } from "./link.ts"
 
 /**
  * Stands where a reader's own unsubscribe link goes in a letter rendered once and sent many
@@ -144,6 +145,8 @@ export interface LetterInput {
   }
   /** The hidden preview line the inbox shows next to the subject. */
   preheader?: string
+  /** The document title, normally the mail's subject, written to `<title>` by {@link htmlWrap}. */
+  title?: string
   /**
    * Colours of the shell: `background` and `color` for the page and text, `mutedColor` for the
    * footer text, `linkColor` for the footer links. Defaults to a neutral light theme.
@@ -151,45 +154,6 @@ export interface LetterInput {
   theme?: Partial<HtmlShellTheme>
   /** Width of the letter column in pixels. Default `600`. */
   maxWidth?: number
-}
-
-const LINKABLE_SCHEMES = ["https:", "http:", "mailto:"]
-const IMAGE_SCHEMES = ["https:", "http:"]
-/**
- * Any character outside printable ASCII. `URL` strips or encodes them, but the letter would print
- * the raw string, and a newline or a Unicode line separator (U+2028, U+2029, U+0085) there shows a
- * second line in the plain-text part. `new URL(link).href` is always printable ASCII, so an
- * international domain or path passes once serialised that way.
- */
-function hasUnsafeLinkChar(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x20 || code >= 0x7f) return true
-  }
-  return false
-}
-
-/**
- * Throw a `TypeError` unless `value` is an absolute `https:`, `http:` or `mailto:` URL.
- * The scheme is read with `URL`, so `JaVaScript:` and a leading newline do not slip past.
- */
-function assertLink(value: string, name: string, schemes = LINKABLE_SCHEMES): void {
-  if (hasUnsafeLinkChar(value)) {
-    throw new TypeError(
-      `${name} must contain only printable ASCII; serialise it with new URL().href`,
-    )
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(value)
-  } catch {
-    throw new TypeError(`${name} must be an absolute URL, got ${JSON.stringify(value)}`)
-  }
-  if (!schemes.includes(parsed.protocol)) {
-    throw new TypeError(
-      `${name} must use ${schemes.join(", ")}, got ${JSON.stringify(parsed.protocol)}`,
-    )
-  }
 }
 
 /** A paragraph of plain prose. */
@@ -309,6 +273,7 @@ export function renderLetter(input: LetterInput): Letter {
     signaturePrefix: null,
     theme,
     ...(input.preheader ? { preheader: input.preheader } : {}),
+    ...(input.title === undefined ? {} : { title: input.title }),
   })
 
   const footerText = [

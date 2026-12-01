@@ -66,16 +66,28 @@ function firstForbiddenCharacter(
   return undefined
 }
 
+/** Last C1 control code point, inclusive: the C1 block runs from just after `DEL` to `U+009F`. */
+const C1_MAX_CODE_POINT = 0x9f
+
+/** `U+2028 LINE SEPARATOR` and `U+2029 PARAGRAPH SEPARATOR`: line breaks to many parsers. */
+const UNICODE_LINE_BREAKS: readonly number[] = [0x2028, 0x2029]
+
 /**
- * True when `value` contains a code point ≤ 31 or 127 — unsafe in any HTTP header.
+ * True when `value` contains a code point ≤ 31, 127 to 159 (`DEL` and the C1 controls), or
+ * U+2028/U+2029 — unsafe in any HTTP header.
  *
  * Deliberately stricter than {@link hasTextControlCharacters}: a header value has no legitimate
- * multi-line form, so TAB, LF and CR are rejected here even though free text keeps them.
+ * multi-line form, so TAB, LF and CR are rejected here even though free text keeps them. A C1
+ * control reaches the wire as one raw byte (`Headers` sends code points below 256 as Latin-1), and
+ * U+0085 (`NEL`) and the two Unicode separators end a line for some log readers and parsers.
  */
 export function hasHeaderControlCharacters(value: string): boolean {
   return firstForbiddenCharacter(
     value,
-    (codePoint) => codePoint <= HEADER_MAX_CODE_POINT || codePoint === DEL_CODE_POINT,
+    (codePoint) =>
+      codePoint <= HEADER_MAX_CODE_POINT ||
+      (codePoint >= DEL_CODE_POINT && codePoint <= C1_MAX_CODE_POINT) ||
+      UNICODE_LINE_BREAKS.includes(codePoint),
   ) !== undefined
 }
 
@@ -174,8 +186,13 @@ export const emailAddress: Type<string> = type("string").narrow((value, ctx) =>
   isEmailAddress(value) || ctx.mustBe("a valid email address")
 )
 
+/** A string `headerSafeString` accepts: no control characters, so safe in a header value. */
 export type HeaderSafeString = typeof headerSafeString.infer
+/** A string `textSafeString` accepts: safe as free text, with TAB, LF and CR allowed. */
 export type TextSafeString = typeof textSafeString.infer
+/** A form honeypot field's value `honeypotField` accepts: empty, as a person leaves it. */
 export type HoneypotField = typeof honeypotField.infer
+/** An IANA time zone name `timeZoneName` accepts, such as `Europe/Berlin`. */
 export type TimeZoneName = typeof timeZoneName.infer
+/** An email address `emailAddress` accepts. */
 export type ValidEmailAddress = typeof emailAddress.infer

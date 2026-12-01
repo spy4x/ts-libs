@@ -32,7 +32,44 @@ describe("systemEnv", () => {
       Deno.env.delete(name)
     }
   })
+
+  it("reads Deno.env when the runtime has both Deno and process, as Deno 2 does", () => {
+    const value = withGlobals({
+      Deno: { env: { get: (name: string) => `deno:${name}` } },
+      process: { env: { NAME: "process" } },
+    }, () => systemEnv.get("NAME"))
+    expect(value).toBe("deno:NAME")
+  })
+
+  it("reads process.env on a runtime without Deno, as Node and Bun are", () => {
+    const value = withGlobals({
+      Deno: undefined,
+      process: { env: { NAME: "process" } },
+    }, () => systemEnv.get("NAME"))
+    expect(value).toBe("process")
+  })
 })
+
+/**
+ * Runs `fn` with the named globals replaced, `undefined` removing one, and restores every one
+ * before returning, even when `fn` throws.
+ */
+function withGlobals<T>(globals: Record<string, unknown>, fn: () => T): T {
+  const saved = Object.keys(globals).map((name) =>
+    [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  )
+  for (const [name, value] of Object.entries(globals)) {
+    if (value === undefined) delete (globalThis as Record<string, unknown>)[name]
+    else Object.defineProperty(globalThis, name, { value, configurable: true })
+  }
+  try {
+    return fn()
+  } finally {
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+    }
+  }
+}
 
 describe("createEnvReader", () => {
   it("returns the value of a set variable", () => {

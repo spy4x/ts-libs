@@ -10,7 +10,8 @@ export interface LocalStorageConfig {
   /** Base directory holding `<base>/<bucket>/<object>`. */
   basePath?: string
   /**
-   * Filesystem adapter. Defaults to the running runtime's files: Deno, Node or Bun. On Deno it needs `--allow-read` and `--allow-write`.
+   * Filesystem adapter. Defaults to the running runtime's files: Deno, Node or Bun. On Deno it
+   * needs `--allow-read` and `--allow-write`.
    */
   fs?: ObjectFs
 }

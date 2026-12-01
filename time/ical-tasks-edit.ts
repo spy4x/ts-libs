@@ -43,6 +43,8 @@
  * not read, the server's copy cannot take the completion, or `editTask` refuses a field; never send my
  * whole text then, which would undo every change of the other side.
  *
+ * @deprecated Import from `@spy4x/tasks/edit`. `@spy4x/time/ical-tasks-edit` hands out the same
+ * names and stays until 2.0.
  * @module
  */
 
@@ -63,6 +65,7 @@ import {
   readTodo,
   reopenTodo,
   RepeatFrom,
+  type Todo,
   type TodoPatch,
   TodoStatus,
 } from "./ical-tasks.ts"
@@ -104,7 +107,10 @@ export interface CreateOutput {
   uid: string
   /** The list the task goes into: the parent's for a subtask. */
   listHref: string
-  /** Where to create the resource: the list plus `<uid>.ics`. */
+  /**
+   * Where to create the resource: the list plus `<uid>.ics`. Only the characters a path segment
+   * cannot hold are percent-encoded, such as a space, `?`, `#`, `/` and `%`; `@` stays.
+   */
   href: string
   ics: string
 }
@@ -121,7 +127,13 @@ export function createTask(fields: NewTaskFields, context: NewTaskContext): Crea
   const built = newTodo(patch, { uid: context.uid, now: context.now, prodid: context.prodid })
   if (!built.success) return { success: false, output: null, error: built.error.message }
   const listHref = context.parent?.listHref ?? context.listHref
-  const href = `${listHref.endsWith(`/`) ? listHref : `${listHref}/`}${context.uid}.ics`
+  if (!context.uid.isWellFormed()) {
+    return { success: false, output: null, error: "UID must be valid Unicode text" }
+  }
+  // Only what a path segment cannot hold is encoded (RFC 3986 `pchar`), so `abc@example.com`
+  // stays as servers and other clients write it.
+  const name = context.uid.replace(/[^\w\-.~!$&'()*+,;=:@]/gu, encodeURIComponent)
+  const href = `${listHref.endsWith(`/`) ? listHref : `${listHref}/`}${name}.ics`
   return {
     success: true,
     output: { uid: context.uid, listHref, href, ics: serializeIcal(built.output) },
@@ -268,9 +280,14 @@ export function editTask(task: Task, edit: TaskEdit, now: Date): EditResult {
       patch.alarms = wanted.length ? wanted : null
     }
   }
+  const before = setAside.length ? readTodo(root) : undefined
   const patched = patchTodo(root, patch, { now })
   if (!patched.success) return { success: false, output: null, error: patched.error.message }
-  if (setAside.length) findMaster(root, `VTODO`)!.components.push(...setAside)
+  if (before) {
+    findMaster(root, `VTODO`)!.components.push(...setAside)
+    const orphaned = orphanedReminder(before, readTodo(root)!)
+    if (orphaned) return { success: false, output: null, error: orphaned }
+  }
   const ics = serializeIcal(parsed.output)
   // The list is where the task lives, not a property of the text, so it is carried over as given.
   const listHref = edit.listHref ?? task.listHref
@@ -291,8 +308,9 @@ export function editTask(task: Task, edit: TaskEdit, now: Date): EditResult {
 function toPatch(task: Task, edit: TaskEdit): TodoPatch {
   const patch: TodoPatch = {}
   // Unchanged fields stay out of the patch, so lines another client wrote keep their bytes.
-  if (edit.title !== undefined) patch.summary = edit.title
-  // Empty notes remove the line; an empty `DESCRIPTION:` would be left otherwise.
+  // An empty title or empty notes remove the line; an empty `SUMMARY:` or `DESCRIPTION:` would be
+  // left otherwise. A task with no SUMMARY reads with an empty title.
+  if (edit.title !== undefined) patch.summary = edit.title === `` ? null : edit.title
   if (edit.notes !== undefined && edit.notes !== task.notes) {
     patch.description = edit.notes === `` ? null : edit.notes
   }
@@ -321,6 +339,26 @@ function alarmsOf(root: IcalComponent): Alarm[] {
 function alarmsOfTask(task: Task): Alarm[] {
   const parsed = parseIcal(task.ics)
   return parsed.success ? alarmsOf(parsed.output) : []
+}
+
+/**
+ * The refusal for a reminder that counts from a date the edit removed. `patchTodo` refuses this
+ * for the reminders it sees, but not for the ones `editTask` set aside and put back after it, such
+ * as an EMAIL one. A reminder whose date was already missing before the edit is left alone, as
+ * `patchTodo` leaves it.
+ */
+function orphanedReminder(before: Todo, after: Todo): string | undefined {
+  for (const { trigger } of after.alarms) {
+    if (trigger?.kind !== AlarmTriggerKind.Relative) continue
+    const end = trigger.related === AlarmRelated.End
+    if (end ? !before.due || after.due : !before.start || after.start) continue
+    return `a reminder counted from the ${end ? `end` : `start`} (${trigger.duration}) needs ${
+      end ? `DUE` : `DTSTART`
+    } on the todo; to clear ${
+      end ? `DUE` : `DTSTART`
+    }, change or remove the reminder in the same edit`
+  }
+  return undefined
 }
 
 /** A reminder the editor can write: DISPLAY or AUDIO, with a trigger. */

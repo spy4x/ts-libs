@@ -4,6 +4,7 @@
 import { assert, assertEquals, assertMatch, assertRejects, assertStrictEquals } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 import {
+  type CalDavClient,
   type CalDavClientOptions,
   CalDavErrorCode,
   type CalDavResult,
@@ -798,6 +799,26 @@ describe("writes", () => {
       assertEquals([error.code, error.status], [code, status], String(status))
     }
   })
+
+  // A fragment never reaches the server, so a write to `…#x` would land on `…` instead. `#` alone
+  // leaves `URL.hash` empty, which is why the bare `#` is a case of its own.
+  const fragmentWrites: [string, (client: CalDavClient, url: string) => Promise<unknown>][] = [
+    ["createObject", (client, url) => client.createObject(url, ICS)],
+    ["updateObject", (client, url) => client.updateObject(url, ICS, `"1"`)],
+    ["deleteObject", (client, url) => client.deleteObject(url, `"1"`)],
+    ["updateCalendar", (client, url) => client.updateCalendar(url, { displayName: "Renamed" })],
+    ["deleteCalendar", (client, url) => client.deleteCalendar(url)],
+  ]
+  for (const [method, write] of fragmentWrites) {
+    it(`${method} refuses a URL with a fragment, an empty one included, before sending`, async () => {
+      const { client, seen } = setup(() => new Response(null, { status: 204 }))
+      for (const url of [`${INBOX}#event%40x`, `${INBOX}#`, `${TASK}#`]) {
+        const result = await write(client, url) as CalDavResult<unknown>
+        assertEquals(failure(result).code, CalDavErrorCode.InvalidArgument, url)
+      }
+      assertEquals(seen.length, 0)
+    })
+  }
 })
 
 describe("calendars", () => {
@@ -995,6 +1016,24 @@ describe("calendar subscriptions", () => {
     assertEquals(failure(await client.readSubscription!(HOLIDAYS)).code, CalDavErrorCode.TooLarge)
   })
 
+  it("measures the split export in bytes, not characters, against the bound", async () => {
+    // "€" is 3 bytes in UTF-8 and 1 UTF-16 code unit. 10 events share a zone of about 14 KB: split,
+    // they hold about 120 KB, past 4 × 20 KB, while their character count stays under it.
+    const padding = Array.from({ length: 200 }, (_, i) => `X-PAD-${i}:${"€".repeat(20)}`)
+    const events = Array.from({ length: 10 }, (_, i) => [
+      "BEGIN:VEVENT",
+      `UID:e${i}`,
+      "DTSTART;TZID=America/New_York:20261224T090000",
+      "END:VEVENT",
+    ])
+    const feed = feedOf(zone("America/New_York", ...padding), ...events)
+    assert(new TextEncoder().encode(feed).byteLength < 20_000, "the feed itself fits the limit")
+    // Each entry is no longer than the whole feed, so counting characters stays under the bound.
+    assert(feed.length * events.length < 4 * 20_000, "a character count would pass")
+    const { client } = setup(() => new Response(feed), { maxResponseBytes: 20_000 })
+    assertEquals(failure(await client.readSubscription!(HOLIDAYS)).code, CalDavErrorCode.TooLarge)
+  })
+
   it("fails with Malformed for an export that is not one VCALENDAR", async () => {
     for (
       const body of [
@@ -1054,14 +1093,15 @@ describe("calendar subscriptions", () => {
 describe("a caller's signal", () => {
   it("rejects at once with the signal's reason when it aborts mid-request, and aborts the fetch", async () => {
     // The client's timeout is far away, so only the caller's signal can end the call in time.
-    const { client, seen } = setup(() => new Promise<Response>(() => {}), { timeoutMs: 3_000 })
+    // Five seconds of slack for a loaded machine, against a timeout six times as far.
+    const { client, seen } = setup(() => new Promise<Response>(() => {}), { timeoutMs: 30_000 })
     const caller = new AbortController()
     const reason = new Error("the user left")
     const started = Date.now()
     const pending = client.getObject(TASK, { signal: caller.signal })
     setTimeout(() => caller.abort(reason), 10)
     assertStrictEquals(await assertRejects(() => pending), reason)
-    assert(Date.now() - started < 1_000, "the call waited for the client's timeout")
+    assert(Date.now() - started < 5_000, "the call waited for the client's timeout")
     assert(seen[0].signal?.aborted, "the fetch was not aborted, so its socket stays open")
   })
 
@@ -1069,7 +1109,7 @@ describe("a caller's signal", () => {
     const { client } = setup(
       () =>
         new Response(new ReadableStream<Uint8Array>({ pull: () => new Promise<void>(() => {}) })),
-      { timeoutMs: 3_000 },
+      { timeoutMs: 30_000 },
     )
     const caller = new AbortController()
     const reason = new Error("the user left")
@@ -1077,7 +1117,7 @@ describe("a caller's signal", () => {
     const pending = client.getObject(TASK, { signal: caller.signal })
     setTimeout(() => caller.abort(reason), 10)
     assertStrictEquals(await assertRejects(() => pending), reason)
-    assert(Date.now() - started < 1_000, "the call waited for the client's timeout")
+    assert(Date.now() - started < 5_000, "the call waited for the client's timeout")
   })
 
   it("rejects every method with the reason of an already aborted signal, sending nothing", async () => {
@@ -1130,6 +1170,16 @@ describe("limits", () => {
     assertEquals(failure(await client.getObject(TASK)).code, CalDavErrorCode.TooLarge)
   })
 
+  it("aborts the fetch when the call ends before its timeout, so no request outlives it", async () => {
+    // The body reader ends this call long before the client's timeout would abort the fetch.
+    const { client, seen } = setup(() => new Response("x".repeat(2048), { status: 200 }), {
+      maxResponseBytes: 1024,
+      timeoutMs: 3_000,
+    })
+    assertEquals(failure(await client.getObject(TASK)).code, CalDavErrorCode.TooLarge)
+    assert(seen[0].signal?.aborted, "the fetch was not aborted, so its socket stays open")
+  })
+
   it("times out a slow trickle at the call deadline and aborts the fetch", async () => {
     // Each chunk arrives well inside a per-chunk budget, so only a whole-call deadline stops it.
     // The stream errors when the fetch's signal aborts, as a real fetch body does.
@@ -1157,8 +1207,63 @@ describe("limits", () => {
     const started = Date.now()
     const error = failure(await client.getObject(TASK))
     assertEquals(error.code, CalDavErrorCode.Timeout)
-    assert(Date.now() - started < 1000, "the call outlived its deadline")
+    // Five seconds of slack for a loaded machine; without the deadline the trickle never ends.
+    assert(Date.now() - started < 5_000, "the call outlived its deadline")
     assert(seen[0].signal?.aborted, "the fetch was not aborted, so its socket stays open")
+  })
+
+  it("times out a body that stalls past the call deadline, even when it ignores the fetch's signal", async () => {
+    // The body sends nothing for ten seconds, then ends. It never watches the fetch's signal, so
+    // only the body reader's own deadline can stop the read in time. Without it the read succeeds.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const { client } = setup(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull: (controller) =>
+              new Promise<void>((resolve) => {
+                timer = setTimeout(() => {
+                  controller.close()
+                  resolve()
+                }, 10_000)
+              }),
+            cancel: () => clearTimeout(timer),
+          }),
+          { status: 200 },
+        ),
+      { timeoutMs: 60 },
+    )
+    const started = Date.now()
+    assertEquals(failure(await client.getObject(TASK)).code, CalDavErrorCode.Timeout)
+    assert(Date.now() - started < 5_000, "the call outlived its deadline")
+  })
+
+  it("times out a trickle past the call deadline, even when it ignores the fetch's signal", async () => {
+    // One byte every 5 ms, far inside any per-chunk budget, ending only after ten seconds: a stall
+    // budget alone lets it finish, so only a whole-read deadline stops it at 60 ms.
+    let sent = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const { client } = setup(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull: (controller) =>
+              new Promise<void>((resolve) => {
+                timer = setTimeout(() => {
+                  if (++sent > 2_000) controller.close()
+                  else controller.enqueue(new TextEncoder().encode("X"))
+                  resolve()
+                }, 5)
+              }),
+            cancel: () => clearTimeout(timer),
+          }),
+          { status: 200 },
+        ),
+      { timeoutMs: 60 },
+    )
+    const started = Date.now()
+    assertEquals(failure(await client.getObject(TASK)).code, CalDavErrorCode.Timeout)
+    assert(Date.now() - started < 5_000, "the call outlived its deadline")
   })
 
   it("times out a request that never answers", async () => {

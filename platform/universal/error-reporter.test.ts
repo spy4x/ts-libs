@@ -1,5 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { assertLinearGrowth } from "@integration-testing"
 import {
   createErrorReporter,
   type ErrorReporterOptions,
@@ -8,6 +9,7 @@ import {
   scrubText,
   scrubUrl,
 } from "./error-reporter.ts"
+import { SCHEMELESS_CREDENTIALS, SPACE_IN_PASSWORD } from "./error-reporter-patterns.ts"
 
 const DSN = "https://abc123@errors.example.com/7"
 
@@ -273,6 +275,16 @@ describe("a report's free text", () => {
     expect(body).not.toContain("REST")
   })
 
+  it("sends nothing of a password in a message line read as a Firefox frame", async () => {
+    for (const line of ["postgres://app:12/REST@db/app:1:2", "app:12/REST@db/app:1:2"]) {
+      const { sent, reporter } = setup()
+
+      await reporter.report(new Error(`boom\n${line}`))
+
+      expect(String(sent[0].init.body)).not.toContain("REST")
+    }
+  })
+
   it("masks a secret in the name of the thrown error type", async () => {
     const { sent, reporter } = setup()
     const error = new Error("x")
@@ -283,34 +295,35 @@ describe("a report's free text", () => {
     expect(String(sent[0].init.body)).not.toContain("TYPEX")
   })
 
-  it("masks a 100,000-character message in under a second, cut to a fixed length", async () => {
-    const { sent, reporter } = setup()
-    const error = new Error("a-".repeat(50_000))
-    error.stack = `Error: x\n    at ${"b-".repeat(400)} (https://app.example.com/a.js:1:1)`
+  it("masks a 100,000-character message in linear time, cut to a fixed length", async () => {
+    const reportOf = async (size: number) => {
+      const { sent, reporter } = setup()
+      const error = new Error("a-".repeat(size / 2))
+      error.stack = `Error: x\n    at ${"b-".repeat(400)} (https://app.example.com/a.js:1:1)`
+      await reporter.report(error)
+      return sent
+    }
+    await assertLinearGrowth(reportOf, { small: 10_000, large: 100_000 })
 
-    const started = performance.now()
-    await reporter.report(error)
-    const elapsed = performance.now() - started
-
-    expect(elapsed).toBeLessThan(1000)
+    const sent = await reportOf(100_000)
     const value = eventOf(sent[0]).exception.values[0]
     expect(value.value.length).toBeLessThanOrEqual(4000)
     expect(value.stacktrace.frames[0].function.length).toBeLessThanOrEqual(200)
   })
 
-  it("reads a 400,000-character stack in under a second, keeping at most 50 frames", async () => {
+  it("reads a stack in linear time, keeping at most 50 frames", async () => {
+    await assertLinearGrowth(async (size) => {
+      const slow = new Error("x")
+      slow.stack = "@:".repeat(size / 2)
+      await setup().reporter.report(slow)
+    }, { small: 40_000, large: 400_000 })
+
     const { sent, reporter } = setup()
-    const slow = new Error("x")
-    slow.stack = "@:".repeat(200_000)
     const deep = new Error("y")
     deep.stack = `Error: y\n${"    at f (https://app.example.com/a.js:1:1)\n".repeat(80)}`
-
-    const started = performance.now()
-    await reporter.report(slow)
-    expect(performance.now() - started).toBeLessThan(1000)
     await reporter.report(deep)
 
-    expect(eventOf(sent[1]).exception.values[0].stacktrace.frames.length).toBe(50)
+    expect(eventOf(sent[0]).exception.values[0].stacktrace.frames.length).toBe(50)
   })
 })
 
@@ -440,6 +453,62 @@ describe("scrubUrl", () => {
     expect(scrubUrl("/assets/a.js?v=SECRETX")).toBe("/assets/a.js")
     expect(scrubUrl("a.js#SECRETX")).toBe("a.js")
   })
+
+  it("keeps a Vite dev address whose path starts with an at sign after the port", () => {
+    expect(scrubUrl("http://localhost:5173/@fs/app/src/main.ts")).toBe(
+      "http://localhost:5173/@fs/app/src/main.ts",
+    )
+    expect(scrubUrl("http://localhost:5173/node_modules/.pnpm/react@18.3.1/index.js")).toBe(
+      "http://localhost:5173/node_modules/.pnpm/react@18.3.1/index.js",
+    )
+  })
+
+  it("keeps the origin and path of an address with a colon and an at sign in its query", () => {
+    expect(scrubUrl("https://app.example.com/page?t=12:30&u=bob@x.com")).toBe(
+      "https://app.example.com/page",
+    )
+    expect(scrubUrl("http://host/x?a=1:2@b")).toBe("http://host/x")
+  })
+
+  it("shows nothing of a password with a question mark or an at sign before a slash", () => {
+    expect(scrubUrl("https://app:12?REST@db/app")).toBe("https://<REDACTED>")
+    expect(scrubUrl("https://app:12@RE/ST@db/app")).toBe("https://<REDACTED>")
+  })
+
+  it("shows nothing of a non-web address whose at sign stands in a later segment", () => {
+    for (
+      const url of [
+        "postgres://app:12/x/REST@db/app",
+        "postgres://app:12//REST@db/app",
+        "postgres://app:12/REST/@db",
+        "postgres://app:12/@REST@db",
+        "postgres://a/b/c:REST@db",
+      ]
+    ) expect(scrubUrl(url)).toBe("postgres://<REDACTED>")
+  })
+
+  // The price of keeping Vite addresses: the platform reads this as host, port and path.
+  it("keeps an https address with a port and an at sign in a later segment", () => {
+    expect(scrubUrl("https://app:12/x/REST@db/app")).toBe("https://app:12/x/REST@db/app")
+  })
+
+  it("checks colons and slashes in linear time", async () => {
+    for (const scheme of ["a", "https"]) {
+      const shapes = [
+        (size: number) => `${scheme}://${":".repeat(size)}`,
+        (size: number) => `${scheme}://x/${":".repeat(size)}`,
+        (size: number) => `${scheme}://x:${"/".repeat(size)}`,
+        (size: number) => `${scheme}://x:1/${"@".repeat(size)}`,
+      ]
+      for (const shape of shapes) {
+        await assertLinearGrowth((size) => scrubUrl(shape(size)), {
+          small: 10_000,
+          large: 100_000,
+          label: shape(4),
+        })
+      }
+    }
+  })
 })
 
 describe("scrubText", () => {
@@ -475,11 +544,82 @@ describe("scrubText", () => {
     })
   }
 
-  it("masks 4,000 characters of repeated secret names in under 200 ms", () => {
-    const started = performance.now()
-    scrubText("otp-".repeat(1000))
+  const leaking: [string, string][] = [
+    ["an authorization value after an equals sign", "authorization=Basic abc,REST"],
+    ["a password with a space in a URL", "connect postgres://app:pa ssREST@db/app failed"],
+    ["a quoted password whose quote never closes", 'password="a REST'],
+    ["a single-quoted password whose quote never closes", "password='a REST"],
+    ["an address that starts with two slashes", "connect //app:REST@db/app failed"],
+    ["an address without a scheme", "connect app:REST@db.example.com:5432/app failed"],
+    ["an address whose scheme follows an underscore", "x _postgres://app:REST@db/app"],
+    ["an address whose scheme follows a digit", "x 1postgres://app:REST@db/app"],
+    ["a password named after an address", "postgres://host,password: REST"],
+  ]
+  for (const [name, text] of leaking) {
+    it(`shows nothing of ${name}`, () => {
+      expect(scrubText(text)).not.toContain("REST")
+    })
+  }
 
-    expect(performance.now() - started).toBeLessThan(200)
+  it("keeps the host of an address without a scheme, and package specifiers", () => {
+    expect(scrubText("connect app:REST@db.example.com:5432/app failed")).toBe(
+      "connect <REDACTED>@db.example.com:5432/app failed",
+    )
+    expect(scrubText("cannot load npm:react@18.3.1 or jsr:@std/assert@1.0.0")).toBe(
+      "cannot load npm:react@18.3.1 or jsr:@std/assert@1.0.0",
+    )
+    expect(scrubText("load node:fs@x or write to mailto:bob@example.com")).toBe(
+      "load node:fs@x or write to mailto:bob@example.com",
+    )
+  })
+
+  it("keeps the field name before an address without a scheme", () => {
+    expect(scrubText("url=app:REST@db")).toBe("url=<REDACTED>@db")
+  })
+
+  for (const [name, space] of [["spaces", " "], ["tabs", "\t"]]) {
+    it(`masks an address followed by ${name} in linear time`, async () => {
+      await assertLinearGrowth(
+        (size) => scrubText(`invalid redirect a://a:${space.repeat(size)}`),
+        {
+          small: 400,
+          large: 4000,
+        },
+      )
+    })
+  }
+
+  it("matches the worst shapes with each new pattern in linear time", async () => {
+    const inputs = [
+      ...`=,;:"'({ \t`.split("").map((c) => (size: number) => c.repeat(size)),
+      ...["a:", "a=", "=a:", "a://a: ", "a://a:\t", "_a://", "//a:", " a:/"].map(
+        (unit) => (size: number) => unit.repeat(size / unit.length),
+      ),
+      (size: number) => `a://a:${" ".repeat(size)}`,
+    ]
+    for (const pattern of [SPACE_IN_PASSWORD, SCHEMELESS_CREDENTIALS]) {
+      for (const input of inputs) {
+        await assertLinearGrowth((size) => input(size).replace(pattern, ""), {
+          small: 10_000,
+          large: 100_000,
+          label: `${pattern.source} on ${JSON.stringify(input(8))}`,
+        })
+      }
+    }
+  })
+
+  it("masks the new shapes, cut to 4,000 characters, in linear time", async () => {
+    for (const unit of ["a:", "a://a: ", 'password="', "_a://", "a ", "//a:"]) {
+      await assertLinearGrowth((size) => scrubText(unit.repeat(size / unit.length)), {
+        small: 10_000,
+        large: 100_000,
+        label: unit,
+      })
+    }
+  })
+
+  it("masks repeated secret names in linear time", async () => {
+    await assertLinearGrowth((size) => scrubText("otp-".repeat(size)), { small: 100, large: 1000 })
   })
 
   it("masks a secret value whose name holds more than 40 characters before the secret word", () => {
@@ -871,15 +1011,10 @@ describe("scrubText on generated messages", () => {
 
   /**
    * The shapes in which a marker is shown, on `main` as well as here. `shape` is matched against
-   * the message, and `shows` lists the markers that message may show.
+   * the message, and `shows` lists the markers that message may show. None is left: a space in the
+   * password, the last one, is masked since #982.
    */
-  const STILL_SHOWN: { why: string; shape: RegExp; shows: string[] }[] = [
-    {
-      why: "a space in the password ends the address, and no pattern takes the next word for one",
-      shape: /app:40917 zqpwtail@/,
-      shows: ["40917", "zqpwtail", "zqinva", "zqinvb", "zqcode", "zqmail", "zqdom"],
-    },
-  ]
+  const STILL_SHOWN: { why: string; shape: RegExp; shows: string[] }[] = []
 
   it("shows no marker of a secret position, but in the shapes listed as still shown", () => {
     const messages = generatedMessages()
@@ -940,6 +1075,19 @@ describe("secrets known by their shape", () => {
     expect(scrubText(`x -----BEGIN ${"RSA PRIVATE"} KEY-----\nS3CRabc`)).toBe("x <REDACTED>")
   })
 
+  it("masks a PGP private key block to its end line", () => {
+    const kind = "PGP PRIVATE"
+    const block =
+      `-----BEGIN ${kind} KEY BLOCK-----\n\nS3CRabc\n=S3CR\n-----END ${kind} KEY BLOCK-----`
+    expect(scrubText(`echo '${block}' > k`)).toBe(`echo '<REDACTED>' > k`)
+  })
+
+  it("masks a PEM key whose end line adds BLOCK to the end of the text", () => {
+    const kind = "RSA PRIVATE"
+    const pem = `-----BEGIN ${kind} KEY-----\nS3CRabc\n-----END ${kind} KEY BLOCK-----\nS3CRdef`
+    expect(scrubText(`x ${pem}`)).toBe("x <REDACTED>")
+  })
+
   it("keeps words that only look like a prefix", () => {
     const text = "task-runner ask_live_x ghp_short sk-learn AKIA"
     expect(scrubText(text)).toBe(text)
@@ -984,6 +1132,65 @@ describe("scrubCommand", () => {
       "aws configure set aws_secret_access_key S3CR15",
       "aws configure set aws_secret_access_key <REDACTED>",
     ],
+    ["-u user:password right after a double quote", `sh -c "-u a:S3CR16"`, `sh -c "-u <REDACTED>`],
+    ["-u user:password right after a single quote", "echo 'x'-u a:S3CR17", "echo 'x'-u <REDACTED>"],
+    [
+      "a secret flag after a flag that takes no value",
+      "x --password-stdin --token S3CR18",
+      "x --password-stdin --token <REDACTED>",
+    ],
+    [
+      "a value attached to a stdin flag",
+      "x --password-stdin=S3CR19",
+      "x --password-stdin=<REDACTED>",
+    ],
+    [
+      "an Authentication setting that is no yes or no",
+      "x PasswordAuthentication=S3CR20",
+      "x PasswordAuthentication=<REDACTED>",
+    ],
+    ["a secret name whose value is no", "DB_PASS=no x", "DB_PASS=<REDACTED> x"],
+    ["curl's numeric user:password", "curl -u 1000:31337 h", "curl -u <REDACTED> h"],
+    [
+      "curl's numeric user:password run by docker",
+      "docker run i curl -u 1:31337 h",
+      "docker run i curl -u <REDACTED> h",
+    ],
+    [
+      "curl's numeric user:password after a file named docker",
+      "curl -o docker.tgz -u 1000:31337 https://h/",
+      "curl -o docker.tgz -u <REDACTED> https://h/",
+    ],
+    [
+      "curl's numeric user:password after an address naming docker",
+      "curl https://download.docker.com/x.tgz -u 1000:31337",
+      "curl https://download.docker.com/x.tgz -u <REDACTED>",
+    ],
+    [
+      "curl's numeric user:password after a header naming docker",
+      "curl -H 'X-Tool: docker' -u 1000:31337 h",
+      "curl -H 'X-Tool: docker' -u <REDACTED> h",
+    ],
+    [
+      "curl's numeric user:password after a docker substitution",
+      "curl $(docker inspect x) -u 1000:31337 h",
+      "curl $(docker inspect x) -u <REDACTED> h",
+    ],
+    [
+      "a numeric user:password of another tool run by docker",
+      "docker run i ftp -u 1:31337 h",
+      "docker run i ftp -u <REDACTED> h",
+    ],
+    [
+      "curl's numeric user:password in a container whose entry point is curl",
+      "docker run --entrypoint=curl i -u 1:31337 h && docker run --entrypoint=curl -u 1:31337 i h",
+      "docker run --entrypoint=curl i -u <REDACTED> h && docker run --entrypoint=curl -u <REDACTED> i h",
+    ],
+    [
+      "a numeric user:password of a tool whose arguments name docker run",
+      "upload --via docker run -u 1:31337 h",
+      "upload --via docker run -u <REDACTED> h",
+    ],
   ]
   for (const [name, command, masked] of leaks) {
     it(`masks ${name}`, () => {
@@ -997,15 +1204,42 @@ describe("scrubCommand", () => {
     expect(scrubCommand(command)).toBe(command)
   })
 
+  it("keeps the word after --password-stdin and --with-token, which take no value", () => {
+    const command =
+      "echo x | docker login -u a --password-stdin r && gh auth login --with-token < t"
+    expect(scrubCommand(command)).toBe(command)
+  })
+
+  it("keeps the yes or no of an ssh Authentication option", () => {
+    const command = `ssh -o PasswordAuthentication=no -o "PubkeyAuthentication=yes" h`
+    expect(scrubCommand(command)).toBe(command)
+  })
+
+  it("keeps the uid:gid of docker's and podman's -u and --user", () => {
+    const command = "docker run -u 1000:1000 i && podman exec --user 0:0 c ls"
+    expect(scrubCommand(command)).toBe(command)
+    const prefixed = "sudo DOCKER_HOST=x docker run --rm -it -u 1000:1000 i"
+    expect(scrubCommand(prefixed)).toBe(prefixed)
+  })
+
   it("matches a secret flag only at the start of a word", () => {
     expect(scrubCommand("echo x-secret-y > k")).toBe("echo x-secret-y > k")
   })
 
-  it("masks 4,000 characters of repeated flags and names in under 200 ms", () => {
-    const started = performance.now()
-    scrubCommand("--token-".repeat(500))
-    scrubCommand("a_key_".repeat(700))
-    scrubCommand(`mysql ${" -x".repeat(1300)}`)
-    expect(performance.now() - started).toBeLessThan(200)
+  it("masks repeated flags and names in linear time", async () => {
+    // Sizes in characters, below the 4,000 that `scrubText` cuts to: past the cut, a quadratic
+    // pattern would look capped.
+    const shapes = [
+      (size: number) => "--token-".repeat(size / 8),
+      (size: number) => "a_key_".repeat(size / 6),
+      (size: number) => `mysql ${" -x".repeat(size / 3)}`,
+    ]
+    for (const shape of shapes) {
+      await assertLinearGrowth((size) => scrubCommand(shape(size)), {
+        small: 390,
+        large: 3_900,
+        label: shape(8),
+      })
+    }
   })
 })

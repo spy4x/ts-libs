@@ -1,11 +1,12 @@
 /**
- * The JSON request the social and publishing clients (`mastodon.ts`, `bluesky.ts`, `hashnode.ts`,
- * `linkedin.ts`) share: one place for the redirect refusal, the byte caps, the secret redaction,
+ * The JSON request every social, publishing and public-read client (`mastodon.ts`, `bluesky.ts`,
+ * `hashnode.ts`, `linkedin.ts`, `devto.ts`, `reddit.ts`, `hackernews.ts`) shares: one place for the redirect refusal, the byte caps, the secret redaction,
  * the `429` and `Retry-After` handling and the rule that a request which is not idempotent is
  * never sent again after a `5xx` or a lost answer. Each client keeps only what differs: its URL,
  * its headers and how it reads the answer.
  *
- * Not an entry point: nothing here is exported from the package.
+ * Not an entry point: only the type `JsonClientOptions`, which every client's options extend, is
+ * exported from the package, through `mod.ts`.
  *
  * @module
  */
@@ -38,7 +39,7 @@ const POLICY: RetryPolicy = {
   jitterRatio: 0.2,
 }
 
-/** The transport settings every client of this kind takes. */
+/** The transport settings every social, publishing and public-read client here takes. */
 export interface JsonClientOptions {
   /** Defaults to `globalThis.fetch`. */
   fetch?: typeof fetch
@@ -65,12 +66,24 @@ export interface JsonRequest {
   readBody?: boolean
   /** Values that must never appear in an error: the token, a client secret, a code. */
   secrets: readonly string[]
+  /** What replaces each secret in an error; {@link REDACTED} by default. */
+  redactAs?: string
   /**
    * Picks the provider's own message out of an error body; `undefined` when it has none. By
-   * default, `error` and `message` joined with ": " (Mastodon's and Bluesky's shape).
+   * default, `error` and `message` joined with ": " (Mastodon's and Bluesky's shape). `null`: the
+   * error body is released unread, so no provider text reaches the message.
    */
-  detail?: (body: unknown) => string | undefined
+  detail?: ((body: unknown) => string | undefined) | null
+  /** Added to the message of an HTTP failure with this status when the body gives no detail. */
+  hints?: Readonly<Record<number, string>>
 }
+
+/**
+ * The fields of a public read (`reddit.ts`, `hackernews.ts`): a `GET` that changes nothing, so a
+ * `5xx`, a timeout and a lost answer are retried; no secret; and an error body is released
+ * unread, so a message carries only the status and the caller's hint, never provider text.
+ */
+export const PUBLIC_READ = { method: "GET", idempotent: true, secrets: [], detail: null } as const
 
 /** Reads `{ error?, message? }`; anything else reads as no detail. */
 const errorAndMessage = (body: unknown): string | undefined => {
@@ -92,10 +105,25 @@ export type JsonOutcome =
     retryAfterMs?: number
   }
 
-/** Removes control characters and every secret from provider text, then caps it. */
-export const cleanText = (text: string, secrets: readonly string[]): string => {
+/**
+ * Replaces `secret` in `text` with `marker`, both as it is and URL-encoded, since a provider that
+ * echoes a query string or a form body echoes the encoded form.
+ */
+export const redactSecret = (text: string, secret: string, marker: string = REDACTED): string => {
+  if (secret === "") return text
+  const clean = text.split(secret).join(marker)
+  const encoded = encodeURIComponent(secret)
+  return encoded === secret ? clean : clean.split(encoded).join(marker)
+}
+
+/** Removes control characters from provider text, replaces every secret with `marker`, caps it. */
+export const cleanText = (
+  text: string,
+  secrets: readonly string[],
+  marker: string = REDACTED,
+): string => {
   let clean = text.replace(/\p{Cc}+/gu, " ")
-  for (const secret of secrets) if (secret !== "") clean = clean.split(secret).join(REDACTED)
+  for (const secret of secrets) clean = redactSecret(clean, secret, marker)
   clean = clean.trim()
   return clean.length > MAX_MESSAGE_CHARS ? `${clean.slice(0, MAX_MESSAGE_CHARS)}...` : clean
 }
@@ -158,13 +186,18 @@ const isRedirect = (response: Response): boolean =>
 
 const describeHttpFailure = async (response: Response, request: JsonRequest) => {
   let detail = ""
-  try {
-    const body = await readBoundedJson(response, { maxBytes: MAX_ERROR_BYTES, timeoutMs: 5_000 })
-    const text = (request.detail ?? errorAndMessage)(body)
-    if (text !== undefined) detail = cleanText(text, request.secrets)
-  } catch {
-    // `readBoundedJson` cancels the body on every failure it throws for.
+  if (request.detail === null) {
+    await releaseResponseBody(response).catch(() => undefined)
+  } else {
+    try {
+      const body = await readBoundedJson(response, { maxBytes: MAX_ERROR_BYTES, timeoutMs: 5_000 })
+      const text = (request.detail ?? errorAndMessage)(body)
+      if (text !== undefined) detail = cleanText(text, request.secrets, request.redactAs)
+    } catch {
+      // `readBoundedJson` cancels the body on every failure it throws for.
+    }
   }
+  if (detail === "") detail = request.hints?.[response.status] ?? ""
   return `${request.service} answered HTTP ${response.status}${detail === "" ? "" : `: ${detail}`}`
 }
 

@@ -26,11 +26,12 @@
  * htmlWrap({ body: escapeHtml(`<p>${name}</p>`) }) // escapes the markup too
  * ```
  *
- * `brandUrl` must be an absolute `http:`, `https:` or `mailto:` URL and throws a
- * `TypeError` otherwise. Escaping leaves `javascript:alert(1)` a well-formed link —
+ * `brandUrl` must be an absolute `http:`, `https:` or `mailto:` URL in printable ASCII and
+ * throws a `TypeError` otherwise. Escaping leaves `javascript:alert(1)` a well-formed link —
  * the characters that need escaping are not the ones that make a scheme dangerous —
  * and the value comes from a caller's configuration rather than from a recipient, so
- * a wrong one is a bug to surface rather than input to sanitise.
+ * a wrong one is a bug to surface rather than input to sanitise. Pass an international
+ * address as `new URL(link).href`, which is always ASCII.
  *
  * `htmlWrap` defaults to a neutral light shell (`DEFAULT_HTML_SHELL_THEME`) —
  * white background, dark text, a plain blue link — rather than the dark navy
@@ -57,6 +58,7 @@
  *
  * @module
  */
+import { assertLink } from "./link.ts"
 
 /**
  * Escape a value for interpolation into HTML element text or a double-quoted
@@ -121,6 +123,12 @@ export interface HtmlShellOptions {
    */
   preheader?: string
   /**
+   * The document title, normally the mail's subject, written to `<title>` in `<head>` so a screen
+   * reader and a browser tab name the letter. Escaped by the shell. Omitted, the output is
+   * unchanged.
+   */
+  title?: string
+  /**
    * The letter's language, a BCP 47 tag such as `de` or `pt-BR`, written to `<html lang>` so
    * screen readers and clients read it in that language. Default `"en"`. A tag `Intl` does not
    * accept throws, and the canonical form is written.
@@ -183,7 +191,7 @@ export const DARK_HTML_SHELL_THEME: HtmlShellTheme = Object.freeze({
  * that matters is an attribute.
  *
  * @throws {TypeError} when `brandUrl` is not an absolute `http:`, `https:` or
- * `mailto:` URL, when a `theme` colour is not a `#rgb`/`#rrggbb` hex colour, or
+ * `mailto:` URL in printable ASCII, when a `theme` colour is not a `#rgb`/`#rrggbb` hex colour, or
  * when `maxWidth` is not a finite positive number. Escaping made
  * `javascript:alert(1)` a perfectly well-formed link, and a shell that quietly
  * dropped it instead would hide the same mistake; a theme colour that is not a
@@ -216,9 +224,10 @@ export function htmlWrap(options: HtmlShellOptions): string {
 
   const preheader = options.preheader === undefined ? "" : `${preheaderSpan(options.preheader)}\n`
   const html = htmlAttributes(options)
+  const title = options.title === undefined ? "" : `<title>${escapeHtml(options.title)}</title>`
 
   return `<!doctype html>
-<html ${html}><head><meta charset="utf-8"></head>
+<html ${html}><head><meta charset="utf-8">${title}</head>
 <body style="margin:0;padding:24px;background:${theme.background};color:${theme.color};
              font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;
              font-size:16px;line-height:1.6">
@@ -238,10 +247,14 @@ ${signature}
  * @throws {TypeError} when `lang` is not a BCP 47 tag or `dir` is not `"ltr"` or `"rtl"`.
  */
 function htmlAttributes(options: HtmlShellOptions): string {
-  let lang: string
+  let lang: string | undefined
   try {
     ;[lang] = Intl.getCanonicalLocales(options.lang ?? "en")
   } catch {
+    // RangeError: not a BCP 47 tag; refused below with the value named.
+  }
+  // An empty list, which a JavaScript caller can pass, canonicalises to no tag at all.
+  if (lang === undefined) {
     throw new TypeError(
       `HtmlShellOptions.lang must be a BCP 47 language tag, got ${JSON.stringify(options.lang)}`,
     )
@@ -283,10 +296,10 @@ export interface EmailButtonOptions {
  * `htmlWrap`'s `body` or `footer`.
  *
  * @throws {TypeError} when `href` is not an absolute `http:`, `https:` or `mailto:`
- * URL, or a colour is not a `#rgb`/`#rrggbb` hex colour.
+ * URL in printable ASCII, or a colour is not a `#rgb`/`#rrggbb` hex colour.
  */
 export function emailButton(options: EmailButtonOptions): string {
-  assertLinkableUrl(options.href, "EmailButtonOptions.href")
+  assertLink(options.href, "EmailButtonOptions.href")
   assertHexColor(options.background, "background", "EmailButtonOptions")
   assertHexColor(options.color, "color", "EmailButtonOptions")
   return `<table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin:16px 0"><tr><td align="center" bgcolor="${options.background}" style="border-radius:6px;background:${options.background};mso-padding-alt:12px 24px"><a href="${
@@ -309,7 +322,7 @@ function brandAnchor(
   theme: HtmlShellTheme,
 ): string {
   if (options.brandUrl === undefined) return escapedBrand
-  assertLinkableUrl(options.brandUrl)
+  assertLink(options.brandUrl, "HtmlShellOptions.brandUrl")
   return `<a href="${
     escapeHtml(options.brandUrl)
   }" style="color:${theme.linkColor};font-weight:600;text-decoration:none">${escapedBrand}</a>`
@@ -351,34 +364,6 @@ function assertPositiveFiniteWidth(value: number): void {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
     throw new TypeError(
       `HtmlShellOptions.maxWidth must be a finite positive number, got ${JSON.stringify(value)}`,
-    )
-  }
-}
-
-/** Schemes a mail client may follow from a link in a message. */
-const LINKABLE_SCHEMES = ["http:", "https:", "mailto:"]
-
-/**
- * Reject a URL whose scheme does not belong in a mail link.
- *
- * The scheme is read with `URL`, not with a prefix test: `\njavascript:alert(1)`,
- * `JaVaScript:alert(1)` and `java\0script:alert(1)` all parse to the same scheme
- * that a string comparison would miss. A relative URL has no meaning in a message
- * that is read outside any page, so it is rejected with everything else.
- */
-function assertLinkableUrl(value: string, name = "HtmlShellOptions.brandUrl"): void {
-  let parsed: URL
-  try {
-    parsed = new URL(value)
-  } catch {
-    throw new TypeError(
-      `${name} must be an absolute URL, got ${JSON.stringify(value)}`,
-    )
-  }
-  if (!LINKABLE_SCHEMES.includes(parsed.protocol)) {
-    throw new TypeError(
-      `${name} must use ${LINKABLE_SCHEMES.join(", ")}, got ` +
-        JSON.stringify(parsed.protocol),
     )
   }
 }

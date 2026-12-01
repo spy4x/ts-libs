@@ -80,6 +80,14 @@ export interface MoneyOptions {
    * prints every decimal. Read by {@link formatMoney} and {@link formatMoneyParts}.
    */
   trailingZeroDisplay?: `auto` | `stripIfInteger`
+  /**
+   * The symbol to print in place of the currency, such as `"₿"` for a coin `Intl` has no symbol
+   * for. A symbol that ends in a sign next to the digits (`"₿"`, `"CA$"`) sits where the locale puts
+   * the euro sign, `"₿1.00"` in `en`; a letter-shaped one (`"pts"`) sits where it puts a code, with
+   * the same space, `"pts 1"`. A {@link CustomCurrency} can be passed as the options whole. A
+   * blank symbol throws a `RangeError`. Read by {@link formatMoney} and {@link formatMoneyParts}.
+   */
+  symbol?: string
 }
 
 function checkedDecimals(decimals: number): number {
@@ -196,45 +204,77 @@ export function formatMoneyParts(
   const code = checkedCurrency(currency)
   const decimals = currencyDecimals(code, locale, options)
   const digits = moneyDecimalString(amount, decimals) as unknown as number
-  const { signDisplay, trailingZeroDisplay } = options
-  const formatter = moneyFormatter(code, locale, decimals, signDisplay, trailingZeroDisplay)
-  if (formatter) return formatter.formatToParts(digits)
-  // `Intl` rejects the code (`USDT`). Format with the placeholder code `XXX`, so the locale still
-  // decides where the currency goes, then print the caller's code, in capitals, in its place.
-  // `XXX` is always a valid code, so a throw here is the locale's own error: let it reach the caller.
-  const placeholder = new Intl.NumberFormat(locale, {
+  const format = (currency: string, display?: "code") =>
+    moneyFormatter(currency, locale, decimals, options, display)
+  // A stand-in code lets the locale decide where the currency and the sign go; the caller's symbol
+  // or code then replaces it. `EUR` and `XXX` are always valid codes, so a throw there is the
+  // locale's own error: let it reach the caller. `XXX` is shown as a code: Node's and Bun's CLDR
+  // give it the sign `¤`, which the locale does not space from the digits as it spaces a code.
+  const swap = (formatter: Intl.NumberFormat, value: string) =>
+    formatter.formatToParts(digits).map((part) =>
+      part.type === "currency" ? { type: part.type, value } : part
+    )
+  const codeShaped = (value: string) => swap(format("XXX", "code"), value)
+  if (options.symbol !== undefined) {
+    const symbol = checkedSymbol(options.symbol)
+    const signShaped = swap(format("EUR"), symbol)
+    const at = signShaped.findIndex((part) => part.type === "currency")
+    const chars = [...symbol]
+    const before = signShaped.findIndex((part) => part.type === "integer") > at
+    // CLDR spaces a currency from the digits when its character next to them is not a sign.
+    const edge = before ? chars[chars.length - 1] : chars[0]
+    return /\p{S}/u.test(edge) ? signShaped : codeShaped(symbol)
+  }
+  try {
+    return format(code).formatToParts(digits)
+  } catch {
+    // `Intl` rejects the code (`USDT`): print the caller's code, in capitals, where `XXX` goes.
+    return codeShaped(code)
+  }
+}
+
+function moneyFormatter(
+  currency: string,
+  locale: string,
+  decimals: number,
+  { signDisplay, trailingZeroDisplay }: MoneyOptions,
+  currencyDisplay?: "code",
+): Intl.NumberFormat {
+  return new Intl.NumberFormat(locale, {
     style: "currency",
-    currency: "XXX",
+    currency,
+    currencyDisplay,
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
     signDisplay,
     trailingZeroDisplay,
   })
-  return placeholder.formatToParts(digits).map((part) =>
-    part.type === "currency" ? { type: part.type, value: code } : part
-  )
 }
 
-/** The formatter, or `undefined` when `Intl` refuses `currency` as a code. */
-function moneyFormatter(
-  currency: string,
-  locale: string,
-  decimals: number,
-  signDisplay: MoneyOptions[`signDisplay`],
-  trailingZeroDisplay: MoneyOptions[`trailingZeroDisplay`],
-): Intl.NumberFormat | undefined {
-  try {
-    return new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency,
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-      signDisplay,
-      trailingZeroDisplay,
-    })
-  } catch {
-    return undefined
+function checkedSymbol(symbol: string): string {
+  if (symbol.trim() === "") {
+    throw new RangeError(`a currency symbol must not be blank, got ${JSON.stringify(symbol)}`)
   }
+  return symbol
+}
+
+/**
+ * `value` as a plain decimal string, or `undefined` unless it is a finite number above zero:
+ * `plainDecimal(1.2907e-5)` is `"0.000012907"`, `plainDecimal(1.5e21)` is
+ * `"1500000000000000000000"`. For a rate or a price read from JSON, kept exact as text. `String`
+ * gives the shortest text that reads back as the same number, but uses exponent notation below
+ * `1e-6` and from `1e21`; the digits are moved around the point instead.
+ */
+export function plainDecimal(value: unknown): string | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined
+  const text = String(value)
+  const match = /^(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(text)
+  if (!match) return text
+  const digits = match[1] + (match[2] ?? "")
+  const point = 1 + Number(match[3])
+  if (point <= 0) return `0.${"0".repeat(-point)}${digits}`
+  if (point >= digits.length) return digits + "0".repeat(point - digits.length)
+  return `${digits.slice(0, point)}.${digits.slice(point)}`
 }
 
 function safeAmount(amount: number): number {
@@ -620,12 +660,14 @@ export function isCurrencyCode(code: unknown): code is string {
  * A currency ISO 4217 does not list, such as a crypto coin, that a person adds to a picker. `code`
  * is 2 to 12 capital letters or digits and must not be an ISO code. `decimals` is a whole number
  * from 0 to 8: amounts stay plain safe integers, so a coin gets as many decimals as its price
- * needs, not as many as its chain uses.
+ * needs, not as many as its chain uses. `symbol`, when given, is what {@link formatMoney} and
+ * {@link currencyOptions} print instead of the code: `"₿"`. It must not be blank.
  */
 export interface CustomCurrency {
   code: string
   name: string
   decimals: number
+  symbol?: string
 }
 
 /** One row of a currency picker, from {@link currencyOptions}. */
@@ -671,6 +713,7 @@ export function currencyOptions(
   const seen = new Set<string>()
   for (const custom of extra) {
     const { code, name, decimals } = custom
+    const symbol = custom.symbol === undefined ? code : checkedSymbol(custom.symbol)
     if (!CUSTOM_CODE.test(code)) {
       throw new RangeError(
         `a custom currency code is 2 to 12 capital letters or digits, got ${code}`,
@@ -683,7 +726,7 @@ export function currencyOptions(
       throw new RangeError(`custom currency decimals must be 0 to 8, got ${decimals} for ${code}`)
     }
     seen.add(code)
-    rows.push({ code, name, symbol: code, decimals, aliases: distinctAliases([code], name) })
+    rows.push({ code, name, symbol, decimals, aliases: distinctAliases([code, symbol], name) })
   }
   const collator = new Intl.Collator(displayLocale)
   return rows.sort((a, b) => collator.compare(a.name, b.name) || collator.compare(a.code, b.code))
@@ -761,7 +804,8 @@ export function allocate(amount: number, weights: readonly number[]): number[] {
     remainders[a] === remainders[b] ? a - b : remainders[a] > remainders[b] ? -1 : 1
   )
   for (let k = 0; left > 0n; k++, left--) parts[order[k]]++
-  return parts.map((part) => part === 0n ? 0 : Number(amount < 0 ? -part : part))
+  // Negating the BigInt, not the number: a BigInt has no -0, so a zero part stays a plain 0.
+  return parts.map((part) => Number(amount < 0 ? -part : part))
 }
 
 /**
@@ -802,7 +846,8 @@ export interface ConvertMoneyOptions {
  * result past `Number.MAX_SAFE_INTEGER` is `err("unsafe")`.
  *
  * @throws {RangeError} When `amount` is not a safe integer, a code is blank, or `rate` is
- * malformed: a rate that is not a decimal string above zero, or a date that is not `YYYY-MM-DD`.
+ * malformed: a rate that is not a decimal string above zero, or a date that is not a
+ * `YYYY-MM-DD` day the calendar has.
  */
 export function convertMoney(
   amount: number,
@@ -843,8 +888,10 @@ const CROSS_RATE_DIGITS = 20
  * The rate between the two other currencies of two rates that share one: from `EUR`→`USD` and
  * `EUR`→`VND` it derives `USD`→`VND`, `left`'s other currency as the base and `right`'s as the
  * quote. Either rate may be quoted either way round. Its `date` is the older of the two, and its
- * `source` is the one source, or both joined by `", "`. The derived rate is rounded half away from
- * zero to 20 significant digits, far below a unit of any safe amount.
+ * `source` is the one source, or both joined by `", "`. A derived rate that does not end in 20
+ * significant digits is rounded up at the 20th, far below a unit of any safe amount, so an exact
+ * half-unit tie of a base→quote conversion still rounds away from zero. Converting quote→base
+ * with such a rate can still miss a tie; convert through the two published rates when that matters.
  *
  * Rates that share no currency, or both, are `err("wrong-pair")`.
  *
@@ -888,7 +935,12 @@ function readRate(
   if (!match || units === 0n) {
     throw new RangeError(`an exchange rate is a decimal string above zero, got ${rate.rate}`)
   }
-  if (!DATE_PATTERN.test(rate.date)) {
+  // A round trip through `Date` refuses a day the calendar lacks, such as 2026-02-29.
+  const day = new Date(`${rate.date}T00:00:00Z`)
+  if (
+    !DATE_PATTERN.test(rate.date) || Number.isNaN(day.getTime()) ||
+    day.toISOString().slice(0, 10) !== rate.date
+  ) {
     throw new RangeError(`an exchange rate date is YYYY-MM-DD, got ${rate.date}`)
   }
   return { base, quote, units, scale: 10n ** BigInt(match[2]?.length ?? 0) }
@@ -909,14 +961,15 @@ function divideHalfAwayFromZero(numerator: bigint, denominator: bigint): bigint 
 
 /**
  * The positive fraction `numerator / denominator` as a decimal string with at least `digits`
- * significant digits, rounded half away from zero, without trailing zeros: `(1n, 3n, 4)` is
- * `"0.3333"`.
+ * significant digits, rounded up, without trailing zeros: `(1n, 3n, 4)` is `"0.3334"`. Rounding
+ * up, not to nearest, keeps a product that is exactly half a unit at or above the half.
  */
 function significantDecimal(numerator: bigint, denominator: bigint, digits: number): string {
   const floor = 10n ** BigInt(digits - 1)
   let places = 0
   while (numerator * 10n ** BigInt(places) / denominator < floor) places++
-  const scaled = divideHalfAwayFromZero(numerator * 10n ** BigInt(places), denominator)
+  const shifted = numerator * 10n ** BigInt(places)
+  const scaled = (shifted + denominator - 1n) / denominator
   const text = scaled.toString().padStart(places + 1, `0`)
   const cut = text.length - places
   const fraction = text.slice(cut).replace(/0+$/, ``)

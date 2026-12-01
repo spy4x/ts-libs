@@ -147,21 +147,17 @@
  * - **A signals binding.** The client transport is deliberately signal-free, so it
  *   is testable without Preact. A binding over `onStatus`/`onChange` belongs in
  *   `preact-components`.
- * - **An SSE or long-poll transport.** The name is the design doc's, chosen so
- *   "adding SSE or long-polling later does not make the name a lie"
- *   (`docs/design/realtime-websockets.md:68`); the reason it is not built is ADR
- *   002:76-82 ("One mechanism") — no second, lower-guarantee lane before a
- *   stream-shaped feed justifies one. The ports would accept such a transport; this
- *   package does not ship one.
- * - **A server upgrade adapter.** `apps/api` owns wrapping its own framework's
+ * - **An SSE or long-poll transport.** It is not built because one mechanism is enough:
+ *   no second, lower-guarantee lane before a stream-shaped feed justifies one.
+ *   The ports would accept such a transport; this package does not ship one.
+ * - **A server upgrade adapter.** The host app's server owns wrapping its own framework's
  *   upgraded socket (Hono's, `Deno.upgradeWebSocket`'s, or another's) into
  *   `ManagedSocket` for `registry.attach`, because only the host knows its
  *   upgrade path and its cookie handling. The _client_ side is different: a
  *   browser `WebSocket` has exactly one shape, so this package ships that
  *   adapter itself (`web-socket-adapter.ts`).
- * - **Hint coalescing.** The design doc leaves it open whether a group under rapid
- *   writes should emit at most one hint per client per interval
- *   (`docs/design/realtime-websockets.md:131-132`). `AggregateNotifier` sends one
+ * - **Hint coalescing.** Whether a group under rapid writes should emit at most one
+ *   hint per client per interval is left open. `AggregateNotifier` sends one
  *   hint per committed change; a host that wants coalescing can batch before
  *   calling it, and the client is unaffected because it pulls the latest state
  *   either way. Deliberately not built on speculation.

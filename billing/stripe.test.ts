@@ -155,6 +155,14 @@ describe("createStripeBilling", () => {
         .toThrow("toleranceSeconds must be a positive finite number")
     }
   })
+
+  it("refuses a request timeout that is not a positive number, which would never time out", () => {
+    const base = { secretKey: SECRET_KEY, webhookSecret: WEBHOOK_SECRET, plans: PLANS }
+    for (const requestTimeoutMs of [Number.NaN, Number.POSITIVE_INFINITY, 0, -1]) {
+      expect(() => createStripeBilling({ ...base, requestTimeoutMs }))
+        .toThrow("requestTimeoutMs must be a positive number")
+    }
+  })
 })
 
 describe("createCheckout", () => {
@@ -349,6 +357,38 @@ describe("createCheckout", () => {
     }).createCheckout(request)
     expect(timedOut.ok === false && timedOut.error.message)
       .toBe("Stripe did not answer within 1234 ms")
+  })
+
+  it("aborts a Stripe call that never answers once the request timeout passes", async () => {
+    // Settles only when the signal it was given aborts: without one it fails at once.
+    const hung =
+      ((_input: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          const signal = init?.signal
+          if (!signal) return reject(new TypeError("no abort signal"))
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+        })) as typeof fetch
+    const result = await billing({ requestTimeoutMs: 20, fetch: hung }).createCheckout({
+      planId: "pro",
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+    })
+    expect(result).toEqual({
+      ok: false,
+      error: { code: "network_error", message: "Stripe did not answer within 20 ms", status: null },
+    })
+  })
+
+  it("reads no answer over 256 KiB, reporting it as malformed", async () => {
+    const { fetcher } = fakeFetch(() =>
+      json({ id: "cs_big", url: "https://checkout.stripe.com/c/big", pad: "x".repeat(300 * 1024) })
+    )
+    const result = await billing({ fetch: fetcher }).createCheckout({
+      planId: "pro",
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+    })
+    expect(result.ok === false && result.error.code).toBe("malformed_response")
   })
 
   it("reports a 2xx answer without a session URL as malformed", async () => {
@@ -574,6 +614,7 @@ describe("parseEvent: Stripe's recorded payloads", () => {
     planId: "pro",
     priceId: "price_1MowQULkdIwHu7ixraBm864M",
     currentPeriodEnd: new Date(1682288167 * 1000),
+    cancelAt: null,
     trialEnd: null,
     quantity: 1,
     reference: "acct_42",
@@ -729,6 +770,37 @@ describe("parseEvent: mapping edge cases", () => {
     })
   })
 
+  it("reports an end scheduled on a custom date as cancelAt, not as renewing", async () => {
+    const event = parsedEvent(
+      await parseEdited("customer.subscription.updated", (object) => {
+        object.cancel_at = 1_801_000_000
+        object.cancel_at_period_end = false
+      }),
+    )
+    expect(event && "subscription" in event && event.subscription).toMatchObject({
+      cancelAt: new Date(1_801_000_000_000),
+      cancelAtPeriodEnd: false,
+    })
+  })
+
+  it("reports the period end of the item that bills the plan, even when another item comes first", async () => {
+    const event = parsedEvent(
+      await parseEdited("customer.subscription.created", (object) => {
+        const items = object.items as { data: Record<string, unknown>[] }
+        const plan = { ...items.data[0], current_period_end: 1_801_000_000 }
+        const addOn = {
+          ...plan,
+          id: "si_addon",
+          price: { id: "price_addon" },
+          current_period_end: 1_900_000_000,
+        }
+        items.data = [addOn, plan]
+      }),
+    )
+    expect(event && "subscription" in event && event.subscription.currentPeriodEnd)
+      .toEqual(new Date(1_801_000_000_000))
+  })
+
   it("reports a metered item, which has no quantity, as quantity null", async () => {
     const event = parsedEvent(
       await parseEdited("customer.subscription.created", (object) => {
@@ -821,6 +893,50 @@ describe("parseEvent: mapping edge cases", () => {
     })
     expect(result.ok === false && result.reason).toBe("malformed_payload")
   })
+
+  it("accepts a subscription or payment event on a newer monthly version of the same release", async () => {
+    // Stripe makes no breaking change inside a major release, and the dashboard creates an
+    // endpoint on the latest version: refusing it would lose every event.
+    for (const name of ["customer.subscription.updated", "invoice.paid"]) {
+      const event = JSON.parse(new TextDecoder().decode(await fixture(name)))
+      event.api_version = "2026-11-18.endive"
+      const body = new TextEncoder().encode(JSON.stringify(event))
+      const result = await billing().parseEvent(body, {
+        "Stripe-Signature": await stripeSignature(body),
+      })
+      const recorded = await signedFixture(name)
+      const expected = await billing().parseEvent(recorded.body, recorded.headers)
+      expect({ name, result }).toEqual({ name, result: expected })
+      expect({ name, ok: result.ok && result.event !== null }).toEqual({ name, ok: true })
+    }
+  })
+
+  it("refuses a subscription or payment event from an endpoint on another major release or none", async () => {
+    // An older release puts the period end and the subscription link elsewhere, so the event
+    // would pass with both silently null: a renewal recorded as a one-off payment.
+    for (const name of ["customer.subscription.updated", "invoice.paid"]) {
+      for (const version of ["2024-06-20", "2025-03-31.basil", null, undefined]) {
+        const event = JSON.parse(new TextDecoder().decode(await fixture(name)))
+        if (version === undefined) delete event.api_version
+        else event.api_version = version
+        const body = new TextEncoder().encode(JSON.stringify(event))
+        const result = await billing().parseEvent(body, {
+          "Stripe-Signature": await stripeSignature(body),
+        })
+        expect({ name, version, result }).toEqual({
+          name,
+          version,
+          result: {
+            ok: false,
+            reason: "malformed_payload",
+            message: `${name}: API version ${
+              JSON.stringify(version ?? null)
+            }, expected a ".endive" version: put the webhook endpoint on that release`,
+          },
+        })
+      }
+    }
+  })
 })
 
 describe("parseEvent: signature", () => {
@@ -846,6 +962,13 @@ describe("parseEvent: signature", () => {
     const later = billing({ clock: () => (NOW_SECONDS + 3600) * 1000 })
     const result = await later.parseEvent(body, headers)
     expect(result.ok === false && result.reason).toBe("stale_timestamp")
+  })
+
+  it("accepts a delivery inside a webhook window the caller widened", async () => {
+    const body = await fixture("invoice.paid")
+    const headers = { "Stripe-Signature": await stripeSignature(body, NOW_SECONDS - 600) }
+    const result = await billing({ toleranceSeconds: 900 }).parseEvent(body, headers)
+    expect(result.ok && result.event?.type).toBe(BillingEventType.PaymentSucceeded)
   })
 
   it("rejects a delivery signed with another endpoint's secret, or with no signature", async () => {
@@ -1303,6 +1426,59 @@ describe("refundPayment", () => {
       ["GET", "https://api.stripe.com/v1/payment_intents/pi_paid?expand[]=latest_charge"],
       ["GET", "https://api.stripe.com/v1/refunds?payment_intent=pi_paid&limit=1"],
     ])
+  })
+
+  it("answers the newest refund when the read-back lists two", async () => {
+    const { fetcher } = scripted([
+      alreadyRefunded(),
+      json({
+        id: "pi_paid",
+        latest_charge: { id: "ch_1", amount: 2700, amount_refunded: 2700, refunded: true },
+      }),
+      // Stripe lists refunds newest first.
+      json({
+        object: "list",
+        data: [{ ...refund(), id: "re_new" }, { ...refund("failed"), id: "re_old" }],
+      }),
+    ])
+    const result = await billing({ fetch: fetcher }).refundPayment({
+      paymentId: "pi_paid",
+      idempotencyKey: "key-1",
+    })
+    expect(result.ok && result.value).toMatchObject({
+      id: "re_new",
+      status: RefundStatus.Succeeded,
+    })
+  })
+
+  it("reports the refusal when the read-back of a refused retry fails or finds no refund", async () => {
+    const refundedIntent = () =>
+      json({
+        id: "pi_paid",
+        latest_charge: { id: "ch_1", amount: 2700, amount_refunded: 2700, refunded: true },
+      })
+    const cases: [string, Response[]][] = [
+      ["the payment cannot be read", [json({ error: { message: "down" } }, 503)]],
+      ["the payment is malformed", [json({ id: "pi_paid", latest_charge: { id: "ch_1" } })]],
+      ["the refunds cannot be read", [refundedIntent(), json({ error: { message: "down" } }, 503)]],
+      ["the refund list is malformed", [refundedIntent(), json({ object: "list", data: "none" })]],
+      ["the refund list is empty", [refundedIntent(), json({ object: "list", data: [] })]],
+    ]
+    for (const [name, readBack] of cases) {
+      const { fetcher } = scripted([alreadyRefunded(), ...readBack])
+      const result = await billing({ fetch: fetcher }).refundPayment({
+        paymentId: "pi_paid",
+        idempotencyKey: "key-1",
+      })
+      expect(result, name).toEqual({
+        ok: false,
+        error: {
+          code: "provider_error",
+          message: "Stripe answered 400: Charge ch_1 has already been refunded.",
+          status: 400,
+        },
+      })
+    }
   })
 
   it("reports the refusal when the payment read back still has money left to refund", async () => {

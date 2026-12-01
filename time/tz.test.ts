@@ -805,8 +805,13 @@ describe("canonicalTimeZone", () => {
     expect(canonicalTimeZone("Asia/Kolkata")).toBe("Asia/Kolkata")
   })
 
-  it("resolves a slash-less alias through Intl", () => {
+  it("resolves a slash-less alias to the zone it links to", () => {
     expect(canonicalTimeZone("Japan")).toBe("Asia/Tokyo")
+  })
+
+  it("resolves a slash-less alias Node's Intl keeps, in any casing", () => {
+    expect(canonicalTimeZone("EST5EDT")).toBe("America/New_York")
+    expect(canonicalTimeZone("pst8pdt")).toBe("America/Los_Angeles")
   })
 
   it("fixes only the casing of a listed name", () => {
@@ -853,6 +858,10 @@ describe("zoneCity", () => {
     expect(zoneCity("America/New_York")).toBe("New York")
     expect(zoneCity("America/Argentina/Buenos_Aires")).toBe("Buenos Aires")
     expect(zoneCity("Asia/Kolkata")).toBe("Kolkata")
+  })
+
+  it("turns every underscore into a space, as in the documented Asia/Ho_Chi_Minh", () => {
+    expect(zoneCity("Asia/Ho_Chi_Minh")).toBe("Ho Chi Minh")
   })
 
   it("spells a city whose IANA name drops a space or an apostrophe as CLDR does", () => {

@@ -374,6 +374,16 @@ Deno.test(`an EMAIL reminder stays while the list has it and goes when it does n
   expect(cleared.ics).not.toContain(`X-SOUND`)
 })
 
+Deno.test(`removing the due date is refused while a kept EMAIL reminder counts from it`, () => {
+  const alone = editTask(MIXED, { due: null }, NOW)
+  expect(alone.success).toBe(false)
+  const withList = editTask(MIXED, { due: null, reminders: [end(`-P1D`)] }, NOW)
+  expect(withList.success).toBe(false)
+  expect(withList.error).toContain(`needs DUE`)
+  // Dropping the EMAIL reminder in the same edit lets the due date go.
+  expect(editTask(MIXED, { due: null, reminders: [] }, NOW).success).toBe(true)
+})
+
 Deno.test(`the list read from a task, sent back, does not duplicate an EMAIL reminder`, () => {
   const sameList = MIXED.reminders.map((r) => ({ trigger: r.alarm }))
   expect(edit(MIXED, { reminders: sameList }).ics).toBe(MIXED.ics)

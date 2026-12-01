@@ -109,7 +109,12 @@
  * - The copy stores its kinds beside the cursor. A copy kept for other kinds (the app added or
  *   removed one since) has no cursor, so the next pull reads the group in full once and gets the
  *   rows of a new kind that earlier pulls skipped.
- * - One pull at a time under `lock` (default: one lock for this tab).
+ * - One pull at a time under `lock` (default: one lock for this tab). Two tabs that share the copy
+ *   without a shared `lock` (`createWebLock`) can pull the same group at once.
+ * - A row an app puts into the copy while a full read runs can be dropped when that read replaces
+ *   the copy; the next pull brings it back from the server, where nothing was lost.
+ * - A server restored from a backup whose sequence climbs back to a device's cursor with different
+ *   rows is not detected: the device keeps the rows it held.
  * - `fetch` rejecting (a refusal, no network) rejects the pull. When the person may no longer read
  *   the group, `copy.drop(groupId)` removes its rows and cursor; `copy.clear()` at sign-out removes
  *   every copy and finishes the instance.

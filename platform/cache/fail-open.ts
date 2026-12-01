@@ -29,6 +29,12 @@ export const DEFAULT_CACHE_RECOVERY_MS = 5_000
  * `retryMs`, on the next operation, so no timer is left running. Concurrent operations share one
  * attempt.
  *
+ * One stale row can still get in, from a read that overlaps the moment trust returns: a read
+ * misses while the cache is untrusted and loads the row from the database, a write changes the row
+ * (its `del` is skipped), the cache is cleared and trusted again, and only then does the first
+ * read's `set` arrive with the old row. That row is served until its TTL ends. A wrapper cannot
+ * tell which read a `set` belongs to, so keep the TTL of a row that must never be stale short.
+ *
  * `reset()` of the returned storage is passed through unchanged: it throws when the server is down,
  * and does not change the trust state.
  *

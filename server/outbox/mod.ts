@@ -34,7 +34,9 @@
  * `OutboxProcessorOptions.repeatCron` instead, with a UTC cron expression from `@spy4x/time/cron`
  * (`"0 3 * * *"`, `"@daily"`, `"0 9 * * MON-FRI"`). Once a run succeeds (or, with
  * `repeatAfterGiveUp`, is given up), the next run is written at the schedule's next minute after
- * that moment, through `markProcessed(id, { at })`. A kind in both options, or an invalid expression,
+ * that moment, or after the row's own run time when that is later, through
+ * `markProcessed(id, { at })`. So a row run early ("Run now") stands in for the slot it was due
+ * at: that slot does not run again. A kind in both options, or an invalid expression,
  * throws a `RangeError` at construction. Start the chain at the schedule's next time:
  *
  * ```ts
@@ -210,9 +212,10 @@
  * line for the last one, naming the row's kind, aggregate, attempt, stage and error name, never the
  * error's message (a mail or billing error can quote an address). `repository.removeProcessed(days)`
  * deletes the rows processed more than `days` days ago and returns how many; without it the table only
- * grows. `stepsJob(label, steps, log)` is a job that runs every step even when an earlier one throws,
- * logs each failure with the step's name and message, and then throws naming the failed steps so the
- * processor retries.
+ * grows. A row that was given up counts as processed, so it goes after the same age: an app that
+ * keeps given-up rows to inspect them copies them out first. `stepsJob(label, steps, log)` is a job
+ * that runs every step even when an earlier one throws, logs each failure with the step's name and
+ * message, and then throws naming the failed steps so the processor retries.
  *
  * ```ts
  * const processor = new OutboxProcessor(

@@ -257,6 +257,9 @@ Deno.test("refuses a lang or dir that could break out of the html element", () =
   for (const lang of ['en" onload="x', "", "not a tag"]) {
     assertThrows(() => htmlWrap({ body: "", lang }), TypeError, "HtmlShellOptions.lang")
   }
+  // `Intl.getCanonicalLocales([])` answers `[]`, which used to write `lang="undefined"`.
+  const empty = [] as unknown as string
+  assertThrows(() => htmlWrap({ body: "", lang: empty }), TypeError, "HtmlShellOptions.lang")
   const dir = 'rtl" x="' as "rtl"
   assertThrows(() => htmlWrap({ body: "", dir }), TypeError, "HtmlShellOptions.dir")
 })
@@ -288,6 +291,13 @@ Deno.test("puts the escaped preheader first in the body, hidden", () => {
   assertStringIncludes(afterBody, ">Fish &amp; &lt;chips&gt;&zwnj;&nbsp;&zwnj;&nbsp;")
   assertFalse(html.includes("<chips>"))
   assert(afterBody.indexOf("</span>") < afterBody.indexOf('<div style="max-width'))
+})
+
+Deno.test("writes the escaped title in the head, after the charset", () => {
+  assertStringIncludes(
+    htmlWrap({ body: "<p>hi</p>", title: `Your <b>"order"</b> & more` }),
+    `<head><meta charset="utf-8"><title>Your &lt;b&gt;&quot;order&quot;&lt;/b&gt; &amp; more</title></head>`,
+  )
 })
 
 Deno.test("leaves the output byte for byte unchanged without a preheader", () => {
@@ -337,4 +347,47 @@ Deno.test("emailButton refuses a javascript: href, a relative href and a non-hex
     TypeError,
     "EmailButtonOptions.color",
   )
+})
+
+/** Links whose scheme is fine but which carry a character a plain-text part would print raw. */
+const UNPRINTABLE_LINKS = [
+  "https://example.com/u\nSite: https://evil.example",
+  "https://example.com/u\r\nx",
+  "https://example.com/u\tx",
+  "https://example.com/u x",
+  "https://example.com/u\u0000x",
+  "https://example.com/u\u007fx",
+  "https://example.com/u x",
+  "https://example.com/u\u0085x",
+  "https://example.com/u‮x",
+]
+
+Deno.test("emailButton refuses an href with a character outside printable ASCII", () => {
+  const ok = { href: "https://example.com", label: "Go", background: "#000", color: "#fff" }
+  for (const href of UNPRINTABLE_LINKS) {
+    assertThrows(
+      () => emailButton({ ...ok, href }),
+      TypeError,
+      "EmailButtonOptions.href must contain only printable ASCII",
+      `href ${JSON.stringify(href)} must be refused`,
+    )
+  }
+})
+
+Deno.test("refuses a brand link with a character outside printable ASCII", () => {
+  for (const brandUrl of UNPRINTABLE_LINKS) {
+    assertThrows(
+      () => htmlWrap({ body: "<p>hi</p>", brand: "Ben & Co", brandUrl }),
+      TypeError,
+      "HtmlShellOptions.brandUrl must contain only printable ASCII",
+      `brandUrl ${JSON.stringify(brandUrl)} must be refused`,
+    )
+  }
+})
+
+Deno.test("takes an international brand link once serialised with URL", () => {
+  const raw = "https://bücher.example/straße"
+  assertThrows(() => htmlWrap({ body: "", brand: "B", brandUrl: raw }), TypeError, "printable")
+  const html = htmlWrap({ body: "", brand: "B", brandUrl: new URL(raw).href })
+  assertStringIncludes(html, `<a href="https://xn--bcher-kva.example/stra%C3%9Fe"`)
 })

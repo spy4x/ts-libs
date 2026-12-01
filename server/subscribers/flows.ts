@@ -1,6 +1,7 @@
 import { parseBareAddress } from "@spy4x/email/address"
 import type { RateLimiter } from "@spy4x/platform/rate-limit"
 import { CONFIRM_TTL_MS, type SubscriptionCrypto, unsubscribeTokenVersion } from "./crypto.ts"
+import { mailboxOf } from "./mailbox.ts"
 import { redactAddress } from "./redact.ts"
 import type { SubscriberStore } from "./store.ts"
 
@@ -32,8 +33,9 @@ export interface SubscriberLimits {
    * request whose version 1 token makes the flow scan the list. A request with no `clientKey` is
    * counted under one shared key, and the flow logs a warning. */
   client?: RateLimiter
-  /** Keyed on the address's `subscriberKey`, so requests from many clients cannot flood one inbox
-   * with confirm mails. Over the limit, the request still answers 200 and no mail goes out. */
+  /** Keyed on the `subscriberKey` of the mailbox the address reaches (plus-tag cut, Gmail dots
+   * dropped), so requests from many clients cannot flood one inbox with confirm mails under
+   * different spellings. Over the limit, the request still answers 200 and no mail goes out. */
   recipient?: RateLimiter
 }
 
@@ -349,7 +351,7 @@ async function admit(
   if (email === null) return { status: 400 }
 
   try {
-    const key = await deps.crypto.subscriberKey(email)
+    const key = await deps.crypto.subscriberKey(mailboxOf(email))
     if (await checkLimit(deps.limits?.recipient, key) !== 0) {
       log.warn(`${TAG} recipient limit reached, ${wording.limited}: key ${key.slice(0, 8)}`)
       return { status: 200 }

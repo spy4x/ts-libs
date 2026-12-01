@@ -195,6 +195,27 @@ Deno.test(`a repeating task whose due zone has no VTIMEZONE in the document is c
   assert(after.includes(`\r\nDUE;TZID=Asia/Ho_Chi_Minh:20260815T110001\r\n`), after)
 })
 
+Deno.test(`a weekly task due in a Windows zone name moves a week at the same wall clock, as in its IANA zone`, () => {
+  for (const zone of [`W. Europe Standard Time`, `Europe/Berlin`]) {
+    const text = vtodo(`DUE;TZID=${zone}:20261012T090000`, `RRULE:FREQ=WEEKLY`)
+    const { result, text: after } = complete(text)
+    assert(result.success, `${zone}: ${result.error?.message}`)
+    assertEquals(result.output.kind, CompleteTodoKind.Advanced)
+    assert(after.includes(`\r\nDUE;TZID=${zone}:20261019T090000\r\n`), after)
+  }
+})
+
+Deno.test(`a task counted from completion and due in a Windows zone name restarts on that zone's day`, () => {
+  const text = vtodo(
+    `DUE;TZID=W. Europe Standard Time:20261012T090000`,
+    `RRULE:FREQ=DAILY`,
+    `X-REPEAT-FROM:COMPLETION`,
+  )
+  const { result, text: after } = complete(text)
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;TZID=W. Europe Standard Time:20261009T090000\r\n`), after)
+})
+
 Deno.test(`a due date in a vendor time zone is refused as unusable`, async () => {
   const text = await withLine(`daily-overdue`, /DUE;TZID=[^:]*:/, `DUE;TZID=Vendor Standard Time:`)
   assertRefused(text, CompleteTodoErrorCode.UnusableDate)
@@ -264,6 +285,19 @@ function vtodo(...lines: string[]): string {
   ].join(`\r\n`)
 }
 
+Deno.test(`a zoned start keeps its wall clock and its seconds across a clock change`, () => {
+  // Berlin springs forward on 2026-03-29: the due date moves 23 hours, and so does the start.
+  const text = vtodo(
+    `DTSTART;TZID=Europe/Berlin:20260328T080030`,
+    `DUE;TZID=Europe/Berlin:20260328T100000`,
+    `RRULE:FREQ=DAILY`,
+  )
+  const { result, text: after } = complete(text)
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;TZID=Europe/Berlin:20260329T100000\r\n`), after)
+  assert(after.includes(`\r\nDTSTART;TZID=Europe/Berlin:20260329T080030\r\n`), after)
+})
+
 Deno.test(`a date-only start that would move past the year 9999 is refused, not thrown`, () => {
   const text = vtodo(`DTSTART;VALUE=DATE:99991231`, `DUE;VALUE=DATE:99990101`, `RRULE:FREQ=DAILY`)
   assertRefused(text, CompleteTodoErrorCode.UnusableDate)
@@ -295,4 +329,19 @@ Deno.test(`an absolute reminder before the year 1000 moves with four year digits
   const { result, text: after } = complete(text)
   assert(result.success, result.error?.message)
   assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:09990102T080000Z\r\n`), after)
+})
+
+Deno.test(`an absolute reminder that would move past the year 9999 keeps its time, not thrown`, () => {
+  const text = vtodo(
+    `DUE:20261010T080000Z`,
+    `RRULE:FREQ=DAILY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:99991231T120000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text)
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:99991231T120000Z\r\n`), after)
 })

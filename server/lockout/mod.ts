@@ -102,7 +102,8 @@
  * in a savepoint, and the count commits or rolls back with the app's transaction. A rollback after a
  * wrong guess erases that guess's count: an app that refuses a wrong code by throwing inside its
  * transaction is never locked out, however many guesses it gets. A refused guess must commit, so pass
- * a transaction handle only when that transaction commits whatever the guess was.
+ * a transaction handle only when that transaction commits whatever the guess was, and pass
+ * `poolOnly: true` to have the store refuse a handle outright.
  *
  * **The Postgres store takes the caller's table.** Table, schema and column names must be lower-case
  * identifiers; they are validated and sent through the driver's identifier quoting, never spliced

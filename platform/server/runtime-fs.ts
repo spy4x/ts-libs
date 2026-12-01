@@ -1,7 +1,7 @@
 /**
  * {@link runtimeFileSystem}, a `FileSystemPort` for whichever runtime runs it,
- * {@link nodeFileSystem}, the one for Node and Bun, and {@link fsError} and {@link isFsError}, which
- * make and recognise a file-system error the same way on all three.
+ * {@link nodeFileSystem}, the one for Node and Bun, and {@link fsError} and {@link isFsError},
+ * which make and recognise a file-system error the same way on all three.
  *
  * `node:fs/promises` is imported on the first call on Node or Bun, never at import time, so Deno
  * code that only imports this module never loads it, and its type check never sees Node's types.
@@ -26,23 +26,24 @@ import { join } from "@std/path"
 import {
   currentHost,
   fileSystemOver,
-  FS_ERROR_CODES,
   type FsErrorKind,
   fsErrorOver,
+  matchesFsError,
 } from "./_runtime-host.ts"
 import { checkRange, readUpTo } from "./_read-range.ts"
+import { type ChunkWriter, writeChunks } from "./_write-chunks.ts"
 import { denoFileSystem } from "./deno-fs.ts"
 import type { FileSystemPort, WalkEntry } from "./ports.ts"
 
 /** A `node:fs/promises` file handle, as far as this file uses it. */
-interface NodeFileHandle {
+interface NodeFileHandle extends ChunkWriter {
   read(
     buffer: Uint8Array,
     offset: number,
     length: number,
     position: number | null,
   ): Promise<{ bytesRead: number }>
-  write(data: Uint8Array): Promise<unknown>
+  sync(): Promise<void>
   close(): Promise<void>
 }
 
@@ -73,21 +74,19 @@ let nodeFsModule: Promise<NodeFs> | undefined
  * Load `node:fs/promises` without letting the type checker resolve it. A literal specifier makes
  * `deno check` pull `@types/node` into every program that imports this module, which retypes
  * `setTimeout` as returning a `Timeout` and breaks code that stores its handle as a `number`
- * (`server/db/testing/node-sqlite-driver.ts` measured the same).
+ * (`server/db/testing/node-sqlite-driver.ts` measured the same). `deno publish` warns that it
+ * cannot analyze this import; that is expected and harmless, since a `node:` specifier needs no
+ * rewriting, and Deno has no comment that silences the warning.
  */
 const nodeFs = (): Promise<NodeFs> =>
   nodeFsModule ??= import(["node", "fs/promises"].join(":")) as Promise<NodeFs>
-
-function isNotFound(error: unknown): boolean {
-  return (error as { code?: string } | null)?.code === "ENOENT"
-}
 
 /** `null` instead of a not-found error from `read`. */
 async function orNull<T>(read: () => Promise<T>): Promise<T | null> {
   try {
     return await read()
   } catch (error) {
-    if (isNotFound(error)) return null
+    if (isFsError(error, "NotFound")) return null
     throw error
   }
 }
@@ -205,16 +204,12 @@ export const nodeFileSystem: FileSystemPort = {
   async writeStream(path, source, options) {
     const fs = await nodeFs()
     const file = await fs.open(path, "w", options?.mode)
-    let written = 0
     try {
-      for await (const chunk of source) {
-        await file.write(chunk)
-        written += chunk.byteLength
-      }
+      // `write` may land part of a chunk; `writeChunks` writes the rest.
+      return await writeChunks(file, source)
     } finally {
       await file.close()
     }
-    return written
   },
 
   async makeTempDir(parent) {
@@ -235,6 +230,18 @@ export const nodeFileSystem: FileSystemPort = {
       size: info.size,
       // Whole milliseconds, as Deno's `Date` gives them; Node adds a fraction.
       mtimeMs: Math.trunc(info.mtimeMs),
+    }
+  },
+
+  async sync(path) {
+    // Read-only, so a file its owner may only read (`0o444`) syncs too: Linux and macOS flush any
+    // descriptor. Windows flushes only a handle opened for writing (`r+`). Neither creates the file.
+    const { process } = globalThis as { process?: { platform?: string } }
+    const file = await (await nodeFs()).open(path, process?.platform === "win32" ? "r+" : "r")
+    try {
+      await file.sync()
+    } finally {
+      await file.close()
     }
   },
 }
@@ -272,7 +279,5 @@ export function fsError(kind: FsErrorKind, message: string): Error {
  * Deno threw (its `name` is the kind), or one Node or Bun threw (its `code`, such as `ENOENT`).
  */
 export function isFsError(error: unknown, kind: FsErrorKind): boolean {
-  if (!(error instanceof Error)) return false
-  const code = FS_ERROR_CODES[kind]
-  return error.name === kind || (code !== undefined && (error as { code?: unknown }).code === code)
+  return matchesFsError(error, kind)
 }

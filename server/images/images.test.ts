@@ -16,7 +16,8 @@ type Fields = Record<string, string>
  * `vipsheader -a` prints `exifText` and then the fields, as the real one prints EXIF text before
  * `orientation`. `thumbnail` writes nothing and answers `thumbnailCode`. `vipsheader <outputs>`
  * reports each output at `madeWidth` of the width in its name, with a 4:3 ratio. A field read on
- * `<input>[unlimited]` answers from `lifted` instead, when given.
+ * `<input>[unlimited]` answers from `lifted` instead, when given. A failed call prints
+ * `failure.stderr` and, when `failure.signal` is set, ends by that signal.
  */
 function fakeVips(
   plain: Fields,
@@ -25,6 +26,7 @@ function fakeVips(
     exifText = "",
     madeWidth = (width: number) => width,
     lifted = undefined as Fields | undefined,
+    failure = { stderr: "vips: something broke" } as { stderr: string; signal?: "SIGKILL" },
   } = {},
 ) {
   const calls: Call[] = []
@@ -34,7 +36,8 @@ function fakeVips(
         success: code === 0,
         code,
         stdout: new TextEncoder().encode(stdout),
-        stderr: new TextEncoder().encode(code === 0 ? "" : "vips: something broke"),
+        stderr: new TextEncoder().encode(code === 0 ? "" : failure.stderr),
+        signal: code === 0 ? null : failure.signal ?? null,
       }),
   })
   const spawn: CommandSpawner = (command, options) => {
@@ -130,11 +133,39 @@ describe("processImage", () => {
   })
 
   it("refuses a file vips cannot read", async () => {
-    const vips = fakeVips({})
+    const stderr = `VipsForeignLoad: "/in" is not a known file format\n`
+    const vips = fakeVips({}, { failure: { stderr } })
     assertEquals(await processImage("/in", "/out", { spawn: vips.spawn }), {
       success: false,
       error: ImageRefusal.Unreadable,
     })
+  })
+
+  it("throws instead of refusing when a header read runs out of memory or files", async () => {
+    for (
+      const stderr of [
+        "vips_tracked_malloc: out of memory --- size == 64MB",
+        "Cannot allocate memory",
+        "unable to open /in: Too many open files",
+        "error EMFILE",
+        "error ENOMEM",
+      ]
+    ) {
+      const vips = fakeVips({}, { failure: { stderr } })
+      await assertRejects(() => processImage("/in", "/out", { spawn: vips.spawn }), Error, stderr)
+    }
+  })
+
+  it("refuses a file whose path, not the fault, names a resource fault", async () => {
+    const stderr = `VipsForeignLoad: "/in/photo-ENOMEM.jpg" is not a known file format\n`
+    const vips = fakeVips({}, { failure: { stderr } })
+    const result = await processImage("/in/photo-ENOMEM.jpg", "/out", { spawn: vips.spawn })
+    assertEquals(result, { success: false, error: ImageRefusal.Unreadable })
+  })
+
+  it("throws instead of refusing when a header read is killed", async () => {
+    const vips = fakeVips({}, { failure: { stderr: "", signal: "SIGKILL" } })
+    await assertRejects(() => processImage("/in", "/out", { spawn: vips.spawn }), Error, "SIGKILL")
   })
 
   it("refuses a format other than JPEG, PNG, WebP or HEIC without decoding it", async () => {

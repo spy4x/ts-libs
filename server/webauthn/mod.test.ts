@@ -54,14 +54,18 @@ async function signInWith(
   userId?: string,
 ) {
   const { options, challenge } = authenticationOptions(RP, { now })
-  const handle = encodeBase64Url(new TextEncoder().encode(credential.userId))
   return await verifyAuthentication(RP, {
-    response: await device.get(options, handle, bend),
+    response: await device.get(options, handleOf(credential.userId), bend),
     challenge,
     credential,
     now: () => at,
     ...(userId === undefined ? {} : { userId }),
   })
+}
+
+/** The user handle a browser sends for `userId`: its UTF-8 bytes, base64url. */
+function handleOf(userId: string): string {
+  return encodeBase64Url(new TextEncoder().encode(userId))
 }
 
 /** A COSE key from its entries, for stored keys no honest registration would produce. */
@@ -205,6 +209,10 @@ describe("verifyRegistration refuses", () => {
     expect(await registerWith(new SoftAuthenticator("-7/P-384"), {})).toBe("unsupported_algorithm")
   })
 
+  it("an ES256 key whose point is not on P-256", async () => {
+    expect(await registerWith(new SoftAuthenticator("-7/off-curve"), {})).toBe("malformed")
+  })
+
   it("an authenticator that did not verify the person", async () => {
     expect(await registerWith(new SoftAuthenticator(), { flags: UP })).toBe("user_not_verified")
   })
@@ -344,7 +352,7 @@ describe("verifyAuthentication refuses", () => {
     const device = new SoftAuthenticator()
     const credential = await register(device)
     const { options, challenge } = authenticationOptions(RP, { now })
-    const response = await device.get(options, null)
+    const response = await device.get(options, handleOf(USER.id))
     const signature = decodeBase64Url(response.response.signature)
     signature[signature.length - 1] ^= 1
     response.response.signature = encodeBase64Url(signature)
@@ -356,7 +364,7 @@ describe("verifyAuthentication refuses", () => {
     const device = new SoftAuthenticator()
     const credential = await register(device)
     const { options, challenge } = authenticationOptions(RP, { now })
-    const response = await device.get(options, null)
+    const response = await device.get(options, handleOf(USER.id))
     const data = decodeBase64Url(response.response.authenticatorData)
     data[36] = 9 // the low byte of the counter
     response.response.authenticatorData = encodeBase64Url(data)
@@ -390,7 +398,7 @@ describe("verifyAuthentication refuses", () => {
     const device = new SoftAuthenticator(-7, 5)
     const credential = await register(device)
     const { options, challenge } = authenticationOptions(RP, { now })
-    const response = await device.get(options, null, { counter: 1 })
+    const response = await device.get(options, handleOf(USER.id), { counter: 1 })
     response.response.signature = encodeBase64Url(new Uint8Array(70))
     expect(await verifyAuthentication(RP, { response, challenge, credential, now }))
       .toEqual({ ok: false, reason: "bad_signature" })
@@ -400,9 +408,46 @@ describe("verifyAuthentication refuses", () => {
     const device = new SoftAuthenticator()
     const credential = await register(device)
     const { options, challenge } = authenticationOptions(RP, { now })
-    const response = await device.get(options, encodeBase64Url(new TextEncoder().encode("other")))
+    const response = await device.get(options, handleOf("other"))
     expect(await verifyAuthentication(RP, { response, challenge, credential, now }))
       .toEqual({ ok: false, reason: "wrong_credential" })
+  })
+
+  it("a picker sign-in with no user handle, and accepts one when the app passes userId", async () => {
+    const device = new SoftAuthenticator()
+    const credential = await register(device)
+    const signIn = async (userId?: string) => {
+      const { options, challenge } = authenticationOptions(RP, { now })
+      const response = await device.get(options, null)
+      return await verifyAuthentication(RP, {
+        response,
+        challenge,
+        credential,
+        now,
+        ...(userId === undefined ? {} : { userId }),
+      })
+    }
+    expect(await signIn()).toEqual({ ok: false, reason: "wrong_credential" })
+    expect((await signIn(USER.id)).ok).toBe(true)
+  })
+
+  it("a stored RS256 key with a modulus under 2048 bits", async () => {
+    const device = new SoftAuthenticator(-257)
+    const credential = await register(device)
+    const modulus1024 = new Uint8Array(128).fill(0xab)
+    const key = coseKey([[1, 3], [3, -257], [-1, modulus1024], [-2, new Uint8Array([1, 0, 1])]])
+    expect(await signInWith(device, { ...credential, publicKey: key }))
+      .toEqual({ ok: false, reason: "unsupported_algorithm" })
+  })
+
+  it("a passkey whose backup eligibility changed since registration", async () => {
+    const device = new SoftAuthenticator()
+    const credential = await register(device)
+    expect(credential.backupEligible).toBe(true)
+    expect(await signInWith(device, credential, { flags: UP | UV }))
+      .toEqual({ ok: false, reason: "malformed" })
+    const { backupEligible: _, ...storedBeforeTheField } = credential
+    expect((await signInWith(device, storedBeforeTheField, { flags: UP | UV })).ok).toBe(true)
   })
 })
 
@@ -418,5 +463,37 @@ describe("response schemas", () => {
       .toBe(true)
     expect(authenticationResponseSchema({ ...auth, id: "not base64url!" }) instanceof type.errors)
       .toBe(true)
+  })
+
+  it("cap transports at 16 entries of 32 characters each", async () => {
+    const reg = await new SoftAuthenticator().create(
+      registrationOptions(RP, { user: USER }).options,
+    )
+    const withTransports = (transports: string[]) =>
+      registrationResponseSchema({ ...reg, response: { ...reg.response, transports } })
+    expect(withTransports(["x".repeat(32)]) instanceof type.errors).toBe(false)
+    expect(withTransports(["x".repeat(33)]) instanceof type.errors).toBe(true)
+    expect(withTransports(Array(16).fill("usb")) instanceof type.errors).toBe(false)
+    expect(withTransports(Array(17).fill("usb")) instanceof type.errors).toBe(true)
+  })
+})
+
+describe("verifyRegistration stores", () => {
+  it("each known transport once, and drops unknown ones", async () => {
+    const device = new SoftAuthenticator()
+    const { options, challenge } = registrationOptions(RP, { user: USER, now })
+    const response = await device.create(options)
+    response.response.transports = ["usb", "usb", "warp-drive", "internal", "usb"]
+    const result = await verifyRegistration(RP, { response, challenge, now })
+    expect(result.ok && result.credential.transports).toEqual(["usb", "internal"])
+  })
+
+  it("whether the passkey is backup eligible", async () => {
+    for (const [flags, eligible] of [[UP | UV | BE, true], [UP | UV, false]] as const) {
+      const { options, challenge } = registrationOptions(RP, { user: USER, now })
+      const response = await new SoftAuthenticator().create(options, { flags })
+      const result = await verifyRegistration(RP, { response, challenge, now })
+      expect(result.ok && result.credential.backupEligible).toBe(eligible)
+    }
   })
 })

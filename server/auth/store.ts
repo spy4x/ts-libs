@@ -66,7 +66,10 @@ export interface AuthStore {
    * user stops owning the address once none of their keys carries it proven. The key, its id and
    * its sessions stay, so the person keeps signing in with it. The address is dropped, not left
    * unproven, because an unproven key carrying it would be deleted by the next person who proves
-   * it. false when no such key. Optional until 2.0: an app's own store or test double may lack it.
+   * it. false when no such key. Throws TypeError and changes nothing for a key named by its
+   * address (its `subject` is its `email`: a password or e-mail-code key), which would stay
+   * findable by the address and, unproven, block the sign-up of the person who proves it; delete
+   * such a key instead. Optional until 2.0: an app's own store or test double may lack it.
    */
   releaseKeyEmail?(userId: number, keyId: number): Promise<boolean>
   /**

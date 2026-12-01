@@ -808,6 +808,63 @@ describe("createCallHandler", () => {
     expect(http.calls).toHaveLength(0)
   })
 
+  it("answers timeout and aborts the operation's signal when it outlasts handlerTimeoutMs", async () => {
+    const clock = new FakeClock()
+    const http = createHttp({ handlerTimeoutMs: 1_000, clock })
+
+    const answer = http.call({ name: "note.wait" })
+    await drainMicrotasks(64)
+    expect(http.calls).toHaveLength(1)
+    expect(http.calls[0].signal.aborted).toBe(false)
+    await clock.advance(999)
+    expect(http.calls[0].signal.aborted).toBe(false)
+    await clock.advance(1)
+    const { status, body } = await answer
+
+    expect(status).toBe(CALL_ERROR_STATUS.timeout)
+    expect(body).toEqual(errorBody("timeout", "the operation took too long"))
+    expect(http.calls[0].signal.aborted).toBe(true)
+    expect(http.errors).toEqual([])
+    expect(clock.pendingTimers).toBe(0)
+  })
+
+  it("clears the handler timer when the operation answers or throws in time", async () => {
+    const clock = new FakeClock()
+    const http = createHttp({ handlerTimeoutMs: 1_000, clock })
+
+    const answered = await http.call({ name: "note.list" })
+    const thrown = await http.call({ name: "note.stale", key: "k1" })
+
+    expect(answered.status).toBe(200)
+    expect(thrown.body).toMatchObject({ error: { code: "conflict" } })
+    expect(clock.pendingTimers).toBe(0)
+  })
+
+  it("still aborts the operation's signal when the caller goes away under handlerTimeoutMs", async () => {
+    const { operations, calls } = createTable()
+    const handler = createCallHandler(operations, {
+      basePath: "/api/call",
+      authenticate: () => ALICE,
+      userIdOf: (actor) => actor.userId,
+      handlerTimeoutMs: 1_000,
+      clock: new FakeClock(),
+    })
+    const caller = new AbortController()
+    const request = new Request(callRequest({ name: "note.wait" }), { signal: caller.signal })
+
+    void handler(request)
+    await drainMicrotasks(64)
+    caller.abort()
+
+    expect(calls[0].signal.aborted).toBe(true)
+  })
+
+  it("refuses a handlerTimeoutMs that is not a positive finite number", () => {
+    for (const handlerTimeoutMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => createHttp({ handlerTimeoutMs })).toThrow(RangeError)
+    }
+  })
+
   it("refuses a method that is not POST", async () => {
     const http = createHttp()
 

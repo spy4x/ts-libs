@@ -112,6 +112,7 @@ import { IcalDateKind, type IcalDateValue, resolveInstant } from "./ical.ts"
 import { formatIsoDate, parseIsoDate } from "./date.ts"
 import { wallMs } from "./ical-timezone.ts"
 import { isoDateInTz, isValidTimeZone } from "./tz.ts"
+import { WINDOWS_ZONES } from "./windows-zones.ts"
 import { dayLabel, localeFirstWeekday, monthLabels, weekdayLabels } from "./locale.ts"
 import en from "./rrule-words/en.ts"
 
@@ -646,11 +647,18 @@ interface Series {
 
 function openSeries(rule: Rrule, options: SeriesOptions): RruleResult<Series> {
   const { start } = options
-  const zone = start.kind === IcalDateKind.Zoned ? start.tzid : options.timeZone ?? `UTC`
+  const named = start.kind === IcalDateKind.Zoned ? start.tzid : options.timeZone ?? `UTC`
+  // A Windows name (Outlook's `W. Europe Standard Time`) steps as its IANA zone, as
+  // `resolveInstant` reads it; the occurrences keep the name the start has.
+  const zone = start.kind === IcalDateKind.Zoned && named && Object.hasOwn(WINDOWS_ZONES, named)
+    ? WINDOWS_ZONES[named]
+    : named
   const dateOnly = start.kind === IcalDateKind.Date
   if (
     !Object.values(IcalDateKind).includes(start.kind) || !/^\d{4}-\d{2}-\d{2}$/.test(start.date) ||
-    (dateOnly ? start.time !== undefined : !/^\d{2}:\d{2}:\d{2}$/.test(start.time ?? ``)) ||
+    (dateOnly
+      ? start.time !== undefined
+      : !/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(start.time ?? ``)) ||
     (start.kind === IcalDateKind.Zoned) !== (start.tzid !== undefined)
   ) return fail(RruleErrorCode.InvalidStart, `start is not a well-formed value`)
   if (!zone || !isValidTimeZone(zone)) {
@@ -715,6 +723,9 @@ const searchLimit = (): RruleResult<never> =>
 
 // ---- next occurrence ---------------------------------------------------------------------------
 
+/** 0001-01-02T00:00Z: the earliest instant every zone reads as a date in year 1 or later. */
+const FIRST_READABLE_INSTANT = Date.parse("0001-01-02T00:00:00Z")
+
 /** Inputs of {@link nextOccurrence}. */
 export interface NextOccurrenceOptions {
   /** The result is strictly after this instant (a date-only result: after its date). */
@@ -742,8 +753,9 @@ export interface NextOccurrenceOptions {
  * A `start` that does not match the rule is not itself an
  * occurrence; the series begins at the first day the rule selects on or after it.
  *
- * Fails with {@link RruleErrorCode.InvalidStart} when `start` is malformed or a zone is unknown
- * (its time is checked for the `hh:mm:ss` shape only, not for a real clock time), and with
+ * Fails with {@link RruleErrorCode.InvalidStart} when `start` is malformed (a time past
+ * `23:59:59` included), a zone is unknown or `after` is
+ * invalid or before 0001-01-02T00:00Z, and with
  * {@link RruleErrorCode.SearchLimit} when the rule selects nothing within the search limit (such
  * as `FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30`).
  */
@@ -754,7 +766,9 @@ export function nextOccurrence(
   const { after } = options
   const opened = openSeries(rule, options)
   if (!opened.success) return opened
-  if (Number.isNaN(after.getTime())) {
+  // `isoDateInTz` reads the year without its era, so an instant before year 1 in some zone would
+  // come back as a year AD: it is refused, as an invalid one is.
+  if (Number.isNaN(after.getTime()) || after.getTime() < FIRST_READABLE_INSTANT) {
     return fail(RruleErrorCode.InvalidStart, `unknown time zone or invalid instant`)
   }
   const series = opened.output

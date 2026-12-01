@@ -149,6 +149,14 @@ Deno.test("static: a NUL byte or control character is refused", () => {
   })
 })
 
+Deno.test("static: a C1 control character is refused, encoded or raw, and Latin-1 letters are not", () => {
+  for (const path of ["/app%C2%80.js", "/app%C2%85.js", "/app\u009f.js"]) {
+    assertEquals(resolveStaticPath(path, ROOT), { ok: false, reason: "control_character" }, path)
+  }
+  assertEquals(resolveStaticPath("/caf%C3%A9.js", ROOT).ok, true)
+  assertEquals(resolveStaticPath("/ .js", ROOT).ok, true)
+})
+
 Deno.test("static: a malformed escape sequence is refused, not thrown", () => {
   assertEquals(resolveStaticPath("/100%.js", ROOT), { ok: false, reason: "not_a_file_path" })
   assertEquals(resolveStaticPath("/%zz.js", ROOT), { ok: false, reason: "not_a_file_path" })
@@ -871,8 +879,63 @@ Deno.test("serveFile: HEAD sends headers only and closes the file", async () => 
     null,
     "10",
   ])
-  const part = await serveFile(get({ Range: "bytes=1-2" }, "HEAD"), "/v.mp4", { fs })
-  assertEquals([part!.status, part!.body, part!.headers.get("content-length")], [206, null, "2"])
+  assertEquals(state.opened, state.closed)
+})
+
+Deno.test("serveFile: HEAD ignores Range and If-Range and gets the whole file's headers", async () => {
+  const { fs, state, mtime } = memoryFile(true)
+  const head = async (headers: Record<string, string>) => {
+    const response = await serveFile(get(headers, "HEAD"), "/v.mp4", { fs })
+    return [
+      response!.status,
+      response!.body,
+      response!.headers.get("content-length"),
+      response!.headers.get("content-range"),
+    ]
+  }
+  assertEquals(await head({ Range: "bytes=0-1" }), [200, null, "10", null])
+  assertEquals(await head({ Range: "bytes=10-" }), [200, null, "10", null])
+  assertEquals(await head({ Range: "bytes=2-3", "If-Range": mtime.toUTCString() }), [
+    200,
+    null,
+    "10",
+    null,
+  ])
+  assertEquals(state.openedAt, [])
+  assertEquals(state.opened, state.closed)
+})
+
+Deno.test("serveFile: a file replaced between open and openAt gets the whole new file with 200", async () => {
+  const encoder = new TextEncoder()
+  const first = { bytes: encoder.encode("0123456789"), mtime: new Date("2026-11-05T10:00:00Z") }
+  const next = { bytes: encoder.encode("abcd"), mtime: new Date("2026-11-05T10:00:05Z") }
+  let current = first
+  const state = { opened: 0, closed: 0 }
+  const handle = (start: number): StaticFileHandle => {
+    state.opened++
+    const { bytes, mtime } = current
+    return {
+      size: bytes.byteLength,
+      mtime,
+      body: ReadableStream.from([bytes.slice(start)]),
+      close: () => state.closed++,
+    }
+  }
+  const fs: StaticFs = {
+    open: () => Promise.resolve(handle(0)),
+    stat: () => Promise.resolve({ isFile: true }),
+    realPath: (path) => Promise.resolve(path),
+    openAt: (_path, start) => {
+      current = next
+      return Promise.resolve(handle(start))
+    },
+  }
+  const response = await serveFile(get({ Range: "bytes=2-7" }), "/v.mp4", { fs })
+  assertEquals(response!.status, 200)
+  assertEquals(response!.headers.get("content-range"), null)
+  assertEquals(response!.headers.get("content-length"), "4")
+  assertEquals(response!.headers.get("last-modified"), next.mtime.toUTCString())
+  assertEquals(await response!.text(), "abcd")
   assertEquals(state.opened, state.closed)
 })
 

@@ -26,6 +26,7 @@ describe("fileSystemOver", () => {
     await fs.writeBytes!(`${dir}/b.bin`, new Uint8Array([1, 2]))
     expect(await fs.readBytes!(`${dir}/b.bin`, { offset: 1 })).toEqual(new Uint8Array([2]))
     expect(await fs.stat!(`${dir}/b.bin`)).toMatchObject({ isFile: true, size: 2 })
+    await fs.sync!(`${dir}/b.bin`)
     await fs.removeTree!("/job")
     expect(both.node.calls.map((call) => call.op)).toEqual([
       "mkdirp",
@@ -33,6 +34,7 @@ describe("fileSystemOver", () => {
       "writeBytes",
       "readBytes",
       "stat",
+      "sync",
       "removeTree",
     ])
     expect(both.deno.calls).toEqual([])
@@ -106,6 +108,15 @@ describe("isFsError", () => {
     expect(isFsError(nodeMissing, "NotFound")).toBe(true)
     expect(isFsError(fsErrorOver({ process: {} }, "WriteZero", "stuck"), "WriteZero")).toBe(true)
     expect(isFsError(fsError("AlreadyExists", "there"), "AlreadyExists")).toBe(true)
+  })
+
+  it("recognises IsADirectory and NotADirectory from Node's EISDIR and ENOTDIR", () => {
+    const folder = Object.assign(new Error("EISDIR: illegal operation"), { code: "EISDIR" })
+    const file = Object.assign(new Error("ENOTDIR: not a directory"), { code: "ENOTDIR" })
+    expect(isFsError(folder, "IsADirectory")).toBe(true)
+    expect(isFsError(file, "NotADirectory")).toBe(true)
+    expect(isFsError(folder, "NotADirectory")).toBe(false)
+    expect(isFsError(file, "IsADirectory")).toBe(false)
   })
 
   it("rejects another kind, another code and anything that is not an Error", () => {

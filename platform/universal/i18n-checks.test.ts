@@ -153,6 +153,28 @@ describe("checkCatalogs", () => {
     ]])
   })
 
+  it("names a misspelt plural category instead of reporting no text", async () => {
+    const problems = await checkGerman({
+      ...languages.de,
+      "notes.count": { one: "{count} Notiz", otehr: "{count} Notizen" } as Catalog[string],
+    })
+    expect(problems.map((problem) => [problem.kind, problem.message])).toEqual([[
+      "plural",
+      `de "notes.count" has unknown plural category otehr, use zero, one, two, few, many or ` +
+      "other. Translate it in the de catalog, then run `deno task i18n:stamp`.",
+    ]])
+  })
+
+  it("names a misspelt plural category in the English", async () => {
+    const source = { ...en, "notes.count": { one: "{count} note", othr: "{count} notes" } }
+    const problems = await checkCatalogs({ source, languages: {}, locks: {} })
+    expect(problems.map((problem) => [problem.kind, problem.message])).toEqual([[
+      "plural",
+      `en "notes.count" has unknown plural category othr, use zero, one, two, few, many or ` +
+      "other. Fix it in the en catalog, then run `deno task i18n:stamp`.",
+    ]])
+  })
+
   it("reports one text where the English has plural forms", async () => {
     const problems = await checkGerman({ ...languages.de, "notes.count": "{count} Notizen" })
     expect(problems.map((problem) => problem.kind)).toEqual(["plural"])

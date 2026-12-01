@@ -14,6 +14,7 @@ import {
   MAX_MASKED_EMAIL_LENGTH,
   pluralize,
   readingMinutes,
+  removeUnsafeTextCharacters,
   search,
   searchWords,
   similarity,
@@ -147,6 +148,21 @@ describe("slugify", () => {
     expect(slugify("नमस्ते दुनिया")).toBe("नमस्ते-दुनिया")
   })
 
+  it("drops Arabic and Hebrew vowel marks, as fold does", () => {
+    expect(slugify("كَتَبَ الدرس")).toBe("كتب-الدرس")
+    expect(slugify("أحمد")).toBe("احمد")
+    expect(slugify("שָׁלוֹם עולם")).toBe("שלום-עולם")
+  })
+
+  it("keeps the Cyrillic letters й, ў and ї, which are letters of their own, not accented ones", () => {
+    expect(slugify("Офлайн и реалтайм")).toBe("офлайн-и-реалтайм")
+    expect(slugify("ЙОД")).toBe("йод")
+    expect(slugify("Беларусь ў")).toBe("беларусь-ў")
+    expect(slugify("Україна Її")).toBe("україна-її")
+    expect(slugify("и\u0306")).toBe("й")
+    expect(slugify("Ёлка")).toBe("елка")
+  })
+
   it("returns an empty string for text with no letter or digit", () => {
     expect(slugify("!!! ???")).toBe("")
   })
@@ -202,6 +218,11 @@ describe("asciiSlug", () => {
     expect(asciiSlug("Café déjà vu", 100)).toBe("cafe-deja-vu")
   })
 
+  it("drops a leading dash before it cuts, so the cut keeps maxLength letters", () => {
+    expect(asciiSlug("你好 world", 3)).toBe("wor")
+    expect(asciiSlug("-- ab cd", 4)).toBe("ab-c")
+  })
+
   it("refuses a maxLength that is not a positive integer", () => {
     for (const maxLength of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => asciiSlug("x", maxLength)).toThrow(RangeError)
@@ -230,12 +251,14 @@ describe("asciiSlug", () => {
     }
   })
 
-  it("handles a 300,000-character untrusted text in linear time", () => {
-    const text = "Ъ-!你a".repeat(60_000)
+  it("handles a 600,000-character untrusted text in linear time", () => {
+    const text = "Ъ-!你a".repeat(120_000)
     const started = performance.now()
     const slug = asciiSlug(text)
-    expect(performance.now() - started).toBeLessThan(1_000)
-    expect(slug).toBe(Array(60_000).fill("a").join("-"))
+    // A generous bound, so a loaded machine passes. A quadratic scan took 16 s on half this text
+    // under load, so on this text it takes about a minute.
+    expect(performance.now() - started).toBeLessThan(10_000)
+    expect(slug).toBe(Array(120_000).fill("a").join("-"))
   })
 })
 
@@ -662,6 +685,46 @@ describe("hasUnsafeTextCharacters", () => {
       const text = `a\n${String.fromCharCode(codePoint)}b`
       expect([label(codePoint), hasUnsafeTextCharacters(text, { multiline: true })])
         .toEqual([label(codePoint), true])
+    }
+  })
+})
+
+describe("removeUnsafeTextCharacters", () => {
+  it("removes every character hasUnsafeTextCharacters refuses, so the rest passes it", () => {
+    const unsafe = [
+      ...Array.from({ length: 0x20 }, (_, index) => index),
+      ...Array.from({ length: 0x21 }, (_, index) => 0x7f + index),
+      0x00ad,
+      0x061c,
+      0x200b,
+      0x200e,
+      0x200f,
+      ...Array.from({ length: 7 }, (_, index) => 0x2028 + index),
+      0x2060,
+      0x2066,
+      0x2067,
+      0x2068,
+      0x2069,
+      0xfeff,
+    ]
+    const text = unsafe.map((codePoint) => `a${String.fromCharCode(codePoint)}`).join("")
+    expect(hasUnsafeTextCharacters(text)).toBe(true)
+    expect(removeUnsafeTextCharacters(text)).toBe("a".repeat(unsafe.length))
+  })
+
+  it("removes a right-to-left override and the isolates around a name", () => {
+    expect(removeUnsafeTextCharacters("⁧Ann‮ Lee⁩")).toBe("Ann Lee")
+  })
+
+  it("removes lone surrogates, also two halves with an unsafe character between them", () => {
+    expect(removeUnsafeTextCharacters("a\ud83d b\ude00 \ud83d‮\ude00")).toBe("a b ")
+    expect(removeUnsafeTextCharacters("😀")).toBe("\u{1F600}")
+  })
+
+  it("keeps names in every script, emoji families, ZWJ and ZWNJ, spaces and the empty string", () => {
+    const family = "\u{1F468}‍\u{1F469}‍\u{1F467}"
+    for (const text of ["", "  Zoë  ", "工作笔记", "עבודה", "می‌خواهم", family, "a b"]) {
+      expect([text, removeUnsafeTextCharacters(text)]).toEqual([text, text])
     }
   })
 })

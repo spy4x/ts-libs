@@ -33,7 +33,8 @@ async function isNestedCheckout(dir: string): Promise<boolean> {
 
 /**
  * What to do with one non-directory `Deno.readDir` entry that matched the caller's name filter:
- * `"collect"` it, `"skip"` it silently, or the name is a symlink and must be refused outright.
+ * `"collect"` it, `"skip"` it silently, or `"symlink"`: the name matches but the entry is a
+ * symlink, which is never read and is reported to the caller instead.
  *
  * Pulled out of {@link walk} as a pure function so it can be unit-tested against a fake entry —
  * a real named pipe (`mkfifo`) can't be created without `--allow-run`, which neither test tier
@@ -42,11 +43,11 @@ async function isNestedCheckout(dir: string): Promise<boolean> {
 export function classifyFileEntry(
   entry: Pick<Deno.DirEntry, "name" | "isFile" | "isSymlink">,
   matches: (name: string) => boolean,
-): "collect" | "skip" {
+): "collect" | "skip" | "symlink" {
   if (!matches(entry.name)) return "skip"
-  if (entry.isSymlink) {
-    throw new Error(`refusing to read an env file through a symlink: ${entry.name}`)
-  }
+  // Never followed: its target can sit outside the project. One stray link (a compose `app.env`
+  // linked from elsewhere) must not stop every other file, so the walk reports it and moves on.
+  if (entry.isSymlink) return "symlink"
   // Not a symlink and not a regular file: a named pipe, a socket, a device node, ... Opening one
   // of these can hang forever (a FIFO with nothing writing to it) or simply isn't a file this
   // module has any business reading. Never collected, never an error — same as a directory this
@@ -55,20 +56,36 @@ export function classifyFileEntry(
   return "collect"
 }
 
+/** Options shared by every function that searches a root for env files. */
+export interface EnvSearchOptions {
+  /**
+   * Called with the path of each env-named symlink the search skips. Defaults to a
+   * `console.warn` that names the path; the link's target is never read.
+   */
+  onSkippedSymlink?: (path: string) => void
+}
+
+function warnSkippedSymlink(path: string): void {
+  console.warn(`skipped an env file that is a symlink: ${path}`)
+}
+
 async function walk(
   dir: string,
   results: string[],
   matches: (name: string) => boolean,
+  onSkippedSymlink: (path: string) => void,
 ): Promise<void> {
   for await (const entry of Deno.readDir(dir)) {
+    const path = join(dir, entry.name)
     if (entry.isDirectory) {
       if (entry.name.startsWith(".") || entry.name === "node_modules") continue
-      const path = join(dir, entry.name)
       if (await isNestedCheckout(path)) continue
-      await walk(path, results, matches)
+      await walk(path, results, matches, onSkippedSymlink)
       continue
     }
-    if (classifyFileEntry(entry, matches) === "collect") results.push(join(dir, entry.name))
+    const kind = classifyFileEntry(entry, matches)
+    if (kind === "collect") results.push(path)
+    else if (kind === "symlink") onSkippedSymlink(path)
   }
 }
 
@@ -94,22 +111,28 @@ function isEncryptedEnvName(name: string): boolean {
 }
 
 /**
- * Every plaintext `.env*` and `*.env` file under `root`, sorted, skipping hidden dirs and nested
- * checkouts.
+ * Every plaintext `.env*` and `*.env` file under `root`, sorted, skipping hidden dirs, nested
+ * checkouts and symlinks (each reported through `options.onSkippedSymlink`).
  */
-export async function findEnvFiles(root: string): Promise<string[]> {
+export async function findEnvFiles(
+  root: string,
+  options: EnvSearchOptions = {},
+): Promise<string[]> {
   const results: string[] = []
-  await walk(root, results, isPlaintextEnvName)
+  await walk(root, results, isPlaintextEnvName, options.onSkippedSymlink ?? warnSkippedSymlink)
   return results.sort()
 }
 
 /**
- * Every `.env*.age` and `*.env.age` file under `root`, sorted, skipping hidden dirs and nested
- * checkouts.
+ * Every `.env*.age` and `*.env.age` file under `root`, sorted, skipping hidden dirs, nested
+ * checkouts and symlinks (each reported through `options.onSkippedSymlink`).
  */
-export async function findEnvAgeFiles(root: string): Promise<string[]> {
+export async function findEnvAgeFiles(
+  root: string,
+  options: EnvSearchOptions = {},
+): Promise<string[]> {
   const results: string[] = []
-  await walk(root, results, isEncryptedEnvName)
+  await walk(root, results, isEncryptedEnvName, options.onSkippedSymlink ?? warnSkippedSymlink)
   return results.sort()
 }
 
@@ -232,9 +255,18 @@ export interface AgeStatus {
   ageFiles: string[]
 }
 
-/** Inspect `root`'s env files and key, without decrypting anything. */
-export async function ageStatus(root: string): Promise<AgeStatus> {
-  const [envFiles, ageFiles] = await Promise.all([findEnvFiles(root), findEnvAgeFiles(root)])
+/**
+ * Inspect `root`'s env files and key, without decrypting anything. A symlinked env file is left
+ * out and reported through `options.onSkippedSymlink`.
+ */
+export async function ageStatus(
+  root: string,
+  options: EnvSearchOptions = {},
+): Promise<AgeStatus> {
+  const [envFiles, ageFiles] = await Promise.all([
+    findEnvFiles(root, options),
+    findEnvAgeFiles(root, options),
+  ])
   try {
     const key = await readAgeKey(root)
     return { keyPresent: true, recipient: key.recipient, envFiles, ageFiles }
@@ -247,11 +279,15 @@ export async function ageStatus(root: string): Promise<AgeStatus> {
  * Re-encrypt every `.env*` and `*.env` file under `root` to its `.age` sibling, mode `0644`,
  * reusing unchanged ciphertext byte-for-byte. Every file is attempted even if one fails; if any
  * did, the combined error is thrown after the rest have run (fail loudly, but don't let one bad
- * value in one file block every other file from being encrypted).
+ * value in one file block every other file from being encrypted). A symlinked `.env` file is
+ * skipped and reported through `options.onSkippedSymlink`; a symlinked `.age` target is refused.
  */
-export async function encryptEnvFiles(root: string): Promise<string[]> {
+export async function encryptEnvFiles(
+  root: string,
+  options: EnvSearchOptions = {},
+): Promise<string[]> {
   const key = await readAgeKey(root)
-  const envFiles = await findEnvFiles(root)
+  const envFiles = await findEnvFiles(root, options)
   const written: string[] = []
   const errors: string[] = []
   for (const envPath of envFiles) {
@@ -290,11 +326,16 @@ export async function encryptEnvFiles(root: string): Promise<string[]> {
 
 /**
  * Decrypt every `.env*.age` and `*.env.age` file under `root` to its plaintext sibling, mode
- * `0600`. Same fail-loudly-after-attempting-every-file behaviour as {@link encryptEnvFiles}.
+ * `0600`. Same fail-loudly-after-attempting-every-file behaviour as {@link encryptEnvFiles}. A
+ * symlinked `.age` file is skipped and reported through `options.onSkippedSymlink`; a symlinked
+ * plaintext target is refused.
  */
-export async function decryptEnvFiles(root: string): Promise<string[]> {
+export async function decryptEnvFiles(
+  root: string,
+  options: EnvSearchOptions = {},
+): Promise<string[]> {
   const key = await readAgeKey(root)
-  const ageFiles = await findEnvAgeFiles(root)
+  const ageFiles = await findEnvAgeFiles(root, options)
   const written: string[] = []
   const errors: string[] = []
   for (const agePath of ageFiles) {

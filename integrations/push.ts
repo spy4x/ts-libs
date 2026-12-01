@@ -1,5 +1,5 @@
 /**
- * Web Push sender: one notification to every stored subscription of one user.
+ * Web Push sender: one push notification to every stored subscription of one user.
  *
  * The store is a two-method port ({@link PushSubscriptionStore}) and the subscription is
  * `platform/model`'s `PushSubscriptionJson`, not a second shape.
@@ -18,10 +18,9 @@
  *    the store. Every other failure keeps it, because a 5xx or a timeout says nothing about
  *    the subscription. So does a subscription whose keys are malformed: that is reported.
  *  - The payload is checked against `pushNotificationMessageSchema` before anything is sent.
- *  - An endpoint must be a public HTTPS address (`@spy4x/net/url-policy`), because the
- *    browser, not the app, chose it. Redirects are never followed (`redirect: "manual"`): a
- *    3xx answer is a failure, so a push service cannot send the request to a private address.
- *    `safeFetch` was not used because it cannot carry a request body.
+ *  - An endpoint must be a public HTTPS address, because the browser, not the app, chose it.
+ *    The request goes through `@spy4x/net/safe-fetch` with no redirect allowed: a 3xx answer
+ *    is a failure, so a push service cannot send the request to a private address.
  *  - One deadline covers the DNS check and the request, and it aborts the request. The
  *    caller's `signal` ({@link PushOptions}) ends it sooner, as "cancelled", not "timed out".
  *  - `error` and `output` never contain an endpoint (its path is a capability), a key, or
@@ -48,12 +47,12 @@
  * `deleted: false`: there is no user to delete it for, so the caller removes the subscription.
  *
  * Keys, encryption (RFC 8291) and VAPID signing come from `@negrel/webpush` and `@negrel/http-ece`;
- * the request is sent here, through the injectable `fetch` option, with `redirect: "manual"` and one
- * abort signal that also bounds the DNS check. The library's own `pushMessage` is not used: it follows
- * redirects and takes no signal. A 3xx answer is a failure and is never followed, so a push service
- * cannot send the payload to a private address. `safeFetch` was not used because it cannot carry a
- * request body. Endpoints must be public HTTPS addresses; the DNS check and the connection resolve
- * separately, so a DNS-rebinding race remains.
+ * the request is sent here, through `safeFetch` and the injectable `fetch` option, with
+ * `redirect: "manual"` and one abort signal that also bounds the DNS check. The library's own
+ * `pushMessage` is not used: it follows redirects and takes no signal. A 3xx answer is a failure
+ * and is never followed, so a push service cannot send the payload to a private address. Endpoints
+ * must be public HTTPS addresses; the DNS check and the connection resolve separately, so a
+ * DNS-rebinding race remains.
  *
  * An app with no database keeps its subscriptions with `createFilePushSubscriptionStore({ fs, path })`
  * from `./push-file-store`: one JSON file, written atomically and readable by its owner only, at most
@@ -86,7 +85,8 @@ import {
 import { type } from "arktype"
 import { pushNotificationMessageSchema } from "@spy4x/platform/model"
 import type { PushNotificationMessage, PushSubscriptionJson } from "@spy4x/platform/model"
-import { type DnsResolver, validatePublicUrl } from "@spy4x/net/url-policy"
+import { defaultResolver, type DnsResolver, UrlValidationError } from "@spy4x/net/url-policy"
+import { safeFetch, SafeFetchMethod } from "@spy4x/net/safe-fetch"
 import { DEFAULT_TTL_SECONDS, encryptPayload, vapidAuthorization } from "./push-crypto.ts"
 import { DEFAULT_REQUEST_TIMEOUT_MS, describeTransportError, releaseResponseBody } from "./retry.ts"
 
@@ -235,6 +235,10 @@ export const createWebPushSender = async (
   const { store, subject } = options
   const fetcher = options.fetch ?? globalThis.fetch
   const timeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  // Reported by each delivery rather than thrown, as before, so a sender built with it still runs.
+  const badTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? ""
+    : "requestTimeoutMs must be a positive number of milliseconds"
   if (typeof subject !== "string" || subject.trim() === "") {
     throw new Error("createWebPushSender: subject is required")
   }
@@ -284,16 +288,9 @@ export const createWebPushSender = async (
       )
     })
     deadline.catch(() => undefined)
+    const dns = options.resolver ?? defaultResolver
+    const resolver: DnsResolver = { resolve: (host) => Promise.race([dns.resolve(host), deadline]) }
     try {
-      try {
-        await Promise.race([
-          validatePublicUrl(endpoint, { allowHttp: false, resolver: options.resolver }),
-          deadline,
-        ])
-      } catch (cause) {
-        if (signal.aborted) throw cause
-        return fail("endpoint is not a public HTTPS address")
-      }
       const headers: Record<string, string> = {
         "Content-Encoding": "aes128gcm",
         "Content-Type": "application/octet-stream",
@@ -302,13 +299,46 @@ export const createWebPushSender = async (
         "Authorization": authorization,
       }
       if (pushOptions.topic !== undefined) headers["Topic"] = pushOptions.topic
-      const response = await fetcher(endpoint, {
-        method: "POST",
-        headers,
-        body,
-        redirect: "manual",
-        signal,
-      })
+      // Checked here, so the only option `safeFetch` can refuse below is the endpoint.
+      if (badTimeout) return fail(badTimeout)
+      try {
+        new Headers(headers)
+      } catch {
+        return fail("urgency or topic is not a valid header value")
+      }
+      // `safeFetch` checks every other part of a public address; it allows `http:`.
+      const notPublic = "endpoint is not a public HTTPS address"
+      if (URL.parse(endpoint)?.protocol !== "https:") return fail(notPublic)
+      // `safeFetch` refuses the 3xx itself and cancels its body; this keeps its status.
+      let lastStatus = 0
+      let response: Response
+      try {
+        ;({ response } = await safeFetch(endpoint, {
+          method: SafeFetchMethod.Post,
+          headers,
+          body,
+          maxRedirects: 0,
+          timeoutMs,
+          resolver,
+          fetcher: {
+            fetch: async (url, init) => {
+              const answer = await fetcher(url, {
+                ...init,
+                // Push's own record: apps' test doubles read `headers.TTL` from it. `safeFetch`
+                // gives the same names in lower case, and with no redirect strips none of them.
+                headers,
+                signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal,
+              })
+              lastStatus = answer.status
+              return answer
+            },
+          },
+        }))
+      } catch (cause) {
+        if (signal.aborted || !(cause instanceof UrlValidationError)) throw cause
+        if (cause.code !== "too_many_redirects") return fail(notPublic)
+        return fail(`HTTP ${lastStatus} (redirect not followed)`, lastStatus)
+      }
       await releaseResponseBody(response).catch(() => undefined)
       if (response.ok) return { endpoint, status: "sent", error: "", deleted: false }
       if (GONE_STATUSES.has(response.status)) {
@@ -330,6 +360,7 @@ export const createWebPushSender = async (
           )
         }
       }
+      // A 300 or 304 is not a redirect to `safeFetch`, and it is not followed either.
       const redirected = response.status >= 300 && response.status < 400
       return fail(
         `HTTP ${response.status}${redirected ? " (redirect not followed)" : ""}`,

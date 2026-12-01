@@ -7,7 +7,9 @@ import {
   readUmamiMetrics,
   readUmamiPageviews,
   readUmamiStats,
+  syncUmamiReports,
   umamiLinkUrl,
+  type UmamiReport,
 } from "./umami.ts"
 
 const TOKEN = "umami-secret-token-0123456789"
@@ -118,6 +120,56 @@ Deno.test("reports the create's failure when nothing exists under the id", async
   })
 })
 
+Deno.test("fails when the id is taken by a link with the same slug but another url", async () => {
+  const { fetcher } = stub((call) =>
+    call.method === "POST"
+      ? json({}, 500)
+      : json({ ...stored, url: "https://shop.example/shirts/silk" })
+  )
+  const result = await createUmamiLink({ baseUrl: BASE, token: TOKEN, ...LINK, fetch: fetcher })
+  assertEquals(result.success, false)
+  assertStringIncludes(result.error, "another slug or url")
+})
+
+Deno.test("reports the create's failure when the read-back answers a link under another id", async () => {
+  const { fetcher } = stub((call) =>
+    call.method === "POST"
+      ? json({}, 500)
+      : json({ ...stored, id: "019a3b1c-7d2e-7f00-8a00-ffffffffffff" })
+  )
+  const result = await createUmamiLink({ baseUrl: BASE, token: TOKEN, ...LINK, fetch: fetcher })
+  assertEquals(result, { success: false, output: null, error: "create failed (HTTP 500)" })
+})
+
+Deno.test("reports only the create's failure when an admin's read-back answers null", async () => {
+  const { fetcher } = stub((call) =>
+    call.method === "POST"
+      ? json({ error: { message: "That slug is already taken." } }, 400)
+      : json(null)
+  )
+  const result = await createUmamiLink({ baseUrl: BASE, token: TOKEN, ...LINK, fetch: fetcher })
+  assertEquals(result, {
+    success: false,
+    output: null,
+    error: "create failed (HTTP 400: That slug is already taken.)",
+  })
+})
+
+Deno.test("does not read the link back after a refused token", async () => {
+  for (const status of [401, 403]) {
+    const { calls, fetcher } = stub(() => json({ error: { message: "Unauthorized" } }, status))
+    const result = await createUmamiLink({ baseUrl: BASE, token: TOKEN, ...LINK, fetch: fetcher })
+    assertEquals(result.error, `create failed (HTTP ${status}: Unauthorized)`)
+    assertEquals(calls.length, 1, `HTTP ${status}`)
+  }
+})
+
+Deno.test("cuts Umami's message to 200 characters", async () => {
+  const { fetcher } = stub(() => json({ error: { message: "x".repeat(250) } }, 400))
+  const result = await createUmamiLink({ baseUrl: BASE, token: TOKEN, ...LINK, fetch: fetcher })
+  assertEquals(result.error, `create failed (HTTP 400: ${"x".repeat(200)}...)`)
+})
+
 Deno.test("does not look for an existing link when no id was given", async () => {
   const { calls, fetcher } = stub(() => json({ error: { message: "Unauthorized" } }, 401))
   const { id: _id, ...withoutId } = LINK
@@ -181,6 +233,8 @@ Deno.test("refuses bad options before sending anything", async () => {
   const cases: [Record<string, unknown>, string][] = [
     [{ baseUrl: "ftp://stats.example.com" }, "baseUrl"],
     [{ baseUrl: "https://stats.example.com/?x=1" }, "baseUrl"],
+    [{ baseUrl: "https://admin@stats.example.com" }, "baseUrl"],
+    [{ baseUrl: "https://:secret@stats.example.com" }, "baseUrl"],
     [{ token: " " }, "token"],
     [{ id: "not-a-uuid" }, "id"],
     [{ name: "" }, "name"],
@@ -471,5 +525,339 @@ Deno.test("checkUmamiWebsite calls options that cannot work a settings problem",
   })
   assert(!noUrl.success && noUrl.problem === "settings")
   assert(!noToken.success && noToken.problem === "settings")
+  assertEquals(calls.length, 0)
+})
+
+Deno.test("checkUmamiWebsite reports bad settings before a website id that is no UUID", async () => {
+  const { calls, fetcher } = stub(() => json({}))
+  const noUrl = await checkUmamiWebsite({
+    baseUrl: "ftp://stats.example.com",
+    token: TOKEN,
+    websiteId: "not-a-uuid",
+    fetch: fetcher,
+  })
+  const noToken = await checkUmamiWebsite({
+    baseUrl: BASE,
+    token: "",
+    websiteId: "not-a-uuid",
+    fetch: fetcher,
+  })
+  assert(!noUrl.success && noUrl.problem === "settings")
+  assert(!noToken.success && noToken.problem === "settings")
+  assertEquals(calls.length, 0)
+})
+
+Deno.test("checkUmamiWebsite calls a 404 unreachable when the heartbeat fails too", async () => {
+  const { calls, fetcher } = stub(() => new Response("Not Found", { status: 404 }))
+  const result = await checkUmamiWebsite({
+    baseUrl: `${BASE}/wrong-path`,
+    token: TOKEN,
+    websiteId: WEBSITE,
+    fetch: fetcher,
+  })
+  assert(!result.success && result.problem === "unreachable")
+  assertStringIncludes(result.error, "404")
+  assertEquals(calls.map((call) => new URL(call.url).pathname), [
+    `/wrong-path/api/websites/${WEBSITE}`,
+    "/wrong-path/api/heartbeat",
+  ])
+  assertEquals(calls[1].authorization, null)
+})
+
+Deno.test("checkUmamiWebsite blames the website id for a 404 when the heartbeat answers", async () => {
+  const { fetcher } = stub((call) =>
+    call.url.endsWith("/api/heartbeat") ? json({ ok: true }) : json({}, 404)
+  )
+  const result = await checkUmamiWebsite({
+    baseUrl: BASE,
+    token: TOKEN,
+    websiteId: WEBSITE,
+    fetch: fetcher,
+  })
+  assert(!result.success && result.problem === "website")
+})
+
+// ---------------------------------------------------------------------------------------------
+// syncUmamiReports
+// ---------------------------------------------------------------------------------------------
+
+interface SavedRow {
+  id: string
+  websiteId?: string
+  type: string
+  name: string
+  description: string | null
+  parameters: unknown
+}
+
+const reportId = (n: number) => `019a3b1c-7d2e-7f00-8a00-${String(n).padStart(12, "0")}`
+
+/**
+ * An in-memory Umami reports API: lists `rows` in pages of at most `maxPageSize`, and creates,
+ * updates and deletes them, so a second run sees what the first one left.
+ */
+const fakeReports = (initial: SavedRow[], maxPageSize = 100) => {
+  const rows = initial.map((row) => ({ ...row }))
+  let created = 900
+  const { calls, fetcher } = stub((call) => {
+    const url = new URL(call.url)
+    if (call.method === "GET" && url.pathname === "/api/reports") {
+      const page = Number(url.searchParams.get("page"))
+      const size = Math.min(Number(url.searchParams.get("pageSize")), maxPageSize)
+      const data = rows.slice((page - 1) * size, page * size)
+      return json({ data, count: rows.length, page, pageSize: size })
+    }
+    if (call.method === "POST" && url.pathname === "/api/reports") {
+      const row = { id: reportId(created++), ...(call.body as Omit<SavedRow, "id">) }
+      rows.push(row)
+      return json(row)
+    }
+    const id = url.pathname.match(/^\/api\/reports\/([^/]+)$/)?.[1]
+    const index = rows.findIndex((row) => row.id === id)
+    if (index === -1) return json({ error: { message: "Not found" } }, 404)
+    if (call.method === "POST") {
+      Object.assign(rows[index], call.body)
+      return json(rows[index])
+    }
+    if (call.method === "DELETE") {
+      rows.splice(index, 1)
+      return json({ ok: true })
+    }
+    return json({}, 405)
+  })
+  return { rows, calls, fetcher }
+}
+
+const SIGNUP_GOAL: UmamiReport = {
+  type: "goal",
+  name: "Goal: signup",
+  description: "How many signups succeeded?",
+  parameters: { type: "event", value: "signup" },
+}
+
+const PRICING_FUNNEL: UmamiReport = {
+  type: "funnel",
+  name: "Funnel: /pricing → signup",
+  description: "Of the visitors who open pricing, how many sign up?",
+  parameters: {
+    window: 60,
+    steps: [{ type: "path", value: "/pricing" }, { type: "event", value: "signup" }],
+  },
+}
+
+const DOCS_GOAL: UmamiReport = {
+  type: "goal",
+  name: "Goal: docs",
+  parameters: { type: "path", value: "/docs/*" },
+}
+
+const HAND_MADE: SavedRow = {
+  id: reportId(3),
+  websiteId: WEBSITE,
+  type: "retention",
+  name: "Made by hand",
+  description: null,
+  parameters: { dateRange: "30day" },
+}
+
+/** The saved rows `syncUmamiReports` starts from in most tests. */
+const savedState = (): SavedRow[] => [
+  {
+    id: reportId(1),
+    websiteId: WEBSITE,
+    type: "goal",
+    name: SIGNUP_GOAL.name,
+    description: SIGNUP_GOAL.description!,
+    // The same parameters in another key order are the same report.
+    parameters: { value: "signup", type: "event" },
+  },
+  {
+    id: reportId(2),
+    websiteId: WEBSITE,
+    type: "funnel",
+    name: PRICING_FUNNEL.name,
+    description: PRICING_FUNNEL.description!,
+    parameters: { window: 30, steps: [{ type: "path", value: "/pricing" }] },
+  },
+  HAND_MADE,
+]
+
+const sync = (fetcher: typeof fetch, extra: Partial<Parameters<typeof syncUmamiReports>[0]> = {}) =>
+  syncUmamiReports({
+    baseUrl: BASE,
+    token: TOKEN,
+    websiteId: WEBSITE,
+    reports: [SIGNUP_GOAL, PRICING_FUNNEL, DOCS_GOAL],
+    fetch: fetcher,
+    ...extra,
+  })
+
+Deno.test("syncUmamiReports creates a missing report, updates a differing one and leaves the rest", async () => {
+  const { rows, calls, fetcher } = fakeReports(savedState())
+  const result = await sync(fetcher)
+  assertEquals(result, {
+    success: true,
+    output: [
+      { action: "unchanged", name: SIGNUP_GOAL.name, id: reportId(1) },
+      { action: "update", name: PRICING_FUNNEL.name, id: reportId(2) },
+      { action: "create", name: DOCS_GOAL.name, id: reportId(900) },
+    ],
+    error: "",
+  })
+  const writes = calls.filter((call) => call.method !== "GET")
+  assertEquals(
+    writes.map((call) => `${call.method} ${new URL(call.url).pathname}`),
+    [`POST /api/reports/${reportId(2)}`, "POST /api/reports"],
+  )
+  assertEquals(writes[0].body, { websiteId: WEBSITE, ...PRICING_FUNNEL })
+  assertEquals(writes[1].body, { websiteId: WEBSITE, ...DOCS_GOAL, description: "" })
+  assert(calls.every((call) => call.authorization === `Bearer ${TOKEN}`))
+  assertEquals(rows.find((row) => row.id === HAND_MADE.id), HAND_MADE)
+  assertEquals(rows.length, 4)
+})
+
+Deno.test("syncUmamiReports plans only unchanged on a second run and sends no write", async () => {
+  const { calls, fetcher } = fakeReports(savedState())
+  assert((await sync(fetcher)).success)
+  const before = calls.length
+  const again = await sync(fetcher)
+  assert(again.success)
+  assertEquals(again.output.map((change) => change.action), ["unchanged", "unchanged", "unchanged"])
+  assertEquals(calls.slice(before).map((call) => call.method), ["GET"])
+})
+
+Deno.test("syncUmamiReports reads every page of the saved reports", async () => {
+  const filler = (n: number): SavedRow => ({
+    ...HAND_MADE,
+    id: reportId(10 + n),
+    name: `Other ${n}`,
+  })
+  const { calls, fetcher } = fakeReports(
+    [filler(1), filler(2), filler(3), filler(4), savedState()[0]],
+    2,
+  )
+  const result = await sync(fetcher, { reports: [SIGNUP_GOAL] })
+  assertEquals(result, {
+    success: true,
+    output: [{ action: "unchanged", name: SIGNUP_GOAL.name, id: reportId(1) }],
+    error: "",
+  })
+  assertEquals(calls.map((call) => new URL(call.url).searchParams.get("page")), ["1", "2", "3"])
+  assertEquals(new URL(calls[0].url).searchParams.get("websiteId"), WEBSITE)
+})
+
+Deno.test("syncUmamiReports fails on a list that never ends instead of looping", async () => {
+  const { calls, fetcher } = stub(() => json({ data: [HAND_MADE], count: 1_000_000 }))
+  const result = await sync(fetcher)
+  assert(!result.success)
+  assertStringIncludes(result.error, "more than 20 pages")
+  assertEquals(calls.length, 20)
+})
+
+Deno.test("syncUmamiReports in a dry run returns the plan and sends no write", async () => {
+  const retired = { ...HAND_MADE, id: reportId(4), name: "Old", description: "Managed by code." }
+  const { rows, calls, fetcher } = fakeReports([...savedState(), retired])
+  const result = await sync(fetcher, {
+    dryRun: true,
+    retire: { names: ["Old"], marker: "Managed by code." },
+  })
+  assert(result.success)
+  assertEquals(
+    result.output.map((change) => change.action),
+    ["unchanged", "update", "create", "delete"],
+  )
+  assertEquals(result.output[2].id, null)
+  assert(calls.every((call) => call.method === "GET"))
+  assertEquals(rows, [...savedState(), retired])
+})
+
+Deno.test("syncUmamiReports names the report whose write failed, without the token", async () => {
+  const { calls, fetcher } = stub((call) =>
+    call.method === "GET"
+      ? json({ data: savedState(), count: 3 })
+      : call.url.endsWith("/api/reports")
+      ? json({ error: { message: `token ${TOKEN} may not write` } }, 500)
+      : json({ id: reportId(2) })
+  )
+  const result = await sync(fetcher)
+  assert(!result.success)
+  assertEquals(result.status, 500)
+  assertStringIncludes(result.error, `create "${DOCS_GOAL.name}" failed (HTTP 500`)
+  assertStringIncludes(result.error, "<REDACTED:TOKEN>")
+  assert(!result.error.includes(TOKEN))
+  assertEquals(calls.filter((call) => call.method === "POST").length, 2)
+})
+
+Deno.test("syncUmamiReports reports a failed list without the token", async () => {
+  const { fetcher } = stub(() => json({ error: `bad token ${TOKEN}` }, 401))
+  const result = await sync(fetcher)
+  assert(!result.success)
+  assertEquals(result.status, 401)
+  assertStringIncludes(result.error, "HTTP 401")
+  assert(!result.error.includes(TOKEN))
+})
+
+Deno.test("syncUmamiReports deletes a retired report only by exact name and with the marker", async () => {
+  const marker = "Managed by code."
+  const retiredRow = (n: number, name: string, description: string | null): SavedRow => ({
+    ...HAND_MADE,
+    id: reportId(n),
+    type: "funnel",
+    name,
+    description,
+  })
+  const { rows, calls, fetcher } = fakeReports([
+    retiredRow(20, "Funnel: old", `Old funnel. ${marker}`),
+    retiredRow(21, "Funnel: old, by hand", null),
+    retiredRow(22, "Funnel: old copy", `A copy. ${marker}`),
+    retiredRow(23, "Funnel: old, by hand", "Kept by hand."),
+  ])
+  const result = await sync(fetcher, {
+    reports: [SIGNUP_GOAL],
+    retire: { names: ["Funnel: old", "Funnel: old, by hand"], marker },
+  })
+  assertEquals(result, {
+    success: true,
+    output: [
+      { action: "create", name: SIGNUP_GOAL.name, id: reportId(900) },
+      { action: "delete", name: "Funnel: old", id: reportId(20) },
+    ],
+    error: "",
+  })
+  assertEquals(
+    calls.filter((call) => call.method === "DELETE").map((call) => new URL(call.url).pathname),
+    [`/api/reports/${reportId(20)}`],
+  )
+  assertEquals(rows.map((row) => row.id), [reportId(21), reportId(22), reportId(23), reportId(900)])
+})
+
+Deno.test("syncUmamiReports refuses reports that cannot work before any request", async () => {
+  const { calls, fetcher } = stub(() => json({ data: [], count: 0 }))
+  const refused = async (extra: Record<string, unknown>, why: string) => {
+    const result = await sync(fetcher, extra as Partial<Parameters<typeof syncUmamiReports>[0]>)
+    assert(!result.success, why)
+    assertStringIncludes(result.error, why)
+  }
+  await refused({ token: " " }, "token is empty")
+  await refused({ websiteId: "site" }, "websiteId must be a UUID")
+  await refused({ reports: "goals" }, "reports must be a list")
+  await refused({ reports: [SIGNUP_GOAL, SIGNUP_GOAL] }, `"${SIGNUP_GOAL.name}" is declared twice`)
+  await refused({ reports: [{ ...SIGNUP_GOAL, type: "retention" }] }, "reports[0].type")
+  await refused({ reports: [{ ...SIGNUP_GOAL, name: "" }] }, "reports[0].name")
+  await refused(
+    { reports: [{ ...SIGNUP_GOAL, parameters: { type: "event", value: "" } }] },
+    "reports[0].parameters",
+  )
+  await refused(
+    { reports: [{ ...PRICING_FUNNEL, parameters: { window: 60, steps: [DOCS_GOAL.parameters] } }] },
+    "reports[0].parameters",
+  )
+  await refused(
+    { reports: [{ ...PRICING_FUNNEL, parameters: { ...PRICING_FUNNEL.parameters, window: 0 } }] },
+    "reports[0].parameters",
+  )
+  await refused({ retire: { names: ["Old"], marker: " " } }, "retire.marker")
+  await refused({ retire: { names: [""], marker: "Managed." } }, "retire.names")
+  await refused({ dryRun: "yes" }, "dryRun")
   assertEquals(calls.length, 0)
 })

@@ -90,6 +90,12 @@ export interface PostgresLockoutStoreOptions {
   columns?: Partial<LockoutColumns>
   /** Insert a zero row for an unknown subject. Defaults to `true`. */
   createMissing?: boolean
+  /**
+   * `true` refuses a transaction handle with a `TypeError` when the store is built, so a count can
+   * never be rolled back with a caller's transaction. Defaults to `false`, which accepts one (see
+   * {@link sql}).
+   */
+  poolOnly?: boolean
 }
 
 const identifier = type(/^[a-z_][a-z0-9_]{0,62}$/)
@@ -132,10 +138,17 @@ function toDate(ms: number | null): Date | null {
 
 /**
  * Builds the store. Throws a `TypeError` for a table, schema or column name that is not a plain
- * lower-case identifier, or that the client's column transform would rewrite.
+ * lower-case identifier, or that the client's column transform would rewrite, and, with
+ * `poolOnly`, for a `sql` that is not a pool.
  */
 export function createPostgresLockoutStore(options: PostgresLockoutStoreOptions): LockoutStore {
   const { sql, createMissing = true } = options
+  if (options.poolOnly === true && typeof (sql as { begin?: unknown }).begin !== "function") {
+    throw new TypeError(
+      "the Postgres lockout store was built with poolOnly and needs a pool; this handle has no " +
+        "`begin` (a transaction handle or a `sql.reserve()` connection)",
+    )
+  }
   const columns = { ...DEFAULT_LOCKOUT_COLUMNS, ...options.columns }
   const table = checkIdentifier(sql, "table", options.table)
   const schema = options.schema === undefined
