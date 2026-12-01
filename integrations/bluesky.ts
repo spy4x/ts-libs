@@ -312,20 +312,24 @@ const graphemeCount = (text: string): number => {
 
 const utf8 = (text: string): number => new TextEncoder().encode(text).byteLength
 
-/** What may follow a whole URL: the end, a space, or closing punctuation and then one of those. */
-const URL_END = /^(?:$|\s|[.,;:!?)\]}'"]+(?:$|\s))/u
+/**
+ * What may follow a whole URL: closing punctuation, if any, then the end, a space, `<`, `>`, `…`
+ * or an emoji.
+ */
+const URL_END = /^[.,;:!?)\]}'"]*(?:$|\s|[<>…]|\p{Extended_Pictographic})/u
 
-/** What may come before a whole URL: the start, a space, or opening punctuation. */
-const URL_START = /(?:^|[\s(\[{'"<])$/u
+/** What may come before a whole URL: the start or a space, then opening punctuation, if any. */
+const URL_START = /(?:^|\s)[(\[{'"<]*$/u
 
 /**
  * A link facet over the first whole occurrence of `uri` in `text`, or `undefined`. An occurrence
- * inside a longer URL (`…/hello-world` or `…?to=…/hello` for `…/hello`) is skipped.
+ * inside a longer URL (`…/hello-world`, `…?to=…/hello` or `…?to=(…/hello` for `…/hello`) is
+ * skipped.
  */
 const linkFacet = (text: string, uri: string) => {
   let at = text.indexOf(uri)
-  const whole = (at: number) =>
-    URL_START.test(text.slice(0, at)) && URL_END.test(text.slice(at + uri.length))
+  const whole = (index: number) =>
+    URL_START.test(text.slice(0, index)) && URL_END.test(text.slice(index + uri.length))
   while (at !== -1 && !whole(at)) at = text.indexOf(uri, at + 1)
   if (at === -1) return undefined
   const byteStart = utf8(text.slice(0, at))

@@ -868,7 +868,8 @@ export const checkUmamiWebsite = async (
   // answers the heartbeat.
   if (website.status === 404) {
     const umami = await checkUmami(options)
-    return fail(website.error, umami.success ? "website" : "unreachable")
+    // The heartbeat's reason says why the base address is wrong; the website's 404 does not.
+    return umami.success ? fail(website.error, "website") : fail(umami.error, "unreachable")
   }
   if (website.status !== 401 && website.status !== 403) return fail(website.error, "unreachable")
   const me = await getJson(options, "me", {}, (body) => body ?? null)

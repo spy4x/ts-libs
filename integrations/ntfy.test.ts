@@ -688,6 +688,25 @@ describe("NtfyClient non-ASCII handling", () => {
     expect(result.ok && result.status === "pushed" && result.title).toBe(title)
   })
 
+  it("turns NUL, DEL and VT in a title into a space, so no control character arrives", async () => {
+    const { client, transport } = clientFor([{ status: 200 }])
+    await client.push({
+      title: "a\u0000b\u007fc\u000bd",
+      message: "body",
+      severity: NotificationSeverity.Failure,
+    })
+    expect(transport.requests[0].headers.get("Title")).toBe("a b c d")
+  })
+
+  it("encodes an ASCII title that looks like an encoded word, so ntfy shows it as written", async () => {
+    const { client, transport } = clientFor([{ status: 200 }])
+    const literal = "=?UTF-8?B?aGk=?="
+    await client.push({ title: literal, message: "body", severity: NotificationSeverity.Failure })
+    const title = transport.requests[0].headers.get("Title") ?? ""
+    expect(title).not.toBe(literal)
+    expect(decodeEncodedWords(title)).toBe(literal)
+  })
+
   it("keeps each encoded word within 75 characters and whole UTF-8 characters", async () => {
     const { client, transport } = clientFor([{ status: 200 }])
     const longTitle = `${"Бакап ".repeat(20)}✅\u{1F680} Café`
