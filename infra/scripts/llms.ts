@@ -13,8 +13,8 @@
 // regenerate `llms.txt`. Instead the file ends with a fingerprint of the entry points' export
 // surface (`surfaceFingerprint`), which the test recomputes with read access alone.
 
-import { dirname, join, toFileUrl } from "@std/path"
-import { denoDoc, type Entry, loadEntries, resolveEntry } from "./contract.ts"
+import { join, toFileUrl } from "@std/path"
+import { denoDoc, type Entry, loadEntries, reexportedFiles, resolveEntry } from "./contract.ts"
 
 /** One exported name, as `llms.txt` lists it. */
 export interface ExportedName {
@@ -279,7 +279,6 @@ export function renderLlms(entries: EntryExports[], fingerprint: string, version
   return lines.join("\n")
 }
 
-const REEXPORT = /^export\b[^"]*?from\s+"(\.{1,2}\/[^"]+)"/gms
 const EXPORT_LINE =
   /(?:\/\*\*(?:(?!\*\/)[\s\S])*\*\/\s*)?^(?:export\b(?:\s+type)?\s*\{[^}]*\}[^\n]*|export\b[^\n]*)|\/\*\*(?:(?!\*\/)[\s\S])*@(?:deprecated|module)(?:(?!\*\/)[\s\S])*\*\//gm
 
@@ -307,7 +306,7 @@ export async function surfaceFingerprint(root: string, entries: Entry[]): Promis
     seen.add(file)
     const source = await Deno.readTextFile(join(root, file))
     parts.push(`== ${file}\n${exportSurface(source)}`)
-    for (const match of source.matchAll(REEXPORT)) await visit(join(dirname(file), match[1]))
+    for (const reexported of reexportedFiles(source, file)) await visit(reexported)
   }
   for (const entry of entries) {
     parts.push(`# ${entry.specifier}`)
@@ -336,7 +335,7 @@ async function main() {
     withExports.push({
       entry,
       file,
-      summary: moduleSummary(json, `${rootUrl}${file}`),
+      summary: moduleSummary(json, toFileUrl(join(Deno.cwd(), file)).href),
       exports: exportsFromDocJson(json, rootUrl),
     })
   }
