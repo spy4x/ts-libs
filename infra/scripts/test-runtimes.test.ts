@@ -1,14 +1,45 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { workspaceDirs } from "./contract.ts"
 import {
+  assertPackagesListed,
   createDenoTest,
+  HOST_IMPORT,
   isUnitTestFile,
   prepareBundle,
   RUNTIME_TEST_EXCLUDED,
   RUNTIME_TEST_ROOTS,
   RUNTIME_TEST_SKIPPED,
+  type RuntimeSkip,
   selectRuntimeTestFiles,
 } from "./test-runtimes.ts"
+
+type Run = (host: unknown) => Promise<void>
+const AsyncFunction = (async () => {}).constructor as new (arg: string, body: string) => Run
+
+/**
+ * Runs a prepared bundle as Node would, on a fake host, and returns what the host was given: the
+ * real header and footer run, only the line that imports `node:test` is swapped.
+ */
+async function runPrepared(bundle: string, skips: Record<string, RuntimeSkip>) {
+  const { host, registered } = fakeHost()
+  const code = prepareBundle(bundle, skips).replace(HOST_IMPORT, "const __hostTest = host")
+  await new AsyncFunction("host", code)(host)
+  return registered
+}
+
+/** Runs the footer's test of a prepared bundle and returns its error, if any. */
+async function footerError(registered: Awaited<ReturnType<typeof runPrepared>>) {
+  const footer = registered.find(({ name }) =>
+    name === "every skipped name names a test or step of this file"
+  )
+  if (!footer) throw new Error("the prepared bundle registered no footer test")
+  for (const entry of registered) if (!entry.skipped && entry !== footer) await entry.run()
+  return await Promise.resolve().then(footer.run).then(
+    () => undefined,
+    (reason: unknown) => reason as Error,
+  )
+}
 
 /** A host `test` that records what it is given, and runs nothing until asked. */
 function fakeHost() {
@@ -154,5 +185,40 @@ describe("prepareBundle", () => {
     })
     expect(prepared).toContain(`{"node":["both"],"bun":["both","on Bun"]}`)
     expect(prepared).toContain("every skipped name names a test or step of this file")
+  })
+
+  it("fails the file on a skipped name that no test or step has and the file does not spell out", async () => {
+    const registered = await runPrepared(`Deno.test("kept", () => {})`, {
+      renamed: { reason: "why" },
+    })
+    expect((await footerError(registered))?.message).toBe("Skipped names not found: renamed")
+  })
+
+  it("passes a skipped step inside a skipped test, although the step never runs", async () => {
+    const bundle = `Deno.test("outer", async (t) => { await t.step("inner", () => {}) })`
+    const registered = await runPrepared(bundle, {
+      outer: { reason: "why" },
+      inner: { reason: "why" },
+    })
+    expect(registered.find(({ name }) => name === "outer")?.skipped).toBe(true)
+    expect(await footerError(registered)).toBeUndefined()
+  })
+})
+
+describe("assertPackagesListed", () => {
+  it("throws on a package that neither runs on Node and Bun nor is named Deno-only", () => {
+    expect(() => assertPackagesListed(["net", "fresh"], ["net"], {})).toThrow("fresh")
+    expect(() => assertPackagesListed(["platform"], ["platform/server"], {})).not.toThrow()
+  })
+
+  it("throws on a Deno-only name that is no package or that a root covers", () => {
+    expect(() => assertPackagesListed(["net"], ["net"], { gone: "why" })).toThrow("gone")
+    expect(() => assertPackagesListed(["net"], ["net"], { net: "why" })).toThrow("net")
+  })
+
+  it("accepts the repository's workspace: every package is run or named Deno-only", async () => {
+    const packages = workspaceDirs(await Deno.readTextFile("deno.jsonc"))
+    expect(packages).toContain("net")
+    assertPackagesListed(packages)
   })
 })
