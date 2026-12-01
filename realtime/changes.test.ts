@@ -365,11 +365,13 @@ describe("createChangesPull", () => {
       indexedDB: new IDBFactory() as unknown as IDBFactory,
     })
     await copy.replace("g1", { notes: [note("a")], tags: [] }, 4)
+    let asked = 0
     const pull = createChangesPull<Rows>({
       kinds,
       copy,
+      // Only the first request is answered, so a broken progress check fails instead of looping.
       fetch: (_g, after) =>
-        after === 4
+        after === 4 && ++asked === 1
           ? Promise.resolve({
             status: "changes",
             after: 4,

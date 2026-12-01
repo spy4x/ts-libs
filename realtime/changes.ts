@@ -1,5 +1,5 @@
 /**
- * The cursor pull of ADR 002: a device that holds a copy of a group's lists asks only for what
+ * The cursor pull: a device that holds a copy of a group's lists asks only for what
  * changed after the sequence it holds, instead of reading every list again on every start,
  * reconnect and hint. Generic over the list kinds: an app names its kinds (notes, tags, members,
  * transactions) and how to check and identify a row of each.
@@ -21,7 +21,7 @@
  * Sequences are the group's change sequence (1-based; `0` means "from the beginning"), as numbers:
  * a safe integer is far beyond what one group reaches.
  *
- * The cursor pull of ADR 002. A device that keeps a copy of a group's lists asks only for what
+ * The cursor pull. A device that keeps a copy of a group's lists asks only for what
  * changed after the sequence it holds, so a reconnect on a group of 10,000 rows with one change
  * downloads one row. One pull covers every list of the group (notes, tags, members, transactions);
  * the app names its kinds.

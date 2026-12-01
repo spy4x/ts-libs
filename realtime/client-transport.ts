@@ -6,7 +6,7 @@
  * and a fake clock. A signals binding is a thin wrapper over this class and belongs in the
  * component library, not here.
  *
- * The ADR 002 invariant shows up in three places:
+ * The package's invariant (see `@spy4x/realtime`) shows up in three places:
  *
  * - {@link ClientTransport.send} and {@link ClientTransport.request} carry liveness and the sync
  *   handshake only. Application calls go through {@link ClientTransport.command} and

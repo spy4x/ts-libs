@@ -1,7 +1,7 @@
 /**
  * Per-group monotonic cursors, and the gap rule that keeps a hint-only socket honest.
  *
- * ADR 002: a pushed change carries the per-group `next_change_sequence` it was committed at. A
+ * A pushed change carries the per-group `next_change_sequence` it was committed at. A
  * client applies it only when that sequence is contiguous with the cursor it already holds, and on
  * any gap it discards the hint and pulls from its cursor over REST. Correctness therefore lives in
  * one path — the cursor pull — and a dropped frame, a duplicate or a reorder degrades to a

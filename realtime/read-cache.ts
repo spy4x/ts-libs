@@ -1,7 +1,7 @@
 /**
  * A read cache in front of any list read: every answer from the server is kept on the device, and
- * a read that cannot reach the server answers from that copy, with the time it was taken. It is
- * the "offline-readable" level of ADR 003.
+ * a read that cannot reach the server answers from that copy, with the time it was taken: the
+ * "offline-readable" level of local data.
  *
  * - {@link cachedRead} asks the server, keeps the answer and returns it as fresh. When the server
  *   is unreachable (`ConnectionLostError`, a `RequestTimeoutError`, or the `TypeError` a failed
@@ -22,7 +22,7 @@
  * The cache holds server state only. Values must be structured-cloneable. Writes made offline wait
  * in the outbox (`@spy4x/realtime/outbox`), and the app layers them on top of what a read returns.
  *
- * The offline-readable level of ADR 003: a copy of a list read, kept on the device, that answers when
+ * The offline-readable level: a copy of a list read, kept on the device, that answers when
  * the server cannot be reached. One cache per signed-in user, over `createDataCache`.
  *
  * ```ts
@@ -128,7 +128,16 @@ export interface ReadCacheOptions {
   clock?: Pick<TimerClock, "now">
 }
 
-/** The copies of one user: see the module documentation. */
+/**
+ * The copies of one user: see the module documentation.
+ *
+ * A custom cache must apply `set` and `delete` calls on one key in the order they were made: when
+ * two of them overlap, the one called last is what stays, even if the earlier one finishes later.
+ * {@link cachedRead} and {@link createLocalReads} rely on it to keep the newest answer and a
+ * refusal's delete. `createReadCache` (IndexedDB runs writes to one store in call order) and
+ * `createMemoryReadCache` keep it. Reads are ordered per `ReadCache` object, so two objects over
+ * one store are not ordered with each other: keep one per user.
+ */
 export interface ReadCache {
   /** The copy kept under `key` and when it was taken, or `undefined` when there is none. */
   get<T>(key: string): Promise<{ value: T; savedAt: number } | undefined>

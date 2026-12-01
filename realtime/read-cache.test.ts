@@ -480,6 +480,20 @@ describe("createLocalReads", () => {
     expect((await cache.get("list"))?.value).toEqual(["after"])
   })
 
+  it("saves a read started after a refusal while an older read is still open", async () => {
+    const { cache, reads } = await device()
+    const older = Promise.withResolvers<string[]>()
+    const first = reads.through("list", () => older.promise)
+
+    await expect(reads.through("list", refused(403))).rejects.toBeInstanceOf(ReadRefused)
+    await reads.through("list", answer(["after"]))
+    expect((await cache.get("list"))?.value).toEqual(["after"])
+    older.resolve(["old"])
+    await first
+
+    expect((await cache.get("list"))?.value).toEqual(["after"])
+  })
+
   it("lets an older read save after a newer one finds the server unreachable", async () => {
     const { cache, reads } = await device()
     const older = Promise.withResolvers<string[]>()

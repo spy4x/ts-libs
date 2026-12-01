@@ -1369,7 +1369,7 @@ isUnknownOutcome	function	@spy4x/realtime/calls	Whether the outcome of a call is
 sendCommand	function	@spy4x/realtime/calls	Sends a command with a fresh idempotency key and, when the outcome is unknown, sends it again with the same key.
 sendQuery	function	@spy4x/realtime/calls	Sends a query, trying again when the connection is down or the answer is late.
 withUnauthorizedHook	function	@spy4x/realtime/calls	Wraps any port so that a call answered with `unauthorized` calls `onUnauthorized` once, then rejects with the same error.
-@spy4x/realtime/changes	module	@spy4x/realtime/changes	The cursor pull of ADR 002: a device that holds a copy of a group's lists asks only for what changed after the sequence it holds, instead of reading every list again on every start, reconnect and hint.
+@spy4x/realtime/changes	module	@spy4x/realtime/changes	The cursor pull: a device that holds a copy of a group's lists asks only for what changed after the sequence it holds, instead of reading every list again on every start, reconnect and hint.
 ChangesAnswer	type	@spy4x/realtime/changes	The answer to a changes request.
 ChangesApply	interface	@spy4x/realtime/changes	One checked page, as the copy applies it.
 ChangesCopy	interface	@spy4x/realtime/changes	The device's copy of each group's rows and the sequence they are complete through.
@@ -1405,7 +1405,7 @@ RequestOptions	interface	@spy4x/realtime/client	Options for one ack-tracked Clie
 RequestTimeoutError	class	@spy4x/realtime/client	No answer to a command or query arrived in time.
 TransportStatus	enum	@spy4x/realtime/client	Where the transport is in its lifecycle.
 TransportStatusSnapshot	interface	@spy4x/realtime/client	Snapshot of transport state, delivered to `onStatus` listeners.
-@spy4x/realtime/collections	module	@spy4x/realtime/collections	Offline-writable collections: the "read cache plus outbox" level of ADR 003, from one adapter per aggregate.
+@spy4x/realtime/collections	module	@spy4x/realtime/collections	Offline-writable collections: the "read cache plus outbox" level of local data, from one adapter per aggregate.
 Collection	interface	@spy4x/realtime/collections	A collection as the app uses it.
 CollectionCall	interface	@spy4x/realtime/collections	A call to make: the name and payload the calls port is given.
 CollectionDefinition	interface	@spy4x/realtime/collections	How one aggregate becomes an offline-writable collection.
@@ -1501,7 +1501,7 @@ findUndeclaredKey	function	@spy4x/realtime/protocol	First own string key of `val
 isChangeHint	function	@spy4x/realtime/protocol	Whether a frame is a change hint, narrowing it for a caller that has already decoded.
 serverMessageSchema	constant	@spy4x/realtime/protocol	Server half of the protocol.
 toWireCursors	function	@spy4x/realtime/protocol	Snapshot of the cursors a handshake advertises, in wire form.
-@spy4x/realtime/read-cache	module	@spy4x/realtime/read-cache	A read cache in front of any list read: every answer from the server is kept on the device, and a read that cannot reach the server answers from that copy, with the time it was taken.
+@spy4x/realtime/read-cache	module	@spy4x/realtime/read-cache	A read cache in front of any list read: every answer from the server is kept on the device, and a read that cannot reach the server answers from that copy, with the time it was taken: the "offline-readable" level of local data.
 LocalReads	interface	@spy4x/realtime/read-cache	The read copies of the offline-readable lists, as a store uses them.
 ReadCache	interface	@spy4x/realtime/read-cache	The copies of one user: see the module documentation.
 ReadRefused	class	@spy4x/realtime/read-cache	Carries an answer of the server that is not the list out of a REST read, so a read through LocalReads neither keeps it nor hides it behind the copy.
@@ -2619,4 +2619,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 b2f1106319c003141a79111fd08504b91afe462d443b967ef8cf3a938aa70abe
+# export surface: sha256 110b003e77dc00801adaf228de4b5c748cd72917663d94ac23de88eadca3ba9a
