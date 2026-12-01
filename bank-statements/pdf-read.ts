@@ -331,12 +331,12 @@ export function parsePdfStatement(
     // A page break ends a description.
     wrap = null
     for (const line of lines) {
-      if (layout.openingBalanceLabel && holdsWords(line, layout.openingBalanceLabel)) {
+      if (layout.openingBalanceLabel && statesBalance(line, layout.openingBalanceLabel)) {
         opening ??= line
         wrap = null
         continue
       }
-      if (layout.closingBalanceLabel && holdsWords(line, layout.closingBalanceLabel)) {
+      if (layout.closingBalanceLabel && statesBalance(line, layout.closingBalanceLabel)) {
         closing = line
         wrap = null
         continue
@@ -387,9 +387,12 @@ export function parsePdfStatement(
   return statement
 }
 
-/** Whether `line` holds `label`'s words, one after another. */
-function holdsWords(line: PdfLine, label: string): boolean {
-  return ` ${line.text} `.includes(` ${label} `)
+/**
+ * Whether `line` states a balance under `label`: the label's words start the line. A row starts
+ * with its date, so one whose memo holds the label, such as `"Opening balance fee"`, stays a row.
+ */
+function statesBalance(line: PdfLine, label: string): boolean {
+  return `${line.text} `.startsWith(`${label} `)
 }
 
 /** The amount the last one to three words of `words` write, longest first; null when none. */

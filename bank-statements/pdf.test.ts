@@ -544,6 +544,39 @@ describe("parsePdfStatement wrapped descriptions and stated balances", () => {
     expect(verifyStatement(statement)).toEqual({ status: "verified" })
   })
 
+  it("keeps a row whose memo holds a balance label a row, not a balance", () => {
+    const hand: PdfPage[] = [{
+      page: 1,
+      lines: [
+        line(1, 1, [word("Opening", 130), word("balance", 170), word("10.00", 460)]),
+        line(2, 1, [
+          word("02.01.2026", 50),
+          word("Opening", 130),
+          word("balance", 170),
+          word("fee", 210),
+          word("-1.00", 360),
+          word("9.00", 460),
+        ]),
+        line(3, 1, [
+          word("03.01.2026", 50),
+          word("Closing", 130),
+          word("balance", 170),
+          word("fee", 210),
+          word("-1.00", 360),
+          word("8.00", 460),
+        ]),
+      ],
+    }]
+    const statement = parsePdfStatement(hand, wrappedColumns)
+    expect(statement.rows.map(({ line, memo }) => [line, memo])).toEqual([
+      [2, "Opening balance fee"],
+      [3, "Closing balance fee"],
+    ])
+    expect(statement.openingBalance).toEqual({ amount: 1000, line: 1 })
+    expect(statement.closingBalance).toBeUndefined()
+    expect(verifyStatement(statement)).toEqual({ status: "verified" })
+  })
+
   it("reads the wrapped fixture as before without the new settings", async () => {
     const statement = parsePdfStatement(await pages("wrapped.pdf"), byColumns)
     expect(statement.rows.map((row) => row.memo)).toEqual([

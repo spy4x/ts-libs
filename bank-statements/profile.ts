@@ -64,15 +64,17 @@ export interface PdfLayoutOptions {
    * like a row joins the memo of the row above, after one space, when it is on the same page,
    * follows that row or its last joined line directly, and every word of it, left and right edge,
    * lies inside the row's description: the description column's range with `columns`, and with a
-   * `pattern` from
-   * the description's first word to the word after it. Any other line ends the description, so a
-   * footer, the lines after it and the next page's heading stay out. Needs `description`.
+   * `pattern` from the description's first word to the word after it. Any other line ends the
+   * description, so a footer, the lines after it and the next page's heading stay out. A word that
+   * crosses the column's edge ends it too, so with `columns` the description's range must be as
+   * wide as the longest word the bank wraps. Needs `description`.
    */
   wrappedDescriptions?: boolean
   /**
    * The words of the line that states the balance before the first row: `"Opening balance"`. The
-   * first line that holds them is the statement's `openingBalance`, read from the amount in its
-   * last words, and is never a row. A line whose amount does not read becomes a row error.
+   * first line they start is the statement's `openingBalance`, read from the amount in its last
+   * words, and is never a row. A row starts with its date, so one whose memo holds the words stays
+   * a row. A line whose amount does not read becomes a row error.
    */
   openingBalanceLabel?: string
   /** Like `openingBalanceLabel`, for the balance after the last row; the last line counts. */
