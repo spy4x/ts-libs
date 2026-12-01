@@ -117,7 +117,8 @@ export interface CreateOutput {
 
 /** Builds the text for a new task. A subtask carries its parent's `UID` in `RELATED-TO`. */
 export function createTask(fields: NewTaskFields, context: NewTaskContext): CreateResult {
-  const patch: TodoPatch = { summary: fields.title }
+  // An empty title leaves SUMMARY out, as `editTask` does, instead of writing `SUMMARY:`.
+  const patch: TodoPatch = { summary: fields.title === `` ? null : fields.title }
   if (fields.notes) patch.description = fields.notes
   if (fields.due) patch.due = fields.due
   if (fields.start) patch.start = fields.start
