@@ -1,7 +1,7 @@
 /**
  * Offline-writable collections: the "read cache plus outbox" level of local data, from one adapter
- * per aggregate. A collection owns an {@link Outbox} (`@spy4x/realtime/outbox`) over its own IndexedDB
- * database and the overlay of its queued entries on a list. {@link createCollections} puts several
+ * per aggregate. A collection owns an {@link Outbox} (`@spy4x/realtime/outbox`) over its own
+ * IndexedDB database and the overlay of its queued entries on a list. {@link createCollections} puts several
  * collections behind one ordered flush. Nothing here names a product: the commands, the error
  * codes, the wording and the shape of a row come from the adapter, and the calls go through a
  * {@link CallPort}.
