@@ -188,8 +188,6 @@ export const postMastodonStatus = async (
 ): Promise<MastodonPostResult> => {
   const prepared = prepare(options, options?.accessToken, true)
   if (typeof prepared === "string") return failure(prepared)
-  const hostError = await checkPublicHost(prepared.origin, options)
-  if (hostError !== undefined) return failure(hostError)
   const input = PostInput({
     status: options.status,
     idempotencyKey: options.idempotencyKey,
