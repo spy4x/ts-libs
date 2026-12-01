@@ -126,7 +126,8 @@ export async function responseError(response: Response): Promise<ResponseError> 
   return {
     type: ErrType.Server,
     status,
-    message: await readErrorMessage(response) || statusText || `HTTP ${status}`,
+    // `??`, not `||`: the body rule already skips an empty message, and a test of it must see it.
+    message: (await readErrorMessage(response)) ?? (statusText || `HTTP ${status}`),
   }
 }
 
