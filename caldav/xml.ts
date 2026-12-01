@@ -750,7 +750,13 @@ const OBJECT_PROPS: XmlName[] = [
   { namespace: CALDAV_NS, name: "calendar-data" },
 ]
 
-/** A `calendar-query` REPORT body (RFC 4791 §7.8). */
+/**
+ * A `calendar-query` REPORT body (RFC 4791 §7.8).
+ *
+ * @throws {RangeError} When a `timeRange` bound falls outside the years 0000-9999, which iCalendar
+ * cannot write.
+ * @throws {TypeError} When a `timeRange` bound is an invalid `Date`.
+ */
 export function calendarQueryBody(options: CalendarQueryOptions): string {
   const range = options.timeRange
   const rangeAttributes: XmlAttribute[] = []
