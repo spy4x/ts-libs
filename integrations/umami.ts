@@ -17,7 +17,8 @@
  *    A refused token (401, 403) is not read back, and a read-back that is no link with that id
  *    (an administrator gets `200 null` for an unknown id) reports the create's own failure.
  *  - No error or output contains the token or a request header: transport failures are reported
- *    by class name only (`describeTransportError`), and API failures by the status and Umami's
+ *    by a fixed description, prefixed with the error's name only when it is a known platform
+ *    error name (`describeTransportError`), and API failures by the status and Umami's
  *    message, with control characters removed, the token replaced by `<REDACTED:TOKEN>` and the
  *    length capped. Answers are read under a 64 KiB cap.
  *

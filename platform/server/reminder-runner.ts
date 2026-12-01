@@ -366,8 +366,8 @@ export function createReminderRunner(options: ReminderRunnerOptions): ReminderRu
 
   function tick(): Promise<void> {
     running ??= runTick()
-      // Every awaited step reports for itself; what is left is a `listTasks` result that is not
-      // a list of texts.
+      // Every awaited step reports for itself; what is left is a `listTasks` result of the wrong
+      // shape: not a list, or an entry that is neither a text nor a source result.
       .catch((error) => report(error, "list-tasks"))
       .finally(() => {
         running = undefined

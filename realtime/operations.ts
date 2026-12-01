@@ -132,7 +132,7 @@
  * | `conflict`     | 409    | thrown by an operation                                              |
  * | `rate_limited` | 429    | thrown by an operation                                              |
  * | `internal`     | 500    | anything unexpected; the message is always `internal error`         |
- * | `timeout`      | 504    | thrown by an operation                                              |
+ * | `timeout`      | 504    | thrown by an operation, or a call that outlasts `handlerTimeoutMs`  |
  *
  * The body is read only after the call passed the gate, so a refused caller costs no parsing. The
  * handler never throws: every failure is a JSON answer, sent with `Cache-Control: no-store`.

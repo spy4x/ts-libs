@@ -187,7 +187,8 @@ const platformTimer: ProbeTimer = {
  * The losing promise is **not** awaited: a `Deno.connect` to a black-holed
  * address can stay pending past the deadline, and awaiting it would hang the very
  * process that exists to report the hang. A timeout rejects with
- * {@link HealthcheckTimeoutError}; `onTimeout` closes whatever the step holds.
+ * {@link HealthcheckTimeoutError}. `onTimeout` runs when the deadline fires, so the
+ * caller can abort the step or mark it lost; a step marked lost closes what it opens late.
  *
  * @throws {HealthcheckTimeoutError} When the deadline fires first.
  */

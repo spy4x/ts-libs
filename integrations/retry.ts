@@ -217,6 +217,27 @@ export const describeTransportError = (cause: unknown): string => {
 }
 
 /**
+ * Error names `describeTransportError` may print: the platform's (`fetch`,
+ * `AbortSignal`, `DOMException`) and Deno's network errors. Fixed code, never
+ * caller text.
+ */
+const TRANSPORT_ERROR_NAMES: ReadonlySet<string> = new Set([
+  "TypeError",
+  "SyntaxError",
+  "RangeError",
+  "AbortError",
+  "TimeoutError",
+  "NetworkError",
+  "ConnectionRefused",
+  "ConnectionReset",
+  "ConnectionAborted",
+  "NotConnected",
+  "TimedOut",
+  "Http",
+  "Interrupted",
+])
+
+/**
  * Reads `cause.name`, or `undefined` unless that read yields a string.
  *
  * Both halves are load-bearing. The **read** is guarded because `name` is not a
@@ -239,27 +260,6 @@ export const describeTransportError = (cause: unknown): string => {
  * `"null: transport failure (url withheld)"` or `"42: …"`. The only name the
  * caller interpolates is one that was a string to begin with.
  */
-/**
- * Error names `describeTransportError` may print: the platform's (`fetch`,
- * `AbortSignal`, `DOMException`) and Deno's network errors. Fixed code, never
- * caller text.
- */
-const TRANSPORT_ERROR_NAMES: ReadonlySet<string> = new Set([
-  "TypeError",
-  "SyntaxError",
-  "RangeError",
-  "AbortError",
-  "TimeoutError",
-  "NetworkError",
-  "ConnectionRefused",
-  "ConnectionReset",
-  "ConnectionAborted",
-  "NotConnected",
-  "TimedOut",
-  "Http",
-  "Interrupted",
-])
-
 const readErrorName = (cause: unknown): string | undefined => {
   try {
     if (!(cause instanceof Error)) {

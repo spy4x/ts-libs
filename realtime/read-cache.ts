@@ -40,10 +40,9 @@
  *
  * - Every answer replaces the copy under its key, except one that arrives after a newer read of
  *   that key has its answer: the read started last wins. A read that cannot reach the server
- *   (`ConnectionLostError`, a `RequestTimeoutError`, or the `TypeError` a failed `fetch` rejects with)
- *   answers from the copy,
- *   or throws the connection error when there is none. A `TypeError` thrown by your own `read`
- *   function counts as unreachable too.
+ *   (`ConnectionLostError`, a `RequestTimeoutError`, or the `TypeError` a failed `fetch` rejects
+ *   with) answers from the copy, or throws the connection error when there is none. A `TypeError`
+ *   thrown by your own `read` function counts as unreachable too.
  * - `delete(key)` removes one copy and leaves the rest; it does nothing when there is none.
  *   `createMemoryReadCache()` from `@spy4x/realtime/testing` is an in-memory `ReadCache` for tests
  *   (no IndexedDB); it keeps the same rule that nothing is saved after `clear`. A custom `ReadCache`

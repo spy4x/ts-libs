@@ -12,7 +12,8 @@
  *  - Every request is bounded by `AbortSignal.timeout`.
  *  - The function never throws. A `200` answer with `success: false` is a failure.
  *  - No error or output contains the token or a request header: transport failures are
- *    reported by class name only (`describeTransportError`), and API failures by the
+ *    reported by a fixed description, prefixed with the error's name only when it is a known
+ *    platform error name (`describeTransportError`), and API failures by the
  *    status and the error codes and messages Cloudflare returns, each with control characters
  *    removed, the token replaced by `<REDACTED:TOKEN>` and the length capped.
  *  - Answers are read under a 64 KiB cap; a larger or non-JSON body reports the status alone.

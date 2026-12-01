@@ -62,7 +62,8 @@
  * requests, and the owner's own request is refused for the rest of the window, every window. The
  * per-client budget in front does not make that lock-out impossible; it raises how many networks
  * a stranger needs to drain the per-address budget. Rate-limit the route that calls `verifyCode`
- * by `clientIp` too. For {@link createEmailProof}, key the
+ * by the same `clientIpBucket(clientIp(...), { ipv6Prefix: 48 })` key too, for the same reason.
+ * For {@link createEmailProof}, key the
  * `requestCode` limiters by the user id and by the normalised target address, so a signed-in user
  * can neither flood one mailbox nor walk through many.
  *
@@ -233,11 +234,11 @@
  *   the route that asks for a code: a tight budget keyed by
  *   `clientIpBucket(clientIp(...), { ipv6Prefix: 48 })` and a separate, looser one keyed by the
  *   normalised address, never the per-address one alone (a stranger would spend the owner's budget;
- *   the per-client one only raises how many networks that takes). Put one keyed by `clientIp` in
- *   front of the `verifyCode` and `proveAddress` routes. The guess counter
- *   of a code from
- *   `requestCode` is per address and shared by `verifyCode` and `proveAddress`. No limiter is built in: the client address exists only in
- *   the HTTP layer, and a built-in one would force a choice of store into the provider.
+ *   the per-client one only raises how many networks that takes). Put one keyed by the same
+ *   `clientIpBucket` key in front of the `verifyCode` and `proveAddress` routes. The guess counter
+ *   of a code from `requestCode` is per address and shared by `verifyCode` and `proveAddress`. No
+ *   limiter is built in: the client address exists only in the HTTP layer, and a built-in one
+ *   would force a choice of store into the provider.
  * - **It does not retry a race.** When another sign-in for the same address writes between the lookup
  *   and the write, `verifyCode` throws the store's `AuthConflictError`; the code is used by then, and a
  *   new code succeeds. The same error is thrown on every verification when an email-code key for the

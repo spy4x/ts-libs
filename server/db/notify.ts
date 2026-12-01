@@ -1,6 +1,7 @@
 /**
  * Postgres `LISTEN`/`NOTIFY` with JSON payloads: one process announces that something changed,
- * and every process that listens on the channel hears it.
+ * and every process that listens on the channel hears it. It is how a worker without sockets tells
+ * the API process that holds them.
  *
  * It is a wake-up, not a queue. Postgres delivers a notification only to the connections that
  * listen at that moment, so one sent while a listener is down or reconnecting is lost. Send a
@@ -14,10 +15,6 @@
  *
  * `announceJson`, `listenJson`, `NotifyPayloadTooLargeError`, `MAX_NOTIFY_PAYLOAD_BYTES`,
  * `MAX_NOTIFY_CHANNEL_BYTES` and the type `JsonListenerOptions`.
- *
- * Postgres `LISTEN`/`NOTIFY` with JSON payloads: one process announces that something changed, and
- * every process listening on the channel hears it. It is how a worker without sockets tells the API
- * process that holds them.
  *
  * ```ts
  * await sql.begin(async (tx) => {

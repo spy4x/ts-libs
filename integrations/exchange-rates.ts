@@ -18,7 +18,8 @@
  *    source sent a finite number above zero. There is no upper limit: a bitcoin priced in dong is
  *    in the billions.
  *  - No error contains a URL or a key. exchangerate-api.com takes its key in the URL path, so a
- *    transport failure is reported by class name only (`describeTransportError`), and an API
+ *    transport failure is reported by a fixed description, prefixed with the error's name only
+ *    when it is a known platform error name (`describeTransportError`), and an API
  *    failure by status and a fixed description. Replies are read under a 256 KiB cap, and every
  *    request, the body read included, ends within one `timeoutMs`. Redirects are not followed.
  *
@@ -57,7 +58,8 @@
  *   does not support, or a day it has no data for lists the quotes in `missing`. A bad key, a used-up
  *   quota, a plan limit, a timeout or a server error is an error with the source's id and a `code`.
  * - **No error holds a URL or a key.** exchangerate-api.com takes its key in the URL path, so
- *   transport failures are reported by class name only. Replies are read under a 256 KiB cap, every
+ *   transport failures are reported by a fixed description and, at most, a known platform error
+ *   name. Replies are read under a 256 KiB cap, every
  *   request has one timeout for its headers and body (10 s by default), and redirects are not
  *   followed.
  * - **CoinGecko** needs a code-to-id map, because a coin's code is ambiguous there;

@@ -76,7 +76,9 @@
  * `scopes: (granted) => granted`, where `scopesFor` is the app's token lookup. Without a
  * context, or with no scopes, a tool with a `scope` refuses the call.
  *
- * Unknown top-level arguments are refused, but arktype keeps undeclared keys inside nested objects,
+ * Unknown top-level arguments are refused only when the input declares keys: an input of an index
+ * signature alone (`{ "[string]": "string" }`) has no `properties`, so any key passes. And arktype
+ * keeps undeclared keys inside nested objects,
  * so a handler that writes such an object to a database could store fields the caller should not
  * set. Declare those objects with `"+": "delete"` (drop unknown keys) or `"+": "reject"`.
  *

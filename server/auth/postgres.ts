@@ -132,7 +132,8 @@ CREATE INDEX auth_sessions_user_id_idx ON auth_sessions (user_id);
 CREATE INDEX auth_sessions_key_id_idx ON auth_sessions (key_id);
 CREATE INDEX auth_sessions_active_expires_at_idx ON auth_sessions (expires_at) WHERE status = 1;
 
--- Guess-counted challenges. Expired rows are harmless and may be deleted at any time:
+-- Guess-counted challenges. An expired row is never read again, but nothing removes it: the app
+-- deletes expired rows from a scheduled job (hourly is plenty), or the table grows for ever:
 -- DELETE FROM auth_challenges WHERE expires_at <= now()
 CREATE TABLE auth_challenges (
   purpose text NOT NULL,

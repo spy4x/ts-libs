@@ -135,7 +135,8 @@ const OWN_LETTERS = /([йЙўЎїЇ])/
  * `"привет-мир"`. The text is folded like {@link fold} (accents off, lower case), then every run of
  * characters that is not a letter, a combining mark or a digit becomes one dash, and dashes at
  * either end are dropped. Text with no letter or digit gives `""`; the caller picks a fallback.
- * Arabic and Hebrew lose their vowel marks, so `"كَتَبَ"` is `"كتب"` and `"أحمد"` is `"احمد"`.
+ * Arabic and Hebrew lose their vowel marks and the hamza, so `"كَتَبَ"` is `"كتب"` and `"أحمد"` is
+ * `"احمد"`.
  * Unlike {@link fold}, the Cyrillic letters `й`, `ў` and `ї` stay, because a reader sees `и`, `у`
  * or `і` in their place as a misspelling: `"Офлайн"` is `"офлайн"`. `ё` still becomes `е`.
  */

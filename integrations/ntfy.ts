@@ -45,7 +45,8 @@
  *
  * **The base URL never appears in a result.** It can carry a token in its path, and `fetch` puts the
  * whole URL in its error text. Every transport failure is reported through `describeTransportError`,
- * which returns the error's class name and `transport failure (url withheld)` — never the URL. The
+ * which returns `transport failure (url withheld)`, prefixed with the error's name only when it is
+ * a known platform error name — never the URL. The
  * same helper covers `HealthchecksClient` (the ping URL carries the check's capability key).
  *
  * ## Header safety

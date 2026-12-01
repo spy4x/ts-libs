@@ -193,7 +193,8 @@ export async function readPdfLines(
         for (const item of chunk.value.items) {
           characters += item.str?.length ?? 0
           if (characters > maxCharacters) {
-            // pdf.js rejects a cancel without an Error reason, and then its `destroy` never settles.
+            // pdf.js rejects a cancel without an Error reason, and then its `destroy` may never
+            // settle, answer with a wrong code or crash its stream controller.
             await reader.cancel(new Error("too large")).catch(() => {})
             return refuse("too-large", `The PDF holds over ${maxCharacters} characters of text.`)
           }

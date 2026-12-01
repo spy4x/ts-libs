@@ -212,9 +212,10 @@
  * line for the last one, naming the row's kind, aggregate, attempt, stage and error name, never the
  * error's message (a mail or billing error can quote an address). `repository.removeProcessed(days)`
  * deletes the rows processed more than `days` days ago and returns how many; without it the table only
- * grows. `stepsJob(label, steps, log)` is a job that runs every step even when an earlier one throws,
- * logs each failure with the step's name and message, and then throws naming the failed steps so the
- * processor retries.
+ * grows. A row that was given up counts as processed, so it goes after the same age: an app that
+ * keeps given-up rows to inspect them copies them out first. `stepsJob(label, steps, log)` is a job
+ * that runs every step even when an earlier one throws, logs each failure with the step's name and
+ * message, and then throws naming the failed steps so the processor retries.
  *
  * ```ts
  * const processor = new OutboxProcessor(
