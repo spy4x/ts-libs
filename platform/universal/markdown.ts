@@ -11,9 +11,10 @@
  *   the `httpsOnly` option, `http` and protocol-relative `//host` addresses are dropped the same
  *   way.
  * - **Every attribute value is escaped** for the double-quoted attribute it goes into.
- * - **An external link** (`http`, `https` or protocol-relative: two slashes at the start, a
- *   browser counting `\` as `/`, so `//host`, `/\host` and `\\host`) gets
- *   `rel="noopener noreferrer"`, and every image `loading="lazy" decoding="async"`.
+ * - **An external link** (`http`, `https` or protocol-relative `//host`) gets
+ *   `rel="noopener noreferrer"`, and every image `loading="lazy" decoding="async"`. A link that
+ *   starts `/\host` or `\\host` gets it too, as a safety net: the printed address encodes `\` as
+ *   `%5C`, so it stays on the site, and `httpsOnly` drops it all the same.
  * - **Every heading gets a stable `id`** from its text ({@link slugify}); a repeat gets `-2`,
  *   `-3`. The headings come back in page order for an "On this page" list, their text with every
  *   entity decoded (`&eacute;` reads `é`), except inside a code span or after a backslash, where
@@ -178,7 +179,10 @@ const plainText = new PlainTextRenderer()
 interface SafeUrl {
   /** Escaped for a double-quoted attribute. */
   attribute: string
-  /** Points to another site: `http`, `https` or protocol-relative (`//`, `/\`, `\\`). */
+  /**
+   * Gets `rel`: `http`, `https` or protocol-relative (`//`). A `/\` or `\\` start counts too, as a
+   * safety net, though its printed `%5C` keeps it on the site.
+   */
   external: boolean
 }
 
