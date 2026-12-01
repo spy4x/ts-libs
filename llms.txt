@@ -917,11 +917,14 @@ writeStderr	function	@spy4x/platform/server/process	Write `text` to standard err
 @spy4x/platform/server/reminder-runner	module	@spy4x/platform/server/reminder-runner	Deprecated: Import from `@spy4x/tasks/reminder-runner`. A reminder runner: on a timer, it reads the current tasks, works out which reminders became due since its last run, and hands each one to the caller's `notify`.
 @spy4x/platform/server/run-command	module	@spy4x/platform/server/run-command	Run a child process and get its outcome back as a value, never as a throw.
 CommandSpawner	type	@spy4x/platform/server/run-command	A `Deno.Command`-shaped factory: builds a command whose `output()` runs it to completion.
+DenoProcesses	interface	@spy4x/platform/server/run-command	The subset of `Deno.Command` and `Deno.kill` that denoGroupSpawner uses.
+KILL_GRACE_MS	constant	@spy4x/platform/server/run-command	How long a group has after `SIGTERM` before it gets `SIGKILL`, with `killGroup`.
 NodeChildProcess	interface	@spy4x/platform/server/run-command	The subset of `node:child_process` and `node:os` that nodeSpawner uses.
 RunCommandOutput	interface	@spy4x/platform/server/run-command	What a finished child process reports; the subset of `Deno.CommandOutput` this module reads.
 RunCommandResult	interface	@spy4x/platform/server/run-command	The outcome of runCommand.
 RunCommandStdin	type	@spy4x/platform/server/run-command	Where the child's standard input comes from: the caller's own (`"inherit"`) or nothing (`"null"`, so a read gets end-of-file at once).
 SpawnOptions	interface	@spy4x/platform/server/run-command	The subset of `Deno.CommandOptions` runCommand passes to its spawner.
+denoGroupSpawner	function	@spy4x/platform/server/run-command	The CommandSpawner `runCommand` uses on Deno with `killGroup`: it starts the child with `detached: true`, which makes it lead a new session and process group, and kills that group on abort.
 nodeSpawner	function	@spy4x/platform/server/run-command	A CommandSpawner over `node:child_process`, for Node and Bun.
 runCommand	function	@spy4x/platform/server/run-command	Run `command` (the program, then its arguments) and resolve with its outcome.
 @spy4x/platform/server/runtime-fs	module	@spy4x/platform/server/runtime-fs	runtimeFileSystem, a `FileSystemPort` for whichever runtime runs it, nodeFileSystem, the one for Node and Bun, and fsError and isFsError, which make and recognise a file-system error the same way on all three.
@@ -2619,4 +2622,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 b2f1106319c003141a79111fd08504b91afe462d443b967ef8cf3a938aa70abe
+# export surface: sha256 0e8598454bd3ac014425e9551e21c8778828525efa3761a151718e7e49fff2b1
