@@ -158,6 +158,12 @@ const MIN_BEARER_TOKEN_LENGTH = 16
 const MIN_REDACTED_LENGTH = 4
 
 /**
+ * The shortest secret {@link redactor} replaces. A shorter one matches inside ordinary words, so
+ * replacing it would garble every log line and show the secret by the pattern of replacements.
+ */
+const MIN_REDACTED_LENGTH = 4
+
+/**
  * Redact every occurrence of `secrets` in one log line. Returns a replacement function
  * suitable for `String.prototype.replace` and for `formatLogLine`, so no log path can
  * emit a credential by forgetting to call it.

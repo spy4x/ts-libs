@@ -125,6 +125,9 @@ export function convertToKebabCase(str: string): string {
     .toLowerCase()
 }
 
+/** Cyrillic letters written with a mark that is part of the letter, which a slug keeps whole. */
+const OWN_LETTERS = /([йЙўЎїЇ])/
+
 /**
  * Cyrillic letters written with a mark that is part of the letter, which a slug keeps whole, and
  * any further marks after one, which a slug drops. Matched on lower-cased text.

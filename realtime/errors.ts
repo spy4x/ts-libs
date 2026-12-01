@@ -46,6 +46,9 @@ export interface RealtimeRequestErrorOptions {
   fields?: FieldErrors
 }
 
+/** The longest `reason` a frame may carry, in UTF-16 code units; the codec's schema says the same. */
+const REASON_MAX_LENGTH = 128
+
 /**
  * The longest `reason` a frame or an HTTP error body may carry, in UTF-16 code units. Internal to
  * the package: the codec's schema and both readers use it.
