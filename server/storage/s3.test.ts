@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert"
 import { encodeHex } from "@std/encoding/hex"
 import { describe, it } from "@std/testing/bdd"
+import { FakeTime } from "@std/testing/time"
 import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import { sha256Hex } from "@spy4x/platform/tokens"
 import { StorageError } from "./errors.ts"
@@ -786,11 +787,14 @@ describe("S3Storage success replies", () => {
   })
 })
 
-Deno.test("S3Storage clears its deadline timer once a call settles", async () => {
-  // A plain `Deno.test`, not a bdd step: only a test keeps the op sanitizer, which fails on a
-  // timer still pending when the test ends.
-  const { fetch } = fakeFetch(() => new Response(null, { status: 204 }))
-  await garage(fetch, { timeoutMs: 60_000 }).delete("uploads", "a.png")
+describe("S3Storage deadline timer", () => {
+  it("is cleared once a call settles, so it never aborts a finished call's signal", async () => {
+    using time = new FakeTime()
+    const { fetch, calls } = fakeFetch(() => new Response(null, { status: 204 }))
+    await garage(fetch, { timeoutMs: 20 }).delete("uploads", "a.png")
+    time.tick(1_000)
+    assertEquals(calls[0].init?.signal?.aborted, false)
+  })
 })
 
 describe("S3Storage deadlines", () => {
