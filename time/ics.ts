@@ -50,6 +50,11 @@
  * `Z`-suffixed ISO string:
  *
  * ```ts
+ * import { zonedDateTime } from "@spy4x/time/tz"
+ *
+ * declare const event: IcsEvent
+ * declare const options: IcsOptions
+ *
  * // Wrong: host-local, differs per machine.
  * generateIcs({ ...event, start: new Date("2026-08-28T10:00:00") }, options)
  * // Right: the wall clock is tied to a zone, or the instant is given outright.
@@ -57,6 +62,10 @@
  * ```
  *
  * ```ts
+ * declare const event: IcsEvent
+ * const prodid = "-//example.com//booking//EN"
+ * const dtstamp = new Date()
+ *
  * generateIcs(event, { prodid, dtstamp })
  * ```
  *

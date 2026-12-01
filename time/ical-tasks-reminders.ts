@@ -242,6 +242,12 @@ function taskReminders(
  *
  * @example
  * ```ts
+ * import type { Task } from "@spy4x/time/ical-tasks-model"
+ *
+ * declare const task: Task
+ * declare const lastRun: Date
+ * declare function notify(summary: string, key: string): Promise<void>
+ *
  * const due = dueReminders(task.ics, { after: lastRun, upTo: new Date() }, { zone: "Europe/Berlin" })
  * for (const reminder of due) await notify(reminder.summary, reminder.key)
  * ```

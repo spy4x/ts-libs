@@ -76,7 +76,8 @@
  * occurrences (default 1,000) is `RruleErrorCode.SearchLimit`, never a cut list.
  *
  * ```ts
- * import { occurrencesBetween, RruleMonthEnd } from "@spy4x/time/rrule"
+ * import { occurrencesBetween, parseRrule, RruleMonthEnd } from "@spy4x/time/rrule"
+ * import { IcalDateKind } from "@spy4x/time/ical"
  *
  * const month31 = parseRrule("FREQ=MONTHLY;BYMONTHDAY=31")
  * if (!month31.success) throw new Error(month31.error.message)
@@ -137,6 +138,7 @@ export enum RruleWeekday {
 
 /** One `BYDAY` entry: a weekday, with an ordinal in a month (`2MO` is 2, `-1FR` is -1). */
 export interface RruleDay {
+  /** The day of the week. */
   weekday: RruleWeekday
   /** 1 to 5 counts from the start of the month, -1 to -5 from its end. Absent: every such day. */
   ordinal?: number
@@ -144,6 +146,7 @@ export interface RruleDay {
 
 /** A parsed repeat rule. */
 export interface Rrule {
+  /** The period the rule repeats in: daily, weekly, monthly or yearly. */
   freq: RruleFreq
   /** Repeat every this many periods. At least 1. */
   interval: number
@@ -175,9 +178,11 @@ export enum RruleErrorCode {
 
 /** The error half of {@link RruleResult}. */
 export interface RruleError {
+  /** What kind of failure this is. */
   code: RruleErrorCode
   /** The rule part at fault, upper-case, such as `BYSETPOS` or `FREQ`. */
   part?: string
+  /** One sentence for a log or a developer, in English. */
   message: string
 }
 

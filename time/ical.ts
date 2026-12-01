@@ -26,6 +26,8 @@
  *   writeText,
  * } from "@spy4x/time/ical"
  *
+ * declare const icsFromServer: string
+ *
  * const parsed = parseIcal(icsFromServer)
  * if (!parsed.success) throw new Error(parsed.error.message)
  * const root = parsed.output
@@ -89,6 +91,7 @@ export interface IcalParameter {
 export interface IcalProperty {
   /** Upper-case property name. */
   name: string
+  /** The parameters, in the order they were written. */
   params: IcalParameter[]
   /** The value exactly as on the wire after unfolding: TEXT is still escaped. */
   value: string
@@ -103,7 +106,9 @@ export interface IcalProperty {
 export interface IcalComponent {
   /** Upper-case component name, such as `VCALENDAR`, `VTODO` or `VALARM`. */
   name: string
+  /** The component's own properties, in the order they were written. */
   properties: IcalProperty[]
+  /** The components nested in this one, such as the VTODO inside a VCALENDAR. */
   components: IcalComponent[]
   /** The original `BEGIN` and `END` lines, written back while `name` still matches them. */
   source?: { begin: string; end: string }
@@ -134,6 +139,7 @@ export enum IcalDateKind {
 
 /** A DATE or DATE-TIME value in a form that keeps its kind through a round trip. */
 export interface IcalDateValue {
+  /** Whether this is a date, a floating time, a UTC time or a time in a named zone. */
   kind: IcalDateKind
   /** `YYYY-MM-DD`. */
   date: string
@@ -161,7 +167,9 @@ export enum IcalErrorCode {
 
 /** The error half of {@link IcalResult}. */
 export interface IcalError {
+  /** What kind of failure this is. */
   code: IcalErrorCode
+  /** One sentence for a log or a developer, in English. */
   message: string
   /** 1-based physical line of the input, for parse errors. */
   line?: number
