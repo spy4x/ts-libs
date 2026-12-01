@@ -313,8 +313,12 @@ const DEFAULTS = {
 /** The largest value of Postgres's BIGINT, the type of `aggregate_version`. */
 const MAX_BIGINT = 2n ** 63n - 1n
 
-/** How far past this worker's clock a cron row's version may lie: clock skew, never more. */
-const MAX_VERSION_AHEAD_MS = 24 * 60 * 60 * 1000
+/**
+ * The largest cron version read as epoch milliseconds: the year 5138. A fixed bound, not one
+ * relative to the clock, so a "run now" row due early keeps its slot however far ahead it lies,
+ * while epoch microseconds of any moment after 1973 lie past it.
+ */
+const MAX_VERSION_MS = 1e14
 
 /**
  * Exponential backoff on the attempt just made, so the first failure waits `baseMs`
@@ -531,7 +535,7 @@ export class OutboxProcessor {
    * get the slot it just ran once more. A version that is no number is ignored.
    *
    * @throws {RangeError} For a repeating kind whose version is the largest BIGINT, since the next
-   * row's version could not be one above it, and for a cron version more than a day past now: a
+   * row's version could not be one above it, and for a cron version past `MAX_VERSION_MS`: a
    * number of another scale, such as epoch microseconds, would schedule the next run thousands of
    * years away.
    */
@@ -547,10 +551,10 @@ export class OutboxProcessor {
     }
     if (cron === undefined) return ms! / 1000
     const now = this.#now()
-    if (version !== null && version > BigInt(now + MAX_VERSION_AHEAD_MS)) {
+    if (version !== null && version > BigInt(MAX_VERSION_MS)) {
       throw new RangeError(
-        `outbox event ${event.id}: version ${version} is more than a day after now; a cron ` +
-          `row's version is its run time in epoch milliseconds`,
+        `outbox event ${event.id}: version ${version} is past the year 5138 in epoch ` +
+          `milliseconds; a cron row's version is its run time in epoch milliseconds`,
       )
     }
     return {

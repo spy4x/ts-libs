@@ -1062,13 +1062,13 @@ describe("OutboxProcessor repeatCron", () => {
     ])
   })
 
-  it("refuses a cron row whose version lies far past now, without publishing it", async () => {
-    const micros = String(Date.parse("2026-10-23T03:00:00Z") * 1000)
+  it("refuses a cron row whose version is of another scale, without publishing it", async () => {
     const versions = [
-      micros,
+      // Epoch microseconds, and the smallest one past the bound.
+      String(Date.parse("2026-10-23T03:00:00Z") * 1000),
+      "100000000000001",
       // Past the largest moment a Date holds.
       "9007199254740991",
-      String(Date.parse("2026-10-24T05:00:01Z")),
     ]
     for (const aggregateVersion of versions) {
       const repository = new NextRunRepository([[
@@ -1093,30 +1093,44 @@ describe("OutboxProcessor repeatCron", () => {
       expect(repository.retries.map((retry) => retry.id)).toEqual(["nightly"])
       expect(failures.map((f) => [f.stage, (f.error as Error).message])).toEqual([[
         "publish",
-        `outbox event nightly: version ${aggregateVersion} is more than a day after now; a cron ` +
-        `row's version is its run time in epoch milliseconds`,
+        `outbox event nightly: version ${aggregateVersion} is past the year 5138 in epoch ` +
+        `milliseconds; a cron row's version is its run time in epoch milliseconds`,
       ]])
     }
   })
 
-  it("accepts a cron row's version up to a day past now, as clock skew", async () => {
+  it("publishes a weekly cron row run now, days before its slot, and schedules the slot after", async () => {
+    // "Run now": the app made Monday's row due on Friday and kept its version, Monday 09:00.
     const repository = new NextRunRepository([[
       event({
-        id: "nightly",
-        eventKind: "nightly.cleanup",
-        aggregateVersion: String(Date.parse("2026-10-24T05:00:00Z")),
+        id: "weekly",
+        eventKind: "weekly.report",
+        aggregateVersion: String(Date.parse("2026-10-26T09:00:00Z")),
       }),
     ]])
     const processor = new OutboxProcessor(repository, ok, {
-      repeatCron: { "nightly.cleanup": "0 3 * * *" },
+      repeatCron: { "weekly.report": "0 9 * * MON" },
       now,
     })
 
-    await processor.drainOnce()
+    expect(await processor.drainOnce()).toEqual({ claimed: 1, published: 1, failed: 0 })
 
     expect(repository.nextRuns).toEqual([
-      { id: "nightly", repeat: { at: new Date("2026-10-25T03:00:00Z") } },
+      { id: "weekly", repeat: { at: new Date("2026-11-02T09:00:00Z") } },
     ])
+  })
+
+  it("accepts the largest cron version in epoch milliseconds, with a fractional clock", async () => {
+    const repository = new NextRunRepository([[
+      event({ id: "far", eventKind: "nightly.cleanup", aggregateVersion: "100000000000000" }),
+    ]])
+    const processor = new OutboxProcessor(repository, ok, {
+      repeatCron: { "nightly.cleanup": "0 3 * * *" },
+      now: () => now() + 0.5,
+    })
+
+    expect(await processor.drainOnce()).toEqual({ claimed: 1, published: 1, failed: 0 })
+    expect(repository.nextRuns.length).toEqual(1)
   })
 
   it("refuses a repeating row at the largest BIGINT version, whose successor cannot be written", async () => {
