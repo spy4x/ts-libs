@@ -99,7 +99,12 @@
  * fixed message per `reason`, which never echoes the input.
  *
  * ```ts
+ * import type { ProviderDeps } from "@spy4x/server/auth"
  * import { createEmailCodeSignIn } from "@spy4x/server/auth/email-code"
+ *
+ * declare const store: ProviderDeps["store"], sessions: ProviderDeps["sessions"]
+ * declare const mailer: { send(to: string, text: string): Promise<void> }
+ * declare const email: string, typedCode: string, userId: number
  *
  * const codes = createEmailCodeSignIn({
  *   store,
@@ -182,6 +187,13 @@
  *    covering a database clock that runs ahead of the app's.
  *
  * ```ts
+ * import type { Context } from "hono"
+ * import { getCookie, setCookie } from "hono/cookie"
+ * import type { EmailCodeSignIn } from "@spy4x/server/auth/email-code"
+ *
+ * declare const codes: Required<EmailCodeSignIn> // from createEmailCodeSignIn, as above
+ * declare const c: Context, email: string, typedCode: string
+ *
  * const binding = await codes.requestBoundCode(email)
  * setCookie(c, "code_binding", binding, {
  *   httpOnly: true,

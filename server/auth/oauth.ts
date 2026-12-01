@@ -49,8 +49,12 @@
  * read that way. Refusals are `OAuthSignInError`s with a `reason`.
  *
  * ```ts
+ * import type { ProviderDeps } from "@spy4x/server/auth"
  * import { createOAuthSignIn } from "@spy4x/server/auth/oauth"
  * import { createGoogleOAuthProvider } from "@spy4x/server/auth/oauth-google"
+ *
+ * declare const store: ProviderDeps["store"], sessions: ProviderDeps["sessions"]
+ * declare const callbackUrl: URL, browserState: string | undefined // the cookie that kept `state`
  *
  * const google = createOAuthSignIn({
  *   store,
@@ -93,6 +97,13 @@
  * or proven address that appeared meanwhile signs in or links instead of creating a duplicate.
  *
  * ```ts
+ * import type { ProviderDeps } from "@spy4x/server/auth"
+ * import { createOAuthSignIn, type OAuthProviderConfig, OAuthOutcome } from "@spy4x/server/auth/oauth"
+ *
+ * declare const store: ProviderDeps["store"], sessions: ProviderDeps["sessions"]
+ * declare const redirectUri: string, provider: OAuthProviderConfig
+ * declare const query: URLSearchParams, browserState: string | undefined
+ *
  * const google = createOAuthSignIn({ store, sessions, redirectUri, provider, signUp: "confirm" })
  * const result = await google.handleCallback({ query, browserState })
  * if (result.outcome === OAuthOutcome.PendingSignUp) {
@@ -152,6 +163,17 @@
  *   no flow. Every instance that shares a store must use the same provider configuration.
  *
  * ```ts
+ * import type { ProviderDeps } from "@spy4x/server/auth"
+ * import {
+ *   createKvOAuthFlowStore,
+ *   createOAuthSignIn,
+ *   type OAuthProviderConfig,
+ * } from "@spy4x/server/auth/oauth"
+ * import type { RedisKvStore } from "@spy4x/server/kv"
+ *
+ * declare const store: ProviderDeps["store"], sessions: ProviderDeps["sessions"]
+ * declare const redirectUri: string, provider: OAuthProviderConfig, kv: RedisKvStore
+ *
  * const google = createOAuthSignIn({
  *   store,
  *   sessions,
@@ -188,6 +210,12 @@
  * `state` in a cookie of its own and call the handler whose cookie holds the query's `state`.
  *
  * ```ts
+ * import type { AuthSessionRecord } from "@spy4x/server/auth"
+ * import { type OAuthSignIn, OAuthSignInError } from "@spy4x/server/auth/oauth"
+ *
+ * declare const google: OAuthSignIn, session: AuthSessionRecord
+ * declare const query: URLSearchParams, connectCookie: string | undefined
+ *
  * // Settings, signed in as `session.userId`:
  * const { url, state } = await google.connectUrl(session.userId) // `state` → the connect cookie
  * // …in the callback route, when the connect cookie holds the query's state:

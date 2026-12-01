@@ -109,19 +109,35 @@
  * store operation:
  *
  * ```ts
- * // The same options on both calls: a request that brought its own key reserved
- * // nothing, and refunding it would hand out a unit that was never taken.
- * const metering = { hasOwnKey: callerKey !== undefined }
+ * import {
+ *   QuotaDecision,
+ *   type QuotaMeter,
+ *   type QuotaPrincipal,
+ *   type QuotaState,
+ *   quotaStatusCode,
+ * } from "@spy4x/server/quota"
  *
- * const state = await meter.reserve(principal, 1, metering)
- * if (state.decision !== QuotaDecision.Allowed) return respond(quotaStatusCode(state.decision), state)
- * try {
- *   await doTheWork()
- * } catch (error) {
- *   // `reservedAt` keys the refund by the window the reservation was taken
- *   // from, not whatever window the clock is in when the refund runs.
- *   await meter.release(principal, 1, { ...metering, reservedAt: state.reservedAt })
- *   throw error
+ * declare const meter: QuotaMeter, principal: QuotaPrincipal, callerKey: string | undefined
+ * declare function respond(status: number, state: QuotaState): Response
+ * declare function doTheWork(): Promise<Response>
+ *
+ * export async function handle(): Promise<Response> {
+ *   // The same options on both calls: a request that brought its own key reserved
+ *   // nothing, and refunding it would hand out a unit that was never taken.
+ *   const metering = { hasOwnKey: callerKey !== undefined }
+ *
+ *   const state = await meter.reserve(principal, 1, metering)
+ *   if (state.decision !== QuotaDecision.Allowed) {
+ *     return respond(quotaStatusCode(state.decision), state)
+ *   }
+ *   try {
+ *     return await doTheWork()
+ *   } catch (error) {
+ *     // `reservedAt` keys the refund by the window the reservation was taken
+ *     // from, not whatever window the clock is in when the refund runs.
+ *     await meter.release(principal, 1, { ...metering, reservedAt: state.reservedAt })
+ *     throw error
+ *   }
  * }
  * ```
  *
@@ -178,6 +194,10 @@
  * budget all of them share:
  *
  * ```ts
+ * import { createQuotaMeter, type QuotaStore } from "@spy4x/server/quota"
+ *
+ * declare const store: QuotaStore
+ *
  * createQuotaMeter({
  *   policy: { limit: 3, sessions: { poolLimit: 200 } }, // omit `sessions` to refuse anonymous callers
  *   store,

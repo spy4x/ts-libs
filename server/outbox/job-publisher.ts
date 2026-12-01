@@ -23,6 +23,17 @@ export interface JobPublisherOptions {
  * handles is a deploy that forgot a handler, and that should be visible.
  *
  * ```ts
+ * import type { Sql } from "@spy4x/server/db"
+ * import {
+ *   JobPublisher,
+ *   OutboxProcessor,
+ *   type OutboxPublisher,
+ *   type OutboxRepository,
+ * } from "@spy4x/server/outbox"
+ *
+ * declare const sql: Sql, repository: OutboxRepository, changeNotifier: OutboxPublisher
+ * declare function removeOldRows(sql: Sql): Promise<void>
+ *
  * const publisher = new JobPublisher({
  *   aggregateType: "job",
  *   handlers: { "outbox.cleanup": () => removeOldRows(sql) },

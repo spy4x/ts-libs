@@ -45,6 +45,10 @@
  * a non-string included, returns the list unchanged.
  *
  * ```ts
+ * import { securityHeaderList, withSecurityHeaders } from "@spy4x/server/http/security-headers"
+ *
+ * declare function handle(request: Request): Promise<Response> // the app's own handler
+ *
  * const headers = await securityHeaderList({
  *   extraSources: { formAction: ["https://app.example.com"] },
  * })
@@ -207,6 +211,14 @@ const NONCE = /^[A-Za-z0-9+/_-]+={0,2}$/
  *
  * @example
  * ```ts
+ * import {
+ *   securityHeaderList,
+ *   withScriptNonce,
+ *   withSecurityHeaders,
+ * } from "@spy4x/server/http/security-headers"
+ *
+ * declare const response: Response, renderNonce: string // the page and the nonce it was rendered with
+ *
  * const headers = await securityHeaderList()
  * const page = withSecurityHeaders(response, withScriptNonce(headers, renderNonce))
  * ```
@@ -296,6 +308,10 @@ function applyHeaders(
  *
  * @example
  * ```ts
+ * import { securityHeaderList, withSecurityHeaders } from "@spy4x/server/http/security-headers"
+ *
+ * declare function handle(request: Request): Promise<Response> // the app's own handler
+ *
  * const headers = await securityHeaderList()
  * Deno.serve(async (request) => withSecurityHeaders(await handle(request), headers))
  * ```

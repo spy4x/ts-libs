@@ -59,6 +59,12 @@
  * with `https://` and would otherwise accept a half-written `api.example.com/v1`.
  *
  * ```ts
+ * import { defaultResolver } from "@spy4x/net/url-policy"
+ * import { CryptoService } from "@spy4x/server/crypto"
+ * import { createUserSecretStore, type UserSecretPort } from "@spy4x/server/user-secrets"
+ *
+ * declare const port: UserSecretPort, hexKey: string
+ *
  * const store = createUserSecretStore({
  *   port,
  *   cipher: CryptoService.fromHexKey(hexKey),

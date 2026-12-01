@@ -207,6 +207,9 @@ function issueReason(
  * or a morph inside the schema threw instead of reporting through arktype's own rejection path.
  * @example
  * ```ts
+ * import { type } from "arktype"
+ * import { loadConfig, stringBoolean } from "@spy4x/server/config"
+ *
  * const configSchema = type({
  *   ENV: "'dev' | 'prod'",
  *   AUTH_PEPPER: "string > 0",

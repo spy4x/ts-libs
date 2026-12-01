@@ -686,6 +686,10 @@ function windowStream(
  *
  * @example
  * ```ts
+ * import { Hono } from "hono"
+ * import { serveFile } from "@spy4x/server/static"
+ *
+ * const app = new Hono()
  * app.get("/video/:file", async (c) =>
  *   await serveFile(c.req.raw, `./video/${c.req.param("file")}`) ?? c.notFound())
  * ```

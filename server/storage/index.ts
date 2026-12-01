@@ -47,6 +47,8 @@
  * ```ts
  * import { createStorage } from "@spy4x/server/storage"
  *
+ * declare const bytes: Uint8Array
+ *
  * const storage = await createStorage() // reads the storage variables, undefined if unconfigured
  * await storage?.upload("media/photo.png", bytes)
  * ```
@@ -65,6 +67,10 @@
  * that does not want the environment path builds one directly:
  *
  * ```ts
+ * import { createBucketStorage, createMemoryObjectFs, S3Storage } from "@spy4x/server/storage"
+ *
+ * declare const myFetch: typeof fetch
+ *
  * const provider = new S3Storage({
  *   region: "eu-central-1",
  *   accessKeyId: Deno.env.get("S3_ACCESS_KEY_ID")!,
@@ -104,6 +110,10 @@
  * | `abortMultipartUpload(bucket, path, uploadId)` | Stops the upload and frees its parts; an upload already gone is not an error. |
  *
  * ```ts
+ * import type { S3Storage } from "@spy4x/server/storage"
+ *
+ * declare const provider: S3Storage, userId: string, fileId: string, file: File
+ *
  * const url = await provider.presignPut("uploads", `${userId}/${fileId}`, {
  *   contentType: "image/png",
  *   contentLength: file.size,
@@ -116,6 +126,10 @@
  * type it claimed: a signed URL holds the upload to a name, not to what the file is.
  *
  * ```ts
+ * import { matchesContentType, type S3Storage, SNIFF_BYTES } from "@spy4x/server/storage"
+ *
+ * declare const provider: S3Storage, key: string
+ *
  * const head = await provider.getRange("uploads", key, 0, SNIFF_BYTES - 1)
  * if (!matchesContentType(head, "image/png")) await provider.delete("uploads", key)
  * ```
@@ -166,6 +180,10 @@
  * `public-read` remains available as a deliberate, per-call opt-in:
  *
  * ```ts
+ * import type { BucketStorage } from "@spy4x/server/storage"
+ *
+ * declare const storage: BucketStorage
+ *
  * await storage.getUploadURL("public/hero.png", { acl: "public-read" })
  * ```
  *

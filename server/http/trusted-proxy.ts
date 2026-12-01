@@ -36,7 +36,9 @@
  * ```ts
  * import { denoServeRemoteAddr } from "@spy4x/platform/rate-limit/hono"
  * import { createProxyPeers, requireProxyForForwardedHeaders } from "@spy4x/server/http/trusted-proxy"
+ * import { Hono } from "hono"
  *
+ * const app = new Hono()
  * const isProxyPeer = createProxyPeers({ hosts: ["traefik", "127.0.0.1"] })
  * app.use("*", requireProxyForForwardedHeaders(isProxyPeer, { remoteAddr: denoServeRemoteAddr }))
  * ```

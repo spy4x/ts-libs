@@ -58,6 +58,14 @@
  * own error shape without a `try`/`catch` of its own:
  *
  * ```ts
+ * import type { Context } from "hono"
+ * import { readJsonBody } from "@spy4x/server/http/bounded-body"
+ *
+ * declare const c: Context
+ * declare class NoteError extends Error { // the app's own error class
+ *   constructor(code: string, message: string)
+ * }
+ *
  * const body = await readJsonBody(c, {
  *   maxBytes: 64 * 1024,
  *   requireJsonContentType: true,
@@ -74,11 +82,17 @@
  * client sent: validate it before use.
  *
  * ```ts
- * try {
- *   const form = await readFormBody(request, { maxBytes: 256 * 1024 })
- * } catch (error) {
- *   if (error instanceof HTTPException) return new Response(error.message, { status: error.status })
- *   throw error
+ * import { HTTPException } from "hono/http-exception"
+ * import { readFormBody } from "@spy4x/server/http/bounded-body"
+ *
+ * export async function handle(request: Request): Promise<Response> {
+ *   try {
+ *     const form = await readFormBody(request, { maxBytes: 256 * 1024 })
+ *     return new Response(`got ${[...form.keys()].length} fields`)
+ *   } catch (error) {
+ *     if (error instanceof HTTPException) return new Response(error.message, { status: error.status })
+ *     throw error
+ *   }
  * }
  * ```
  *
@@ -188,6 +202,14 @@ function isJsonContentType(header: string | null): boolean {
  * A route whose errors have their own class passes `toError` and gets that class thrown instead:
  *
  * ```ts
+ * import type { Context } from "hono"
+ * import { readJsonBody } from "@spy4x/server/http/bounded-body"
+ *
+ * declare const c: Context
+ * declare class NoteError extends Error { // the app's own error class
+ *   constructor(code: string, message: string)
+ * }
+ *
  * const body = await readJsonBody(c, {
  *   maxBytes: 64 * 1024,
  *   requireJsonContentType: true,

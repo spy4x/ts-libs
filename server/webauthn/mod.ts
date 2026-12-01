@@ -40,7 +40,7 @@
  *
  * declare const challenges: {
  *   put(key: string, challenge: WebAuthnChallenge): Promise<void>
- *   /** Get and delete in one step, so a challenge answers one response only. *\/
+ *   // Get and delete in one step, so a challenge answers one response only.
  *   take(key: string): Promise<WebAuthnChallenge | null>
  * }
  * declare function saveCredential(
@@ -50,14 +50,14 @@
  *
  * const rp = { id: "example.com", name: "Example", origins: ["https://app.example.com"] }
  *
- * /** Step 1: the options for `navigator.credentials.create()`. *\/
+ * // Step 1: the options for `navigator.credentials.create()`.
  * export async function startAddingPasskey(userId: string, email: string) {
  *   const { options, challenge } = registrationOptions(rp, { user: { id: userId, name: email } })
  *   await challenges.put(`add:${userId}`, challenge)
  *   return options
  * }
  *
- * /** Step 2: the browser's response. *\/
+ * // Step 2: the browser's response.
  * export async function finishAddingPasskey(userId: string, body: unknown): Promise<boolean> {
  *   const response = registrationResponseSchema(body)
  *   if (response instanceof type.errors) return false

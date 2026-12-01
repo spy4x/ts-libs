@@ -24,6 +24,8 @@
  * ```ts
  * import { processImage } from "@spy4x/server/images"
  *
+ * declare function store(path: string, type: string, width: number): Promise<void>
+ *
  * const result = await processImage("/tmp/upload-1", "/tmp/upload-1-out", {
  *   signal: AbortSignal.timeout(120_000),
  * })

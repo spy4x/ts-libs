@@ -46,6 +46,10 @@
  * ```ts
  * import { createPasswordHasher } from "@spy4x/server/sign-in"
  * import { createPasswordSignIn } from "@spy4x/server/auth/password"
+ * import type { ProviderDeps } from "@spy4x/server/auth"
+ *
+ * declare const store: ProviderDeps["store"], sessions: ProviderDeps["sessions"]
+ * declare const email: string, password: string, sessionUserId: number, typedCode: string
  *
  * const passwords = createPasswordSignIn({
  *   store,
@@ -113,6 +117,12 @@
  * password.
  *
  * ```ts
+ * import { createPasswordSignIn, type PasswordSignInOptions } from "@spy4x/server/auth/password"
+ *
+ * declare const store: PasswordSignInOptions["store"], sessions: PasswordSignInOptions["sessions"]
+ * declare const hasher: PasswordSignInOptions["hasher"]
+ * declare const username: string, password: string
+ *
  * const passwords = createPasswordSignIn({
  *   store,
  *   sessions,

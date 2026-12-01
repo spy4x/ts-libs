@@ -19,6 +19,11 @@ export type OutboxSchedule = { at: Date } | { inMs: number }
  * transaction of the change that needs the job, so both commit together or neither does:
  *
  * ```ts
+ * import type { Sql } from "@spy4x/server/db"
+ * import { scheduleOutboxEvent } from "@spy4x/server/outbox"
+ *
+ * declare const sql: Sql, resetId: string, userId: string
+ *
  * await sql.begin(async (tx) => {
  *   await tx`INSERT INTO password_resets (id, user_id) VALUES (${resetId}, ${userId})`
  *   await scheduleOutboxEvent(
