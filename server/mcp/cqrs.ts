@@ -67,13 +67,18 @@ export interface McpCqrsOptions<C> {
  * does not run. The handler's value is the result; its thrown error's message is the error text.
  *
  * @throws {Error} At registration, when a tool names both or neither of `command` and `query`, the
- * bus it needs or the `scopes` function is missing, or its `input` has no JSON Schema object form
- * (a non-object type, or a `Date` or other value JSON cannot carry). Every tool is checked before
- * any is registered, so a misconfigured tool leaves the server without any of the list.
+ * bus it needs or the `scopes` function is missing, its `input` has no JSON Schema object form
+ * (a non-object type, or a `Date` or other value JSON cannot carry), or its name appears twice in
+ * the list. These checks run on the whole list before any tool is registered, so such a tool
+ * leaves the server without any of the list. A name the server already has is found only when it
+ * is registered: the server then throws, and the tools before it in the list stay registered.
  */
 export function registerCqrsTools<C>(server: McpServer<C>, options: McpCqrsOptions<C>): void {
+  const names = new Set<string>()
   const checked = options.tools.map((tool) => {
     const { name, scope } = tool
+    if (names.has(name)) throw new Error(`Tool ${name}: listed twice`)
+    names.add(name)
     if ((tool.command === undefined) === (tool.query === undefined)) {
       throw new Error(`Tool ${name}: name exactly one of command and query`)
     }

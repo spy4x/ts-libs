@@ -199,4 +199,16 @@ describe("registerCqrsTools", () => {
     const answer = await server.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" })
     assertEquals(((answer as JsonRpcResponse).result as { tools: unknown[] }).tools, [])
   })
+
+  it("registers none of the list when a name appears twice", async () => {
+    const server = createMcpServer<Caller>({ name: "x", version: "1" })
+    const good = { name: "good", description: "d", input: type({ a: "string" }), command: AddNote }
+    assertThrows(
+      () => registerCqrsTools(server, { commands: new CommandBus(), tools: [good, good] }),
+      Error,
+      "listed twice",
+    )
+    const answer = await server.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" })
+    assertEquals(((answer as JsonRpcResponse).result as { tools: unknown[] }).tools, [])
+  })
 })
