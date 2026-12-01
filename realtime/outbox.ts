@@ -85,8 +85,8 @@
  * other command has the field. `send` runs under the lock, so it must settle or time out.
  *
  * `submit` answers how the change ended: `sent` (with the server's entity), `queued` (it goes out
- * later), `dropped` (created and deleted before any send, or deleted after the server refused the
- * create), `failed` or `conflict`. When a create and its delete cancel out, both submits answer
+ * later), `dropped` (created and deleted before any send, deleted after the server refused the
+ * create, or withdrawn before any send), `failed` or `conflict`. When a create and its delete cancel out, both submits answer
  * `dropped`, also when the create's submit was still waiting. A refusal of a
  * change that stands alone answers `failed` and queues nothing, because the person is looking at the
  * screen and the app shows the refusal itself. A change that joined a write still queued from earlier
@@ -105,7 +105,8 @@
  * forgotten step whose send was started still counts as possibly on the server). Otherwise the entry
  * is removed and never sent. It answers `false`, changing nothing, when there is nothing to take back or
  * it cannot be: the entry's send was already started (the server may have it, so only an online
- * restore is safe) or it is a conflict (use `keepMine` or `useTheirs`). A withdraw asked during a send
+ * restore is safe) or it is a conflict (use `keepMine` or `useTheirs`). A submit of a removed entry
+ * still waiting (made without awaiting) answers `dropped`. A withdraw asked during a send
  * waits for it. A create that was deleted before any send leaves nothing queued, so there is nothing
  * to withdraw: submit the create again.
  *
@@ -287,8 +288,8 @@ export type Outcome<S> =
   /** It is saved on this device and goes out when the connection is back. */
   | { kind: "queued" }
   /**
-   * It never reached the server: created and deleted before any send, or deleted after the server
-   * refused the create.
+   * It never reached the server: created and deleted before any send, deleted after the server
+   * refused the create, or taken back with `withdraw` while its submit was still waiting.
    */
   | { kind: "dropped" }
   /** The server refused it. Nothing is queued; `error` is what the send threw. */
@@ -449,7 +450,8 @@ export interface Outbox<P, S extends { version: number }> {
    * Takes back the latest change and resolves `true`. When that change was merged into an earlier
    * waiting write (an edit, then a delete), only the delete is taken back and the edit stays
    * queued, as it was, key included. Each call takes back one more merged change. Otherwise the
-   * entry is removed and will never be sent.
+   * entry is removed and will never be sent, and a `submit` of it still waiting (made without
+   * awaiting) resolves `dropped`.
    * Resolves `false`, changing nothing, when there is nothing to take back or it cannot be: the
    * entry's send was started (its outcome may be unknown, so the server may have it) or it is a
    * conflict (settle it with `keepMine` or `useTheirs`). A create that was deleted before any send
@@ -861,6 +863,8 @@ export function createOutbox<P, S extends { version: number }>(
         if (entry.truncated) return false
         await drop(entry.seq!)
         if (entry.kind === "create") abandoned.push({ entry, reason: "withdrawn" })
+        // A submit of this change still waiting (made without awaiting) is told it was dropped.
+        settle(entry.seq!, { kind: "dropped" })
         return true
       }
       // An edit was merged into the entry: take back that edit only, and keep the write before it

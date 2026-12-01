@@ -1599,6 +1599,50 @@ describe("outbox withdraw", () => {
     ])
   })
 
+  it("answers dropped to a create's submit still waiting when the create is withdrawn", async () => {
+    const h = harness()
+    h.offline()
+    const created = h.outbox.submit({ kind: "create", entityId: "n", payload: text("T") })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+    expect(await created).toEqual({ kind: "dropped" })
+    expect(h.outbox.entries()).toEqual([])
+  })
+
+  it("answers dropped to an edit's submit still waiting when the edit is withdrawn", async () => {
+    const h = harness()
+    h.offline()
+    const edited = h.outbox.submit({
+      kind: "update",
+      entityId: "n",
+      payload: text("T"),
+      version: 3,
+    })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+    expect(await edited).toEqual({ kind: "dropped" })
+    expect(h.outbox.entries()).toEqual([])
+  })
+
+  it("answers queued to an edit's submit still waiting when the edit merged into a create is withdrawn", async () => {
+    const h = harness()
+    h.offline()
+    await h.outbox.submit({ kind: "create", entityId: "n", payload: text("First") })
+    const edited = h.outbox.submit({
+      kind: "update",
+      entityId: "n",
+      payload: text("Second"),
+      version: 1,
+    })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+    // The create it joined stays queued under the same entry, so the waiting submit's answer stands.
+    expect(await edited).toEqual({ kind: "queued" })
+    expect(h.outbox.entries().map((e) => [e.kind, e.payload.title])).toEqual([
+      ["create", "First"],
+    ])
+  })
+
   async function lostSend(kind: "update" | "create") {
     const h = harness()
     h.state.server = () => {
