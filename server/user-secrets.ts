@@ -231,7 +231,7 @@ export interface StoredUserSecret {
   baseUrl: string
   /** The model to call, or an empty string for the provider's default. */
   model: string
-  /** Whether this row is the one in use. */
+  /** Whether this row is the one in use for its provider. */
   isActive: boolean
   /** When the row was first saved, as an ISO 8601 string. */
   createdAt: string
@@ -278,7 +278,7 @@ export interface UserSecretSummary {
   baseUrl: string
   /** The model to call, or an empty string for the provider's default. */
   model: string
-  /** Whether this row is the one in use. */
+  /** Whether this row is the one in use for its provider. */
   isActive: boolean
   /** When the row was first saved, as an ISO 8601 string. */
   createdAt: string

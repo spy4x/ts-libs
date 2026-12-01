@@ -45,9 +45,9 @@ export interface SessionRecord {
   userId: number
   /** Lower-case hex HMAC-SHA-256 of the session token. The token itself is never stored. */
   tokenHash: string
-  /** Whether the session is active or revoked. */
+  /** Whether the session is active, expired or signed out. */
   status: SessionStatus
-  /** Whether the session still waits for a second factor. */
+  /** Whether a second factor was not required, is still pending or was completed. */
   secondFactor: SecondFactorStatus
   /** When the session stops being valid, unless a validation extends it. */
   expiresAt: Date

@@ -192,7 +192,8 @@ export class S3Storage implements FileStorage {
   /**
    * Checks `config` and keeps it.
    *
-   * @throws StorageError `invalid_config` when the region is empty or an option is out of range.
+   * @throws StorageError `invalid_config` when the region or the credentials are empty or `timeoutMs`
+   *   is out of range, and `invalid_expiry` when `expiresIn` is out of range.
    */
   constructor(config: S3StorageConfig) {
     if (config.region.length === 0) {
