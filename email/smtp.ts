@@ -75,6 +75,8 @@
  * with no socket and no `--allow-net`:
  *
  * ```ts
+ * declare const options: SmtpOptions
+ *
  * const sender = createSmtpSender(options, (config) => ({
  *   sendMail: (message) => {
  *     // assert on `config` and `message`, or forward to a real transport

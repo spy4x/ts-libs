@@ -13,6 +13,8 @@
  * every value with `escapeHtml` from `@spy4x/email/html`:
  *
  * ```ts
+ * import { escapeHtml } from "@spy4x/email/html"
+ *
  * const ps = (name: string, href: string): LetterBlock => ({
  *   html: `<p>P.S. <a href="${escapeHtml(href)}">${escapeHtml(name)}</a></p>`,
  *   text: `P.S. ${name}: ${href}`,
@@ -111,13 +113,17 @@ const DEFAULT_BUTTON_COLORS = { background: "#2563eb", color: "#ffffff" }
 
 /** The letter's content: the same thing as HTML (already escaped) and as plain text. */
 export interface LetterBlock {
+  /** The block as HTML, every value in it already escaped. */
   html: string
+  /** The same block as plain text. */
   text: string
 }
 
 /** A finished letter: the HTML part and the plain-text part. */
 export interface Letter {
+  /** The message's HTML part. */
   html: string
+  /** The message's plain-text part. */
   text: string
 }
 
