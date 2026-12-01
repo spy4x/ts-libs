@@ -1,9 +1,9 @@
-# ts-libs 1.133.1: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.134.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.133.1 after the package>, e.g. jsr:@spy4x/net@1.133.1/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.134.0 after the package>, e.g. jsr:@spy4x/net@1.134.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -2613,4 +2613,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 61a5683146836b18f6107235bdbfd02915a1e09dabdedd74bdb07536ccfa4116
+# export surface: sha256 8413dd28734a9c883aec81a17b7a9a7ded969db2f3e717a9ed512a98ba03e1d1
