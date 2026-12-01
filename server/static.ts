@@ -753,11 +753,15 @@ export async function serveFile(
   if (range.start > 0 && fs.openAt) {
     handle.close()
     const moved = await fs.openAt(path, range.start).catch(() => null)
-    if (!moved) return undefined
-    if (moved.size !== size || (moved.mtime?.getTime() ?? null) !== (mtime?.getTime() ?? null)) {
+    if (
+      !moved || moved.size !== size ||
+      (moved.mtime?.getTime() ?? null) !== (mtime?.getTime() ?? null)
+    ) {
       // Replaced since the first open: the range and headers describe the old file, so answer
-      // with the whole new one instead of a body shorter than its Content-Length.
-      moved.close()
+      // with the whole new one instead of a body shorter than its Content-Length. A failed
+      // `openAt` (the new file is shorter than `start`) does the same; a file that is gone by
+      // now is `undefined` from that whole-file open, for the caller's 404.
+      moved?.close()
       const whole = new Headers(request.headers)
       whole.delete("Range")
       return await serveFile(new Request(request, { headers: whole }), path, options)

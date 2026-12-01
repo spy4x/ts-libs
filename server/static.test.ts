@@ -909,6 +909,25 @@ Deno.test("serveFile: a file replaced between open and openAt gets the whole new
   const encoder = new TextEncoder()
   const first = { bytes: encoder.encode("0123456789"), mtime: new Date("2026-11-05T10:00:00Z") }
   const next = { bytes: encoder.encode("abcd"), mtime: new Date("2026-11-05T10:00:05Z") }
+  const { fs, state } = replacedFile(first, next)
+  const response = await serveFile(get({ Range: "bytes=2-7" }), "/v.mp4", { fs })
+  assertEquals(response!.status, 200)
+  assertEquals(response!.headers.get("content-range"), null)
+  assertEquals(response!.headers.get("content-length"), "4")
+  assertEquals(response!.headers.get("last-modified"), next.mtime.toUTCString())
+  assertEquals(await response!.text(), "abcd")
+  assertEquals(state.opened, state.closed)
+})
+
+/**
+ * A `StaticFs` holding one file that `replace` swaps for another between `open` and `openAt`,
+ * as a deploy does mid-request. `openAt` fails when `failsOpenAt` holds for the new file and start.
+ */
+function replacedFile(
+  first: { bytes: Uint8Array; mtime: Date },
+  next: { bytes: Uint8Array; mtime: Date },
+  failsOpenAt: (size: number, start: number) => boolean = () => false,
+) {
   let current = first
   const state = { opened: 0, closed: 0 }
   const handle = (start: number): StaticFileHandle => {
@@ -927,15 +946,37 @@ Deno.test("serveFile: a file replaced between open and openAt gets the whole new
     realPath: (path) => Promise.resolve(path),
     openAt: (_path, start) => {
       current = next
+      if (failsOpenAt(next.bytes.byteLength, start)) {
+        return Promise.reject(new Error("seek past the end"))
+      }
       return Promise.resolve(handle(start))
     },
   }
+  return { fs, state }
+}
+
+Deno.test("serveFile: a same-size file replaced between open and openAt gets the whole new file", async () => {
+  const encoder = new TextEncoder()
+  const first = { bytes: encoder.encode("0123456789"), mtime: new Date("2026-11-05T10:00:00Z") }
+  const next = { bytes: encoder.encode("abcdefghij"), mtime: new Date("2026-11-05T10:00:05Z") }
+  const { fs, state } = replacedFile(first, next)
   const response = await serveFile(get({ Range: "bytes=2-7" }), "/v.mp4", { fs })
   assertEquals(response!.status, 200)
   assertEquals(response!.headers.get("content-range"), null)
-  assertEquals(response!.headers.get("content-length"), "4")
   assertEquals(response!.headers.get("last-modified"), next.mtime.toUTCString())
-  assertEquals(await response!.text(), "abcd")
+  assertEquals(await response!.text(), "abcdefghij")
+  assertEquals(state.opened, state.closed)
+})
+
+Deno.test("serveFile: a file replaced by one shorter than the range start gets 200, not a 404", async () => {
+  const encoder = new TextEncoder()
+  const first = { bytes: encoder.encode("0123456789"), mtime: new Date("2026-11-05T10:00:00Z") }
+  const next = { bytes: encoder.encode("ab"), mtime: new Date("2026-11-05T10:00:05Z") }
+  const { fs, state } = replacedFile(first, next, (size, start) => start > size)
+  const response = await serveFile(get({ Range: "bytes=5-7" }), "/v.mp4", { fs })
+  assertEquals(response?.status, 200)
+  assertEquals(response!.headers.get("content-length"), "2")
+  assertEquals(await response!.text(), "ab")
   assertEquals(state.opened, state.closed)
 })
 
