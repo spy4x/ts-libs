@@ -71,15 +71,29 @@ export type SendIssueResult =
  * that fails stops the run and throws, because carrying on could mail someone twice.
  *
  * The log names each row by its number and redacts the address from every relay error.
+ *
+ * It can also reject after every mail went out: releasing the lock rejects when the adapter finds
+ * the lock was lost meanwhile. The marks are recorded by then, so retrying on that rejection mails
+ * nobody twice as long as the log is intact; a caller that retries by sending the issue some other
+ * way does send it twice. When the run throws and the release rejects too, the release's error is
+ * thrown with the run's error as its `cause`.
  */
 export async function sendIssue(input: SendIssueInput, log: SendLog): Promise<SendIssueResult> {
   const lock = await log.lock(input.issue)
   if (lock === undefined) return { status: "in-progress" }
+  let result: SendIssueResult
   try {
-    return await sendLocked(input, log)
-  } finally {
-    await lock.release()
+    result = await sendLocked(input, log)
+  } catch (sendError) {
+    await lock.release().catch((releaseError) => {
+      throw releaseError instanceof Error && releaseError.cause === undefined
+        ? Object.assign(releaseError, { cause: sendError })
+        : new Error("releasing the send lock failed after the send failed", { cause: sendError })
+    })
+    throw sendError
   }
+  await lock.release()
+  return result
 }
 
 async function sendLocked(input: SendIssueInput, log: SendLog): Promise<SendIssueResult> {

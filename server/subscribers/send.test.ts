@@ -236,6 +236,48 @@ describe("sendIssue", () => {
     expect(lock).toBeDefined()
   })
 
+  it("keeps the run's error as the cause when releasing the lock also fails", async () => {
+    const { log, input } = setup()
+    const runError = new Error("disk full")
+    const broken: SendLog = {
+      ...log,
+      record: () => Promise.reject(runError),
+      lock: async (issue) => {
+        const held = await log.lock(issue)
+        return held && { release: () => Promise.reject(new Error("lock lost")) }
+      },
+    }
+    const error = await sendIssue(input([await row(ONE)]), broken).catch((e) => e)
+    expect(error).toBeInstanceOf(Error)
+    expect(error.message).toBe("lock lost")
+    expect(error.cause).toBe(runError)
+  })
+
+  it("rejects after every mail went out when the lock was lost, and a retry mails nobody", async () => {
+    const { log, input } = setup()
+    const relay = fakeSender()
+    const losing: SendLog = {
+      ...log,
+      lock: async (issue) => {
+        const held = await log.lock(issue)
+        return held && {
+          release: async () => {
+            await held.release()
+            throw new Error("lock lost")
+          },
+        }
+      },
+    }
+    const subscribers = [await row(ONE), await row(TWO)]
+    await expect(sendIssue(input(subscribers, { sender: relay.sender }), losing)).rejects
+      .toThrow("lock lost")
+    expect(relay.recipients()).toEqual([ONE, TWO])
+    expect(await sendIssue(input(subscribers, { sender: relay.sender }), log)).toMatchObject({
+      status: "already-sent",
+    })
+    expect(relay.recipients()).toEqual([ONE, TWO])
+  })
+
   it("stops the run when a mark cannot be recorded, instead of counting a failed mail", async () => {
     const { log, input } = setup()
     const relay = fakeSender()
