@@ -632,6 +632,58 @@ Deno.test("healthcheck: localhost falls back to ::1 when 127.0.0.1 refuses", asy
   assertEquals(urls, ["http://127.0.0.1:8080/up", "http://[::1]:8080/up"])
 })
 
+Deno.test("healthcheck: no further address is tried once the deadline fired", async () => {
+  const manual = manualTimer()
+  const targets: string[] = []
+  let refuse: (error: Error) => void = () => {}
+  const connector: ProbeConnector = {
+    connect: (options) => {
+      targets.push(options.hostname)
+      return new Promise<ProbeConnection>((_, reject) => refuse = reject)
+    },
+  }
+  const pending = probeLoopback({
+    port: 8080,
+    hostname: "localhost",
+    connector,
+    timeoutMs: 50,
+    timer: manual.timer,
+  })
+  await manual.fire()
+  assertEquals(await pending, { healthy: false, reason: "connect_failed" })
+  // 127.0.0.1 refuses only after the deadline: ::1 must not get a connect nobody waits for.
+  refuse(new Error("connection refused"))
+  for (let tick = 0; tick < 10; tick++) await Promise.resolve()
+  assertEquals(targets, ["127.0.0.1"])
+})
+
+Deno.test("healthcheck: an HTTP answer that arrives after the deadline has its body cancelled", async () => {
+  const manual = manualTimer()
+  let cancelled = false
+  let answer: (response: Response) => void = () => {}
+  // A fetcher that ignores the abort signal, as a stuck runtime fetch can.
+  const fetcher: ProbeFetcher = {
+    fetch: () => new Promise<Response>((resolve) => answer = resolve),
+  }
+  const pending = probeLoopback({
+    port: 8080,
+    path: "/api/health",
+    fetcher,
+    timeoutMs: 50,
+    timer: manual.timer,
+  })
+  await manual.fire()
+  assertEquals(await pending, { healthy: false, reason: "request_failed" })
+  const body = new ReadableStream({
+    cancel: () => {
+      cancelled = true
+    },
+  })
+  answer(new Response(body, { status: 200 }))
+  for (let tick = 0; tick < 10 && !cancelled; tick++) await Promise.resolve()
+  assertEquals(cancelled, true, "the late answer's body was left open")
+})
+
 Deno.test("healthcheck: an HTTP probe brackets an IPv6 loopback host", async () => {
   const http = recordingFetcher(200)
   await probeLoopback({ port: 8080, hostname: "::1", path: "/api/health", fetcher: http.fetcher })
