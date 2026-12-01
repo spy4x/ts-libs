@@ -50,8 +50,8 @@ describe("longAddedLines", () => {
     expect(longAddedLines(diff)).toEqual([])
   })
 
-  it("reads an added line that starts with ++ as content, not as a file header", () => {
-    const diff = diffOf("net/ip.ts", "@@ -0,0 +1,2 @@", "++++ b/llms.txt", `+${long}`)
+  it("reads an added line that looks like a file header as content", () => {
+    const diff = diffOf("net/ip.ts", "@@ -0,0 +1,2 @@", "+++ b/llms.txt", `+${long}`)
     expect(longAddedLines(diff)).toEqual([{ path: "net/ip.ts", line: 2, columns: 101 }])
   })
 

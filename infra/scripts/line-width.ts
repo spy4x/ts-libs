@@ -14,11 +14,14 @@
 /** The column limit, the `lineWidth` of `deno fmt` in the root `deno.jsonc`. */
 export const LINE_WIDTH = 100
 
-/** Files the check reads: what `deno fmt` formats with prose that it does not wrap. */
+/**
+ * Files the check reads: what `deno fmt` formats with prose that it does not wrap. The generated
+ * `llms.txt` and config such as `deno.jsonc` (task commands, image digests) are not among them.
+ */
 const CHECKED = /\.(ts|tsx|js|mjs|md)$/
 
-/** Generated, or recorded byte for byte. */
-const EXCLUDED = [/^llms\.txt$/, /(^|\/)(__fixtures__|[\w-]*fixtures|testdata)\//]
+/** Fixtures, recorded byte for byte: `__fixtures__/`, `fixtures/`, `*-fixtures/`, `testdata/`. */
+const EXCLUDED = /(^|\/)(__fixtures__|[\w-]*fixtures|testdata)\//
 
 /** A Markdown table row: `deno fmt` aligns its columns, so it cannot be wrapped. */
 const TABLE_ROW = /^\s*\|/
@@ -32,7 +35,7 @@ export interface LongLine {
 
 /** Whether lines added to `path` are held to the limit. */
 export function isChecked(path: string): boolean {
-  return CHECKED.test(path) && !EXCLUDED.some((pattern) => pattern.test(path))
+  return CHECKED.test(path) && !EXCLUDED.test(path)
 }
 
 /**
