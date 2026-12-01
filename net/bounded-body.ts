@@ -69,7 +69,7 @@ export enum BodyReadErrorCode {
  */
 export class PayloadTooLargeError extends Error {
   /** Discriminant matching {@link BodyReadErrorCode.PayloadTooLarge}. */
-  readonly code = BodyReadErrorCode.PayloadTooLarge
+  readonly code: BodyReadErrorCode.PayloadTooLarge = BodyReadErrorCode.PayloadTooLarge
   /**
    * Builds the error for the cap that was exceeded.
    * @param maxBytes The byte cap that was exceeded.
@@ -98,7 +98,7 @@ export enum BodyReadTimeoutKind {
  */
 export class BodyReadTimeoutError extends Error {
   /** Discriminant matching {@link BodyReadErrorCode.BodyReadTimeout}. */
-  readonly code = BodyReadErrorCode.BodyReadTimeout
+  readonly code: BodyReadErrorCode.BodyReadTimeout = BodyReadErrorCode.BodyReadTimeout
   /**
    * Builds the error for the time limit that was exceeded.
    * @param timeoutMs The budget that was exceeded: the stall budget, or the

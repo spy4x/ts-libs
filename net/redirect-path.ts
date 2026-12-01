@@ -122,6 +122,7 @@ function isRefused(pathname: string, prefixes: readonly string[]): boolean {
  *
  * @example
  * ```ts
+ * declare const request: Request
  * const next = safeRedirectPath(new URL(request.url).searchParams.get("next"), {
  *   fallback: "/notes",
  *   refuse: ["/api"],
