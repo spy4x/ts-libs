@@ -477,9 +477,10 @@ function missingStoreMethod(name: string): TypeError {
 /**
  * A {@link SessionDevice} that any store can hold, from whatever the app passed: control,
  * text-direction and invisible characters and lone surrogates removed
- * (`removeUnsafeTextCharacters` from `@spy4x/platform`), the name cut to
- * {@link MAX_DEVICE_NAME_LENGTH} and the hint to {@link MAX_IP_HINT_LENGTH}. A name that is not
- * a string becomes `""`; a hint that is not a string, or is empty, becomes `null`. It never
+ * (`removeUnsafeTextCharacters` from `@spy4x/platform`), white space trimmed from both ends, the
+ * name cut to {@link MAX_DEVICE_NAME_LENGTH} and the hint to {@link MAX_IP_HINT_LENGTH}. A name
+ * that is not a string becomes `""`, as does one of white space only; a hint that is not a
+ * string, or is empty after trimming, becomes `null`. It never
  * throws: a display label must not be able to fail a sign-in.
  */
 export function cleanSessionDevice(device: SessionDevice): SessionDevice {
@@ -491,6 +492,6 @@ export function cleanSessionDevice(device: SessionDevice): SessionDevice {
 
 function cleanLabel(value: unknown, maxLength: number): string {
   if (typeof value !== "string") return ""
-  // Clean, cut, then repair: a cut through a surrogate pair leaves a lone half to replace.
-  return removeUnsafeTextCharacters(value).slice(0, maxLength).toWellFormed()
+  // Clean, trim, cut, then repair: a cut through a surrogate pair leaves a lone half to replace.
+  return removeUnsafeTextCharacters(value).trim().slice(0, maxLength).trimEnd().toWellFormed()
 }
