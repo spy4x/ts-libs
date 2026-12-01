@@ -390,6 +390,10 @@ function uidValue(uid: string): string {
  * Throws on a missing `uid`, an invalid `start`/`end`, an `end` at or before
  * `start`, or on any optional TEXT property whose value cannot round-trip —
  * an explicit throw beats a silently malformed calendar a client drops.
+ *
+ * @throws {TypeError} when a required value is missing or invalid.
+ * @throws {RangeError} when `end` is not after `start`, or a date's UTC year is outside
+ *   0000-9999.
  */
 export function buildVEventLines(event: IcsEvent, dtstamp: Date, method: IcsMethod): string[] {
   if (Number.isNaN(event.start.getTime()) || Number.isNaN(event.end.getTime())) {
@@ -449,7 +453,8 @@ export function buildVEventLines(event: IcsEvent, dtstamp: Date, method: IcsMeth
  * user input (a name, a note, a location) cannot inject a property.
  *
  * @throws {TypeError} when a required value is missing or an email address is empty.
- * @throws {RangeError} when `end` is not after `start`.
+ * @throws {RangeError} when `end` is not after `start`, or a date's UTC year is outside
+ *   0000-9999.
  */
 export function generateIcs(event: IcsEvent, options: IcsOptions): string {
   const prodid = options.prodid.trim()

@@ -232,6 +232,10 @@ function taskReminders(
  * reminder twice and never miss one. Two reminders of the task at the same moment are one. See the
  * module documentation for the rules.
  *
+ * Every ring in the window is returned, up to 1,000 per reminder (`REPEAT` has at most three
+ * digits), so a wide window over a file with many repeating reminders returns many. Pass short
+ * windows, as a runner that checks every few minutes does.
+ *
  * @param ics The iCalendar text of one task resource (a `VCALENDAR` with a `VTODO`).
  * @throws {TypeError} when `options.dateOnlyTime` is not a time of day or `options.zone` is not a
  *   zone this runtime knows. Never for the task.
