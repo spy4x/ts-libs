@@ -41,7 +41,19 @@ export function assertLink(value: string, name: string, schemes = LINKABLE_SCHEM
       `${name} must contain only printable ASCII; serialise it with new URL().href`,
     )
   }
+  if (parsed.protocol === "mailto:" && ENCODED_CONTROL_PATTERN.test(value)) {
+    throw new TypeError(
+      `${name} must not percent-encode a control character or line break in a mailto: link`,
+    )
+  }
 }
+
+/**
+ * A percent-encoded C0 character or DEL, a C1 character in UTF-8 (`%C2%80`–`%C2%9F`, NEL
+ * among them), or U+2028/U+2029 (`%E2%80%A8`, `%E2%80%A9`). In a `mailto:` link the mail
+ * client decodes them: `?subject=Hi%0D%0ABcc:victim@example.com` hands it a second header.
+ */
+const ENCODED_CONTROL_PATTERN = /%(?:[01][0-9a-f]|7f|c2%[89][0-9a-f]|e2%80%a[89])/i
 
 function hasUnsafeLinkChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
