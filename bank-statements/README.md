@@ -5,7 +5,7 @@ balances. Standard formats need nothing else: OFX and QFX, QIF, CAMT.053 and MT9
 CSV, or its PDF statement's text, is read through a profile, which describes its format as data, so
 a household's mapping, a built-in profile and an AI proposal all go through the same tested parser. A check that fails
 names the lines that do not add up. A household's history from another money app (Firefly III,
-YNAB, Actual Budget) reads into accounts, categories, entries and transfers. No UI and no storage.
+YNAB, Actual Budget, Wallet by BudgetBakers, Toshl, Spendee, Cashew, Zenmoney) reads into accounts, categories, entries and transfers. No UI and no storage.
 
 ## Install
 
@@ -36,11 +36,14 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/bank-statements/infer`](infer.ts): `inferProfile`, which asks a language model for a
   profile when no known one reads a file, `maskSample` and `profilePrompt`. The model is a port the
   app passes in, so this package sends nothing by itself.
-- [`@spy4x/bank-statements/app-exports`](app-exports.ts): `parseFireflyIii`, `parseYnab` and
-  `parseActualBudget`, which read another money app's export into accounts, categories, entries
-  and transfers (`ParsedHistory`): Firefly III's transactions export, YNAB's "Export budget" zip or
-  its register CSV, and Actual Budget's `Export data` zip. sql.js loads only when an Actual Budget
-  export is read.
+- [`@spy4x/bank-statements/app-exports`](app-exports.ts): `parseFireflyIii`, `parseYnab`,
+  `parseActualBudget`, `parseBudgetBakersWallet`, `parseToshl`, `parseSpendee`, `parseCashew` and
+  `parseZenmoney`, which read another money app's export into accounts, categories, entries and
+  transfers (`ParsedHistory`): Firefly III's transactions export, YNAB's "Export budget" zip or its
+  register CSV, Actual Budget's `Export data` zip, and the CSV exports of the phone apps Wallet by
+  BudgetBakers, Toshl, Spendee, Cashew and Zenmoney. The phone apps write a transfer as two rows,
+  one on each account; their readers pair the two into one transfer. sql.js loads only when an
+  Actual Budget export is read.
 
 ## Safety
 
