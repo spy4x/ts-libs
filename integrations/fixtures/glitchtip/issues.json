@@ -1,0 +1,39 @@
+[
+  {
+    "id": "41",
+    "title": "TypeError: Cannot read properties of undefined (reading 'id')",
+    "culprit": "/notes/:id",
+    "count": "7",
+    "firstSeen": "2024-01-01T08:00:00.000000Z",
+    "lastSeen": "2024-01-02T09:30:00.000000Z",
+    "shortId": "API-15",
+    "level": "error",
+    "status": "unresolved",
+    "permalink": "https://errors.example.com/acme/issues/41",
+    "userCount": 2,
+    "type": "error",
+    "metadata": { "type": "TypeError" }
+  },
+  {
+    "id": "40",
+    "title": "Error: connect ECONNREFUSED 192.0.2.5:5432",
+    "culprit": "",
+    "count": "120",
+    "firstSeen": "2023-12-30T00:00:00Z",
+    "lastSeen": "2024-01-02T10:00:00Z",
+    "shortId": "API-14",
+    "level": "error",
+    "status": "unresolved"
+  },
+  {
+    "id": "39",
+    "title": "Warning: slow query",
+    "culprit": null,
+    "count": "7",
+    "firstSeen": "2023-12-31T00:00:00Z",
+    "lastSeen": "2024-01-01T00:00:00Z",
+    "shortId": "API-13",
+    "level": "warning",
+    "status": "unresolved"
+  }
+]

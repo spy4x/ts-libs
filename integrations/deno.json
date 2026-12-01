@@ -22,7 +22,12 @@
     "./push-reminders": "./push-reminders.ts",
     "./telegram": "./telegram.ts",
     "./llm": "./llm.ts",
-    "./exchange-rates": "./exchange-rates.ts"
+    "./exchange-rates": "./exchange-rates.ts",
+    "./victorialogs": "./victorialogs.ts",
+    "./victoriametrics": "./victoriametrics.ts",
+    "./glitchtip": "./glitchtip.ts",
+    "./gatus": "./gatus.ts",
+    "./woodpecker": "./woodpecker.ts"
   },
   "publish": {
     "exclude": ["fixtures"]

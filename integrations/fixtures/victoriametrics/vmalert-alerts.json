@@ -1,0 +1,35 @@
+{
+  "status": "success",
+  "data": {
+    "alerts": [
+      {
+        "state": "firing",
+        "name": "DiskAlmostFull",
+        "value": "0.93",
+        "labels": { "alertname": "DiskAlmostFull", "instance": "db:9100", "severity": "warning" },
+        "annotations": { "summary": "Disk on db is 93% full" },
+        "activeAt": "2024-01-01T10:00:00.123+07:00",
+        "id": "1234567890",
+        "rule_id": "987654321",
+        "group_id": "111",
+        "expression": "disk_used_ratio > 0.9",
+        "source": "",
+        "restored": false
+      },
+      {
+        "state": "pending",
+        "name": "HighLatency",
+        "value": "1.2",
+        "labels": { "alertname": "HighLatency" },
+        "annotations": {},
+        "activeAt": "2024-01-01T03:10:00Z"
+      },
+      {
+        "state": "firing",
+        "value": "1",
+        "labels": { "alertname": "TargetDown", "job": "worker" },
+        "activeAt": "2024-01-01T02:00:00Z"
+      }
+    ]
+  }
+}
