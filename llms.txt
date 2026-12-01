@@ -907,7 +907,7 @@ processStdin	constant	@spy4x/platform/server/process	Standard input: `Deno.stdin
 readEnvRecord	function	@spy4x/platform/server/process	Read the named variables into a record, for a parser that takes one, such as `parseStorageEnv` in `@spy4x/server/storage`.
 workingDirectory	function	@spy4x/platform/server/process	The process's working directory: `Deno.cwd()` on Deno, `process.cwd()` on Node and Bun.
 writeStderr	function	@spy4x/platform/server/process	Write `text` to standard error as it is, with no line break added: for a prompt, where `console.error` would end the line.
-@spy4x/platform/server/reminder-runner	module	@spy4x/platform/server/reminder-runner	A reminder runner: on a timer, it reads the current tasks, works out which reminders became due since its last run, and hands each one to the caller's `notify`.
+@spy4x/platform/server/reminder-runner	module	@spy4x/platform/server/reminder-runner	Deprecated: Import from `@spy4x/tasks/reminder-runner`. A reminder runner: on a timer, it reads the current tasks, works out which reminders became due since its last run, and hands each one to the caller's `notify`.
 @spy4x/platform/server/run-command	module	@spy4x/platform/server/run-command	Run a child process and get its outcome back as a value, never as a throw.
 CommandSpawner	type	@spy4x/platform/server/run-command	A `Deno.Command`-shaped factory: builds a command whose `output()` runs it to completion.
 NodeChildProcess	interface	@spy4x/platform/server/run-command	The subset of `node:child_process` and `node:os` that nodeSpawner uses.
@@ -1097,7 +1097,7 @@ parseAcceptLanguage	function	@spy4x/platform/universal/i18n	The language tags of
 pseudoLocalize	function	@spy4x/platform/universal/i18n	The `en-XA` pseudo-language of a catalog: letters accented, every message wrapped in `⟦ ⟧` and about 40 % longer, placeholders and tags kept.
 stampLocks	function	@spy4x/platform/universal/i18n	The new lock text of every language: one `key<TAB>hash` line per key the language translates, sorted by key, where the hash is a SHA-256 prefix of the English message.
 textDirection	function	@spy4x/platform/universal/i18n	`rtl` for a language written right to left (Arabic, Hebrew, Thaana, Syriac, N'Ko or Adlam script), `ltr` for any other, including a tag `Intl` cannot parse.
-@spy4x/platform/universal/ical-tasks-view	module	@spy4x/platform/universal/ical-tasks-view	What a task list shows: the orders it can be sorted in, the subtask tree, search over title, notes and tags, and the Today and Upcoming views.
+@spy4x/platform/universal/ical-tasks-view	module	@spy4x/platform/universal/ical-tasks-view	Deprecated: Import from `@spy4x/tasks/view`. What a task list shows: the orders it can be sorted in, the subtask tree, search over title, notes and tags, and the Today and Upcoming views.
 @spy4x/platform/universal/is-record	module	@spy4x/platform/universal/is-record	A type guard for a value of unknown shape read from JSON, such as an API answer.
 isRecord	function	@spy4x/platform/universal/is-record	True for a plain keyed object: not `null`, not an array.
 @spy4x/platform/universal/key-value-store	module	@spy4x/platform/universal/key-value-store	The `KeyValueStore` port, on a subpath of its own so a consumer can import it without the bare `@spy4x/platform` specifier, which also pulls in `@spy4x/validation`.
@@ -1150,7 +1150,7 @@ parseAmount	function	@spy4x/platform/universal/money-core	Read an amount from a 
 parseMoney	function	@spy4x/platform/universal/money-core	Parse text typed in `locale` into a whole number of `currency`'s smallest unit — `parseMoney("12,5", "EUR", "de")` is `ok(1250)`, `parseMoney("1.234,56", "EUR", "de")` is `ok(123456)`.
 plainDecimal	function	@spy4x/platform/universal/money-core	`value` as a plain decimal string, or `undefined` unless it is a finite number above zero: `plainDecimal(1.2907e-5)` is `"0.000012907"`, `plainDecimal(1.5e21)` is `"1500000000000000000000"`.
 sumMoney	function	@spy4x/platform/universal/money-core	The total of `items`, all in `currency`.
-@spy4x/platform/universal/quick-add	module	@spy4x/platform/universal/quick-add	Parse one quick-add line such as `Call Anna @phone #work tomorrow 3pm !high` into a title, tags, contexts, a due date and a priority, plus the position of every recognised token so a field can highlight them as the person types.
+@spy4x/platform/universal/quick-add	module	@spy4x/platform/universal/quick-add	Deprecated: Import from `@spy4x/tasks/quick-add`. Parse one quick-add line such as `Call Anna @phone #work tomorrow 3pm !high` into a title, tags, contexts, a due date and a priority, plus the position of every recognised token so a field can highlight them as the person types.
 @spy4x/platform/universal/result	module	@spy4x/platform/universal/result	`Result` — the narrow success/failure sum used inside a function body, and the `{ success, output, error }` envelope used at a command boundary.
 CommandEnvelope	interface	@spy4x/platform/universal/result	Outcome of a command: what it produced, or why it failed.
 Result	type	@spy4x/platform/universal/result	A value or an error, as a discriminated union on `ok`.
@@ -2281,6 +2281,33 @@ registrationResponseSchema	constant	@spy4x/server/webauthn	A registration respon
 verifyAuthentication	function	@spy4x/server/webauthn	Checks an authentication response against the challenge taken from the store and the stored credential whose id is `response.id`.
 verifyRegistration	function	@spy4x/server/webauthn	Checks a registration response against the challenge taken from the store.
 @spy4x/tasks/edit	module	@spy4x/tasks/edit	Writes a task back to CalDAV: `createTask` builds a new task or subtask, `editTask` applies an editor change as a lossless patch, `completeTask` and `reopenTask` complete and reopen, and `rebaseEdit`, `keepMine` and `keepMineText` re-apply an edit after the server's copy changed.
+COMPLETE_REFUSED_BY_RULE	constant	@spy4x/tasks/edit	The codes that mean the repeat rule or the dates are outside what can be reproduced, as opposed to a broken text.
+CompleteError	interface	@spy4x/tasks/edit	Why completeTask or reopenTask refused.
+CompleteKind	enum	@spy4x/tasks/edit	What a successful change did to the task.
+CompleteOutput	interface	@spy4x/tasks/edit	A completed, advanced or reopened task, its text and the text that undoes it.
+CompleteResult	type	@spy4x/tasks/edit	The result of completeTask and reopenTask.
+CreateOutput	interface	@spy4x/tasks/edit	A new task's text and where to create it.
+CreateResult	type	@spy4x/tasks/edit	The result of createTask.
+EditField	enum	@spy4x/tasks/edit	The task fields the editor changes.
+EditOutput	interface	@spy4x/tasks/edit	An edited task, its patched text and, for a move, the list it goes to.
+EditResult	type	@spy4x/tasks/edit	The result of editTask.
+KeepMineError	interface	@spy4x/tasks/edit	Why keepMineText refused, and at which step.
+KeepMineOutput	interface	@spy4x/tasks/edit	The server's task with my changes on it, and its text.
+KeepMineResult	type	@spy4x/tasks/edit	The result of keepMineText.
+KeepMineStep	enum	@spy4x/tasks/edit	The step of keepMineText that refused.
+NewTaskContext	interface	@spy4x/tasks/edit	What createTask needs besides the fields: the identity, the clock and the list.
+NewTaskFields	interface	@spy4x/tasks/edit	The fields a new task can start with.
+RebaseKind	enum	@spy4x/tasks/edit	Whether rebaseEdit applied the edit or found a collision.
+RebaseResult	type	@spy4x/tasks/edit	The result of rebaseEdit: the applied edit, or the fields that collided.
+TaskEdit	interface	@spy4x/tasks/edit	What the editor changed.
+collisions	function	@spy4x/tasks/edit	The fields both sides changed, to different values.
+completeTask	function	@spy4x/tasks/edit	Completes `task`; a repeating task moves to its next occurrence instead.
+createTask	function	@spy4x/tasks/edit	Builds the text for a new task.
+editTask	function	@spy4x/tasks/edit	Patches `task.ics` with `edit`.
+keepMine	function	@spy4x/tasks/edit	"Keep mine": applies the fields `edit` really changed (against `base`) to `theirs`, overwriting the server's value where both changed the same field and leaving every other server change alone.
+keepMineText	function	@spy4x/tasks/edit	"Keep mine" for a change that is stored as whole text: a write that waited in a queue while the server's copy changed.
+rebaseEdit	function	@spy4x/tasks/edit	Re-applies `edit`, made on `base`, to `theirs`, the fresh copy from the server.
+reopenTask	function	@spy4x/tasks/edit	Reopens a completed task.
 @spy4x/tasks/model	module	@spy4x/tasks/model	The `Task` a to-do screen shows, read from a CalDAV resource: `parseTask`, the priority bands, and the helpers that turn a task's date into a day or an instant.
 ParseTaskResult	type	@spy4x/tasks/model	The result of parseTask: the task, or a message that says why there is none.
 PriorityBand	enum	@spy4x/tasks/model	How Tasks.org groups the iCalendar priority numbers 1 to 9 (0 is none).
@@ -2317,6 +2344,9 @@ ReminderSourceResult	type	@spy4x/tasks/reminder-runner	What a reader says about 
 ReminderStatePort	interface	@spy4x/tasks/reminder-runner	Where the runner keeps its ReminderRunnerState.
 createReminderRunner	function	@spy4x/tasks/reminder-runner	Builds a runner; nothing runs until ReminderRunner.start or ReminderRunner.tick.
 @spy4x/tasks/reminders	module	@spy4x/tasks/reminders	Which reminders of a task are due: `dueReminders` reads the moments a task's `VALARM`s and its snooze denote and keeps the ones inside a time window.
+DueReminder	interface	@spy4x/tasks/reminders	One reminder of one task, placed in time.
+ReminderWindow	interface	@spy4x/tasks/reminders	A half-open stretch of time: after `after`, up to and including `upTo`.
+dueReminders	function	@spy4x/tasks/reminders	The reminders of the task in `ics` whose moment falls in `window`: after `window.after`, up to and including `window.upTo`, earliest first.
 @spy4x/tasks/view	module	@spy4x/tasks/view	What a task list shows: the orders it can be sorted in, the subtask tree, search over title, notes and tags, and the Today and Upcoming views.
 SortMode	enum	@spy4x/tasks/view	How a list shows its tasks.
 SortOrderChange	interface	@spy4x/tasks/view	A new `X-APPLE-SORT-ORDER` to write for one task.
@@ -2431,39 +2461,9 @@ patchTodo	function	@spy4x/time/ical-tasks	Patch the first VTODO of `root` in pla
 readEvent	function	@spy4x/time/ical-tasks	Read the first VEVENT of `root` that is not a recurrence override.
 readTodo	function	@spy4x/time/ical-tasks	Read the first VTODO of `root` that is not a recurrence override.
 reopenTodo	function	@spy4x/time/ical-tasks	Reopen a completed task in place: STATUS becomes `NEEDS-ACTION`, COMPLETED and a `PERCENT-COMPLETE` of 100 are removed.
-@spy4x/time/ical-tasks-edit	module	@spy4x/time/ical-tasks-edit	Writes a task back to CalDAV: a new task or subtask, an editor change applied as a lossless patch of the original text, completing and reopening, and re-applying an edit to a fresh copy after the server's version changed (a 412 on `If-Match`), from an edit (keepMine) or from the text a change left behind (keepMineText).
-COMPLETE_REFUSED_BY_RULE	constant	@spy4x/time/ical-tasks-edit	The codes that mean the repeat rule or the dates are outside what can be reproduced, as opposed to a broken text.
-CompleteError	interface	@spy4x/time/ical-tasks-edit	Why completeTask or reopenTask refused.
-CompleteKind	enum	@spy4x/time/ical-tasks-edit	What a successful change did to the task.
-CompleteOutput	interface	@spy4x/time/ical-tasks-edit	A completed, advanced or reopened task, its text and the text that undoes it.
-CompleteResult	type	@spy4x/time/ical-tasks-edit	The result of completeTask and reopenTask.
-CreateOutput	interface	@spy4x/time/ical-tasks-edit	A new task's text and where to create it.
-CreateResult	type	@spy4x/time/ical-tasks-edit	The result of createTask.
-EditField	enum	@spy4x/time/ical-tasks-edit	The task fields the editor changes.
-EditOutput	interface	@spy4x/time/ical-tasks-edit	An edited task, its patched text and, for a move, the list it goes to.
-EditResult	type	@spy4x/time/ical-tasks-edit	The result of editTask.
-KeepMineError	interface	@spy4x/time/ical-tasks-edit	Why keepMineText refused, and at which step.
-KeepMineOutput	interface	@spy4x/time/ical-tasks-edit	The server's task with my changes on it, and its text.
-KeepMineResult	type	@spy4x/time/ical-tasks-edit	The result of keepMineText.
-KeepMineStep	enum	@spy4x/time/ical-tasks-edit	The step of keepMineText that refused.
-NewTaskContext	interface	@spy4x/time/ical-tasks-edit	What createTask needs besides the fields: the identity, the clock and the list.
-NewTaskFields	interface	@spy4x/time/ical-tasks-edit	The fields a new task can start with.
-RebaseKind	enum	@spy4x/time/ical-tasks-edit	Whether rebaseEdit applied the edit or found a collision.
-RebaseResult	type	@spy4x/time/ical-tasks-edit	The result of rebaseEdit: the applied edit, or the fields that collided.
-TaskEdit	interface	@spy4x/time/ical-tasks-edit	What the editor changed.
-collisions	function	@spy4x/time/ical-tasks-edit	The fields both sides changed, to different values.
-completeTask	function	@spy4x/time/ical-tasks-edit	Completes `task`; a repeating task moves to its next occurrence instead.
-createTask	function	@spy4x/time/ical-tasks-edit	Builds the text for a new task.
-editTask	function	@spy4x/time/ical-tasks-edit	Patches `task.ics` with `edit`.
-keepMine	function	@spy4x/time/ical-tasks-edit	"Keep mine": applies the fields `edit` really changed (against `base`) to `theirs`, overwriting the server's value where both changed the same field and leaving every other server change alone.
-keepMineText	function	@spy4x/time/ical-tasks-edit	"Keep mine" for a change that is stored as whole text: a write that waited in a queue while the server's copy changed.
-rebaseEdit	function	@spy4x/time/ical-tasks-edit	Re-applies `edit`, made on `base`, to `theirs`, the fresh copy from the server.
-reopenTask	function	@spy4x/time/ical-tasks-edit	Reopens a completed task.
-@spy4x/time/ical-tasks-model	module	@spy4x/time/ical-tasks-model	The task a screen shows, read out of one CalDAV resource: its fields, where it lives (`href`, `etag`, list) and the raw iCalendar text, so an edit can patch the text without losing what this file does not model.
-@spy4x/time/ical-tasks-reminders	module	@spy4x/time/ical-tasks-reminders	Which reminders of a task are due: the moments its `VALARM`s and its snooze denote, filtered to a time window.
-DueReminder	interface	@spy4x/time/ical-tasks-reminders	One reminder of one task, placed in time.
-ReminderWindow	interface	@spy4x/time/ical-tasks-reminders	A half-open stretch of time: after `after`, up to and including `upTo`.
-dueReminders	function	@spy4x/time/ical-tasks-reminders	The reminders of the task in `ics` whose moment falls in `window`: after `window.after`, up to and including `window.upTo`, earliest first.
+@spy4x/time/ical-tasks-edit	module	@spy4x/time/ical-tasks-edit	Deprecated: Import from `@spy4x/tasks/edit`. Writes a task back to CalDAV: a new task or subtask, an editor change applied as a lossless patch of the original text, completing and reopening, and re-applying an edit to a fresh copy after the server's version changed (a 412 on `If-Match`), from an edit (keepMine) or from the text a change left behind (keepMineText).
+@spy4x/time/ical-tasks-model	module	@spy4x/time/ical-tasks-model	Deprecated: Import from `@spy4x/tasks/model`. The task a screen shows, read out of one CalDAV resource: its fields, where it lives (`href`, `etag`, list) and the raw iCalendar text, so an edit can patch the text without losing what this file does not model.
+@spy4x/time/ical-tasks-reminders	module	@spy4x/time/ical-tasks-reminders	Deprecated: Import from `@spy4x/tasks/reminders`. Which reminders of a task are due: the moments its `VALARM`s and its snooze denote, filtered to a time window.
 @spy4x/time/ics	module	@spy4x/time/ics	RFC 5545 VCALENDAR/VEVENT writer.
 IcsAddress	interface	@spy4x/time/ics	A calendar address: a bare mailbox address, e.g. `jane@example.com`.
 IcsAttendee	interface	@spy4x/time/ics	One `ATTENDEE` property with its optional iTIP parameters.
@@ -2612,4 +2612,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 75e0d2126f586989b2ba9d08a059d37b02fe4db27a2dc5e10a25e27a86a31ebc
+# export surface: sha256 6f3b48340006b6990af66537ee495217cea43c14bb0c242670b43a1b543c24a6

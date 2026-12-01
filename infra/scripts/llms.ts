@@ -26,6 +26,8 @@ export interface ExportedName {
    * `Deprecated: ` and the first sentence of its `@deprecated` text.
    */
   summary: string
+  /** True when its own JSDoc or its module's carries `@deprecated`; `homeEntries` ranks by it. */
+  deprecated?: boolean
   /**
    * Where the export is declared, as `file:line:col`, with the file relative to the repository
    * root. Two entry points that list the same place under the same name list one export, which
@@ -87,9 +89,15 @@ interface DocJson {
   }>
 }
 
-/** The first sentence of the module doc of the entry point `deno doc --json` was given. */
-export function moduleSummary(json: DocJson): string {
-  return firstSentence(Object.values(json.nodes)[0]?.module_doc?.doc)
+/**
+ * The first sentence of the module doc of the entry point `deno doc --json` was given. `fileUrl` is
+ * that entry point's file as a `file:` URL: the node of a re-exported file may come first. A
+ * deprecated module's starts as `deprecatedSummary` writes it. Empty when no node has that URL,
+ * which `renderLlms` refuses.
+ */
+export function moduleSummary(json: DocJson, fileUrl: string): string {
+  const doc = json.nodes[fileUrl]?.module_doc
+  return doc === undefined ? `` : deprecatedSummary(firstSentence(doc.doc), doc.tags)
 }
 
 /**
@@ -121,13 +129,12 @@ export function exportsFromDocJson(json: DocJson, rootUrl = ``): ExportedName[] 
         declaration.jsDoc?.tags?.some((tag) => tag.kind === `deprecated`)
       )
       const at = first.location
+      const tags = own?.jsDoc?.tags ?? node.module_doc?.tags
       found.push({
         name: symbol.name,
         kind: KINDS[first.kind] ?? first.kind,
-        summary: deprecatedSummary(
-          firstSentence(documented?.jsDoc?.doc),
-          own?.jsDoc?.tags ?? node.module_doc?.tags,
-        ),
+        summary: deprecatedSummary(firstSentence(documented?.jsDoc?.doc), tags),
+        ...(tags?.some((tag) => tag.kind === `deprecated`) && { deprecated: true }),
         ...(at && {
           declaredAt: `${at.filename.replace(rootUrl, ``)}:${at.line}:${at.col}`,
         }),
@@ -207,8 +214,8 @@ export function exportKey(item: ExportedName): string | undefined {
 
 /**
  * The entry point whose line names each export that several entry points list, keyed by
- * `exportKey`. In order: one that does not mark it deprecated (a module kept only until 2.0 loses
- * to its new home), one whose own file declares it, the one with the fewest exports, and on a tie
+ * `exportKey`. In order: one where it carries no `@deprecated` tag (a module kept only until 2.0
+ * loses to its new home), one whose own file declares it, the one with the fewest exports, and on a tie
  * the first by specifier.
  */
 export function homeEntries(entries: EntryExports[]): Map<string, string> {
@@ -218,7 +225,7 @@ export function homeEntries(entries: EntryExports[]): Map<string, string> {
       const key = exportKey(item)
       if (key === undefined) continue
       const rank = [
-        item.summary.startsWith(`Deprecated`) ? 1 : 0,
+        item.deprecated ? 1 : 0,
         file !== undefined && item.declaredAt?.startsWith(`${file}:`) ? 0 : 1,
         exports.length,
       ]
@@ -329,7 +336,7 @@ async function main() {
     withExports.push({
       entry,
       file,
-      summary: moduleSummary(json),
+      summary: moduleSummary(json, `${rootUrl}${file}`),
       exports: exportsFromDocJson(json, rootUrl),
     })
   }

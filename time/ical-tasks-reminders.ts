@@ -28,6 +28,9 @@
  * task as one VTODO whose `DUE` moves forward.
  *
  * Runs in the browser and on the server: web-platform APIs only, no `Deno.*`.
+ *
+ * @deprecated Import from `@spy4x/tasks/reminders`. `@spy4x/time/ical-tasks-reminders` hands out
+ * the same names and stays until 2.0.
  * @module
  */
 

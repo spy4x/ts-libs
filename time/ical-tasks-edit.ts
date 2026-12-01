@@ -43,6 +43,8 @@
  * not read, the server's copy cannot take the completion, or `editTask` refuses a field; never send my
  * whole text then, which would undo every change of the other side.
  *
+ * @deprecated Import from `@spy4x/tasks/edit`. `@spy4x/time/ical-tasks-edit` hands out the same
+ * names and stays until 2.0.
  * @module
  */
 

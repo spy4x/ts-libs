@@ -110,6 +110,7 @@ describe("exportsFromDocJson", () => {
       "Deprecated: Use `c`. Does B.",
       "Does C.",
     ])
+    expect(exportsFromDocJson(json).map((item) => item.deprecated)).toEqual([true, true, undefined])
   })
 })
 
@@ -334,11 +335,12 @@ describe("renderLlms", () => {
   })
 
   it("homes an export where it is not deprecated, then where its own file declares it", () => {
-    const item = (summary: string) => ({
+    const item = (summary: string, deprecated?: boolean) => ({
       name: "parseIp",
       kind: "function",
       summary,
       declaredAt: "net/ip.ts:1:0",
+      ...(deprecated && { deprecated }),
     })
     const barrel = { specifier: "@spy4x/net", pkg: "net" }
     const old = { specifier: "@spy4x/old/ip", pkg: "old" }
@@ -346,7 +348,12 @@ describe("renderLlms", () => {
     const text = renderLlms(
       [
         { entry: barrel, summary: "Everything.", exports: [item("Parses."), other] },
-        { entry, file: "net/ip.ts", summary, exports: [item("Deprecated: Use `@spy4x/net`.")] },
+        {
+          entry,
+          file: "net/ip.ts",
+          summary,
+          exports: [item("Deprecated: Use `@spy4x/net`.", true)],
+        },
         { entry: old, summary: "Old.", exports: [item("Parses.")] },
       ],
       "abc",
@@ -362,6 +369,26 @@ describe("renderLlms", () => {
       "1.2.3",
     )
     expect(own).toContain("\nparseIp\tfunction\t@spy4x/net/ip\tParses.")
+  })
+
+  it("ranks by the @deprecated tag, not by a summary that starts with the word", () => {
+    const item = { name: "drop", kind: "function", declaredAt: "net/ip.ts:1:0" }
+    const barrel = { specifier: "@spy4x/net", pkg: "net" }
+    const other = { name: "x", kind: "function", summary: "Does x.", declaredAt: "net/x.ts:1:0" }
+    const text = renderLlms(
+      [
+        { entry: barrel, summary: "Everything.", exports: [{ ...item, summary: "Drops." }, other] },
+        {
+          entry,
+          file: "net/ip.ts",
+          summary,
+          exports: [{ ...item, summary: "Deprecated flags are dropped." }],
+        },
+      ],
+      "abc",
+      "1.2.3",
+    )
+    expect(text).toContain("\ndrop\tfunction\t@spy4x/net/ip\tDeprecated flags are dropped.")
   })
 
   it("keeps one line each for different declarations that share a name", () => {
@@ -404,7 +431,40 @@ describe("moduleSummary", () => {
     const json = {
       nodes: { "file:///a.ts": { module_doc: { doc: "Rate limits. More." }, symbols: [] } },
     }
-    expect(moduleSummary(json)).toBe("Rate limits.")
+    expect(moduleSummary(json, "file:///a.ts")).toBe("Rate limits.")
+  })
+
+  it("reads the entry point's own module doc when a re-exported file comes first", () => {
+    const json = {
+      nodes: {
+        "file:///old.ts": { module_doc: { doc: "The old module. More." }, symbols: [] },
+        "file:///new.ts": { module_doc: { doc: "The new module. More." }, symbols: [] },
+      },
+    }
+    expect(moduleSummary(json, "file:///new.ts")).toBe("The new module.")
+  })
+
+  it("says a deprecated module is deprecated and names its replacement", () => {
+    const json = {
+      nodes: {
+        "file:///old.ts": {
+          module_doc: {
+            doc: "The old module.",
+            tags: [{ kind: "deprecated", doc: "Import from `@spy4x/tasks/edit`." }],
+          },
+          symbols: [],
+        },
+      },
+    }
+    expect(moduleSummary(json, "file:///old.ts"))
+      .toBe("Deprecated: Import from `@spy4x/tasks/edit`. The old module.")
+  })
+
+  it("is empty when the entry point's file is not among the nodes", () => {
+    const json = {
+      nodes: { "file:///old.ts": { module_doc: { doc: "The old module." }, symbols: [] } },
+    }
+    expect(moduleSummary(json, "file:///new.ts")).toBe("")
   })
 })
 
