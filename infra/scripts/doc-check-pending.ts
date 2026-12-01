@@ -6,7 +6,10 @@
  * @module
  */
 
-/** Entry points and READMEs whose code examples do not type-check yet. */
+/**
+ * Entry points, READMEs and the files entry points re-export from, whose code examples do not
+ * type-check yet.
+ */
 export const PENDING_EXAMPLES: string[] = [
   "bank-statements/infer.ts",
   "billing/mod.ts",

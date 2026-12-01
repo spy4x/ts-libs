@@ -44,7 +44,8 @@
     "lint:fix": "deno lint --fix",
     "ts:check": "deno run --allow-read --allow-run=deno infra/scripts/type-check.ts",
     // The published docs (#1056): `doc:examples` type-checks the code blocks in the JSDoc of the
-    // entry points and in the READMEs, `doc:lint` runs `deno doc --lint` over the entry points.
+    // entry points, of the files they re-export from (#1069) and in the READMEs, `doc:lint` runs
+    // `deno doc --lint` over the entry points.
     // Files listed in `infra/scripts/doc-check-pending.ts` are skipped until they are fixed.
     "doc:examples": "deno run --allow-read --allow-run=deno infra/scripts/doc-check.ts examples",
     "doc:lint": "deno run --allow-read --allow-run=deno infra/scripts/doc-check.ts lint",
