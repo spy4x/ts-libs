@@ -139,6 +139,8 @@ export interface NodeChildProcess {
     detached?: boolean
   }): {
     pid?: number
+    /** The child's own kill, used when the group kill is refused. */
+    kill?(signal: OsSignal): void
     stdout: { on(event: "data", listener: (chunk: Uint8Array) => void): void }
     stderr: { on(event: "data", listener: (chunk: Uint8Array) => void): void }
     on(event: "error", listener: (error: Error) => void): void
@@ -170,20 +172,35 @@ async function loadNodeChildProcess(): Promise<NodeChildProcess> {
 /** How long a group has after `SIGTERM` before it gets `SIGKILL`, with `killGroup`. */
 export const KILL_GRACE_MS = 5_000
 
+/** Whether `error` says the process is gone: `NotFound` on Deno, `ESRCH` on Node. */
+function isGone(error: unknown): boolean {
+  return error instanceof Error &&
+    (error.name === "NotFound" || (error as { code?: unknown }).code === "ESRCH")
+}
+
 /**
  * Arms `signal` to kill the group `pid` leads, as `killGroup` describes; answers the function to
- * call once the child is gone.
+ * call once the child is gone. `killLeader` is the child's own kill, used when the group kill is
+ * refused.
  */
 function killGroupOnAbort(
   pid: number,
   signal: AbortSignal | undefined,
   kill: (pid: number, signal: OsSignal) => void,
+  killLeader: (signal: OsSignal) => void,
 ): () => void {
   const send = (name: OsSignal) => {
     try {
       kill(-pid, name)
-    } catch {
-      // Every member has exited already.
+    } catch (error) {
+      if (isGone(error)) return
+      // Refused, such as Deno's `NotCapable` under a scoped `--allow-run`: stop the leader at
+      // least, so the abort still ends the command.
+      try {
+        killLeader(name)
+      } catch {
+        // The leader has exited already.
+      }
     }
   }
   let late: ReturnType<typeof setTimeout> | undefined
@@ -226,7 +243,12 @@ export function nodeSpawner(load = loadNodeChildProcess): CommandSpawner {
             : { signal: options.signal }),
         })
         if (options.killGroup && child.pid !== undefined) {
-          done = killGroupOnAbort(child.pid, options.signal, node.kill!)
+          done = killGroupOnAbort(
+            child.pid,
+            options.signal,
+            node.kill!,
+            (name) => child.kill?.(name),
+          )
         }
         const stdout: Uint8Array[] = []
         const stderr: Uint8Array[] = []
@@ -260,7 +282,12 @@ export interface DenoProcesses {
   spawn(
     program: string,
     options: Omit<SpawnOptions, "signal" | "killGroup"> & { detached: true },
-  ): { pid: number; output(): Promise<RunCommandOutput> }
+  ): {
+    pid: number
+    output(): Promise<RunCommandOutput>
+    /** The child's own kill, which needs no run permission; used when the group kill is refused. */
+    kill(signal: OsSignal): void
+  }
   /** `Deno.kill`; a negative pid signals a process group. */
   kill(pid: number, signal: OsSignal): void
 }
@@ -268,7 +295,8 @@ export interface DenoProcesses {
 /**
  * The {@link CommandSpawner} `runCommand` uses on Deno with `killGroup`: it starts the child with
  * `detached: true`, which makes it lead a new session and process group, and kills that group on
- * abort. Deno allows the group kill only with the whole `--allow-run`.
+ * abort. Deno allows the group kill only with the whole `--allow-run`; under a scoped one, the abort
+ * kills only the child, as without `killGroup`.
  */
 export function denoGroupSpawner(
   deno: DenoProcesses = {
@@ -279,7 +307,7 @@ export function denoGroupSpawner(
   return (command, { signal, killGroup: _, ...options }) => ({
     async output() {
       const child = deno.spawn(command, { ...options, detached: true })
-      const done = killGroupOnAbort(child.pid, signal, deno.kill)
+      const done = killGroupOnAbort(child.pid, signal, deno.kill, (name) => child.kill(name))
       try {
         return await child.output()
       } finally {

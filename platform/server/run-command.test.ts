@@ -227,9 +227,10 @@ function fakeNode(
 
 /**
  * A fake Deno whose child, pid 42, dies on the first signal in `diesOn` or on `finish()`,
- * recording the spawn options and each kill.
+ * recording the spawn options and each kill. A group kill throws `groupError` when given; the
+ * child's own kill is recorded with its positive pid.
  */
-function fakeDeno(diesOn: OsSignal[]) {
+function fakeDeno(diesOn: OsSignal[], groupError?: Error) {
   const spawned: Record<string, unknown>[] = []
   const kills: [number, OsSignal][] = []
   let exit: (signal: OsSignal | null) => void = () => {}
@@ -240,9 +241,17 @@ function fakeDeno(diesOn: OsSignal[]) {
         exit = (signal) =>
           resolve({ success: signal === null, code: signal ? 143 : 0, signal, ...bytes("", "") })
       })
-      return { pid: 42, output: () => output }
+      return {
+        pid: 42,
+        output: () => output,
+        kill(signal: OsSignal) {
+          kills.push([42, signal])
+          if (diesOn.includes(signal)) exit(signal)
+        },
+      }
     },
     kill(pid, signal) {
+      if (groupError) throw groupError
       kills.push([pid, signal])
       if (diesOn.includes(signal)) exit(signal)
     },
@@ -278,6 +287,48 @@ describe("killGroup", () => {
     await time.tickAsync(1)
     expect((await pending).signal).toBe("SIGKILL")
     expect(kills.slice(0, 2)).toEqual([[-42, "SIGTERM"], [-42, "SIGKILL"]])
+  })
+
+  it("stops the leader itself when the group kill is not allowed", async () => {
+    const notCapable = new Deno.errors.NotCapable("Requires run access")
+    const { kills, spawn } = fakeDeno(["SIGTERM"], notCapable)
+    const controller = new AbortController()
+    const pending = runCommand(["sleep", "60"], {
+      spawn,
+      killGroup: true,
+      signal: controller.signal,
+    })
+    controller.abort()
+    expect((await pending).signal).toBe("SIGTERM")
+    expect(kills[0]).toEqual([42, "SIGTERM"])
+  })
+
+  it("sends no late SIGKILL once the group is gone", async () => {
+    using time = new FakeTime()
+    const { kills, spawn } = fakeDeno(["SIGTERM"])
+    const controller = new AbortController()
+    const pending = runCommand(["sleep"], { spawn, killGroup: true, signal: controller.signal })
+    controller.abort()
+    await pending
+    await time.tickAsync(KILL_GRACE_MS)
+    expect(kills).toEqual([[-42, "SIGTERM"], [-42, "SIGKILL"]])
+  })
+
+  it("starts a detached child through Deno.Command when no spawner is given", async () => {
+    const real = Deno.Command
+    const seen: unknown[] = []
+    Object.defineProperty(Deno, "Command", {
+      value: function (_program: string, options: unknown) {
+        seen.push(options)
+        return { pid: 1, kill() {}, output: () => Promise.resolve({ success: true, code: 0 }) }
+      },
+    })
+    try {
+      await runCommand(["true"], { killGroup: true })
+    } finally {
+      Object.defineProperty(Deno, "Command", { value: real })
+    }
+    expect(seen).toMatchObject([{ detached: true }])
   })
 
   it("signals nothing when the child ends on its own", async () => {
