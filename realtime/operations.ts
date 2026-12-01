@@ -20,8 +20,7 @@
  * Server-side and web-standard: `Request` in, `Response` out, no framework, no `Deno.*`.
  *
  * An app lists what it can do once, in one table, and two adapters serve it: the socket and plain
- * HTTP. A command is then reachable with or without a socket, and the two ways in cannot drift
- * ([ADR 003](https://github.com/spy4x/seed/blob/main/docs/decisions/003-swappable-transport-and-local-data.md)).
+ * HTTP. A command is then reachable with or without a socket, and the two ways in cannot drift.
  *
  * ```ts
  * import {
@@ -177,6 +176,7 @@ import {
 } from "./errors.ts"
 import type { RequestContext, RequestDispatcher } from "./registry.ts"
 import { createSystemClock, type TimerClock, type TimerHandle } from "./clock.ts"
+import { callListener } from "./listener-guard.ts"
 
 /** The header that carries the id of the user the page was started for. */
 export const REALTIME_USER_HEADER = "X-Realtime-User"
@@ -424,7 +424,12 @@ export interface CallHandlerOptions<TActor> {
   userIdOf(actor: TActor): string | number
   /** Turns the app's own errors into typed ones. Anything it returns `null` for is `internal`. */
   mapError?: OperationErrorMapper
-  /** Called with every failure the handler hides from the client. Log it here. */
+  /**
+   * Called with every failure the handler hides from the client. Log it here. That includes an
+   * operation that fails after `handlerTimeoutMs` has answered the call `timeout`, unless it fails
+   * with a typed error. When this hook throws or rejects, that is logged with `console.error` and
+   * the call is still answered.
+   */
   onError?(error: unknown, context: CallErrorContext): void
   /** The body cap in bytes. Defaults to {@link DEFAULT_MAX_CALL_BYTES}. */
   maxBodyBytes?: number
@@ -432,8 +437,8 @@ export interface CallHandlerOptions<TActor> {
   bodyTimeoutMs?: number
   /**
    * The longest an operation may take to answer, in ms. When it has not answered by then, its
-   * `signal` is aborted and the call is answered `timeout` (504); what it does afterwards is
-   * ignored. Unset, an operation may take as long as the caller stays.
+   * `signal` is aborted and the call is answered `timeout` (504); a later result is dropped, and a
+   * later failure goes to `onError` as above. Unset, an operation may take as long as the caller stays.
    */
   handlerTimeoutMs?: number
   /** Schedules `handlerTimeoutMs`. Defaults to the platform timers; a test passes a `FakeClock`. */
@@ -504,14 +509,15 @@ function readOperationName(url: string, basePath: string): string | null {
 /**
  * Runs `work` with `outer` as its signal, or, when `timeoutMs` is set, with a signal that also
  * aborts once `timeoutMs` has passed. Then it throws a `timeout` error without waiting for `work`,
- * and a later failure of `work` is dropped, since nobody is left to answer. The timer is cleared
- * on every path.
+ * and a later failure of `work` goes to `onLate`, since nobody is left to answer. The timer is
+ * cleared on every path.
  */
 async function withDeadline<T>(
   work: (signal: AbortSignal) => T | Promise<T>,
   outer: AbortSignal,
   timeoutMs: number | undefined,
   clock: TimerClock,
+  onLate: (error: unknown) => void,
 ): Promise<T> {
   if (timeoutMs === undefined) return await work(outer)
   const deadline = new AbortController()
@@ -524,7 +530,9 @@ async function withDeadline<T>(
     }, timeoutMs)
   })
   const running = (async () => await work(AbortSignal.any([outer, deadline.signal])))()
-  running.catch(() => {})
+  running.catch((error) => {
+    if (deadline.signal.aborted) onLate(error)
+  })
   try {
     return await Promise.race([running, expired])
   } finally {
@@ -580,12 +588,13 @@ export function createCallHandler<TActor>(
   }
   const clock = options.clock ?? createSystemClock()
 
+  // A failing error hook must not leave the call unanswered.
+  const tell = (error: unknown, context: CallErrorContext) => {
+    if (options.onError) callListener(`the call handler onError`, options.onError, error, context)
+  }
+
   const report = (error: unknown, context: CallErrorContext): Response => {
-    try {
-      options.onError?.(error, context)
-    } catch {
-      // A failing error hook must not leave the call unanswered.
-    }
+    tell(error, context)
     return respond(CALL_ERROR_STATUS.internal, INTERNAL_BODY)
   }
 
@@ -647,6 +656,9 @@ export function createCallHandler<TActor>(
         request.signal,
         handlerTimeoutMs,
         clock,
+        (late) => {
+          if (!toClientError(late, options.mapError)) tell(late, { name, requestId })
+        },
       )
       // A result that cannot be encoded throws here and is answered `internal` below. One that JSON
       // has no value for (`undefined`, a function, a symbol) is `null`: the key is always there.

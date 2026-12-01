@@ -1125,6 +1125,23 @@ describe(`a cleanup that fails`, () => {
     expect(h.tags.outbox.entries()).toEqual([])
   })
 
+  it(`reports the failed cleanup to onError with the collection and the create`, async () => {
+    const failure = new Error(`disk full`)
+    const reported: [unknown, string, string, string][] = []
+    const h = setup({
+      onError: (error, { collection, entry, reason }) =>
+        reported.push([error, collection, entry.entityId, reason]),
+    })
+    h.server.state.offline = true
+    await h.tags.outbox.submit({ kind: `create`, entityId: `t-new`, payload: { name: `Tag` } })
+    await h.notes.outbox.submit({ kind: `create`, entityId: `n1`, payload: note(`One`, [`t-new`]) })
+    h.stores.notes.putEntry = () => Promise.reject(failure)
+
+    await h.tags.outbox.withdraw(`t-new`)
+
+    expect(reported).toEqual([[failure, `tags`, `t-new`, `withdrawn`]])
+  })
+
   it(`still settles useTheirs when the cleanup fails`, async () => {
     const h = setup()
     h.server.state.offline = true

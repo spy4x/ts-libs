@@ -356,7 +356,8 @@ export interface OutboxPorts<P, S extends { version: number }> {
   /**
    * Told when `onAbandoned` throws or rejects, with the create it was told about. The caller's
    * own change still resolves: the queue is consistent, but what refers to the create may not
-   * have been removed. Defaults to `console.error`.
+   * have been removed. Defaults to `console.error`. When `onError` itself throws or rejects, that
+   * is logged with `console.error` and the change still resolves.
    */
   onError?(
     error: unknown,

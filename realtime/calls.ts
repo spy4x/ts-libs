@@ -51,8 +51,9 @@
  *   over the socket.
  * - Success: every 2xx carries `{ "result": <value> }`; `null` for an operation that returns nothing.
  * - Failure: a non-2xx with `{ "error": { "code", "message", "details"?, "reason"?, "fields"? } }`;
- *   `code` is the same string the socket uses. A `reason` or `fields` of the wrong shape, or an empty
- *   `reason`, is dropped, and the code and message still arrive.
+ *   `code` is the same string the socket uses. A `reason` or `fields` of the wrong shape, or a
+ *   `reason` that is empty or over 128 characters, is dropped, as the socket drops it, and the code
+ *   and message still arrive.
  * - `ConnectionLostError`: `fetch` failed, no answer within `timeoutMs` (default 15 s), a 5xx with no
  *   readable error body, a bare 404 or 429 (a proxy answers them while a container is replaced; a
  *   real not-found or rate limit of ours carries the error body), or a 2xx that is not `{ result }`.
@@ -156,6 +157,7 @@ import {
 import { createSystemClock, type TimerClock } from "./clock.ts"
 import {
   isRealtimeErrorCode,
+  isReceivableReason,
   type RealtimeErrorCode,
   RealtimeRequestError,
   type RealtimeRequestErrorOptions,
@@ -318,15 +320,16 @@ function codeForStatus(status: number): RealtimeErrorCode | undefined {
 
 /**
  * Reads the nested `{ error: { code, message, details?, reason?, fields? } }` body. `null` when it
- * is not one. A `reason` that is not a string or is empty, or `fields` of another shape, is left out
- * rather than failing the read, so the code and message still reach the caller.
+ * is not one. A `reason` that is not a string, is empty or is over 128 characters, or `fields` of
+ * another shape, is left out rather than failing the read, so the code and message still reach the
+ * caller.
  */
 function readErrorBody(body: unknown): RealtimeRequestError | null {
   if (!isRecord(body) || !isRecord(body.error)) return null
   const { code, message, details, reason, fields } = body.error
   if (!isRealtimeErrorCode(code)) return null
   const extras: RealtimeRequestErrorOptions = {}
-  if (typeof reason === "string" && reason !== "") extras.reason = reason
+  if (isReceivableReason(reason)) extras.reason = reason
   if (fields !== undefined && !(fieldErrorsSchema(fields) instanceof type.errors)) {
     extras.fields = fields as FieldErrors
   }

@@ -1,5 +1,5 @@
 /**
- * Offline-writable collections: the "read cache plus outbox" level of ADR 003, from one adapter per
+ * Offline-writable collections: the "read cache plus outbox" level of local data, from one adapter per
  * aggregate. A collection owns an {@link Outbox} (`@spy4x/realtime/outbox`) over its own IndexedDB
  * database and the overlay of its queued entries on a list. {@link createCollections} puts several
  * collections behind one ordered flush. Nothing here names a product: the commands, the error
@@ -21,14 +21,14 @@
  *   each dependent collection's `without` removes the reference from its queued entries (and from
  *   the edits behind them, so a later `withdraw` does not bring it back). The removal runs just
  *   after the lock is released, so for a moment a child can still hold the reference; the server
- *   ignoring ids it does not know in a write (ADR 003, rule 4) keeps that moment harmless.
+ *   ignoring ids it does not know in a write keeps that moment harmless.
  * - **Sending is the app's call.** `canSend` says whether the calls port is reachable as the
  *   queue's user; this layer never looks at a socket.
  *
  * The stored entries are the outbox's own, in the database the adapter names, so a queue written
  * by an app before it used this module is read unchanged.
  *
- * The top level of ADR 003: a collection is an outbox plus the overlay of its queued writes on a
+ * The top level of local data: a collection is an outbox plus the overlay of its queued writes on a
  * list, built from one adapter. `createCollections` puts several behind one ordered flush. The adapter
  * holds everything that names a product (command names, error codes, wording, the shape of a row);
  * calls go through a `CallPort` and sending is the app's call (`canSend`).
@@ -317,6 +317,19 @@ export interface CollectionsOptions {
   now?(): string
   /** Told after references were removed, so the app can tell the person. */
   onReferenceRemoved?(event: ReferenceRemoved): void
+  /**
+   * Told when removing the references to a create that left the queue fails (the device cannot
+   * write, or `onReferenceRemoved` throws), with the collection and the create. The change that
+   * dropped the create still resolves. Defaults to `console.error`.
+   */
+  onError?(
+    error: unknown,
+    abandoned: {
+      collection: string
+      entry: OutboxEntry<unknown, { version: number }>
+      reason: AbandonReason
+    },
+  ): void
 }
 
 /** Several collections behind one ordered flush. */
@@ -430,6 +443,9 @@ export function createCollections(options: CollectionsOptions): Collections {
       },
       ready: (entry) => isReady(definition, entry),
       onAbandoned: (entry, reason) => removeReferences(definition.name, entry, reason),
+      onError: options.onError &&
+        ((error, abandoned) =>
+          options.onError!(error, { collection: definition.name, ...abandoned })),
       flushQueues: flush,
     })
     outbox.subscribe(() => {
