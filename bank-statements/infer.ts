@@ -29,8 +29,9 @@
  *     return reply.success ? reply.output.value : null
  *   },
  * })
- * if (result.ok) console.log(result.value.source, result.value.profile)
- * else console.log(result.error.code) // "invalid-reply", "parse-errors", "failed", "unverifiable"
+ * if (!result.ok) console.log(result.error.code) // "invalid-reply", "parse-errors", "failed", "unverifiable"
+ * else if (result.value.source === "standard") console.log(result.value.statement)
+ * else console.log(result.value.source, result.value.profile)
  * ```
  *
  * A PDF statement goes in as the pages `extractPdfLines` from `@spy4x/bank-statements/pdf`
@@ -121,7 +122,9 @@ const pdfProposal = proposalBase
 
 /** What the port is asked: the prompt to send, and the schema the reply's JSON must satisfy. */
 export interface ProfileProposalRequest {
+  /** The text to send to the model: a masked sample of the file and what a profile must say. */
   prompt: string
+  /** The arktype schema the reply's JSON must satisfy; pass it to the model as its output format. */
   schema: Type<ProfileProposal>
 }
 

@@ -102,7 +102,9 @@ export const builtInProfiles: readonly StatementProfile[] = Object.freeze(
 
 /** A profile and how well a file fits it, from 0 (not at all) to 1 (every header name). */
 export interface ProfileMatch {
+  /** The profile compared. */
   profile: StatementProfile
+  /** How well the file fits it, from 0 to 1. */
   score: number
 }
 

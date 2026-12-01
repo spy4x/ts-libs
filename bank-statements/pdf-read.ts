@@ -30,9 +30,11 @@ import {
 
 /** A word on a PDF line. */
 export interface PdfWord {
+  /** The word's text. */
   text: string
   /** Its left edge, in PDF points from the left of the page. */
   x: number
+  /** Its width, in PDF points. */
   width: number
 }
 
@@ -47,6 +49,7 @@ export interface PdfLine {
   page: number
   /** Its baseline, in PDF points from the bottom of the page. */
   y: number
+  /** The line's words, left to right. */
   words: PdfWord[]
   /** The words joined by single spaces. */
   text: string
@@ -54,7 +57,9 @@ export interface PdfLine {
 
 /** One page's lines, top to bottom. */
 export interface PdfPage {
+  /** The 1-based page number. */
   page: number
+  /** The page's lines, top to bottom. */
   lines: PdfLine[]
 }
 
@@ -87,7 +92,9 @@ export type PdfRefusalCode =
 
 /** A refused file, with a message a person can act on. */
 export interface PdfRefusal {
+  /** Why the file was refused. */
   code: PdfRefusalCode
+  /** What happened and what to do, for the person who uploaded the file. */
   message: string
 }
 
