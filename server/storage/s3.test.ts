@@ -778,7 +778,8 @@ describe("S3Storage success replies", () => {
       ],
     ]
     for (const [operation, call] of calls) {
-      await assertRejects(call, StorageError, `${operation} failed for uploads/`)
+      const error = await assertRejects(call, StorageError, `${operation} failed for uploads/`)
+      assert(error.message.endsWith(`: the reply is larger than ${cap} bytes`), error.message)
       const endless = bodies.at(-1)!
       assert(endless.sent <= cap + 64 * 1024, `${operation} read ${endless.sent} bytes`)
       assertEquals(endless.cancelled, true, `${operation} left the body open`)

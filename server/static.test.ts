@@ -980,6 +980,30 @@ Deno.test("serveFile: a file replaced by one shorter than the range start gets 2
   assertEquals(state.opened, state.closed)
 })
 
+Deno.test("serveFile: a file deleted between open and openAt is undefined, for the caller's 404", async () => {
+  const state = { opened: 0, closed: 0, deleted: false }
+  const fs: StaticFs = {
+    open: () => {
+      if (state.deleted) return Promise.resolve(null)
+      state.opened++
+      return Promise.resolve({
+        size: 10,
+        mtime: new Date("2026-11-05T10:00:00Z"),
+        body: ReadableStream.from([new TextEncoder().encode("0123456789")]),
+        close: () => state.closed++,
+      })
+    },
+    stat: () => Promise.resolve(state.deleted ? null : { isFile: true }),
+    realPath: (path) => Promise.resolve(path),
+    openAt: () => {
+      state.deleted = true
+      return Promise.resolve(null)
+    },
+  }
+  assertEquals(await serveFile(get({ Range: "bytes=2-7" }), "/v.mp4", { fs }), undefined)
+  assertEquals(state.opened, state.closed)
+})
+
 Deno.test("serveFile: a missing file is undefined, for the caller's 404", async () => {
   const { fs } = memoryFile(true)
   assertEquals(await serveFile(get(), "/missing.mp4", { fs }), undefined)
