@@ -679,12 +679,118 @@ describe("S3Storage failure messages", () => {
   })
 
   it("give no excerpt of an S3 error body that lacks its code and message", async () => {
-    const body = `<Error><StringToSign>AWS4-HMAC-SHA256</StringToSign>` +
-      `<SignatureProvided>0123abcd</SignatureProvided></Error>`
-    const { fetch } = fakeFetch(() => new Response(body, { status: 403 }))
-    const error = await assertRejects(() => garage(fetch).delete("uploads", "a.png"), StorageError)
-    assertEquals(error.message, "delete failed for uploads/a.png with HTTP 403")
+    const fields = `<StringToSign>AWS4-HMAC-SHA256</StringToSign>` +
+      `<SignatureProvided>0123abcd</SignatureProvided>`
+    const bodies = [
+      `<Error>${fields}</Error>`,
+      `<Error xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${fields}</Error>`,
+    ]
+    for (const body of bodies) {
+      const { fetch } = fakeFetch(() => new Response(body, { status: 403 }))
+      const error = await assertRejects(
+        () => garage(fetch).delete("uploads", "a.png"),
+        StorageError,
+      )
+      assertEquals(error.message, "delete failed for uploads/a.png with HTTP 403")
+    }
   })
+
+  it("mask signature parameters written percent-encoded or as character references", async () => {
+    const lowerSecret = encodeURIComponent(CREDENTIALS.secretAccessKey)
+      .replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase())
+    const forms = [
+      "X-Amz-Signature%3Dsig-upper-pct",
+      "X-Amz-Signature%3dsig-lower-pct",
+      "X-Amz-Signature&#61;sig-decimal-ref",
+      "x-amz-signature&#x3d;sig-hex-ref",
+      `secret ${lowerSecret}`,
+    ]
+    for (const form of forms) {
+      const { fetch } = fakeFetch(() => new Response(`proxy error ${form} end`, { status: 400 }))
+      const error = await assertRejects(
+        () => garage(fetch).delete("uploads", "a.png"),
+        StorageError,
+      )
+      assert(!/sig-|wJalr/.test(error.message), `${form} leaked: ${error.message}`)
+      assert(error.message.includes("<REDACTED>"), error.message)
+    }
+  })
+
+  it("mask the signing fields of an S3 error that reaches the excerpt unrecognised", async () => {
+    // A proxy page that quotes the store's XML without its `<Error>` root.
+    const body = `upstream said <StringToSign>AWS4-HMAC-SHA256 secret-scope</StringToSign>` +
+      `<SignatureProvided>0123abcd</SignatureProvided>`
+    const { fetch } = fakeFetch(() => new Response(body, { status: 502 }))
+    const error = await assertRejects(() => garage(fetch).delete("uploads", "a.png"), StorageError)
+    assert(!/secret-scope|0123abcd/.test(error.message), error.message)
+    assert(error.message.includes("upstream said"), error.message)
+  })
+
+  it("read at most 64 KiB of an error body that never ends", async () => {
+    const endless = endlessBody()
+    const { fetch } = fakeFetch(() => new Response(endless.body, { status: 500 }))
+    const error = await assertRejects(() => garage(fetch).delete("uploads", "a.png"), StorageError)
+    assert(error.message.startsWith("delete failed for uploads/a.png with HTTP 500"))
+    assert(endless.sent <= 128 * 1024, `${endless.sent} bytes were read`)
+    assertEquals(endless.cancelled, true)
+  })
+})
+
+/** A body that sends 16 KiB chunks for as long as it is read, counting what it sent. */
+function endlessBody() {
+  const chunk = new Uint8Array(16 * 1024).fill(0x61)
+  const state = { sent: 0, cancelled: false, body: new ReadableStream<Uint8Array>() }
+  state.body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(chunk)
+      state.sent += chunk.length
+    },
+    cancel() {
+      state.cancelled = true
+    },
+  })
+  return state
+}
+
+describe("S3Storage success replies", () => {
+  it("refuse a reply past 16 MiB from every call that reads one, instead of reading on", async () => {
+    const cap = 16 * 1024 * 1024
+    const bodies: ReturnType<typeof endlessBody>[] = []
+    const { fetch } = fakeFetch(() => {
+      const endless = endlessBody()
+      bodies.push(endless)
+      return new Response(endless.body, { status: 200 })
+    })
+    const storage = garage(fetch)
+    const calls: [string, () => Promise<unknown>][] = [
+      ["copy", () => storage.copy("uploads", "a.png", "b.png")],
+      ["list", () => storage.list("uploads", "")],
+      ["createMultipartUpload", () => storage.createMultipartUpload("uploads", "a.png")],
+      ["listParts", () => storage.listParts("uploads", "a.png", "u-1")],
+      [
+        "completeMultipartUpload",
+        () =>
+          storage.completeMultipartUpload("uploads", "a.png", "u-1", [{
+            partNumber: 1,
+            etag: "e",
+          }]),
+      ],
+    ]
+    for (const [operation, call] of calls) {
+      await assertRejects(call, StorageError, `${operation} failed for uploads/`)
+      const endless = bodies.at(-1)!
+      assert(endless.sent <= cap + 64 * 1024, `${operation} read ${endless.sent} bytes`)
+      assertEquals(endless.cancelled, true, `${operation} left the body open`)
+    }
+    assertEquals(bodies.length, calls.length)
+  })
+})
+
+Deno.test("S3Storage clears its deadline timer once a call settles", async () => {
+  // A plain `Deno.test`, not a bdd step: only a test keeps the op sanitizer, which fails on a
+  // timer still pending when the test ends.
+  const { fetch } = fakeFetch(() => new Response(null, { status: 204 }))
+  await garage(fetch, { timeoutMs: 60_000 }).delete("uploads", "a.png")
 })
 
 describe("S3Storage deadlines", () => {

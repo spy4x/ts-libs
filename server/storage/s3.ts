@@ -118,6 +118,15 @@ const DEFAULT_TIMEOUT_MS = 30_000
 /** At most this many characters of an error body that is not S3 XML reach a message. */
 const ERROR_EXCERPT_LENGTH = 200
 
+/**
+ * The most bytes of a success reply (a listing, a part list, an upload id) read into memory. A
+ * full ListObjectsV2 page of 1000 keys of the longest length S3 allows stays under 2 MiB.
+ */
+const MAX_REPLY_BYTES = 16 * 1024 * 1024
+
+/** The most bytes of an error reply read for its code, its message or an excerpt. */
+const MAX_ERROR_BODY_BYTES = 64 * 1024
+
 /** The highest part number S3 accepts in one multipart upload. */
 const MAX_PART_NUMBER = 10000
 
@@ -416,8 +425,8 @@ export class S3Storage implements FileStorage {
         fromPath,
       )
       if (!response.ok) throw await this.failure("copy", response, bucket, fromPath)
-      const body = await response.text()
-      if (body.includes("<Error>")) {
+      const body = await this.replyText(response, "copy", bucket, fromPath)
+      if (isS3Error(body)) {
         throw await this.failure("copy", new Response(body, { status: 200 }), bucket, fromPath)
       }
     })
@@ -469,7 +478,7 @@ export class S3Storage implements FileStorage {
         prefix,
       )
       if (!response.ok) throw await this.failure("list", response, bucket, prefix)
-      return parseListPage(await response.text())
+      return parseListPage(await this.replyText(response, "list", bucket, prefix))
     })
   }
 
@@ -500,7 +509,8 @@ export class S3Storage implements FileStorage {
         path,
       )
       if (!response.ok) throw await this.failure(operation, response, bucket, path)
-      const uploadId = xmlField(await response.text(), "UploadId")
+      const reply = await this.replyText(response, operation, bucket, path)
+      const uploadId = xmlField(reply, "UploadId")
       if (uploadId === undefined || uploadId === "") {
         throw new StorageError(
           "request_failed",
@@ -561,7 +571,7 @@ export class S3Storage implements FileStorage {
           path,
         )
         if (!response.ok) throw await this.failure(operation, response, bucket, path)
-        const xml = await response.text()
+        const xml = await this.replyText(response, operation, bucket, path)
         parts.push(...parsePartBlocks(xml))
         if (xmlField(xml, "IsTruncated") !== "true") return parts
         // A marker that does not move forward would page forever; part numbers end at 10000.
@@ -620,8 +630,8 @@ export class S3Storage implements FileStorage {
         path,
       )
       if (!response.ok) throw await this.failure(operation, response, bucket, path)
-      const reply = await response.text()
-      if (reply.includes("<Error>")) {
+      const reply = await this.replyText(response, operation, bucket, path)
+      if (isS3Error(reply)) {
         throw await this.failure(operation, new Response(reply, { status: 200 }), bucket, path)
       }
     })
@@ -791,7 +801,8 @@ export class S3Storage implements FileStorage {
    * an error body can echo the access key id, the string to sign and the
    * signature (`SignatureDoesNotMatch` does), which a log must not carry. A
    * body without them (a proxy's HTML page, a plain-text error) gives its first
-   * characters instead, with every credential and `X-Amz-*` parameter masked.
+   * characters instead, with every credential and `X-Amz-*` parameter masked. At most
+   * `MAX_ERROR_BODY_BYTES` of the body are read.
    */
   private async failure(
     operation: string,
@@ -799,15 +810,12 @@ export class S3Storage implements FileStorage {
     bucket: string,
     path: string,
   ): Promise<StorageError> {
-    const body = await response.text().catch(() => "")
+    const bytes = await readBody(response, MAX_ERROR_BODY_BYTES).catch(() => new Uint8Array(0))
+    const body = new TextDecoder().decode(bytes)
     const fields = [xmlField(body, "Code"), xmlField(body, "Message")]
       .filter((part) => part !== undefined)
     // An S3 `<Error>` without the two fields still carries the string to sign: no excerpt of it.
-    const detail = fields.length > 0
-      ? fields.join(": ")
-      : body.includes("<Error>")
-      ? ""
-      : this.excerpt(body)
+    const detail = fields.length > 0 ? fields.join(": ") : isS3Error(body) ? "" : this.excerpt(body)
     const suffix = detail === "" ? "" : `: ${detail.slice(0, ERROR_EXCERPT_LENGTH)}`
     return new StorageError(
       "request_failed",
@@ -818,22 +826,63 @@ export class S3Storage implements FileStorage {
 
   /**
    * The start of an error body for a message: whitespace collapsed, every `X-Amz-*` query
-   * parameter's value and each configured credential replaced by `<REDACTED>`, so a body that
-   * echoes the presigned URL or the keys cannot carry them into a log.
+   * parameter's value, the signing fields of an S3 error and each configured credential replaced
+   * by `<REDACTED>`, so a body that echoes the presigned URL or the keys cannot carry them into a
+   * log. A parameter counts with its `=` written raw, percent-encoded (`%3D`, `%3d`) or as an
+   * HTML character reference (`&#61;`, `&#x3d;`), as a proxy page that quotes the URL writes it.
    */
   private excerpt(body: string): string {
     // Masked before the cut, so a secret split by the length cap cannot leave a readable half.
     let text = body.replace(/\s+/g, " ").trim()
-      .replace(/(X-Amz-[A-Za-z-]+=)[^&\s"'<>]*/gi, "$1<REDACTED>")
+      .replace(/(X-Amz-[A-Za-z-]+(?:=|%3D|&#0*61;|&#x0*3D;))[^&\s"'<>]*/gi, "$1<REDACTED>")
+      .replace(SIGNING_FIELDS, "$1<REDACTED>")
     const { accessKeyId, secretAccessKey, sessionToken } = this.config
     for (const secret of [accessKeyId, secretAccessKey, sessionToken]) {
       if (secret === undefined || secret === "") continue
-      text = text.replaceAll(secret, "<REDACTED>")
-      // A secret echoed from a URL arrives percent-encoded (`/` and `+` in a secret key).
-      text = text.replaceAll(encodeURIComponent(secret), "<REDACTED>")
+      // A secret echoed from a URL arrives percent-encoded (`/` and `+` in a secret key), with
+      // its hex digits in either case.
+      const encoded = encodeURIComponent(secret)
+      const lower = encoded.replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase())
+      for (const form of [secret, encoded, lower]) text = text.replaceAll(form, "<REDACTED>")
     }
     return text
   }
+
+  /**
+   * A success reply's body as text, read through {@link readBounded} so a store that keeps
+   * streaming cannot fill memory. A body past `MAX_REPLY_BYTES` throws instead of being cut: a
+   * cut listing would read as a shorter, complete one.
+   */
+  private async replyText(
+    response: Response,
+    operation: string,
+    bucket: string,
+    path: string,
+  ): Promise<string> {
+    const bytes = await readBody(response, MAX_REPLY_BYTES + 1)
+    if (bytes.length > MAX_REPLY_BYTES) {
+      throw new StorageError(
+        "request_failed",
+        `${operation} failed for ${bucket}/${path}: the reply is larger than ${MAX_REPLY_BYTES} bytes`,
+        { operation, status: response.status },
+      )
+    }
+    return new TextDecoder().decode(bytes)
+  }
+}
+
+/** The fields of an S3 signature error that echo what was signed, with the opening tag kept. */
+const SIGNING_FIELDS =
+  /(<(?:StringToSign|StringToSignBytes|SignatureProvided|CanonicalRequest|CanonicalRequestBytes|AWSAccessKeyId)>)[^<]*/gi
+
+/** Whether `body` is an S3 `<Error>` document, with or without attributes on its root. */
+function isS3Error(body: string): boolean {
+  return /<Error[\s>]/.test(body)
+}
+
+/** At most `limit` bytes of `response`'s body, the rest cancelled; none for a body-less reply. */
+async function readBody(response: Response, limit: number): Promise<Uint8Array> {
+  return response.body === null ? new Uint8Array(0) : await readBounded(response.body, 0, limit)
 }
 
 /** Undo the five XML entities and numeric character references. */
