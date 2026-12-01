@@ -2,8 +2,9 @@
  * Wire protocol for a hint-only socket.
  *
  * Originally the socket was a hint lane and nothing here could mutate anything. Every call but
- * sign-in now goes over the socket too, so the protocol carries request and response frames. It still does not dispatch, validate a payload or authorize: the envelope is the
- * library's, the meaning of `name` and `payload` is the host's.
+ * sign-in now goes over the socket too, so the protocol carries request and response frames. It
+ * still does not dispatch, validate a payload or authorize: the envelope is the library's, the
+ * meaning of `name` and `payload` is the host's.
  *
  * Two rules follow, and both are visible in the shapes below:
  *

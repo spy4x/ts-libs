@@ -438,7 +438,8 @@ export interface CallHandlerOptions<TActor> {
   /**
    * The longest an operation may take to answer, in ms. When it has not answered by then, its
    * `signal` is aborted and the call is answered `timeout` (504); a later result is dropped, and a
-   * later failure goes to `onError` as above. Unset, an operation may take as long as the caller stays.
+   * later failure goes to `onError` as above. Unset, an operation may take as long as the caller
+   * stays.
    */
   handlerTimeoutMs?: number
   /** Schedules `handlerTimeoutMs`. Defaults to the platform timers; a test passes a `FakeClock`. */

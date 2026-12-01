@@ -133,6 +133,18 @@ function createTable(): { operations: Operations<Actor>; calls: OperationCall<Ac
         })
       },
     },
+    "note.lateTyped": {
+      kind: "query",
+      handle: (call) => {
+        record(call)
+        return new Promise((_resolve, reject) => {
+          call.signal.addEventListener(
+            "abort",
+            () => reject(new RealtimeRequestError("conflict", "stale version")),
+          )
+        })
+      },
+    },
     "note.render": {
       kind: "query",
       handle: (call) => {
@@ -849,6 +861,31 @@ describe("createCallHandler", () => {
 
     expect(status).toBe(CALL_ERROR_STATUS.timeout)
     expect(http.errors).toEqual([new Error("db write failed")])
+  })
+
+  it("tells onError once about an operation that fails before handlerTimeoutMs", async () => {
+    const clock = new FakeClock()
+    const http = createHttp({ handlerTimeoutMs: 1_000, clock })
+
+    const { status } = await http.call({ name: "note.crash" })
+    await drainMicrotasks(8)
+
+    expect(status).toBe(CALL_ERROR_STATUS.internal)
+    expect(http.errors).toEqual([new Error("password=hunter2 in SQL")])
+  })
+
+  it("does not tell onError about an operation that fails late with a typed error", async () => {
+    const clock = new FakeClock()
+    const http = createHttp({ handlerTimeoutMs: 1_000, clock })
+
+    const answer = http.call({ name: "note.lateTyped" })
+    await drainMicrotasks(64)
+    await clock.advance(1_000)
+    const { status } = await answer
+    await drainMicrotasks(8)
+
+    expect(status).toBe(CALL_ERROR_STATUS.timeout)
+    expect(http.errors).toEqual([])
   })
 
   it("clears the handler timer when the operation answers or throws in time", async () => {

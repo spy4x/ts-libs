@@ -355,8 +355,9 @@ describe("createChangesPull", () => {
   })
 
   /**
-   * A copy at cursor 4 and a pull whose server answers `answer` to `after=4`, and rejects any
-   * other.
+   * A copy at cursor 4 and a pull whose server answers `answer` to the first request, when it asks
+   * after 4, and rejects every other request, so a pull that does not move forward fails instead
+   * of looping.
    */
   async function pullAnswering(answer: Record<string, unknown>) {
     const copy = createChangesCopy<Rows>({
@@ -369,7 +370,6 @@ describe("createChangesPull", () => {
     const pull = createChangesPull<Rows>({
       kinds,
       copy,
-      // Only the first request is answered, so a broken progress check fails instead of looping.
       fetch: (_g, after) =>
         after === 4 && ++asked === 1
           ? Promise.resolve({
