@@ -2113,7 +2113,7 @@ TotpEnrolment	interface	@spy4x/server/sign-in	What a user needs to add the accou
 TotpVerifyOptions	interface	@spy4x/server/sign-in	Options for verifyTotp.
 USER_ID_COOKIE_NAME	constant	@spy4x/server/sign-in	Default name of the readable user-id cookie, as in the template.
 ValidSession	interface	@spy4x/server/sign-in	A session that passed SessionManager.validate.
-cleanSessionDevice	function	@spy4x/server/sign-in	A SessionDevice that any store can hold, from whatever the app passed: control, text-direction and invisible characters and lone surrogates removed (`removeUnsafeTextCharacters` from `@spy4x/platform`), the name cut to MAX_DEVICE_NAME_LENGTH and the hint to MAX_IP_HINT_LENGTH.
+cleanSessionDevice	function	@spy4x/server/sign-in	A SessionDevice that any store can hold, from whatever the app passed: control, text-direction and invisible characters and lone surrogates removed (`removeUnsafeTextCharacters` from `@spy4x/platform`), white space trimmed from both ends, the name cut to MAX_DEVICE_NAME_LENGTH and the hint to MAX_IP_HINT_LENGTH.
 createAuth	function	@spy4x/server/sign-in	Builds the session middleware and guards over one SessionManager and SessionCookie.
 createPasswordHasher	function	@spy4x/server/sign-in	Creates a PasswordHasher.
 generateTotpSecret	function	@spy4x/server/sign-in	A new random secret: 20 bytes, base32 without padding (32 characters).
@@ -2619,4 +2619,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 6bc30403a00fd22f2bfb1c6cc78f08370510fa3a9678e7bbc625e1508739b99f
+# export surface: sha256 6e44852b4f2556529d5035ef6dc487e8904a2507fad4fff4f1b2df5c7f99b6ec
