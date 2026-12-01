@@ -28,6 +28,13 @@
  * ```ts
  * import { cachedRead, createReadCache, readCopy } from "@spy4x/realtime/read-cache"
  *
+ * interface Group {
+ *   id: string
+ *   name: string
+ * }
+ * declare const userId: string
+ * declare function fetchGroups(): Promise<Group[]>
+ *
  * const cache = createReadCache({ name: `reads:${userId}` }) // or undefined: no local data
  *
  * const copy = await readCopy<Group[]>(cache, `groups`) // paint at once; undefined when none
@@ -65,7 +72,13 @@
  * app does not write them again:
  *
  * ```ts
- * import { createLocalReads, ReadRefused } from "@spy4x/realtime/read-cache"
+ * import { createLocalReads, type ReadCache, ReadRefused } from "@spy4x/realtime/read-cache"
+ *
+ * interface Group {
+ *   id: string
+ *   name: string
+ * }
+ * declare const currentUserCache: ReadCache | undefined, groups: { value: Group[] }
  *
  * const reads = createLocalReads(() => currentUserCache) // undefined: no local data, nothing kept
  *
@@ -111,6 +124,7 @@ import { RealtimeRequestError } from "./errors.ts"
 
 /** What a read answered, and how old it is. */
 export interface ReadResult<T> {
+  /** The server's answer, or the saved copy of it. */
   value: T
   /** `true` when the server answered just now, `false` when `value` is a saved copy. */
   fresh: boolean
@@ -282,6 +296,13 @@ export async function cachedRead<T>(
  *   copy stays.
  */
 export class ReadRefused<F> extends Error {
+  /**
+   * Makes the error for one refused read.
+   *
+   * @param failure What the store shows; a string is also the error's message.
+   * @param status The HTTP status of the answer.
+   * @param code The error code of the answer's body, when it carried one.
+   */
   constructor(readonly failure: F, readonly status: number, readonly code?: string | null) {
     super(typeof failure === "string" ? failure : "The server refused the read")
     this.name = "ReadRefused"

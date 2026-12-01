@@ -18,6 +18,7 @@ export enum SocketState {
 export interface SocketCloseInfo {
   /** Platform-style close code; `1000` is a clean close, `1006` an abnormal one. */
   code: number
+  /** The close reason the peer or the platform gave; often empty. */
   reason: string
   /** True for anything other than a clean close the local side asked for. */
   abnormal: boolean
@@ -28,9 +29,11 @@ export type Unsubscribe = () => void
 
 /** The outbound half of a socket. */
 export interface SocketPort {
+  /** Where the socket is in its life. */
   readonly state: SocketState
   /** Send one text frame. Implementations throw when the socket is not open. */
   send(data: string): void
+  /** Close the socket with an optional close code and reason. */
   close(code?: number, reason?: string): void
   /**
    * Bytes queued locally, not yet flushed to the peer. `undefined` when an implementation cannot
@@ -42,8 +45,11 @@ export interface SocketPort {
 
 /** The inbound half of a socket, as a subscription API rather than `on*` properties. */
 export interface SocketObserverPort {
+  /** Calls `handler` when the socket opens. */
   onOpen(handler: () => void): Unsubscribe
+  /** Calls `handler` with each text frame received. */
   onMessage(handler: (data: string) => void): Unsubscribe
+  /** Calls `handler` once when the socket stops. */
   onClose(handler: (info: SocketCloseInfo) => void): Unsubscribe
 }
 

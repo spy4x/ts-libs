@@ -30,7 +30,7 @@
  *
  * `GET …/groups/:groupId/changes?after=<sequence>` (or the same as a socket call) answers one of:
  *
- * ```ts
+ * ```ts ignore
  * { status: "changes", after, through, current, more, upserts: { notes: [...], tags: [...] },
  *   tombstones: [{ kind: "notes", id: "…" }] }
  * { status: "too-old", current } // the server cannot say what changed after `after`: read in full
@@ -47,19 +47,26 @@
  * The queries stay in the app; `planChangesPage` decides what one page covers:
  *
  * ```ts
- * import { changesAfterSchema, planChangesPage } from "@spy4x/realtime/changes"
+ * import { type ChangesAnswer, planChangesPage, type Tombstone } from "@spy4x/realtime/changes"
  *
- * const plan = planChangesPage({ after, current, oldest, boundary })
- * if (plan.status === "too-old") return { status: "too-old", current }
- * // read rows and tombstones with after < change_sequence <= plan.through
- * return {
- *   status: "changes",
- *   after,
- *   through: plan.through,
- *   current,
- *   more: plan.more,
- *   upserts,
- *   tombstones,
+ * // Read in one snapshot; `after` is the query parameter, parsed with `changesAfterSchema`.
+ * declare const after: number, current: number, oldest: number, boundary: number | null
+ * declare function readPage(through: number): { upserts: Record<string, unknown[]>; tombstones: Tombstone[] }
+ *
+ * function answer(): ChangesAnswer {
+ *   const plan = planChangesPage({ after, current, oldest, boundary })
+ *   if (plan.status === "too-old") return { status: "too-old", current }
+ *   // read rows and tombstones with after < change_sequence <= plan.through
+ *   const { upserts, tombstones } = readPage(plan.through)
+ *   return {
+ *     status: "changes",
+ *     after,
+ *     through: plan.through,
+ *     current,
+ *     more: plan.more,
+ *     upserts,
+ *     tombstones,
+ *   }
  * }
  * ```
  *
@@ -78,6 +85,20 @@
  *
  * ```ts
  * import { createChangesCopy, createChangesPull } from "@spy4x/realtime/changes"
+ * import type { CallPort } from "@spy4x/realtime/calls"
+ * import { createWebLock } from "@spy4x/realtime/outbox"
+ * import type { Type } from "arktype"
+ *
+ * interface Note {
+ *   id: string
+ *   title: string
+ * }
+ * interface Tag {
+ *   id: string
+ *   name: string
+ * }
+ * declare const noteSchema: Type<Note>, tagSchema: Type<Tag>
+ * declare const userId: string, groupId: string, calls: CallPort
  *
  * const kinds = {
  *   notes: { row: noteSchema, id: (note: Note) => note.id }, // an arktype type checks each row
@@ -131,12 +152,15 @@ import { createPromiseLock, type OutboxLock } from "./outbox.ts"
 
 /** A row that was deleted, or left the group, after the cursor: its kind and id, nothing else. */
 export interface Tombstone {
+  /** The row's kind, as named in `upserts`. */
   kind: string
+  /** The row's id. */
   id: string
 }
 
 /** One page of the changes of a group after a sequence. */
 export interface ChangesPage {
+  /** Always `changes`. */
   status: "changes"
   /** The `after` this page answers. */
   after: number
@@ -157,6 +181,7 @@ export interface ChangesPage {
 
 /** The server cannot say what changed after this cursor: read the group in full. */
 export interface CursorTooOld {
+  /** Always `too-old`. */
   status: "too-old"
   /** The group's current change sequence. */
   current: number
@@ -249,6 +274,7 @@ export type RowsByKind<Rows> = { [K in keyof Rows]: Rows[K][] }
 
 /** One checked page, as the copy applies it. */
 export interface ChangesApply<Rows> {
+  /** The rows to put, by kind. */
   upserts: RowsByKind<Rows>
   /** Tombstones of the kinds the app knows. */
   tombstones: { kind: keyof Rows & string; id: string }[]
@@ -279,6 +305,7 @@ export interface ChangesCopy<Rows> {
 export interface ChangesCopyOptions<Rows> {
   /** The database name, for example `offline:user:7:changes`. One database per user. */
   name: string
+  /** Every kind the copy holds, with its row check and id. */
   kinds: ChangesKinds<Rows>
   /** The factory to open with. Defaults to `globalThis.indexedDB`. */
   indexedDB?: IDBFactory
@@ -368,7 +395,9 @@ export function createChangesCopy<Rows>(options: ChangesCopyOptions<Rows>): Chan
 
 /** Options of {@link createChangesPull}. */
 export interface ChangesPullOptions<Rows> {
+  /** Every kind the pull checks the answer's rows with; the same as the copy's. */
   kinds: ChangesKinds<Rows>
+  /** The copy the pull applies each page to. */
   copy: ChangesCopy<Rows>
   /**
    * Asks the server for the changes of `groupId` after `after` and resolves with its answer as
@@ -390,8 +419,9 @@ export interface ChangesPullResult {
   cursor: number
   /** Answers read. */
   pages: number
-  /** Rows put and tombstones applied (in a full read, every row the copy now holds). */
+  /** Rows put (in a full read, every row the copy now holds). */
   upserts: number
+  /** Tombstones applied. */
   tombstones: number
 }
 

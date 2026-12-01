@@ -65,6 +65,9 @@
  * ```ts
  * import { createHttpCallPort, sendCommand, sendQuery } from "@spy4x/realtime/calls"
  *
+ * declare const session: { userId: string }
+ * declare function signOut(): void
+ *
  * const calls = createHttpCallPort({
  *   baseUrl: "/api/call",
  *   userId: session.userId, // the user this page was started for
@@ -82,8 +85,12 @@
  *   createComposedCallPort,
  *   createHttpCallPort,
  *   createSocketCallPort,
+ *   type SocketCallTransport,
  *   withUnauthorizedHook,
  * } from "@spy4x/realtime/calls"
+ *
+ * declare const session: { userId: string }, transport: SocketCallTransport
+ * declare function signOut(): void
  *
  * const http = createHttpCallPort({ baseUrl: "/api/call", userId: session.userId })
  * const calls = withUnauthorizedHook(
@@ -109,6 +116,11 @@
  * socket is about to be there. The option `firstOpenWait` makes them wait for it:
  *
  * ```ts
+ * import type { TimerClock } from "@spy4x/realtime"
+ *
+ * declare const socket: AvailableCallPort, http: CallPort
+ * declare const firstOpen: Promise<void> | null, clock: TimerClock
+ *
  * createComposedCallPort({
  *   socket,
  *   http,
@@ -228,8 +240,11 @@ function raceAbort<T>(
 
 /** The part of {@link ClientTransport} the socket port needs. */
 export interface SocketCallTransport {
+  /** Whether the socket is open, connecting or stopped. */
   readonly status: TransportStatus
+  /** Sends a command over the socket and resolves with the server's answer. */
   command(name: string, payload?: unknown, options?: CommandOptions): Promise<unknown>
+  /** Sends a query over the socket and resolves with the server's answer. */
   query(name: string, payload?: unknown, options?: CallOptions): Promise<unknown>
 }
 
@@ -292,7 +307,10 @@ const DEFAULT_HTTP_TIMEOUT_MS = 15_000
  *
  * @example
  * ```ts
- * if (!response.ok && isForeignAnswer(response.status, body?.error?.code)) return savedCopy
+ * function readOrKeep(response: Response, body: { error?: { code?: string } }, savedCopy: unknown) {
+ *   if (!response.ok && isForeignAnswer(response.status, body.error?.code)) return savedCopy
+ *   return body
+ * }
  * ```
  */
 export function isForeignAnswer(status: number, code?: string | null): boolean {

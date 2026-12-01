@@ -95,6 +95,7 @@ function capReason(reason: string): string | undefined {
  * carrying an idempotency key always is).
  */
 export class RealtimeRequestError extends Error {
+  /** What kind of failure it is; a client switches on it. */
   readonly code: RealtimeErrorCode
   /** Structured, JSON-safe extra detail, such as validation issues. */
   readonly details: unknown
@@ -103,6 +104,7 @@ export class RealtimeRequestError extends Error {
   /** See {@link RealtimeRequestErrorOptions.fields}. */
   readonly fields?: FieldErrors
 
+  /** Makes the error; `message` is text a person may read. */
   constructor(
     code: RealtimeErrorCode,
     message: string,
@@ -128,6 +130,10 @@ export class RealtimeRequestError extends Error {
  *
  * @example
  * ```ts
+ * import type { CallPort } from "@spy4x/realtime/calls"
+ *
+ * declare const calls: CallPort, input: { title: string }, formError: { value: string }
+ *
  * try {
  *   await calls.command(`notes.create`, input)
  * } catch (cause) {

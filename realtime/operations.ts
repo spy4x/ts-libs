@@ -30,6 +30,22 @@
  *   RealtimeRequestError,
  * } from "@spy4x/realtime"
  *
+ * // The app's own actor, buses, messages, parsers and errors.
+ * interface Actor {
+ *   userId: string
+ * }
+ * declare const commandBus: { dispatch(message: object, options?: object): Promise<unknown> }
+ * declare const queryBus: { dispatch(message: object): Promise<unknown> }
+ * declare class CreateNote {
+ *   constructor(actor: Actor, note: { title: string }, idempotencyKey: string | undefined)
+ * }
+ * declare class ListNotes {
+ *   constructor(actor: Actor, filter: { tag?: string })
+ * }
+ * declare class NoteNotFound extends Error {}
+ * declare function parseNote(payload: unknown): { title: string }
+ * declare function parseFilter(payload: unknown): { tag?: string }
+ *
  * const operations: Operations<Actor> = {
  *   "note.create": {
  *     kind: "command",
@@ -51,6 +67,22 @@
  * Mounted in Hono, beside the socket:
  *
  * ```ts
+ * import type { ConnectionRegistry, OperationErrorMapper, Operations } from "@spy4x/realtime"
+ * import { Hono } from "hono"
+ *
+ * interface Actor {
+ *   userId: string
+ * }
+ * interface Session {
+ *   userId: string
+ * }
+ * declare const operations: Operations<Actor>, mapError: OperationErrorMapper
+ * declare const registry: ConnectionRegistry, logger: Pick<Console, "error">
+ * declare function readSession(request: Request): Promise<Session | null>
+ * declare function readSessionOfSocket(socketId: string): Promise<Session | null>
+ * declare function actorFromSession(session: Session | null): Actor | null
+ *
+ * const app = new Hono()
  * const call = createCallHandler(operations, {
  *   basePath: "/api/call",
  *   // The handler reads no cookie and checks no `Origin`: the app's session gate does.
@@ -97,8 +129,11 @@
  * ```ts
  * import { isBoundToUser, REALTIME_USER_HEADER } from "@spy4x/realtime"
  *
- * if (!isBoundToUser(request.headers.get(REALTIME_USER_HEADER), session.userId)) {
- *   return unauthorized()
+ * function boundOrRefused(request: Request, session: { userId: string }): Response | null {
+ *   if (!isBoundToUser(request.headers.get(REALTIME_USER_HEADER), session.userId)) {
+ *     return new Response(null, { status: 401 })
+ *   }
+ *   return null
  * }
  * ```
  *
@@ -209,7 +244,9 @@ export interface OperationCall<TActor> {
 
 /** One named operation. It validates its own payload and authorizes the actor itself. */
 export interface Operation<TActor> {
+  /** A command changes state and needs an idempotency key; a query only reads. */
   kind: "command" | "query"
+  /** Runs one call and returns the answer, which goes to the client as JSON. */
   handle(call: OperationCall<TActor>): unknown | Promise<unknown>
 }
 
@@ -231,7 +268,10 @@ export type OperationErrorMapper = (error: unknown) => RealtimeRequestError | nu
  * handshake too:
  *
  * ```ts
- * if (!isBoundToUser(request.headers.get(REALTIME_USER_HEADER), session.userId)) return unauthorized()
+ * declare const request: Request, session: { userId: string }
+ *
+ * const bound = isBoundToUser(request.headers.get(REALTIME_USER_HEADER), session.userId)
+ * if (!bound) console.warn("answer 401: the page was started for another user")
  * ```
  *
  * It fails closed: a missing, empty or over-long claim is refused, and so is an authenticated id
@@ -407,6 +447,7 @@ export function createOperationDispatcher<TActor>(
 export interface CallErrorContext {
   /** The operation name from the path, or `null` when the call failed before a name was read. */
   name: string | null
+  /** The id the HTTP adapter generated for the call, for logs. */
   requestId: string
 }
 

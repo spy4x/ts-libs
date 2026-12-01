@@ -37,11 +37,17 @@
  *
  * ```ts
  * import {
+ *   type AppliedHint,
  *   ClientTransport,
+ *   createSystemClock,
  *   createWebSocketFactory,
  *   PersistentCursorStore,
  *   TransportStatus,
  * } from "@spy4x/realtime"
+ *
+ * // Reads the changes and applies them to the app's store.
+ * declare const api: { get(path: string, options: { signal: AbortSignal }): Promise<void> }
+ * declare const store: { applyHint(hint: AppliedHint): void }, logger: Pick<Console, "warn">
  *
  * const cursors = new PersistentCursorStore({
  *   storage: localStorage,
@@ -128,6 +134,8 @@
  * ```ts
  * import { watchPageResume } from "@spy4x/realtime/page-lifecycle"
  *
+ * declare const transport: ClientTransport
+ *
  * const stop = watchPageResume(() => transport.resume())
  * ```
  *
@@ -135,6 +143,9 @@
  *
  * ```ts
  * import { uuidV7 } from "@spy4x/platform/universal/uuid"
+ * import { RealtimeRequestError } from "@spy4x/realtime"
+ *
+ * declare const transport: ClientTransport, groupId: string, title: string
  *
  * try {
  *   const group = await transport.command("group.rename", { groupId, title }, {

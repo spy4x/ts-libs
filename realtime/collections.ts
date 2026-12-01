@@ -36,6 +36,32 @@
  * ```ts
  * import { classifyByCode, createCollections, defineCollection } from "@spy4x/realtime/collections"
  * import { createWebLock } from "@spy4x/realtime/outbox"
+ * import type { CallPort } from "@spy4x/realtime/calls"
+ *
+ * interface Tag {
+ *   id: string
+ *   version: number
+ *   name: string
+ * }
+ * interface TagPayload {
+ *   name: string
+ * }
+ * interface Note {
+ *   id: string
+ *   version: number
+ *   title: string
+ *   tagIds: string[]
+ * }
+ * interface NotePayload {
+ *   title: string
+ *   tagIds: string[]
+ * }
+ * type Members = Omit<CollectionDefinition<NotePayload, Note>, "name" | "database" | "dependencies">
+ *
+ * declare const userId: string, calls: CallPort, noteMembers: Members
+ * declare const entityId: string, payload: NotePayload, serverNotes: Note[]
+ * declare function callsReachableAs(userId: string): boolean
+ * declare function tell(message: string): void
  *
  * const tags = defineCollection<TagPayload, Tag>({
  *   name: `tags`,
@@ -56,7 +82,7 @@
  * const notes = defineCollection<NotePayload, Note>({
  *   name: `notes`,
  *   database: `offline:user:${userId}:outbox`,
- *   // ...the same members as above, and:
+ *   ...noteMembers, // toCall, classify and the other members, as for `tags`
  *   dependencies: {
  *     parents: [`tags`], // registered before `notes`
  *     on: (entry) =>
@@ -143,12 +169,15 @@ import {
 export interface EntityRef {
   /** The `name` of the collection. */
   collection: string
+  /** The entity's id within that collection. */
   entityId: string
 }
 
 /** A call to make: the name and payload the calls port is given. */
 export interface CollectionCall {
+  /** The command or query name, such as `tag.create`. */
   name: string
+  /** What the call sends. */
   payload: unknown
 }
 
@@ -261,9 +290,11 @@ export function classifyByCode(codes: ErrorCodes): (error: unknown) => SendFailu
 
 /** A collection as the app uses it. */
 export interface Collection<P, S extends { version: number }, Item = S> {
+  /** The definition's `name`. */
   name: string
   /** The queue: `submit`, `withdraw`, `keepMine`, `useTheirs`, `entries`, `subscribe`. */
   outbox: Outbox<P, S>
+  /** Where the queue is kept. */
   store: OutboxStore<P, S>
   /** `base` with the queue applied, the queue read from the store now. */
   overlay(base: readonly Item[], scope?: string): Promise<Item[]>
@@ -277,7 +308,9 @@ export interface Collection<P, S extends { version: number }, Item = S> {
 
 /** A queued entry that is not sent because a parent entry is still ahead of it. */
 export interface WaitingEntry {
+  /** The collection of the waiting entry. */
   collection: string
+  /** The waiting entry's entity id. */
   entityId: string
   /** The parent entries in the way, queued (`pending`) or `conflict`. */
   blockedBy: readonly { collection: string; entityId: string; status: "pending" | "conflict" }[]
@@ -292,6 +325,7 @@ export interface WaitingEntry {
 export interface ReferenceRemoved {
   /** The create that left the queue. */
   parent: EntityRef
+  /** Why the create left the queue. */
   reason: AbandonReason
   /** The queued entries that referred to it and were rewritten. */
   children: readonly EntityRef[]
@@ -313,7 +347,9 @@ export interface CollectionsOptions {
   lock?: OutboxLock
   /** The factory the queues open with. Defaults to `globalThis.indexedDB`. */
   indexedDB?: IDBFactory
+  /** A fresh idempotency key. Defaults to `uuidV7`, a UUID version 7. */
   newKey?(): string
+  /** The current time as an ISO string. Defaults to the system clock. */
   now?(): string
   /** Told after references were removed, so the app can tell the person. */
   onReferenceRemoved?(event: ReferenceRemoved): void

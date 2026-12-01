@@ -28,15 +28,25 @@ import { callListener } from "./listener-guard.ts"
  * `web-socket-adapter.integration.test.ts`, which is the only place a real `WebSocket` is created.
  */
 export interface NativeSocketLike {
+  /** `WebSocket.readyState`: `0` connecting, `1` open, `2` closing, `3` closed. */
   readonly readyState: number
+  /** Sends one text frame. */
   send(data: string): void
+  /** Closes the socket. */
   close(code?: number, reason?: string): void
+  /** Bytes queued and not yet sent, when the platform reports it. */
   readonly bufferedAmount?: number
+  /** Listens for the socket opening. */
   addEventListener(type: "open", listener: () => void): void
+  /** Listens for each message. */
   addEventListener(type: "message", listener: (event: MessageEvent) => void): void
+  /** Listens for the socket closing. */
   addEventListener(type: "close", listener: (event: CloseEvent) => void): void
+  /** Stops listening for the socket opening. */
   removeEventListener(type: "open", listener: () => void): void
+  /** Stops listening for messages. */
   removeEventListener(type: "message", listener: (event: MessageEvent) => void): void
+  /** Stops listening for the socket closing. */
   removeEventListener(type: "close", listener: (event: CloseEvent) => void): void
 }
 
