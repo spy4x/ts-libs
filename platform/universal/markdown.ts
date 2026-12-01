@@ -11,11 +11,15 @@
  *   the `httpsOnly` option, `http` and protocol-relative `//host` addresses are dropped the same
  *   way.
  * - **Every attribute value is escaped** for the double-quoted attribute it goes into.
- * - **An external link** (`http`, `https` or protocol-relative `//host`) gets
+ * - **An external link** (`http`, `https` or protocol-relative: two slashes at the start, a
+ *   browser counting `\` as `/`, so `//host`, `/\host` and `\\host`) gets
  *   `rel="noopener noreferrer"`, and every image `loading="lazy" decoding="async"`.
  * - **Every heading gets a stable `id`** from its text ({@link slugify}); a repeat gets `-2`,
  *   `-3`. The headings come back in page order for an "On this page" list, their text with every
- *   entity decoded (`&eacute;` reads `é`). The `idPrefix` option puts a prefix such as `h-`
+ *   entity decoded (`&eacute;` reads `é`), except inside a code span or after a backslash, where
+ *   the author asked for the characters as written. A reference to no character (`&#0;`, a lone
+ *   surrogate, past U+10FFFF) reads `�`, as a browser shows it. Image alt text follows the same
+ *   rules. The `idPrefix` option puts a prefix such as `h-`
  *   before every id, so a heading named `location` cannot share its id with a browser global.
  *
  * Both functions take the same optional {@link MarkdownOptions}; with none, the output is as
@@ -59,7 +63,7 @@
  * @module
  */
 
-import { Marked, type Token, type Tokens } from "marked"
+import { Marked, TextRenderer, type Token, type Tokens } from "marked"
 import { unescape } from "@std/html/entities"
 import entityList from "@std/html/named-entity-list.json" with { type: "json" }
 import { slugify } from "./text.ts"
@@ -144,14 +148,37 @@ const ENTITY_REFERENCE = /&(?:[A-Za-z][A-Za-z0-9]{1,31}|#\d{1,7}|#[Xx][0-9A-Fa-f
  * An unknown name stays as written. The result is plain text, never HTML.
  */
 function decodeText(value: string): string {
-  return value.replace(ENTITY_REFERENCE, (ref) => unescape(ref.replace("&#X", "&#x"), entities))
+  return value.replace(ENTITY_REFERENCE, (ref) => {
+    if (ref[1] !== "#") return unescape(ref, entities)
+    const hex = ref[2] === "x" || ref[2] === "X"
+    const code = parseInt(ref.slice(hex ? 3 : 2, -1), hex ? 16 : 10)
+    // NUL, a lone surrogate half or a code past Unicode is no character: the HTML spec reads it
+    // as U+FFFD, and a raw NUL or half pair must not reach the heading text a caller stores.
+    if (code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return "�"
+    return String.fromCodePoint(code)
+  })
 }
+
+/**
+ * `marked`'s plain-text renderer, except that a code span and a backslash escape come out with
+ * `&` as `&amp;`, so {@link decodeText} gives back the characters the author wrote there:
+ * `` `&eacute;` `` and `\&eacute;` read `&eacute;`, never `é`.
+ */
+class PlainTextRenderer extends TextRenderer {
+  override codespan({ text }: Tokens.Codespan): string {
+    return text.replaceAll("&", "&amp;")
+  }
+  override text(token: Tokens.Text | Tokens.Escape | Tokens.Tag): string {
+    return token.type === "escape" ? token.text.replaceAll("&", "&amp;") : token.text
+  }
+}
+const plainText = new PlainTextRenderer()
 
 /** A link or image address that passed the scheme check, ready for an attribute. */
 interface SafeUrl {
   /** Escaped for a double-quoted attribute. */
   attribute: string
-  /** Points to another site: `http`, `https` or protocol-relative. */
+  /** Points to another site: `http`, `https` or protocol-relative (`//`, `/\`, `\\`). */
   external: boolean
 }
 
@@ -167,7 +194,8 @@ function safeUrl(href: string, httpsOnly: boolean): SafeUrl | null {
   const cleaned = href.replace(URL_REMOVED, "").replace(URL_TRIMMED, "")
   const scheme = SCHEME.exec(cleaned)?.[1].toLowerCase()
   if (scheme !== undefined && !ALLOWED_SCHEMES.has(scheme)) return null
-  if (httpsOnly && (scheme === "http" || /^[/\\]{2}/.test(cleaned))) return null
+  const protocolRelative = /^[/\\]{2}/.test(cleaned)
+  if (httpsOnly && (scheme === "http" || protocolRelative)) return null
   let encoded: string
   try {
     // Percent-encodes spaces and non-ASCII like `marked` does, keeping existing `%XX` escapes.
@@ -177,7 +205,7 @@ function safeUrl(href: string, httpsOnly: boolean): SafeUrl | null {
   }
   return {
     attribute: escapeAll(encoded),
-    external: scheme === "http" || scheme === "https" || cleaned.startsWith("//"),
+    external: scheme === "http" || scheme === "https" || protocolRelative,
   }
 }
 
@@ -220,7 +248,7 @@ function safeMarked(headings: MarkdownHeading[], options: MarkdownOptions): Mark
       },
       image({ href, title, text, tokens }: Tokens.Image) {
         const alt = escapeText(
-          tokens ? this.parser.parseInline(tokens, this.parser.textRenderer) : text,
+          tokens ? this.parser.parseInline(tokens, plainText) : text,
         )
         const url = safeUrl(href, httpsOnly)
         if (url === null) return alt
@@ -234,7 +262,7 @@ function safeMarked(headings: MarkdownHeading[], options: MarkdownOptions): Mark
         return `<input ${state} disabled="" type="checkbox"> `
       },
       heading({ tokens, depth }: Tokens.Heading) {
-        const text = decodeText(this.parser.parseInline(tokens, this.parser.textRenderer))
+        const text = decodeText(this.parser.parseInline(tokens, plainText))
           .replace(/\s+/g, " ").trim()
         const id = uniqueId(idPrefix + (slugify(text) || "section"))
         headings.push({ depth, id, text })
