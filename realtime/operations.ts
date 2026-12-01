@@ -268,10 +268,12 @@ export type OperationErrorMapper = (error: unknown) => RealtimeRequestError | nu
  * handshake too:
  *
  * ```ts
- * declare const request: Request, session: { userId: string }
- *
- * const bound = isBoundToUser(request.headers.get(REALTIME_USER_HEADER), session.userId)
- * if (!bound) console.warn("answer 401: the page was started for another user")
+ * function refuseOtherUser(request: Request, session: { userId: string }): Response | null {
+ *   if (!isBoundToUser(request.headers.get(REALTIME_USER_HEADER), session.userId)) {
+ *     return new Response(null, { status: 401 })
+ *   }
+ *   return null
+ * }
  * ```
  *
  * It fails closed: a missing, empty or over-long claim is refused, and so is an authenticated id

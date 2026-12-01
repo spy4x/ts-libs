@@ -18,7 +18,7 @@ export enum SocketState {
 export interface SocketCloseInfo {
   /** Platform-style close code; `1000` is a clean close, `1006` an abnormal one. */
   code: number
-  /** The close reason the peer or the platform gave; often empty. */
+  /** The close reason given by whichever side closed, or by the platform; often empty. */
   reason: string
   /** True for anything other than a clean close the local side asked for. */
   abnormal: boolean
