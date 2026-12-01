@@ -142,11 +142,15 @@ export interface ResourceServer {
    * rejects when the token verifier throws, so the caller answers that as a server error.
    *
    * ```ts
+   * declare const rs: ResourceServer // from createResourceServer
+   * // The app's MCP handler, given the grant.
+   * declare function handleMcp(request: Request, token: VerifiedAccessToken): Promise<Response>
+   *
    * const handler = async (request: Request) => {
    *   if (new URL(request.url).pathname === rs.metadataPath) return Response.json(rs.metadata)
    *   const result = await rs.authenticate(request)
    *   if ("response" in result) return result.response
-   *   return handleMcp(request, result.token) // the app's MCP handler, given the grant
+   *   return handleMcp(request, result.token)
    * }
    * ```
    */
@@ -160,6 +164,12 @@ export interface ResourceServer {
  * `metadataPath` and the guard in front of the MCP endpoint:
  *
  * ```ts
+ * import { Hono } from "hono"
+ *
+ * // The issuer's URL, and `verifier` from its authorization server (or createAccessTokenVerifier).
+ * declare const issuer: string, verifier: AccessTokenVerifier
+ *
+ * const app = new Hono()
  * const rs = createResourceServer({ resource: "https://mcp.example.com/mcp", issuer, verifier })
  * app.get(rs.metadataPath, rs.metadataHandler)
  * app.use("/mcp", rs.guard)

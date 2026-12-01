@@ -67,6 +67,7 @@ export class QuotaError extends Error {
   /** Machine-readable reason; branch on this, never on `message`. */
   readonly code: QuotaErrorCode
 
+  /** `options.cause` keeps the error that led here, as `Error` does. */
   constructor(code: QuotaErrorCode, message: string, options?: { cause?: unknown }) {
     super(message, options)
     this.name = "QuotaError"
@@ -76,6 +77,7 @@ export class QuotaError extends Error {
 
 /** The identity a counter is billed to. */
 export interface QuotaPrincipal {
+  /** Whether {@link QuotaPrincipal.id} names a user or a session. */
   kind: QuotaPrincipalKind
   /** The user id or the session id, already trimmed and non-empty. */
   id: string
@@ -83,8 +85,11 @@ export interface QuotaPrincipal {
 
 /** The metered budget as the UI needs to render it. */
 export interface QuotaState {
+  /** Whether the principal may spend now, and if not, why. */
   decision: QuotaDecision
+  /** Units spent in the current window. */
   used: number
+  /** Units the window allows. */
   limit: number
   /** Always `max(0, limit - used)`; `0` once the budget is spent, never negative. */
   remaining: number
@@ -164,7 +169,9 @@ export interface QuotaPolicy {
  * an installation.
  */
 export interface QuotaKey {
+  /** The principal's half of the key. */
   principal: string
+  /** The window's half: `"all"` or `w<index>`. */
   window: string
 }
 
@@ -200,6 +207,7 @@ export interface QuotaReservation {
  * WHERE quota.used + $count <= $limit`.
  */
 export interface QuotaStore {
+  /** Returns the counter for `key`, `0` when it does not exist yet. */
   read(key: QuotaKey): Promise<number>
   /**
    * Adds `count` and returns the new total, whatever the limit says. This is the
@@ -221,7 +229,9 @@ export interface QuotaStore {
 
 /** Construction options for {@link createQuotaMeter}. */
 export interface QuotaMeterOptions {
+  /** The budget: its limit, its window and who may spend it. */
   policy: QuotaPolicy
+  /** Where the counters live. */
   store: QuotaStore
   /**
    * False when the shared resource the budget meters — a provider key, a licence

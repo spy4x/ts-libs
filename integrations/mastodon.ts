@@ -85,22 +85,31 @@ export interface PostMastodonStatusOptions extends MastodonClientOptions {
 export interface ReadMastodonStatusResultsOptions extends MastodonClientOptions {
   /** Needed only for a private or direct status. Never logged. */
   accessToken?: string
+  /** The status's id on the instance, as {@link MastodonStatusRef.id} gives it. */
   statusId: string
 }
 
 /** A posted status: its id on the instance and its public address. */
 export interface MastodonStatusRef {
+  /** The status's id on the instance. */
   id: string
+  /** The status's public web address. */
   url: string
 }
 
 /** {@link ShareResults} with Mastodon's own counts. */
 export interface MastodonStatusResults extends ShareResults {
+  /** Always `null`: Mastodon does not count views. */
   views: null
+  /** `favourites_count`: the same number as {@link MastodonStatusResults.favourites}. */
   reactions: number
+  /** `replies_count`: replies to the status. */
   comments: number
+  /** Always `null`: Mastodon ranks nothing. */
   score: null
+  /** `favourites_count`: how many accounts favourited the status. */
   favourites: number
+  /** `reblogs_count`: how many accounts boosted the status. */
   reblogs: number
 }
 

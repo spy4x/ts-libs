@@ -120,8 +120,8 @@ after the rebase.
 
 ## Checks
 
-`deno task check` runs `fmt:check`, `lint`, `ts:check`, `test` and `test:bundle` in parallel and prints one line
-per task; a failing task also prints its errors (`infra/scripts/check.ts`). It needs no
+`deno task check` runs `fmt:check`, `lint`, `ts:check`, `doc:examples`, `doc:lint`, `test` and
+`test:bundle` in parallel and prints one line per task; a failing task also prints its errors (`infra/scripts/check.ts`). It needs no
 containers, so a package PR can be verified anywhere.
 
 `deno task check:cold [task…]` runs the named tasks (default `check`) with `CI=true` and an empty

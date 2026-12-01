@@ -5,7 +5,8 @@
  * never sent again after a `5xx` or a lost answer. Each client keeps only what differs: its URL,
  * its headers and how it reads the answer.
  *
- * Not an entry point: nothing here is exported from the package.
+ * Not an entry point: only the type `JsonClientOptions`, which every client's options extend, is
+ * exported from the package, through `mod.ts`.
  *
  * @module
  */
@@ -38,7 +39,7 @@ const POLICY: RetryPolicy = {
   jitterRatio: 0.2,
 }
 
-/** The transport settings every client of this kind takes. */
+/** The transport settings every social, publishing and public-read client here takes. */
 export interface JsonClientOptions {
   /** Defaults to `globalThis.fetch`. */
   fetch?: typeof fetch

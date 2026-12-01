@@ -22,9 +22,11 @@ export enum TransportStatus {
 
 /** A `change.hint` that was contiguous with the cursor and therefore applied. */
 export interface AppliedHint {
+  /** The group whose cursor moved. */
   groupId: string
   /** Present when the server named the aggregate; the cursor rule never depends on it. */
   aggregate?: string
+  /** The sequence the group's cursor now stands at. */
   sequence: number
 }
 
@@ -36,6 +38,7 @@ export interface HandshakeAcknowledgedEvent {
 
 /** Snapshot of transport state, delivered to `onStatus` listeners. */
 export interface TransportStatusSnapshot {
+  /** The state the transport is in now. */
   status: TransportStatus
   /**
    * Reconnect attempts since the connection last proved itself healthy: a message has arrived *and*
@@ -76,7 +79,9 @@ export interface CommandOptions extends CallOptions {
 
 /** Outcome of the reconnect gate — typically `GET /api/auth/me`. */
 export interface GateResult {
+  /** `true` lets the transport reconnect; `false` stops it with {@link AuthGateError}. */
   allowed: boolean
+  /** Why the gate refused; {@link AuthGateError} carries it. */
   reason?: string
 }
 
@@ -106,8 +111,11 @@ export interface CursorPort {
 export interface ClientTransportOptions {
   /** Socket URL. The transport never builds one from `location`. */
   url: string
+  /** Opens each socket; the transport calls it once per connect attempt. */
   socketFactory: SocketFactory
+  /** Time and timers: `createSystemClock()` in an app, `FakeClock` in tests. */
   clock: TimerClock
+  /** Where the transport reads and moves the client's cursors. */
   cursors: CursorPort
   /**
    * The REST pull that confirms a change and is the only thing that may move the cursor.
@@ -128,6 +136,7 @@ export interface ClientTransportOptions {
   pullTimeoutMs?: number
   /** Checked before every reconnect attempt. A refusal stops reconnecting. */
   gate?: () => GateResult | Promise<GateResult>
+  /** Encodes and decodes frames; JSON (`createJsonCodec()`) by default. */
   codec?: MessageCodec
   /** Interval between client pings. */
   heartbeatIntervalMs?: number

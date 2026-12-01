@@ -345,3 +345,4 @@ export type {
   RetryRunResult,
   Sleeper,
 } from "./retry.ts"
+export type { JsonClientOptions } from "./_json-request.ts"

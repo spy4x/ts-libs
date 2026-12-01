@@ -42,7 +42,9 @@ export enum CalDavErrorCode {
 
 /** A failed call: the code to branch on, a message for logs and, when there was one, the status. */
 export interface CalDavError {
+  /** What went wrong; branch on this, never on `message`. */
   code: CalDavErrorCode
+  /** A human-readable description, for logs. */
   message: string
   /** The HTTP status that caused the failure, when a response caused it. */
   status?: number
@@ -131,6 +133,7 @@ export interface CalDavObject {
 
 /** The outcome of a write: where the object is and its new etag. */
 export interface CalDavWrite {
+  /** The object's URL. */
   url: string
   /** The new etag, or `null` when the server did not send one (RFC 4791 §5.3.4). Read it again. */
   etag: string | null
@@ -161,6 +164,7 @@ export interface ListObjectsOptions extends CallOptions {
 
 /** The outcome of {@link CalDavClient.getObjects}. */
 export interface CalDavMultiget {
+  /** The objects the server returned. */
   objects: CalDavObject[]
   /** Requested URLs the server reported as missing. */
   missing: string[]
@@ -168,6 +172,7 @@ export interface CalDavMultiget {
 
 /** Properties of a new calendar. */
 export interface NewCalendar {
+  /** The name a calendar app shows for it. */
   displayName: string
   /** Component names it accepts, such as `["VTODO"]`. */
   components: string[]

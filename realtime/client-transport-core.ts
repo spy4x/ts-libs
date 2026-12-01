@@ -121,6 +121,7 @@ export class ClientTransport {
   /** Ends the pull in flight as failed, silently; set while one runs. Called by `stop()`. */
   #abandonPull: (() => void) | null = null
 
+  /** Builds a transport that stays idle until `connect()`. */
   constructor(options: ClientTransportOptions) {
     this.#options = options
     this.#clock = options.clock
