@@ -29,12 +29,17 @@ export interface Hotkey {
 
 /** The part of a `KeyboardEvent` that {@link matchesHotkey} reads. */
 export interface HotkeyEvent {
+  /** The character the key typed under the current layout (`"k"`, `"K"`, `"["`). */
   key: string
   /** The physical key (`"KeyK"`). Used when `key` does not match; see {@link matchesHotkey}. */
   code?: string
+  /** Whether Control is held. */
   ctrlKey: boolean
+  /** Whether Command (on Apple platforms) or the Windows key is held. */
   metaKey: boolean
+  /** Whether Alt (Option) is held. */
   altKey: boolean
+  /** Whether Shift is held. */
   shiftKey: boolean
   /**
    * Whether a modifier is held, as `KeyboardEvent.getModifierState` answers. The matcher asks it
@@ -267,7 +272,9 @@ function physicalCode(key: string): string | undefined {
 
 /** The part of `navigator` that {@link isApplePlatform} reads. */
 export interface PlatformNavigator {
+  /** `navigator.platform`, such as `"MacIntel"`, read when `userAgentData` is missing. */
   platform?: string
+  /** `navigator.userAgentData`, where the browser has it; its `platform` is like `"macOS"`. */
   userAgentData?: { platform?: string }
 }
 
@@ -289,8 +296,11 @@ export function isApplePlatform(navigator?: PlatformNavigator | null): boolean {
 
 /** The part of an element that {@link isTypingTarget} reads. `HTMLElement` satisfies it. */
 export interface TypingTarget {
+  /** The element's tag name in upper case, such as `"INPUT"`. */
   tagName?: string
+  /** An input's `type`, such as `"text"` or `"checkbox"`. */
   type?: string
+  /** Whether the element is editable text, as a `contenteditable` one is. */
   isContentEditable?: boolean
 }
 

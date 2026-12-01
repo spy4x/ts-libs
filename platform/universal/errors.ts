@@ -29,6 +29,7 @@ export const ERR_MESSAGE = {
 
 /** Base shape every error shares: a category and human-readable copy. */
 export interface Err {
+  /** The category, to branch on. */
   type: ErrType
   /** What went wrong, in the user's words. */
   message: string
@@ -46,26 +47,35 @@ export type ValidationError = ValidationErrorShape
 
 /** The request never reached the server. */
 export interface ConnectionError extends Err {
+  /** Always {@link ErrType.Connection}. */
   type: ErrType.Connection
+  /** What went wrong, in the user's words. */
   message: string
 }
 
 /** The server answered with a failure status. */
 export interface ServerError extends Err {
+  /** Always {@link ErrType.Server}. */
   type: ErrType.Server
+  /** The HTTP status the server answered with. */
   status: number
+  /** What went wrong, in the user's words. */
   message: string
 }
 
 /** An error this package has no category for. */
 export interface OtherError extends Err {
+  /** Always {@link ErrType.Other}. */
   type: ErrType.Other
+  /** What went wrong, in the user's words. */
   message: string
 }
 
 /** A payload a schema rejected: a response body, or a remote feed item. */
 export interface PayloadError extends Err {
+  /** Always {@link ErrType.Payload}. */
   type: ErrType.Payload
+  /** What went wrong, in the user's words. */
   message: string
 }
 
@@ -93,8 +103,11 @@ export type OperationResult<T, E = unknown> =
 
 /** In-flight state of an operation, for a store or a form to render. */
 export interface OperationState<T, E = unknown> {
+  /** Whether the operation is still running. */
   inProgress: boolean
+  /** What the last run produced, or `null` before it succeeded. */
   result: null | T
+  /** Why the last run failed, or `null` when it did not. */
   error: null | E
 }
 

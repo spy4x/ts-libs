@@ -26,7 +26,11 @@ export class ShutdownSignalError extends Error {
   /** The signal that fired first. */
   readonly signal: OsSignal
 
-  /** @param signal The signal that fired first. */
+  /**
+   * Builds the error for the signal that stopped the process.
+   *
+   * @param signal The signal that fired first.
+   */
   constructor(signal: OsSignal) {
     super(`Received ${signal}`)
     this.name = "ShutdownSignalError"
@@ -74,6 +78,7 @@ export interface ShutdownSignalOptions {
  *
  * @example
  * ```ts
+ * declare const processor: { run(signal: AbortSignal): Promise<void> } // a queue worker
  * const signal = shutdownSignal()
  * await processor.run(signal)
  * ```

@@ -172,6 +172,7 @@ export function memoryStorage(
  *
  * @example
  * ```ts
+ * declare const cursor: string
  * const storage = browserStorage()
  * storage.setItem(`sync:cursor`, cursor) // never throws
  * ```

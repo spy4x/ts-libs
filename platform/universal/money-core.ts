@@ -499,7 +499,9 @@ export const NUMBER_FORMATS: readonly Readonly<NumberFormatGuess>[] = Object.fre
 ].map((format) => Object.freeze(format as NumberFormatGuess)))
 
 /** Every way a negative amount can be written, in the order {@link NegativeStyle} lists them. */
-export const NEGATIVE_STYLES = Object.freeze([`minus`, `parentheses`, `trailing-minus`] as const)
+export const NEGATIVE_STYLES: readonly [`minus`, `parentheses`, `trailing-minus`] = Object.freeze(
+  [`minus`, `parentheses`, `trailing-minus`] as const,
+)
 
 /** How a negative amount is written: `-12.50`, `(12.50)` or `12.50-`. */
 export type NegativeStyle = typeof NEGATIVE_STYLES[number]
@@ -674,19 +676,25 @@ export function isCurrencyCode(code: unknown): code is string {
  * {@link currencyOptions} print instead of the code: `"₿"`. It must not be blank.
  */
 export interface CustomCurrency {
+  /** The code amounts carry, such as `"BTC"`. */
   code: string
+  /** The name a picker shows, such as `"Bitcoin"`. */
   name: string
+  /** Digits after the decimal point, 0 to 8. */
   decimals: number
+  /** What is printed instead of the code, such as `"₿"`. */
   symbol?: string
 }
 
 /** One row of a currency picker, from {@link currencyOptions}. */
 export interface CurrencyOption {
+  /** The currency code, such as `"EUR"`. */
   code: string
   /** The name in the display locale: `"Euro"` in `en`, `"евро"` in `ru`. */
   name: string
   /** The symbol the display locale prints for it, as {@link formatMoney} does: `"€"`, `"CA$"`. */
   symbol: string
+  /** Digits after the decimal point: `2` for the euro, `0` for the yen. */
   decimals: number
   /**
    * More words a search should match: the code, the English name, and the symbol in its default
@@ -757,7 +765,9 @@ function distinctAliases(aliases: string[], name: string): string[] {
 
 /** An amount in `currency`'s smallest unit: `{ amount: 1250, currency: "EUR" }` is €12.50. */
 export interface Money {
+  /** The amount in the currency's smallest unit, a safe integer: cents for the euro. */
   amount: number
+  /** The currency code, such as `"EUR"`. */
   currency: string
 }
 
@@ -824,10 +834,15 @@ export function allocate(amount: number, weights: readonly number[]): number[] {
  * `date` is a calendar date, `YYYY-MM-DD`.
  */
 export interface ExchangeRate {
+  /** The currency one unit of which is priced. */
   base: string
+  /** The currency the price is in. */
   quote: string
+  /** How much `quote` one `base` buys, as a plain decimal string. */
   rate: string
+  /** The day the rate is for, `YYYY-MM-DD`. */
   date: string
+  /** Who published the rate, such as `"ECB"`. */
   source: string
 }
 
@@ -842,7 +857,9 @@ export type ConvertError = `no-rate` | `wrong-pair` | `unsafe`
  * coin), the same as `MoneyOptions.decimals`.
  */
 export interface ConvertMoneyOptions {
+  /** The decimals of the amount's currency, when the ISO table lacks it. */
   fromDecimals?: number
+  /** The decimals of the target currency, when the ISO table lacks it. */
   toDecimals?: number
 }
 

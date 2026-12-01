@@ -27,6 +27,7 @@ export class MissingBuildEnvError extends Error {
   /** The name that was asked for, without a prefix. */
   readonly variable: string
 
+  /** Builds the error for the value `variable` the build does not set. */
   constructor(variable: string) {
     super(`Environment variable ${variable} is required but not set.`)
     this.name = "MissingBuildEnvError"
@@ -41,8 +42,9 @@ export class MissingBuildEnvError extends Error {
  *
  * @example
  * ```ts
- * const apiUrl = readBuildEnvVar(import.meta.env, "API_URL", { prefix: "VITE_" })
- * const sentry = readBuildEnvVar(import.meta.env, "SENTRY_DSN", { optional: true })
+ * declare const env: BuildEnv // Vite's `import.meta.env`
+ * const apiUrl = readBuildEnvVar(env, "API_URL", { prefix: "VITE_" })
+ * const sentry = readBuildEnvVar(env, "SENTRY_DSN", { optional: true })
  * ```
  *
  * @throws {MissingBuildEnvError} When the value is missing and `options.optional` is not set.

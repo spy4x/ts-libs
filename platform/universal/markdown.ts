@@ -44,7 +44,7 @@
  * `message` and a `code` an editor can translate: `nested` for a tag in a list or a quote, `syntax`
  * for a line that does not read:
  *
- * ```ts
+ * ```tsx ignore
  * import { renderMarkdownSegments } from "@spy4x/platform/universal/markdown"
  *
  * const { segments, problems } = renderMarkdownSegments(post.body)

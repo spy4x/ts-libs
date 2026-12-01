@@ -19,7 +19,10 @@
  *
  * @example Pagination cursor bound to the signed-in user
  * ```ts
- * // `uuidV7` is the id generator of `./universal/uuid`.
+ * import { type } from "arktype"
+ * import { uuidV7 } from "@spy4x/platform/universal/uuid"
+ *
+ * declare const userId: number
  * const cursors = createSignedPayloadCodec({
  *   secret: "example-secret-at-least-32-characters",
  *   purpose: "groups.list",
@@ -34,6 +37,9 @@
  *
  * @example Unsubscribe link that carries no address
  * ```ts
+ * import { type } from "arktype"
+ *
+ * declare const email: string
  * const unsubscribe = createSignedPayloadCodec({
  *   secret: "example-secret-at-least-32-characters",
  *   purpose: "unsubscribe",

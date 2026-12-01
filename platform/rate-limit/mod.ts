@@ -16,6 +16,7 @@
  *   userThenIp,
  * } from "@spy4x/platform/rate-limit"
  *
+ * declare function userIdFrom(req: Request): string | undefined // the signed-in user, if any
  * const limiter = createMemoryRateLimiter({ windowMs: 60_000, limit: 10 })
  * const app = new Hono<{ Bindings: { remoteAddr?: string } }>()
  *
@@ -40,9 +41,14 @@
  * Several instances share one store:
  *
  * ```ts
- * import { createKvStore, createStoreLimiter, denoKvBackend } from "@spy4x/platform/rate-limit"
+ * import {
+ *   createKvStore,
+ *   createStoreLimiter,
+ *   denoKvBackend,
+ *   type DenoKvLike,
+ * } from "@spy4x/platform/rate-limit"
  *
- * const kv = await Deno.openKv() // caller owns the handle and must close() it
+ * declare const kv: DenoKvLike // `await Deno.openKv()`: the caller owns it and must close() it
  * const store = createKvStore({ backend: denoKvBackend(kv) })
  * const limiter = createStoreLimiter(store, { windowMs: 60_000, limit: 10 })
  * ```
@@ -74,8 +80,13 @@
  * only shields capacity, wrap the limiter so an outage lets requests through and is reported:
  *
  * ```ts
- * import { createStoreLimiter, failOpenLimiter } from "@spy4x/platform/rate-limit"
+ * import {
+ *   createStoreLimiter,
+ *   failOpenLimiter,
+ *   type RateLimitStore,
+ * } from "@spy4x/platform/rate-limit"
  *
+ * declare const store: RateLimitStore
  * const limiter = failOpenLimiter(createStoreLimiter(store, { windowMs: 60_000, limit: 100 }), {
  *   limit: 100,
  *   onError: (error, key) => console.error(`rate limit store failed for ${key}`, error),

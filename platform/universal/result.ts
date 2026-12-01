@@ -40,8 +40,11 @@ export function unwrapOr<T, E>(result: Result<T, E>, fallback: T): T {
 
 /** Outcome of a command: what it produced, or why it failed. */
 export interface CommandEnvelope<T> {
+  /** Whether the command succeeded. */
   success: boolean
+  /** What it produced, or `null` when it failed. */
   output: T | null
+  /** Why it failed, or `null` when it succeeded. */
   error: string | null
 }
 

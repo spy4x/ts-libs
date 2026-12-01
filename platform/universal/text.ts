@@ -82,6 +82,8 @@ export function search(value: unknown, word: string, condition = true): boolean 
  *
  * @example
  * ```ts
+ * declare const rows: { name: string }[]
+ * declare const query: string
  * const visible = filterRows(rows, query, (row, word) => search(row.name, word))
  * ```
  */
@@ -631,6 +633,7 @@ export interface EntryMatch {
 
 /** One result of {@link searchEntries}. */
 export interface SearchMatch<E extends SearchEntry> extends EntryMatch {
+  /** The entry that matched. */
   entry: E
 }
 

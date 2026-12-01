@@ -17,7 +17,9 @@ export interface ProductVariant {
    * `?color=red&size=m`. Google crawls it to see the variant's own price and stock.
    */
   url: string
+  /** The variant's colour as the page names it, such as `Red`. */
   color?: string
+  /** The variant's size as the page names it, such as `M`. */
   size?: string
   /** Defaults to the product's images. */
   images?: readonly string[]
@@ -29,12 +31,15 @@ export interface ProductVariant {
 export interface ProductPage {
   /** Canonical absolute address of the item's page. */
   url: string
+  /** The item's name. */
   name: string
+  /** The item's description, as plain text. */
   description?: string
   /** Absolute or page-relative addresses of the item's photos. Google requires at least one. */
   images: readonly string[]
   /** The item's stock-keeping unit. Required with variants: it is the group's `productGroupID`. */
   sku?: string
+  /** The brand's name. */
   brand?: string
   /** The item's category as the shop names it, such as `Clothing > Shirts`. */
   category?: string
@@ -45,6 +50,7 @@ export interface ProductPage {
   price: number
   /** ISO 4217 code, such as `VND` or `USD`. */
   currency: string
+  /** Whether the item can be bought now. */
   inStock: boolean
   /** Who sells the item: an `@id` reference to a node the page already has, or a full node. */
   seller?: { id: string } | JsonLdPerson
@@ -57,41 +63,69 @@ export interface ProductPage {
 
 /** A schema.org `Offer` for one item, new, sold by the page's shop. */
 export interface OfferJsonLd {
+  /** Always `"Offer"`. */
   "@type": "Offer"
+  /** The absolute address that opens the page with this item selected. */
   url: string
+  /** The price in the currency's main unit: `19.99` for $19.99. */
   price: number
+  /** The ISO 4217 code. */
   priceCurrency: string
+  /** Whether the item can be bought now. */
   availability: "https://schema.org/InStock" | "https://schema.org/OutOfStock"
+  /** Always new. */
   itemCondition: "https://schema.org/NewCondition"
+  /** Who sells the item. */
   seller?: JsonLdPersonNode
 }
 
 /** A schema.org `Product` node: an item with no variants, or one variant of a group. */
 export interface ProductJsonLd {
+  /** Always `"Product"`. */
   "@type": "Product"
+  /** The node's id; set on an item with no variants. */
   "@id"?: string
+  /** The item's name; a variant's names its colour and size. */
   name: string
+  /** The item's description. */
   description?: string
+  /** Absolute addresses of the item's photos. */
   image: string[]
+  /** The stock-keeping unit. */
   sku?: string
+  /** The brand. */
   brand?: { "@type": "Brand"; name: string }
+  /** The shop's category. */
   category?: string
+  /** A variant's colour. */
   color?: string
+  /** A variant's size. */
   size?: string
+  /** The one offer: price, stock and seller. */
   offers: OfferJsonLd
 }
 
 /** A schema.org `ProductGroup` node: an item whose page offers several variants. */
 export interface ProductGroupJsonLd {
+  /** Always `"ProductGroup"`. */
   "@type": "ProductGroup"
+  /** The node's id. */
   "@id": string
+  /** The item's name. */
   name: string
+  /** The item's description. */
   description?: string
+  /** The canonical absolute address of the item's page. */
   url: string
+  /** The item's `sku`, shared by every variant. */
   productGroupID: string
+  /** The brand. */
   brand?: { "@type": "Brand"; name: string }
+  /** The shop's category. */
   category?: string
+  /** The properties the variants differ in, as schema.org URLs such as `https://schema.org/color`. */
   variesBy?: string[]
+  /** One `Product` per variant. */
   hasVariant: ProductJsonLd[]
 }
 

@@ -18,14 +18,19 @@ export interface LlmsTxtLink {
 
 /** One `## Section` of an `llms.txt` and its links. */
 export interface LlmsTxtSection {
+  /** The section's heading, without the `## `. */
   title: string
+  /** The links listed under it, in order. */
   links: readonly LlmsTxtLink[]
 }
 
 /** What an `llms.txt` says: the site's name, a one-paragraph summary and its sections. */
 export interface LlmsTxtDocument {
+  /** The site's name, printed as the `# ` heading. */
   title: string
+  /** What the site is, printed on one `> ` line under the heading. */
   summary: string
+  /** The sections, in order. */
   sections: readonly LlmsTxtSection[]
 }
 

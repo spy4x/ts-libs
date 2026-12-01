@@ -17,6 +17,8 @@ import type {
  *
  * @example
  * ```ts
+ * import type { Command } from "@spy4x/platform/cqrs"
+ *
  * class CreateUser implements Command<{ name: string }, { id: number }> {
  *   readonly __resultType?: { id: number }
  *   constructor(public data: { name: string }) {}

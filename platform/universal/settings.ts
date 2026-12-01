@@ -16,8 +16,13 @@
  *   { defaults: { theme: "system", timeZone: null } },
  * )
  *
- * const result = await saveSettings(preferences, store, userId, await request.json())
- * if (!result.ok && result.reason === "conflict") return Response.json(result.current, { status: 409 })
+ * async function save(store: SettingsStore, userId: string, request: Request): Promise<Response> {
+ *   const result = await saveSettings(preferences, store, userId, await request.json())
+ *   if (!result.ok && result.reason === "conflict") {
+ *     return Response.json(result.current, { status: 409 })
+ *   }
+ *   return Response.json(result)
+ * }
  * ```
  *
  * @module

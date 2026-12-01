@@ -297,6 +297,7 @@ export interface RssChannel {
 
 /** One post in an RSS feed. */
 export interface RssItem {
+  /** The post's title. */
   title: string
   /** Absolute `http`/`https` address of the post. Also its `guid`, marked as a permalink. */
   link: string

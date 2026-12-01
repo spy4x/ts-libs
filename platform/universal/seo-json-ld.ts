@@ -21,16 +21,23 @@ export interface Crumb {
 
 /** A schema.org `ListItem` as it appears inside a `BreadcrumbList`. */
 export interface BreadcrumbListItem {
+  /** Always `"ListItem"`. */
   "@type": "ListItem"
+  /** The crumb's place in the trail, from 1. */
   position: number
+  /** The crumb's label. */
   name: string
+  /** The crumb's absolute address. */
   item: string
 }
 
 /** A schema.org `BreadcrumbList` node. */
 export interface BreadcrumbListJsonLd {
+  /** Always `"BreadcrumbList"`. */
   "@type": "BreadcrumbList"
+  /** The node's id, for other nodes to refer to. */
   "@id": string
+  /** The crumbs, from the home page down. */
   itemListElement: BreadcrumbListItem[]
 }
 
@@ -81,6 +88,7 @@ export function breadcrumbListJsonLd(
 
 /** One question and its answer, as a page shows them. */
 export interface FaqItem {
+  /** The question as the page shows it. */
   question: string
   /** The answer as plain text, the same words the page shows. */
   answerText: string
@@ -88,14 +96,19 @@ export interface FaqItem {
 
 /** A schema.org `Question` inside an `FAQPage`. */
 export interface FaqQuestionJsonLd {
+  /** Always `"Question"`. */
   "@type": "Question"
+  /** The question. */
   name: string
+  /** The answer, as plain text. */
   acceptedAnswer: { "@type": "Answer"; text: string }
 }
 
 /** A schema.org `FAQPage` node. */
 export interface FaqPageJsonLd {
+  /** Always `"FAQPage"`. */
   "@type": "FAQPage"
+  /** The questions, in page order. */
   mainEntity: FaqQuestionJsonLd[]
 }
 
@@ -135,6 +148,7 @@ function jsonLdEscape(char: string): string {
 
 /** A person named as a post's author, or as its publisher. */
 export interface JsonLdPerson {
+  /** The person's or the organization's name. */
   name: string
   /** Absolute `http`/`https` address of the person's page. */
   url?: string
@@ -146,6 +160,7 @@ export interface JsonLdPerson {
 export interface JsonLdBlog {
   /** The blog's `@id`, the same one its own page uses, such as `https://example.com/blog#blog`. */
   id: string
+  /** The blog's name. */
   name: string
   /** Absolute `http`/`https` address of the blog's index page. */
   url: string
@@ -157,12 +172,15 @@ export interface BlogPost {
   url: string
   /** The post's title. */
   headline: string
+  /** The post's summary, the same words as its meta description. */
   description: string
   /** Absolute or post-relative address of the post's main image; Google shows it in results. */
   image?: string | { url: string; width: number; height: number }
+  /** When the post was first published. */
   datePublished: Date
   /** Defaults to `datePublished`. */
   dateModified?: Date
+  /** Who wrote the post. */
   author: JsonLdPerson
   /**
    * Who publishes the site: an `@id` reference to a node the page already has, or a full node.
@@ -181,27 +199,45 @@ export interface BlogPost {
 
 /** A schema.org `Person` or `Organization` node, or a reference to one by `@id`. */
 export interface JsonLdPersonNode {
+  /** `"Person"` or `"Organization"`; missing on a bare reference. */
   "@type"?: "Person" | "Organization"
+  /** The id of the full node elsewhere on the site. */
   "@id"?: string
+  /** The name. */
   name?: string
+  /** The address of the person's or the organization's page. */
   url?: string
 }
 
 /** A schema.org `BlogPosting` node. */
 export interface BlogPostingJsonLd {
+  /** Always `"BlogPosting"`. */
   "@type": "BlogPosting"
+  /** The node's id. */
   "@id": string
+  /** The post's title. */
   headline: string
+  /** The post's summary. */
   description: string
+  /** The post's main image: its address, or an `ImageObject` with its size. */
   image?: string | { "@type": "ImageObject"; url: string; width: number; height: number }
+  /** When the post was first published, ISO 8601. */
   datePublished: string
+  /** When the post last changed, ISO 8601. */
   dateModified: string
+  /** Who wrote the post. */
   author: JsonLdPersonNode
+  /** Who publishes the site. */
   publisher?: JsonLdPersonNode
+  /** The page the post is the main content of. */
   mainEntityOfPage: { "@type": "WebPage"; "@id": string }
+  /** The post's category. */
   articleSection?: string
+  /** The post's language, a BCP 47 tag. */
   inLanguage?: string
+  /** The reading time, an ISO 8601 duration such as `PT6M`. */
   timeRequired?: string
+  /** The blog the post belongs to. */
   isPartOf?: { "@type": "Blog"; "@id": string; name: string; url: string }
 }
 
@@ -302,8 +338,11 @@ export function blogPostingJsonLd(post: BlogPost): BlogPostingJsonLd {
 
 /** A schema.org `ItemList` of the items a category or catalog page links to. */
 export interface ItemListJsonLd {
+  /** Always `"ItemList"`. */
   "@type": "ItemList"
+  /** The node's id. */
   "@id": string
+  /** The linked items in page order, each with its position from 1 and its address. */
   itemListElement: { "@type": "ListItem"; position: number; url: string }[]
 }
 

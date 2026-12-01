@@ -267,6 +267,8 @@ export type { FsErrorKind }
  *
  * @example
  * ```ts
+ * declare const path: string
+ * declare const bytes: Uint8Array | null // what a store read for `path`
  * if (bytes === null) throw fsError("NotFound", `No such object: ${path}`)
  * ```
  */

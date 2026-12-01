@@ -31,9 +31,13 @@
  * the supported list, so its result is safe as an import key. The loop, from catalog to lock:
  *
  * ```ts
+ * import { expect } from "@std/expect"
+ *
  * // i18n/app/en.json: { "notes.count": { "one": "{count} note", "other": "{count} notes" } }
- * import en from "./i18n/app/en.json" with { type: "json" }
- * import de from "./i18n/app/de.json" with { type: "json" }
+ * // An app imports each one: `import en from "./i18n/app/en.json" with { type: "json" }`.
+ * declare const en: Catalog<"notes.count">
+ * declare const de: Catalog<"notes.count">
+ * declare const header: string | null // the request's `Accept-Language`
  * const language = negotiateLanguage(parseAcceptLanguage(header), ["en", "de"], "en")
  * const { t, dir } = createTranslator<keyof typeof en>({
  *   language,
