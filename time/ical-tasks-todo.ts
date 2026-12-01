@@ -210,7 +210,7 @@ export interface Todo {
   due?: IcalDateValue
   /** Always UTC when valid. */
   completed?: IcalDateValue
-  /** The PERCENT-COMPLETE, 0 to 100. */
+  /** The PERCENT-COMPLETE as written; RFC 5545 allows 0 to 100. */
   percentComplete?: number
   /** The CATEGORIES values; empty when there are none. */
   categories: string[]
