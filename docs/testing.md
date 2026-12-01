@@ -19,6 +19,23 @@ The unit tier keeps `--allow-env`: without it, 14 tests fail, among them the pla
 adapter, the JSR token check, `createSql` and `requireDbConnection` reading the process
 environment, and the date exports that set a time zone. The email tests no longer need it.
 
+## The unit tier on Node and Bun
+
+`deno task test:runtimes` runs the unit tests of `bank-statements`, `net`, `platform/server`,
+`platform/universal`, `search`, `time` and `validation` on Node and on Bun, as CI's `runtimes`
+step does; `deno task test:runtimes node` or `bun` runs one. It needs `node` and `bun` on `PATH`,
+at the versions that step pins. Each test file is bundled with `deno bundle`, and a small
+`Deno.test` built on `node:test` or `bun:test` runs it, while `globalThis.Deno` stays undefined,
+so the code takes its Node or Bun branch.
+
+A test that needs Deno itself (`Deno.readTextFile` for fixtures, `Deno.errors`, `Deno.env`) cannot
+run there. Neither runs a test that only measures time, nor one that fails on Node or Bun today
+(money formatting, Bun's time-zone names, the zip-bomb cap on Node).
+`infra/scripts/test-runtimes.ts` lists each such file, or each such test or step by its exact
+name, with the reason. A new test file under those folders runs on Node and Bun by default,
+so write it without `Deno.*`, or add it to the list. A listed file or name that no longer exists
+fails the run.
+
 ## Running one test: `--filter` and `describe`
 
 `deno test --filter "<text>"` matches the names of top-level tests only. A `describe` block is one

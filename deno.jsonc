@@ -73,6 +73,10 @@
     // command.
     "test": "deno test --no-prompt --unstable-kv --allow-read --allow-env --ignore=**/*.integration.test.ts,**/*.vips.test.ts,.volumes,platform/universal/core-bundle.test.ts",
     "test:bundle": "deno test --no-prompt --allow-read --allow-env --allow-run=deno platform/universal/core-bundle.test.ts",
+    // The unit tier of the packages that claim Node and Bun, bundled and run on Node and on Bun
+    // (#1052). Needs `node` and `bun` on PATH; `deno task test:runtimes node` runs one runtime.
+    // See `infra/scripts/test-runtimes.ts` for the files it leaves out and why.
+    "test:runtimes": "deno run --allow-read --allow-write=.volumes --allow-run=deno,node,bun infra/scripts/test-runtimes.ts",
     // The integration tier. The glob is the only thing that selects it, so a file
     // joins the tier by its name alone.
     //

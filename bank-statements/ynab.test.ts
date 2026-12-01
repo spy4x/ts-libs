@@ -781,7 +781,8 @@ Deno.test("a deflated register cut in the middle is refused whole, not read in p
   const text = register(rows)
   const whole = await deflated(REGISTER, text)
   const cut = { ...whole, data: whole.data.subarray(0, Math.floor(whole.data.length / 2)) }
+  // The code and the entry's name only: Deno's inflater ends the cut stream early ("inflates to N
+  // of its declared M bytes"), while Node's and Bun's throw ("does not inflate").
   const error = await refused(zip([cut]), "malformed")
-  assertEquals(error.message.startsWith(`zip: "${REGISTER}" inflates to `), true, error.message)
-  assertEquals(error.message.endsWith(` of its declared ${text.length} bytes`), true, error.message)
+  assertEquals(error.message.startsWith(`zip: "${REGISTER}" `), true, error.message)
 })

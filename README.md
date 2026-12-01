@@ -81,7 +81,12 @@ more than one product, extracted from my own apps, with their bugs fixed on the 
 - **Web standards first.** `fetch`, Web Crypto, `ReadableStream`, `Intl` and ES modules. New code
   is written to run unchanged on Deno, Node and Bun, with runtime calls behind adapters in
   `@spy4x/platform`.
-- **Runs where the code allows.** Every package is tested on Deno. `@spy4x/time`,
+- **Runs where the code allows.** Every package is tested on Deno. The unit tests of
+  `@spy4x/bank-statements`, `@spy4x/net`, `@spy4x/search`, `@spy4x/time`, `@spy4x/validation` and
+  the `server` and `universal` parts of `@spy4x/platform` also run on Node and Bun in CI, apart
+  from the files and tests that need Deno itself, that only measure time, or that fail on Node or
+  Bun today, such as money formatting and Bun's time-zone names
+  ([the list, with each reason](infra/scripts/test-runtimes.ts)). `@spy4x/time`,
   `@spy4x/validation` and `@spy4x/caldav` use no `Deno.*` API, so they also run in a browser, untested there.
 - **Expected failures are data.** `validate` returns `{ error, data }`, `send` resolves with
   `ok: false` instead of throwing, and `@spy4x/platform` has `Result`, `ok` and `err` for your code.
