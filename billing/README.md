@@ -20,25 +20,34 @@ Stripe delivers events out of order, `occurredAt` is per second and no ordering,
 can be lost. So treat a subscription event as a signal and store what the provider holds now:
 
 ```ts
-const parsed = await billing.parseEvent(rawBody, request.headers)
-if (!parsed.ok && parsed.reason !== "malformed_payload") {
-  return new Response(null, { status: 400 }) // not signed by Stripe with this secret: refuse it
-}
-if (!parsed.ok) {
-  // Signed by Stripe, but in a shape this package cannot read. Log it and answer 2xx: a 4xx makes
-  // Stripe retry for days.
-  console.error(parsed.message)
+import type { BillingProvider, Subscription } from "@spy4x/billing"
+
+declare const billing: Required<BillingProvider> // from createStripeBilling
+declare function seenEvent(id: string): Promise<boolean>
+declare function saveSubscription(subscription: Subscription): Promise<void>
+declare function recordEvent(id: string): Promise<void>
+
+async function handleWebhook(rawBody: Uint8Array, request: Request): Promise<Response> {
+  const parsed = await billing.parseEvent(rawBody, request.headers)
+  if (!parsed.ok && parsed.reason !== "malformed_payload") {
+    return new Response(null, { status: 400 }) // not signed by Stripe with this secret: refuse it
+  }
+  if (!parsed.ok) {
+    // Signed by Stripe, but in a shape this package cannot read. Log it and answer 2xx: a 4xx
+    // makes Stripe retry for days.
+    console.error(parsed.message)
+    return new Response(null, { status: 200 })
+  }
+  const event = parsed.event
+  if (event === null || await seenEvent(event.id)) return new Response(null, { status: 200 })
+  if ("subscription" in event) {
+    const current = await billing.readSubscription({ subscriptionId: event.subscription.id })
+    if (!current.ok) return new Response(null, { status: 500 }) // Stripe retries the delivery
+    await saveSubscription(current.value) // not `event.subscription`
+  }
+  await recordEvent(event.id)
   return new Response(null, { status: 200 })
 }
-const event = parsed.event
-if (event === null || await seenEvent(event.id)) return new Response(null, { status: 200 })
-if ("subscription" in event) {
-  const current = await billing.readSubscription({ subscriptionId: event.subscription.id })
-  if (!current.ok) return new Response(null, { status: 500 }) // Stripe retries the delivery
-  await saveSubscription(current.value) // not `event.subscription`
-}
-await recordEvent(event.id)
-return new Response(null, { status: 200 })
 ```
 
 ## Modules
