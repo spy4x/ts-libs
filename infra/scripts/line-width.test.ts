@@ -1,0 +1,79 @@
+import { describe, it } from "@std/testing/bdd"
+import { expect } from "@std/expect"
+
+import { isChecked, longAddedLines } from "./line-width.ts"
+
+const long = "x".repeat(101)
+const limit = "x".repeat(100)
+
+/** A `git diff -U0` of one file, with the given hunks. */
+function diffOf(path: string, ...hunks: string[]): string {
+  return [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, ...hunks, ""]
+    .join("\n")
+}
+
+describe("longAddedLines", () => {
+  it("reports an added line over 100 columns with its new line number", () => {
+    const diff = diffOf("net/ip.ts", "@@ -10,0 +11,2 @@", "+short", `+${long}`)
+    expect(longAddedLines(diff)).toEqual([{ path: "net/ip.ts", line: 12, columns: 101 }])
+  })
+
+  it("accepts an added line of exactly 100 columns", () => {
+    expect(longAddedLines(diffOf("net/ip.ts", "@@ -0,0 +1 @@", `+${limit}`))).toEqual([])
+  })
+
+  it("ignores a removed line over 100 columns", () => {
+    expect(longAddedLines(diffOf("net/ip.ts", "@@ -3 +2,0 @@", `-${long}`))).toEqual([])
+  })
+
+  it("counts a character outside the Basic Multilingual Plane as one column", () => {
+    const diff = diffOf("time/README.md", "@@ -0,0 +1 @@", `+${"𝑥".repeat(100)}`)
+    expect(longAddedLines(diff)).toEqual([])
+  })
+
+  it("ignores a Markdown table row, which deno fmt aligns", () => {
+    const diff = diffOf("README.md", "@@ -0,0 +1 @@", `+| ${long} |`)
+    expect(longAddedLines(diff)).toEqual([])
+  })
+
+  it("still checks a line starting with a pipe in a TypeScript file", () => {
+    const diff = diffOf("net/ip.ts", "@@ -0,0 +1 @@", `+| ${long}`)
+    expect(longAddedLines(diff)).toHaveLength(1)
+  })
+
+  it("ignores llms.txt, fixtures and files deno fmt does not format", () => {
+    const diff = [
+      diffOf("llms.txt", "@@ -0,0 +1 @@", `+${long}`),
+      diffOf("server/__fixtures__/a.ts", "@@ -0,0 +1 @@", `+${long}`),
+      diffOf("deno.jsonc", "@@ -0,0 +1 @@", `+${long}`),
+    ].join("")
+    expect(longAddedLines(diff)).toEqual([])
+  })
+
+  it("reads an added line that starts with ++ as content, not as a file header", () => {
+    const diff = diffOf("net/ip.ts", "@@ -0,0 +1,2 @@", "++++ b/llms.txt", `+${long}`)
+    expect(longAddedLines(diff)).toEqual([{ path: "net/ip.ts", line: 2, columns: 101 }])
+  })
+
+  it("ignores a deleted file", () => {
+    const diff = ["--- a/net/ip.ts", "+++ /dev/null", "@@ -1 +0,0 @@", `-${long}`, ""].join("\n")
+    expect(longAddedLines(diff)).toEqual([])
+  })
+})
+
+describe("isChecked", () => {
+  it("checks TypeScript and Markdown outside fixtures", () => {
+    expect(isChecked("net/ip.ts")).toBe(true)
+    expect(isChecked("CONTRIBUTING.md")).toBe(true)
+  })
+
+  it("skips llms.txt, every fixtures and testdata directory, and other file types", () => {
+    for (
+      const path of ["llms.txt", "email/fixtures/a.ts", "infra/scripts/contract-fixtures/a.ts"]
+    ) {
+      expect(isChecked(path)).toBe(false)
+    }
+    expect(isChecked("platform/universal/testdata/a.md")).toBe(false)
+    expect(isChecked(".woodpecker.yml")).toBe(false)
+  })
+})

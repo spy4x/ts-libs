@@ -24,9 +24,9 @@
     "./validation"
   ],
   "tasks": {
-    // Runs `fmt:check`, `lint`, `ts:check`, `doc:examples`, `doc:lint`, `test`, `test:bundle` and
-    // `test:heavy` in parallel and prints only a line per task, plus the output of a task that
-    // failed. See `infra/scripts/check.ts`.
+    // Runs `fmt:check`, `lint`, `lines:check`, `ts:check`, `doc:examples`, `doc:lint`, `test`,
+    // `test:bundle` and `test:heavy` in parallel and prints only a line per task, plus the output
+    // of a task that failed. See `infra/scripts/check.ts`.
     //
     // `check`, `test:integration`, `test:runtimes`, `test:vips` and `demo-video` run through
     // `infra/scripts/heavy.sh`, which takes a slot of the machine-wide limiter in the owner's
@@ -35,6 +35,12 @@
     "check": {
       "command": "bash infra/scripts/heavy.sh deno run --allow-run=deno infra/scripts/check.ts",
       "description": "Format, lint, types, docs and the unit tier; quiet unless something fails"
+    },
+    // Lines this change adds, against the merge base with `origin/main`, are at most 100 columns
+    // (#1066). CI passes the diff in `LINE_WIDTH_DIFF`, since its Deno image has no git.
+    "lines:check": {
+      "command": "deno run --allow-run=git --allow-read --allow-env=LINE_WIDTH_DIFF infra/scripts/line-width.ts",
+      "description": "Fail on an added line over 100 columns"
     },
     // Both tiers, unit first — the order issue #74 asks for. `check` itself stays
     // free of Docker so a package PR can be verified on a machine with no
