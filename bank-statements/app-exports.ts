@@ -2,8 +2,10 @@
  * A household's history read from another money app's export: its accounts, categories, entries
  * and transfers, amounts in minor units. It reads Firefly III's transactions export
  * ({@link parseFireflyIii}), YNAB's "Export budget", the zip or its register CSV
- * ({@link parseYnab}), and Actual Budget's `Export data` zip ({@link parseActualBudget}); every
- * reader returns the same {@link ParsedHistory}.
+ * ({@link parseYnab}), Actual Budget's `Export data` zip ({@link parseActualBudget}), and the CSV
+ * exports of five phone apps: Wallet by BudgetBakers ({@link parseBudgetBakersWallet}), Toshl
+ * ({@link parseToshl}), Spendee ({@link parseSpendee}), Cashew ({@link parseCashew}) and Zenmoney
+ * ({@link parseZenmoney}). Every reader returns the same {@link ParsedHistory}.
  *
  * ```ts
  * import { parseFireflyIii } from "@spy4x/bank-statements/app-exports"
@@ -43,7 +45,23 @@
  * const history = await parseActualBudget(zip, { currency: "EUR" })
  * ```
  *
- * The file comes from a stranger, so `maxBytes` (10 MiB for Firefly III and YNAB, 32 MiB for an
+ * The phone apps write each row's currency, so their readers need none. Each one pairs the two
+ * rows its app writes for a transfer into one {@link HistoryTransfer}, and reads short dates in the
+ * order the file's dates tell, or in `dateOrder`:
+ *
+ * ```ts
+ * import { parseBudgetBakersWallet } from "@spy4x/bank-statements/app-exports"
+ *
+ * const csv = [
+ *   "account;category;currency;amount;ref_currency_amount;type;payment_type;note;date;transfer;" +
+ *   "payee;labels",
+ *   "Cash;Food;EUR;12.34;12.34;Expenses;CASH;Lunch;2024-03-01T12:00:00.000Z;false;Cafe;work",
+ * ].join("\n")
+ * const history = parseBudgetBakersWallet(csv)
+ * // history.entries[0]: { account: "Cash", amount: -1234, currency: "EUR", payee: "Cafe", … }
+ * ```
+ *
+ * The file comes from a stranger, so `maxBytes` (10 MiB for every CSV reader, 32 MiB for an
  * Actual zip) and `maxRows` (100,000) are on by default, a cell is at most 10,000 characters, and
  * no regular expression that can backtrack runs over the input. A zip is read with
  * `DecompressionStream`: an entry is refused before inflating when it declares more than its limit
@@ -56,6 +74,12 @@
 
 export { parseFireflyIii } from "./firefly-iii.ts"
 export { type DateOrder, parseYnab, type ParseYnabOptions } from "./ynab.ts"
+export type { AppExportOptions } from "./app-csv.ts"
+export { parseBudgetBakersWallet } from "./budgetbakers-wallet.ts"
+export { parseToshl } from "./toshl.ts"
+export { parseSpendee } from "./spendee.ts"
+export { parseCashew } from "./cashew.ts"
+export { parseZenmoney } from "./zenmoney.ts"
 export {
   type ActualBudgetOptions,
   DEFAULT_MAX_ACTUAL_BYTES,
