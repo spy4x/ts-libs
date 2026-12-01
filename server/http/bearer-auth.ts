@@ -131,7 +131,7 @@ function sha256Sync(text: string): Uint8Array {
  * `processEnv` of `@spy4x/platform/server/process` on any runtime, or `Deno.env`; there is no
  * default — so an entry point has to opt in at startup and no
  * import can pick up a credential as a side effect. Throws on a missing or empty value, and on
- * one shorter than {@link MIN_BEARER_TOKEN_LENGTH} characters, so a misconfigured server fails at
+ * one shorter than 16 characters, so a misconfigured server fails at
  * startup instead of serving behind a guessable token. The error names the variable, never its
  * value.
  */
