@@ -15,6 +15,24 @@ name alone puts a test in a tier.
 `deno task test` for the unit tier: a plain `deno test` runs the integration files too, since the
 root `test.exclude` leaves out only the vips tier.
 
+The unit tier keeps `--allow-env`: without it, 14 tests fail, among them the platform's env
+adapter, the JSR token check, `createSql` and `requireDbConnection` reading the process
+environment, and the date exports that set a time zone. The email tests no longer need it.
+
+## Running one test: `--filter` and `describe`
+
+`deno test --filter "<text>"` matches the names of top-level tests only. A `describe` block is one
+top-level test, and each `it` inside it is a step, so a filter on an `it` name runs nothing and
+still reports success: `ok | 0 passed | 0 failed | 3 filtered out`. Filter on the `describe` name
+(it runs every `it` in that block), or run the whole file:
+
+```bash
+deno task test --filter "projectName" infra/scripts/services.test.ts   # one describe block
+deno task test infra/scripts/services.test.ts                          # the whole file
+```
+
+A filtered run that says `0 passed` tested nothing: read the count before you trust the result.
+
 ## Running the integration tier
 
 ```bash
@@ -30,8 +48,18 @@ deno task test:integration server/outbox/postgres-repository.integration.test.ts
 deno task test:integration --filter "removeProcessed" server/outbox/
 ```
 
-`infra/compose.integration.yml` defines the containers under the compose project `ts-libs-it`.
-Every port is bound to `127.0.0.1`, in the 5xxxx range.
+A `--filter` here matches a `describe` name, as above: `removeProcessed against a real server` is
+one.
+
+Each checkout runs its own stack, so worktrees can run the tier at the same time and
+`services:down` in one never stops another's containers. The `services:*` tasks
+(`infra/scripts/services.ts`) name the compose project `ts-libs-it-<folder>-<hash>` after the
+checkout's folder and path, and print it; `TS_LIBS_IT_PROJECT=ts-libs-it-<name>` overrides it, for
+example to run two stacks from one checkout. An override must start with `ts-libs-it-`, so
+`services:down`, which drops the project's volumes, can never remove another project. Every port is bound to `127.0.0.1` on a port Docker picks, so two
+stacks never clash on ports. `deno task test:integration` reads those ports back with
+`docker compose ps` and passes them to the tests through the variables below, for each one not set
+already. A plain `deno test` of an integration file does not, so run the tier through the task.
 
 ## Writing an integration test
 
@@ -45,7 +73,7 @@ await requireReachable(settings.address) // fails loudly when the container is n
 const schema = uniqueIdentifier("it_db") // unique per run
 ```
 
-Three rules, because several worktrees share the same containers:
+Three rules, because every file of a run, and every rerun, shares the same containers:
 
 - **Fail loudly, never skip.** Call `requireReachable` before touching a service. No `ignore`, no
   early `return`, no `try`/`catch` that turns a missing container into a pass.
@@ -59,8 +87,9 @@ A test that needs a real folder calls `createScratchFolder(prefix)`, which creat
 `.volumes/it/<prefix>_<suffix>` inside the tier's write grant, and `removeScratchFolder(path)` in
 its `finally`. `Deno.makeTempDir()` is refused: it writes outside `.volumes`.
 
-Addresses come from one environment variable each, defaulting to the compose file; CI sets them
-to the Woodpecker service names:
+Addresses come from one environment variable each. Locally `deno task test:integration` sets them
+to this checkout's stack; CI sets them to the Woodpecker service names. The harness defaults below
+are the fixed ports the compose file used before #1055, kept for a stack you point at by hand:
 
 ```
 TS_LIBS_IT_POSTGRES_URL          postgres://…@127.0.0.1:55432/…
