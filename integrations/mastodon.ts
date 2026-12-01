@@ -40,7 +40,7 @@
  */
 
 import { type } from "arktype"
-import { validatePublicUrl } from "@spy4x/net/url-policy"
+import { checkPublicOrigin } from "./_public-host.ts"
 import {
   createJsonTransport,
   failure,
@@ -162,24 +162,13 @@ const prepare = (options: MastodonClientOptions, token: unknown, required: boole
  * operator-entered `instanceUrl` cannot reach a private network. The DNS lookup gets the request
  * timeout. A caller that passes `fetch` owns this check. Returns why it failed, or `undefined`.
  */
-const checkPublicHost = async (
+const checkPublicHost = (
   origin: string,
   options: MastodonClientOptions,
-): Promise<string | undefined> => {
-  if (options.fetch !== undefined) return undefined
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("timed out")), options.requestTimeoutMs ?? 30_000)
-  })
-  try {
-    await Promise.race([validatePublicUrl(origin, { allowHttp: false }), deadline])
-    return undefined
-  } catch {
-    return "invalid options: instanceUrl must be a public address that resolves in time"
-  } finally {
-    clearTimeout(timer)
-  }
-}
+): Promise<string | undefined> =>
+  options.fetch !== undefined
+    ? Promise.resolve(undefined)
+    : checkPublicOrigin(origin, "instanceUrl", options.requestTimeoutMs ?? 30_000)
 
 const headersFor = (token: string | undefined): Headers => {
   const headers = new Headers({ Accept: "application/json" })
@@ -199,8 +188,6 @@ export const postMastodonStatus = async (
 ): Promise<MastodonPostResult> => {
   const prepared = prepare(options, options?.accessToken, true)
   if (typeof prepared === "string") return failure(prepared)
-  const hostError = await checkPublicHost(prepared.origin, options)
-  if (hostError !== undefined) return failure(hostError)
   const input = PostInput({
     status: options.status,
     idempotencyKey: options.idempotencyKey,
@@ -208,6 +195,8 @@ export const postMastodonStatus = async (
     ...(options.visibility === undefined ? {} : { visibility: options.visibility }),
   })
   if (input instanceof type.errors) return failure(`invalid status: ${input.summary}`)
+  const hostError = await checkPublicHost(prepared.origin, options)
+  if (hostError !== undefined) return failure(hostError)
 
   const headers = headersFor(options.accessToken)
   headers.set("Content-Type", "application/json")
