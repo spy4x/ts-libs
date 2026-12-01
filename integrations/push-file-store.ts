@@ -192,13 +192,23 @@ function checkedSubscription(value: unknown): PushSubscriptionJson {
   }
   // `URL` has already turned every spelling of an IPv4 address (`0x7f000001`) into dotted form.
   const host = url.hostname.replace(/^\[|\]$/g, "")
-  if (isLocalHostname(host) || (parseIp(host) !== null && !isPublicAddress(host))) {
+  if (isLocalHostname(host) || !isPublicName(host)) {
     throw new PushFileStoreError(
       "invalid-subscription",
       "a push subscription needs a public endpoint",
     )
   }
   return parsed
+}
+
+/**
+ * False for a host the send would refuse anyway: a non-public address, a single label
+ * (`router`), a name ending in a dot, or one under `.internal`, the private-use name space.
+ */
+function isPublicName(host: string): boolean {
+  if (parseIp(host) !== null) return isPublicAddress(host)
+  const lower = host.toLowerCase()
+  return lower.includes(".") && !lower.endsWith(".") && !/(^|\.)internal$/.test(lower)
 }
 
 /**
