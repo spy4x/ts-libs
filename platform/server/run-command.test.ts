@@ -320,7 +320,7 @@ describe("killGroup", () => {
     Object.defineProperty(Deno, "Command", {
       value: function (_program: string, options: unknown) {
         seen.push(options)
-        return { pid: 1, kill() {}, output: () => Promise.resolve({ success: true, code: 0 }) }
+        return { pid: 999999, kill() {}, output: () => Promise.resolve({ success: true, code: 0 }) }
       },
     })
     try {

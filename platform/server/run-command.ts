@@ -24,7 +24,9 @@
  * `killGroup: true` to start the child as the leader of a new process group and signal the whole
  * group on abort: `SIGTERM`, then `SIGKILL` after {@link KILL_GRACE_MS} for a member that ignores
  * it, and `SIGKILL` again once the child is gone, for a member that closed its pipes. A grandchild
- * that starts a session of its own leaves the group and is not reached. POSIX only.
+ * that starts a session of its own leaves the group and is not reached. POSIX only. On Deno the
+ * group kill needs the whole `--allow-run`; under a scoped one the abort kills only the child, as
+ * without `killGroup`.
  *
  * The spawner is injected. The root `test` task grants no `--allow-run`, so the tests pass a fake
  * shaped like `Deno.Command`. The default spawner is `new Deno.Command(...)` on Deno and
@@ -106,7 +108,8 @@ export interface RunCommandOptions {
   signal?: AbortSignal
   /**
    * Start the child as the leader of a new process group, so the abort reaches everything it
-   * started, such as both sides of a pipe in `bash -c`. POSIX only. Off by default.
+   * started, such as both sides of a pipe in `bash -c`. POSIX only. Off by default. On Deno the
+   * group kill needs the whole `--allow-run`; under a scoped one the abort kills only the child.
    */
   killGroup?: boolean
   /** Spawner override, for tests. Defaults to `new Deno.Command(...)`, or {@link nodeSpawner}. */
