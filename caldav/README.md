@@ -21,6 +21,11 @@ or during the call, the call rejects with the signal's reason; the client's own 
 returns a `Timeout` result.
 
 ```ts
+import type { CalDavClient } from "@spy4x/caldav"
+
+declare const client: CalDavClient, calendarUrl: string, url: string
+const controller = new AbortController()
+
 const objects = await client.listObjects(calendarUrl, {
   component: "VTODO",
   signal: AbortSignal.timeout(5_000),

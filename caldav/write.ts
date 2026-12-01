@@ -134,16 +134,18 @@
  * out of space, and the write succeeds once room is made.
  *
  * ```ts
+ * import { createCalDavClient } from "@spy4x/caldav"
+ * import { createOutbox, type OutboxLock, type OutboxStore } from "@spy4x/realtime/outbox"
+ *
+ * interface Task { id: string; title: string; version: number }
+ * type TaskPatch = Partial<Task>
+ * declare const serverUrl: string, auth: { username: string; password: string }
+ * declare const options: Omit<CalDavWriteOptions<TaskPatch, Task>, "writer"> // the app's mapping
+ * declare const store: OutboxStore<TaskPatch, Task>, lock: OutboxLock
+ *
  * const writer = createCalDavClient({ serverUrl, auth }) // or an adapter with the same results
- * const transport = createCalDavWriteTransport({
- *   writer,
- *   calendarUrl,
- *   urlOf,
- *   etagOf,
- *   toIcs,
- *   toEntity,
- * })
- * const outbox = createOutbox({ store, ...transport, lock, canSend })
+ * const transport = createCalDavWriteTransport({ writer, ...options })
+ * const outbox = createOutbox({ store, ...transport, lock, canSend: () => navigator.onLine })
  * ```
  *
  * @module
@@ -169,8 +171,11 @@ export type CalDavWriter = Pick<
 
 /** What the queue sends for one entry. Same shape as the outbox's `OutboxCommand`. */
 export interface CalDavWriteCommand<P> {
+  /** Whether the write makes, changes or removes the object. */
   kind: "create" | "update" | "delete"
+  /** The app's id of the entity the object holds. */
   entityId: string
+  /** The app's data for the write. */
   payload: P
   /** The version the write is based on; `0` for a create. */
   baseVersion: number
@@ -199,6 +204,7 @@ export type CalDavSendFailure =
 
 /** The error {@link CalDavWriteTransport.send} throws; carries what the server answered. */
 export class CalDavWriteError extends Error {
+  /** Makes the error from how the queue reads the failure and the client's own error. */
   constructor(readonly failure: CalDavSendFailure, readonly caused: CalDavError) {
     super(caused.message)
     this.name = "CalDavWriteError"
@@ -207,6 +213,7 @@ export class CalDavWriteError extends Error {
 
 /** What an app supplies to turn a queue entry into a CalDAV request. */
 export interface CalDavWriteOptions<P, S> {
+  /** What sends the requests: a CalDAV client, or a relay adapter with the same results. */
   writer: CalDavWriter
   /**
    * The calendar a new object goes into. May be path-only (`/dav/cal/me/tasks/`) when the writer
