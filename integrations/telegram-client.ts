@@ -244,6 +244,8 @@ type Attempt<T> =
   | (Omit<TelegramFailure, "attempts"> & {
     retryable: boolean
     retryAfterMs?: number
+    /** Set when the call was aborted before this attempt sent anything: it is not counted. */
+    unsent?: true
   })
 
 /**
@@ -318,8 +320,8 @@ export class TelegramClient {
     if (run.result.ok) {
       return { ...run.result, attempts: run.attempts }
     }
-    const { code, message, status } = run.result
-    return { ok: false, code, message, status, attempts: run.attempts }
+    const { code, message, status, unsent } = run.result
+    return { ok: false, code, message, status, attempts: run.attempts - (unsent ? 1 : 0) }
   }
 
   /** The bot itself; a cheap way to check the token works. */
@@ -372,7 +374,7 @@ export class TelegramClient {
     callerSignal: AbortSignal | undefined,
   ): Promise<Attempt<T>> {
     if (callerSignal?.aborted) {
-      return { ok: false, code: `aborted`, message: `call aborted`, retryable: false }
+      return { ok: false, code: `aborted`, message: `call aborted`, retryable: false, unsent: true }
     }
     const timeout = AbortSignal.timeout(timeoutMs)
     try {
@@ -433,7 +435,8 @@ export function abortableSleep(ms: number, signal: AbortSignal, wait?: Sleeper):
     }
     signal.addEventListener(`abort`, done, { once: true })
     const timer = wait ? undefined : setTimeout(done, ms)
-    if (wait) settle(wait(ms)).then(done, done)
+    // A `wait` that throws at once ends the wait too, so the listener is removed.
+    if (wait) settle(Promise.resolve().then(() => wait(ms))).then(done, done)
   })
 }
 
