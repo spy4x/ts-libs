@@ -10,8 +10,7 @@
  * Entry points, READMEs and the files entry points re-export from, whose code examples do not
  * type-check yet.
  */
-export const PENDING_EXAMPLES: string[] = [
-]
+export const PENDING_EXAMPLES: string[] = []
 
 /** Source files where `deno doc --lint` over every entry point still reports an error. */
 export const PENDING_LINT: string[] = [
