@@ -48,7 +48,7 @@
  *
  * declare const req: Request
  * declare const socketAddress: string // the connection's own peer address
- * const CLOUDFLARE =["173.245.48.0/20", "104.16.0.0/13", "2400:cb00::/32"] // … and the rest of the full list
+ * const CLOUDFLARE = ["173.245.48.0/20", "104.16.0.0/13", "2400:cb00::/32"] // … and the rest of the full list
  *
  * // Traefik writes X-Real-IP (the address that connected to it); believe CF-Connecting-IP only when
  * // that address is a Cloudflare edge.

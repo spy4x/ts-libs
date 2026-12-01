@@ -117,7 +117,7 @@ export interface ProductGroupJsonLd {
   description?: string
   /** The canonical absolute address of the item's page. */
   url: string
-  /** The item's `sku`, shared by every variant. */
+  /** The group's id: the product's `sku`. */
   productGroupID: string
   /** The brand. */
   brand?: { "@type": "Brand"; name: string }
