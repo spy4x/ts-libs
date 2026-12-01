@@ -200,7 +200,9 @@ const PROTOTYPE_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype))
  * A copy of a JSON value with every key named after an `Object.prototype` member removed, at every
  * depth: `__proto__`, `constructor`, `toString` and the rest. arktype's undeclared-key deletion
  * keeps those names, and `JSON.parse` makes them own keys, so they would otherwise reach storage.
- * A settings schema therefore cannot declare a key with one of these names.
+ * A settings schema therefore cannot declare a key with one of these names. A non-plain object
+ * such as a `Date` is kept as it is here; the schema's undeclared-key deletion copies it, so a
+ * resolved value still never shares one with the defaults.
  */
 function withoutPrototypeNames(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutPrototypeNames)
