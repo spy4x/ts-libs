@@ -186,4 +186,17 @@ describe("registerCqrsTools", () => {
     const both = { ...tool, command: AddNote, query: GetNote } as never
     assertThrows(() => reg({ commands, tools: [both] }), Error, "exactly one of")
   })
+
+  it("registers none of the list when a later tool is misconfigured", async () => {
+    const server = createMcpServer<Caller>({ name: "x", version: "1" })
+    const good = { name: "good", description: "d", input: type({ a: "string" }), command: AddNote }
+    const bad = { ...good, name: "bad", input: type("string"), command: AddNote }
+    assertThrows(
+      () => registerCqrsTools(server, { commands: new CommandBus(), tools: [good, bad] }),
+      Error,
+      "must be an object type",
+    )
+    const answer = await server.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" })
+    assertEquals(((answer as JsonRpcResponse).result as { tools: unknown[] }).tools, [])
+  })
 })

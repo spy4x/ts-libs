@@ -68,11 +68,12 @@ export interface McpCqrsOptions<C> {
  *
  * @throws {Error} At registration, when a tool names both or neither of `command` and `query`, the
  * bus it needs or the `scopes` function is missing, or its `input` has no JSON Schema object form
- * (a non-object type, or a `Date` or other value JSON cannot carry).
+ * (a non-object type, or a `Date` or other value JSON cannot carry). Every tool is checked before
+ * any is registered, so a misconfigured tool leaves the server without any of the list.
  */
 export function registerCqrsTools<C>(server: McpServer<C>, options: McpCqrsOptions<C>): void {
-  for (const tool of options.tools) {
-    const { name, input, scope } = tool
+  const checked = options.tools.map((tool) => {
+    const { name, scope } = tool
     if ((tool.command === undefined) === (tool.query === undefined)) {
       throw new Error(`Tool ${name}: name exactly one of command and query`)
     }
@@ -81,17 +82,21 @@ export function registerCqrsTools<C>(server: McpServer<C>, options: McpCqrsOptio
     if (scope !== undefined && !options.scopes) {
       throw new Error(`Tool ${name}: has a scope, but no scopes function is given`)
     }
+    return { tool, bus, inputSchema: inputSchemaOf(name, tool.input) }
+  })
+  const scopes = options.scopes
+  for (const { tool, bus, inputSchema } of checked) {
+    const { name, input, scope } = tool
     const Message = (tool.command ?? tool.query) as new (data: unknown) => Command<
       unknown,
       unknown
     >
-    const scopes = options.scopes
 
     server.tool({
       name,
       ...(tool.title === undefined ? {} : { title: tool.title }),
       description: tool.description,
-      inputSchema: inputSchemaOf(name, input),
+      inputSchema,
       ...(tool.annotations === undefined ? {} : { annotations: tool.annotations }),
     }, async (args, context) => {
       if (scope !== undefined) {
