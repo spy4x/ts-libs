@@ -171,8 +171,11 @@ function bitLength(bytes: Uint8Array): number {
   return bits
 }
 
-/** Decode base64url, which is what JWK uses: `-_` for `+/`, and no padding. */
-function base64UrlDecode(value: string): Uint8Array {
+/**
+ * Decode base64url, which is what JWK uses: `-_` for `+/`, and no padding. Padded input decodes
+ * too, as `@std/encoding` allows; exported for its test only, this module is no entry point.
+ */
+export function base64UrlDecode(value: string): Uint8Array {
   try {
     return decodeBase64Url(value)
   } catch {
