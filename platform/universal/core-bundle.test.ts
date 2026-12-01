@@ -8,8 +8,8 @@
  * entry in `testdata/` is bundled the way an app's build bundles an island, with
  * `deno bundle --platform browser --minify`, as preact-components' bundle-size check does.
  *
- * Runs on its own with `--allow-run=deno`, as the `test:bundle` task in `deno.jsonc`; the `test`
- * task leaves it out.
+ * Runs on its own with `--allow-run=deno`, through the `test:bundle` task in `deno.jsonc`; the
+ * `test` task leaves it out.
  *
  * @module
  */
