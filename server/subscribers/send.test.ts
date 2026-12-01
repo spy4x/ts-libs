@@ -236,21 +236,28 @@ describe("sendIssue", () => {
     expect(lock).toBeDefined()
   })
 
-  it("keeps the run's error as the cause when releasing the lock also fails", async () => {
+  it("throws both errors, unchanged, when releasing the lock also fails", async () => {
     const { log, input } = setup()
     const runError = new Error("disk full")
+    // Frozen and with a cause of its own: the adapter's error must come through as it was.
+    const adapterCause = new Error("connection reset")
+    const releaseError = Object.freeze(new Error("lock lost", { cause: adapterCause }))
     const broken: SendLog = {
       ...log,
       record: () => Promise.reject(runError),
       lock: async (issue) => {
         const held = await log.lock(issue)
-        return held && { release: () => Promise.reject(new Error("lock lost")) }
+        return held && { release: () => Promise.reject(releaseError) }
       },
     }
     const error = await sendIssue(input([await row(ONE)]), broken).catch((e) => e)
-    expect(error).toBeInstanceOf(Error)
-    expect(error.message).toBe("lock lost")
+    expect(error).toBeInstanceOf(AggregateError)
+    expect(error.errors).toEqual([runError, releaseError])
+    expect(error.errors[0]).toBe(runError)
+    expect(error.errors[1]).toBe(releaseError)
     expect(error.cause).toBe(runError)
+    expect(releaseError.cause).toBe(adapterCause)
+    expect(runError.cause).toBeUndefined()
   })
 
   it("rejects after every mail went out when the lock was lost, and a retry mails nobody", async () => {

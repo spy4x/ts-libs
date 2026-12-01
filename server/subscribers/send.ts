@@ -75,8 +75,9 @@ export type SendIssueResult =
  * It can also reject after every mail went out: releasing the lock rejects when the adapter finds
  * the lock was lost meanwhile. The marks are recorded by then, so retrying on that rejection mails
  * nobody twice as long as the log is intact; a caller that retries by sending the issue some other
- * way does send it twice. When the run throws and the release rejects too, the release's error is
- * thrown with the run's error as its `cause`.
+ * way does send it twice. When the run throws and the release rejects too, it throws an
+ * `AggregateError` whose `errors` are the run's error and then the release's, and whose `cause` is
+ * the run's error; neither original error is changed.
  */
 export async function sendIssue(input: SendIssueInput, log: SendLog): Promise<SendIssueResult> {
   const lock = await log.lock(input.issue)
@@ -86,9 +87,11 @@ export async function sendIssue(input: SendIssueInput, log: SendLog): Promise<Se
     result = await sendLocked(input, log)
   } catch (sendError) {
     await lock.release().catch((releaseError) => {
-      throw releaseError instanceof Error && releaseError.cause === undefined
-        ? Object.assign(releaseError, { cause: sendError })
-        : new Error("releasing the send lock failed after the send failed", { cause: sendError })
+      throw new AggregateError(
+        [sendError, releaseError],
+        "the send failed, and releasing its lock failed too",
+        { cause: sendError },
+      )
     })
     throw sendError
   }
