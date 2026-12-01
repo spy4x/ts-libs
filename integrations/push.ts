@@ -276,6 +276,9 @@ export const createWebPushSender = async (
     // fires no event, so the deadline would never reject.
     const caller = pushOptions.signal
     if (caller?.aborted) return fail(CANCELLED)
+    // Checked before the timer, which a negative or NaN delay would fire at once; and before
+    // `safeFetch`, so the only option it can refuse below is the endpoint.
+    if (badTimeout) return fail(badTimeout)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     const signal = caller ? AbortSignal.any([controller.signal, caller]) : controller.signal
@@ -299,8 +302,6 @@ export const createWebPushSender = async (
         "Authorization": authorization,
       }
       if (pushOptions.topic !== undefined) headers["Topic"] = pushOptions.topic
-      // Checked here, so the only option `safeFetch` can refuse below is the endpoint.
-      if (badTimeout) return fail(badTimeout)
       try {
         new Headers(headers)
       } catch {
