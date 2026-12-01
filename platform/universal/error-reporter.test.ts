@@ -1,5 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { assertLinearGrowth } from "@integration-testing"
 import {
   createErrorReporter,
   type ErrorReporterOptions,
@@ -294,34 +295,35 @@ describe("a report's free text", () => {
     expect(String(sent[0].init.body)).not.toContain("TYPEX")
   })
 
-  it("masks a 100,000-character message in under a second, cut to a fixed length", async () => {
-    const { sent, reporter } = setup()
-    const error = new Error("a-".repeat(50_000))
-    error.stack = `Error: x\n    at ${"b-".repeat(400)} (https://app.example.com/a.js:1:1)`
+  it("masks a 100,000-character message in linear time, cut to a fixed length", async () => {
+    const reportOf = async (size: number) => {
+      const { sent, reporter } = setup()
+      const error = new Error("a-".repeat(size / 2))
+      error.stack = `Error: x\n    at ${"b-".repeat(400)} (https://app.example.com/a.js:1:1)`
+      await reporter.report(error)
+      return sent
+    }
+    await assertLinearGrowth(reportOf, { small: 10_000, large: 100_000 })
 
-    const started = performance.now()
-    await reporter.report(error)
-    const elapsed = performance.now() - started
-
-    expect(elapsed).toBeLessThan(1000)
+    const sent = await reportOf(100_000)
     const value = eventOf(sent[0]).exception.values[0]
     expect(value.value.length).toBeLessThanOrEqual(4000)
     expect(value.stacktrace.frames[0].function.length).toBeLessThanOrEqual(200)
   })
 
-  it("reads a 400,000-character stack in under a second, keeping at most 50 frames", async () => {
+  it("reads a stack in linear time, keeping at most 50 frames", async () => {
+    await assertLinearGrowth(async (size) => {
+      const slow = new Error("x")
+      slow.stack = "@:".repeat(size / 2)
+      await setup().reporter.report(slow)
+    }, { small: 40_000, large: 400_000 })
+
     const { sent, reporter } = setup()
-    const slow = new Error("x")
-    slow.stack = "@:".repeat(200_000)
     const deep = new Error("y")
     deep.stack = `Error: y\n${"    at f (https://app.example.com/a.js:1:1)\n".repeat(80)}`
-
-    const started = performance.now()
-    await reporter.report(slow)
-    expect(performance.now() - started).toBeLessThan(1000)
     await reporter.report(deep)
 
-    expect(eventOf(sent[1]).exception.values[0].stacktrace.frames.length).toBe(50)
+    expect(eventOf(sent[0]).exception.values[0].stacktrace.frames.length).toBe(50)
   })
 })
 
@@ -490,16 +492,22 @@ describe("scrubUrl", () => {
     expect(scrubUrl("https://app:12/x/REST@db/app")).toBe("https://app:12/x/REST@db/app")
   })
 
-  it("checks 100,000 characters of colons and slashes in under a second", () => {
-    const started = performance.now()
+  it("checks colons and slashes in linear time", async () => {
     for (const scheme of ["a", "https"]) {
-      scrubUrl(`${scheme}://${":".repeat(100_000)}`)
-      scrubUrl(`${scheme}://x/${":".repeat(100_000)}`)
-      scrubUrl(`${scheme}://x:${"/".repeat(100_000)}`)
-      scrubUrl(`${scheme}://x:1/${"@".repeat(100_000)}`)
+      const shapes = [
+        (size: number) => `${scheme}://${":".repeat(size)}`,
+        (size: number) => `${scheme}://x/${":".repeat(size)}`,
+        (size: number) => `${scheme}://x:${"/".repeat(size)}`,
+        (size: number) => `${scheme}://x:1/${"@".repeat(size)}`,
+      ]
+      for (const shape of shapes) {
+        await assertLinearGrowth((size) => scrubUrl(shape(size)), {
+          small: 10_000,
+          large: 100_000,
+          label: shape(4),
+        })
+      }
     }
-
-    expect(performance.now() - started).toBeLessThan(1000)
   })
 })
 
@@ -570,49 +578,48 @@ describe("scrubText", () => {
   })
 
   for (const [name, space] of [["spaces", " "], ["tabs", "\t"]]) {
-    it(`masks an address followed by 4,000 ${name} in under a second`, () => {
-      const started = performance.now()
-      scrubText(`invalid redirect a://a:${space.repeat(4000)}`)
-
-      expect(performance.now() - started).toBeLessThan(1000)
+    it(`masks an address followed by ${name} in linear time`, async () => {
+      await assertLinearGrowth(
+        (size) => scrubText(`invalid redirect a://a:${space.repeat(size)}`),
+        {
+          small: 400,
+          large: 4000,
+        },
+      )
     })
   }
 
-  it("matches 100,000 characters of the worst shapes with each new pattern in under a second", () => {
+  it("matches the worst shapes with each new pattern in linear time", async () => {
     const inputs = [
-      ...`=,;:"'({ \t`.split("").map((c) => c.repeat(100_000)),
-      ...["a:", "a=", "=a:", "a://a: ", "a://a:\t", "_a://", "//a:", " a:/"].map((unit) =>
-        unit.repeat(100_000 / unit.length)
+      ...`=,;:"'({ \t`.split("").map((c) => (size: number) => c.repeat(size)),
+      ...["a:", "a=", "=a:", "a://a: ", "a://a:\t", "_a://", "//a:", " a:/"].map(
+        (unit) => (size: number) => unit.repeat(size / unit.length),
       ),
-      `a://a:${" ".repeat(100_000)}`,
+      (size: number) => `a://a:${" ".repeat(size)}`,
     ]
-    const slow: string[] = []
     for (const pattern of [SPACE_IN_PASSWORD, SCHEMELESS_CREDENTIALS]) {
       for (const input of inputs) {
-        const started = performance.now()
-        input.replace(pattern, "")
-        const elapsed = performance.now() - started
-        if (elapsed > 1000) slow.push(`${pattern.source} on ${JSON.stringify(input.slice(0, 8))}`)
+        await assertLinearGrowth((size) => input(size).replace(pattern, ""), {
+          small: 10_000,
+          large: 100_000,
+          label: `${pattern.source} on ${JSON.stringify(input(8))}`,
+        })
       }
     }
-
-    expect(slow).toEqual([])
   })
 
-  it("masks 100,000 characters of the new shapes, cut to 4,000, in under a second", () => {
-    const started = performance.now()
+  it("masks the new shapes, cut to 4,000 characters, in linear time", async () => {
     for (const unit of ["a:", "a://a: ", 'password="', "_a://", "a ", "//a:"]) {
-      scrubText(unit.repeat(100_000 / unit.length))
+      await assertLinearGrowth((size) => scrubText(unit.repeat(size / unit.length)), {
+        small: 10_000,
+        large: 100_000,
+        label: unit,
+      })
     }
-
-    expect(performance.now() - started).toBeLessThan(1000)
   })
 
-  it("masks 4,000 characters of repeated secret names in under 200 ms", () => {
-    const started = performance.now()
-    scrubText("otp-".repeat(1000))
-
-    expect(performance.now() - started).toBeLessThan(200)
+  it("masks repeated secret names in linear time", async () => {
+    await assertLinearGrowth((size) => scrubText("otp-".repeat(size)), { small: 100, large: 1000 })
   })
 
   it("masks a secret value whose name holds more than 40 characters before the secret word", () => {
@@ -1219,11 +1226,20 @@ describe("scrubCommand", () => {
     expect(scrubCommand("echo x-secret-y > k")).toBe("echo x-secret-y > k")
   })
 
-  it("masks 4,000 characters of repeated flags and names in under 200 ms", () => {
-    const started = performance.now()
-    scrubCommand("--token-".repeat(500))
-    scrubCommand("a_key_".repeat(700))
-    scrubCommand(`mysql ${" -x".repeat(1300)}`)
-    expect(performance.now() - started).toBeLessThan(200)
+  it("masks repeated flags and names in linear time", async () => {
+    // Sizes in characters, below the 4,000 that `scrubText` cuts to: past the cut, a quadratic
+    // pattern would look capped.
+    const shapes = [
+      (size: number) => "--token-".repeat(size / 8),
+      (size: number) => "a_key_".repeat(size / 6),
+      (size: number) => `mysql ${" -x".repeat(size / 3)}`,
+    ]
+    for (const shape of shapes) {
+      await assertLinearGrowth((size) => scrubCommand(shape(size)), {
+        small: 390,
+        large: 3_900,
+        label: shape(8),
+      })
+    }
   })
 })

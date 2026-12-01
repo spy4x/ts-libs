@@ -547,8 +547,9 @@ describe("total deadline", () => {
     assertEquals(error.timeoutMs, 60)
     assertEquals(error.message, "Body read exceeded its 60ms deadline")
     assertEquals(cancelled, 1, "the dripping body must be cancelled")
-    // Generous for a loaded machine; the deadline is 60ms.
-    assertEquals(elapsed < 1_000, true, `took ${elapsed}ms`)
+    // Five seconds of slack for a loaded machine. The deadline is 60ms; without it the drip ends
+    // after 2 seconds and the read succeeds, which the error kind above already catches.
+    assertEquals(elapsed < 5_000, true, `took ${elapsed}ms`)
   })
 
   it("reports a stall when the stall budget runs out first", async () => {

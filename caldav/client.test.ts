@@ -1093,14 +1093,15 @@ describe("calendar subscriptions", () => {
 describe("a caller's signal", () => {
   it("rejects at once with the signal's reason when it aborts mid-request, and aborts the fetch", async () => {
     // The client's timeout is far away, so only the caller's signal can end the call in time.
-    const { client, seen } = setup(() => new Promise<Response>(() => {}), { timeoutMs: 3_000 })
+    // Five seconds of slack for a loaded machine, against a timeout six times as far.
+    const { client, seen } = setup(() => new Promise<Response>(() => {}), { timeoutMs: 30_000 })
     const caller = new AbortController()
     const reason = new Error("the user left")
     const started = Date.now()
     const pending = client.getObject(TASK, { signal: caller.signal })
     setTimeout(() => caller.abort(reason), 10)
     assertStrictEquals(await assertRejects(() => pending), reason)
-    assert(Date.now() - started < 1_000, "the call waited for the client's timeout")
+    assert(Date.now() - started < 5_000, "the call waited for the client's timeout")
     assert(seen[0].signal?.aborted, "the fetch was not aborted, so its socket stays open")
   })
 
@@ -1108,7 +1109,7 @@ describe("a caller's signal", () => {
     const { client } = setup(
       () =>
         new Response(new ReadableStream<Uint8Array>({ pull: () => new Promise<void>(() => {}) })),
-      { timeoutMs: 3_000 },
+      { timeoutMs: 30_000 },
     )
     const caller = new AbortController()
     const reason = new Error("the user left")
@@ -1116,7 +1117,7 @@ describe("a caller's signal", () => {
     const pending = client.getObject(TASK, { signal: caller.signal })
     setTimeout(() => caller.abort(reason), 10)
     assertStrictEquals(await assertRejects(() => pending), reason)
-    assert(Date.now() - started < 1_000, "the call waited for the client's timeout")
+    assert(Date.now() - started < 5_000, "the call waited for the client's timeout")
   })
 
   it("rejects every method with the reason of an already aborted signal, sending nothing", async () => {
@@ -1206,13 +1207,14 @@ describe("limits", () => {
     const started = Date.now()
     const error = failure(await client.getObject(TASK))
     assertEquals(error.code, CalDavErrorCode.Timeout)
-    assert(Date.now() - started < 1000, "the call outlived its deadline")
+    // Five seconds of slack for a loaded machine; without the deadline the trickle never ends.
+    assert(Date.now() - started < 5_000, "the call outlived its deadline")
     assert(seen[0].signal?.aborted, "the fetch was not aborted, so its socket stays open")
   })
 
   it("times out a body that stalls past the call deadline, even when it ignores the fetch's signal", async () => {
-    // The body sends nothing for well past the deadline, then ends. It never watches the fetch's
-    // signal, so only the body reader's own deadline can stop the read in time.
+    // The body sends nothing for ten seconds, then ends. It never watches the fetch's signal, so
+    // only the body reader's own deadline can stop the read in time. Without it the read succeeds.
     let timer: ReturnType<typeof setTimeout> | undefined
     const { client } = setup(
       () =>
@@ -1223,7 +1225,7 @@ describe("limits", () => {
                 timer = setTimeout(() => {
                   controller.close()
                   resolve()
-                }, 600)
+                }, 10_000)
               }),
             cancel: () => clearTimeout(timer),
           }),
@@ -1233,11 +1235,11 @@ describe("limits", () => {
     )
     const started = Date.now()
     assertEquals(failure(await client.getObject(TASK)).code, CalDavErrorCode.Timeout)
-    assert(Date.now() - started < 400, "the call outlived its deadline")
+    assert(Date.now() - started < 5_000, "the call outlived its deadline")
   })
 
   it("times out a trickle past the call deadline, even when it ignores the fetch's signal", async () => {
-    // One byte every 5 ms, far inside any per-chunk budget, ending only after 600 ms: a stall
+    // One byte every 5 ms, far inside any per-chunk budget, ending only after ten seconds: a stall
     // budget alone lets it finish, so only a whole-read deadline stops it at 60 ms.
     let sent = 0
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -1248,7 +1250,7 @@ describe("limits", () => {
             pull: (controller) =>
               new Promise<void>((resolve) => {
                 timer = setTimeout(() => {
-                  if (++sent > 120) controller.close()
+                  if (++sent > 2_000) controller.close()
                   else controller.enqueue(new TextEncoder().encode("X"))
                   resolve()
                 }, 5)
@@ -1261,7 +1263,7 @@ describe("limits", () => {
     )
     const started = Date.now()
     assertEquals(failure(await client.getObject(TASK)).code, CalDavErrorCode.Timeout)
-    assert(Date.now() - started < 400, "the call outlived its deadline")
+    assert(Date.now() - started < 5_000, "the call outlived its deadline")
   })
 
   it("times out a request that never answers", async () => {

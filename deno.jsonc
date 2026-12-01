@@ -151,9 +151,11 @@
     // Stdlib. Nothing else may be added without naming the issue that needs it.
     "@std/assert": "jsr:@std/assert@1.0.19",
     "@std/expect": "jsr:@std/expect@1.0.20",
-    // `@std/testing` has no "." export — only subpaths — so only the one
-    // subpath in use is mapped; a bare `@std/testing` entry has no importer.
+    // `@std/testing` has no "." export — only subpaths — so only the
+    // subpaths in use are mapped; a bare `@std/testing` entry has no importer.
     "@std/testing/bdd": "jsr:@std/testing@1.0.20/bdd",
+    // The fake clock for `serve`'s shutdown timer, so its tests wait no real time (#1053).
+    "@std/testing/time": "jsr:@std/testing@1.0.20/time",
     "@std/path": "jsr:@std/path@1.1.6",
     "@std/encoding": "jsr:@std/encoding@1.0.11",
     "@std/crypto": "jsr:@std/crypto@1.1.0",

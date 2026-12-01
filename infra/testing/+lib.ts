@@ -1,7 +1,7 @@
 /**
  * The integration tier's shared harness, imported as `@integration-testing`.
  *
- * Four jobs, and nothing else belongs here:
+ * Five jobs, and nothing else belongs here:
  *
  * 1. **Addresses.** Where Postgres, MinIO, Garage, Mailpit, the two Redis servers, Radicale
  *    and Stalwart are, from one environment variable each, defaulting to
@@ -12,6 +12,8 @@
  *    worktrees can run the tier against the same containers at the same time.
  * 4. **A real folder.** `createScratchFolder`/`removeScratchFolder` for the rare test
  *    that needs an actual filesystem, inside the tier's `--allow-write=.volumes` grant.
+ * 5. **Speed by growth.** `assertLinearGrowth` checks that code stays linear without a time
+ *    budget, so unit tests that guard against slow inputs pass on a loaded machine too.
  *
  * It lives in `infra/` because `infra/` is not a workspace member: nothing here is
  * published to JSR and nothing here is reachable from a `@spy4x/*` entry point.
@@ -70,3 +72,5 @@ export {
 } from "./stalwart.ts"
 
 export { createScratchFolder, removeScratchFolder } from "./scratch.ts"
+
+export { assertLinearGrowth, type GrowthOptions } from "./growth.ts"

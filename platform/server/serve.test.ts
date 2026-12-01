@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
+import { FakeTime } from "@std/testing/time"
 
 import {
   BridgedSocket,
@@ -548,13 +549,16 @@ describe("serve on Node", () => {
       new Uint8Array(),
     )
 
-    const started = Date.now()
-    await server.shutdown()
-    const elapsed = Date.now() - started
+    using time = new FakeTime()
+    let done = false
+    const shutdown = server.shutdown().then(() => done = true)
+    // Not before the 2 seconds, then at once rather than after `ws`'s 30. With nothing left to
+    // fire, a shutdown that waits on would end the test with a pending promise.
+    await time.tickAsync(1999)
+    assertEquals([done, ws.closed], [false, [[1001, "server shutting down"]]])
+    await time.tickAsync(1)
 
-    assertEquals(ws.closed, [[1001, "server shutting down"]])
-    // Not before the 2 seconds, and nowhere near `ws`'s 30, even on a loaded machine.
-    assert(elapsed >= 1900 && elapsed < 10000, `shutdown took ${elapsed} ms`)
+    assert(await shutdown)
   })
 
   it("stops the shutdown timer once the server has closed", async () => {
@@ -568,14 +572,12 @@ describe("serve on Node", () => {
       new Uint8Array(),
     )
 
+    using time = new FakeTime()
     await server.shutdown()
+    let outcome = "left alone"
+    ws.terminated.then(() => outcome = "terminated")
     // Past the 2 seconds: a timer left running would terminate the socket and hold Node open.
-    let waited: ReturnType<typeof setTimeout> | undefined
-    const outcome = await Promise.race([
-      ws.terminated.then(() => "terminated"),
-      new Promise((resolve) => waited = setTimeout(() => resolve("left alone"), 2100)),
-    ])
-    clearTimeout(waited)
+    await time.tickAsync(2100)
 
     assertEquals(outcome, "left alone")
   })

@@ -1,6 +1,7 @@
 import { expect } from "@std/expect"
 import { type } from "arktype"
 import { describe, it } from "@std/testing/bdd"
+import { assertLinearGrowth } from "@integration-testing"
 import { type StatementProfile, statementProfile, verifyStatement } from "./mod.ts"
 import {
   DEFAULT_MAX_CHARACTERS,
@@ -349,7 +350,7 @@ describe("parsePdfStatement", () => {
     })
   })
 
-  it("reads a crafted file of long lines of numbers within a second", () => {
+  it("reads a crafted file of long lines of numbers in linear time", async () => {
     // The longest pattern a profile allows: a date, 31 text-and-amount pairs and an amount.
     const pairs = Array.from({ length: 31 }, () => [{ type: "text" }, { type: "amount" }] as const)
     const profile: StatementProfile = {
@@ -357,17 +358,25 @@ describe("parsePdfStatement", () => {
       pdf: { pattern: [{ type: "date" }, ...pairs.flat(), { type: "amount" }] },
     }
     const numbers = (count: number) => Array.from({ length: count }, (_, index) => `${index + 1}`)
-    // One line far past the word limit, a line that matches no way, and 2,000 lines that each
-    // match, so every run of every line could be parsed.
-    const long = handPage(["02.01.2026", ...numbers(200_000), "end"])
-    const unmatched = handPage(["02.01.2026", ...numbers(497), "end"])
-    const many = Array(2000).fill(handPage(["02.01.2026", ...numbers(498)]))
-    for (const pages of [[long], [unmatched], many]) {
-      const started = performance.now()
-      const parsed = parsePdfStatement(pages, profile)
-      const took = performance.now() - started
-      expect(parsed.rows.length + parsed.rowErrors.length).toBe(pages.length)
-      expect(took).toBeLessThan(1000)
+    const line = (size: number) => handPage(["02.01.2026", ...numbers(size), "end"])
+    const shapes: [string, (size: number) => PdfPage[], number, number, number][] = [
+      // A line past the 500-word limit costs time linear in its words. The limit itself saves
+      // only milliseconds here; "reads a row of 500 words and rejects one of 501" guards it.
+      ["long", (size) => [line(size)], 1_000, 40_000, 4],
+      // A line under the limit that matches no way costs time linear in its words.
+      ["unmatched", (size) => [line(size)], 71, 497, 4],
+      // Lines that each could match: past the file's 50,000-word budget they are refused
+      // unmatched, so the time stops growing with the number of lines.
+      ["many", (size) => Array(size).fill(line(497)), 50, 1_000, 0.5],
+    ]
+    for (const [label, shape, small, large, maxRatio] of shapes) {
+      // Built before the clock starts, so only the parse is timed.
+      const inputs = new Map([small, large].map((size) => [size, shape(size)]))
+      await assertLinearGrowth((size) => {
+        const pages = inputs.get(size)!
+        const parsed = parsePdfStatement(pages, profile)
+        expect(parsed.rows.length + parsed.rowErrors.length).toBe(pages.length)
+      }, { small, large, maxRatio, label, rounds: 3 })
     }
   })
 

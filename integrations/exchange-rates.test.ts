@@ -1,4 +1,4 @@
-import { assert, assertEquals, assertLess, assertThrows } from "@std/assert"
+import { assert, assertEquals, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 import {
   createCoinGeckoRates,
@@ -711,6 +711,7 @@ describe("the checks on a request and its reply", () => {
 
   it("ends a body that drips a byte at a time within one timeoutMs of the call", async () => {
     let drip: ReturnType<typeof setInterval> | undefined
+    let end: ReturnType<typeof setTimeout> | undefined
     // Headers take most of the budget, so a body read that got a fresh timeoutMs would end late.
     const { fetcher } = stub(async () => {
       await new Promise((resolve) => setTimeout(resolve, 300))
@@ -718,9 +719,19 @@ describe("the checks on a request and its reply", () => {
         new ReadableStream({
           start(controller) {
             drip = setInterval(() => controller.enqueue(new TextEncoder().encode(" ")), 10)
+            // The body ends 250 ms after the headers: past the call's 400 ms, but before a fresh
+            // timeoutMs from the headers would run out, which would read it and fail otherwise
+            // than "timeout". So the outcome tells them apart, not a time budget: timers fire in
+            // order however late a loaded machine runs them.
+            end = setTimeout(() => {
+              clearInterval(drip)
+              controller.enqueue(new TextEncoder().encode("[]"))
+              controller.close()
+            }, 250)
           },
           cancel() {
             clearInterval(drip)
+            clearTimeout(end)
           },
         }),
       )
@@ -728,12 +739,11 @@ describe("the checks on a request and its reply", () => {
     const source = createFrankfurterRates({ fetch: fetcher, timeoutMs: 400 })
 
     try {
-      const started = Date.now()
       const result = await within(5_000, source.daily("2026-10-30", "EUR", ["USD"]))
       assertEquals(result.success ? null : result.error.code, "timeout")
-      assertLess(Date.now() - started, 600)
     } finally {
       clearInterval(drip)
+      clearTimeout(end)
     }
   })
 })

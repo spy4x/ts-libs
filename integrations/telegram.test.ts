@@ -1,5 +1,6 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
+import { FakeTime } from "@std/testing/time"
 import {
   createTelegramWebhookHandler,
   pollTelegramUpdates,
@@ -209,7 +210,8 @@ describe(`TelegramClient`, () => {
       const result = await client.call(`getMe`, {}, { signal: controller.signal })
       expect(result).toMatchObject({ ok: false, code: `aborted` })
       expect(requests).toBe(1)
-      expect(Date.now() - startedAt).toBeLessThan(1_000)
+      // Five seconds of slack for a loaded machine, against a 30-second retry wait.
+      expect(Date.now() - startedAt).toBeLessThan(5_000)
       expect(pendingWaits.size).toBe(0)
     } finally {
       globalThis.setTimeout = realSet
@@ -544,8 +546,9 @@ describe(`pollTelegramUpdates`, () => {
     while (calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 0))
     controller.abort()
     await loop
-    // Without the abort the call would hang until its 40s timeout.
-    expect(Date.now() - started).toBeLessThan(900)
+    // Five seconds of slack for a loaded machine; without the abort the call would hang until its
+    // 40s timeout.
+    expect(Date.now() - started).toBeLessThan(5_000)
     expect(calls.length).toBe(1)
     expect(calls[0].params.timeout).toBe(30)
     expect(errors).toEqual([])
@@ -557,9 +560,10 @@ describe(`pollTelegramUpdates`, () => {
       Response.json({ ok: false, error_code: 409, description: `Conflict` }, { status: 409 })
     )
     const errors: unknown[] = []
-    const started = Date.now()
-    // The real wait: the first backoff is 1s, and the abort comes 20ms into it.
-    await pollTelegramUpdates({
+    using time = new FakeTime()
+    let stopped = false
+    // The first backoff is 1s, and the abort comes 20ms into it.
+    const loop = pollTelegramUpdates({
       client,
       signal: controller.signal,
       onUpdate: () => {},
@@ -567,8 +571,11 @@ describe(`pollTelegramUpdates`, () => {
         errors.push(error)
         setTimeout(() => controller.abort(), 20)
       },
-    })
-    expect(Date.now() - started).toBeLessThan(900)
+    }).then(() => stopped = true)
+    // Half a second in steps of 10 ms, so the failed call's retries settle before the clock moves.
+    for (let step = 0; step < 50 && !stopped; step++) await time.tickAsync(10)
+    expect(stopped).toBe(true)
+    await loop
     expect(errors.map(String)).toEqual([`Error: Telegram getUpdates failed: http_error: Conflict`])
   })
 

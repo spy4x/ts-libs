@@ -1,5 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { assertLinearGrowth } from "@integration-testing"
 import {
   builtInProfiles,
   detectFormat,
@@ -110,13 +111,19 @@ describe("parseOfx", () => {
     expect(statement.rows).toHaveLength(2)
   })
 
-  it("reads hostile OFX 1 in linear time instead of hanging", () => {
-    const deep = `OFXHEADER:100\n<OFX>${"<A>".repeat(200_000)}${"</A>".repeat(200_000)}`
-    const unclosed = `OFXHEADER:100\n<OFX>${"</".repeat(2_000_000)}`
-    const started = performance.now()
-    expect(() => parseOfx(deep)).toThrow("nested too deep")
-    expect(() => parseOfx(unclosed)).toThrow(StatementError)
-    expect(performance.now() - started).toBeLessThan(2_000)
+  it("reads hostile OFX 1 in linear time instead of hanging", async () => {
+    const deep = (size: number) => `OFXHEADER:100\n<OFX>${"<A>".repeat(size)}${"</A>".repeat(size)}`
+    const unclosed = (size: number) => `OFXHEADER:100\n<OFX>${"</".repeat(size)}`
+    expect(() => parseOfx(deep(1_000))).toThrow("nested too deep")
+    expect(() => parseOfx(unclosed(1_000))).toThrow(StatementError)
+    await assertLinearGrowth((size) => expect(() => parseOfx(deep(size))).toThrow(), {
+      small: 4_000,
+      large: 40_000,
+    })
+    await assertLinearGrowth((size) => expect(() => parseOfx(unclosed(size))).toThrow(), {
+      small: 40_000,
+      large: 400_000,
+    })
   })
 })
 
