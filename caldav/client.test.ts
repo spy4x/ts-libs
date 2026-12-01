@@ -3,6 +3,7 @@
 
 import { assert, assertEquals, assertMatch, assertRejects, assertStrictEquals } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
+import { FakeTime } from "@std/testing/time"
 import {
   type CalDavClient,
   type CalDavClientOptions,
@@ -1120,6 +1121,21 @@ describe("a caller's signal", () => {
     assert(Date.now() - started < 5_000, "the call waited for the client's timeout")
   })
 
+  it("returns Timeout when the caller aborts in the same moment the call timed out", async () => {
+    using time = new FakeTime()
+    const caller = new AbortController()
+    // The caller reacts to the timeout's abort of the fetch by aborting too, before the call
+    // settles: the timeout came first, so it is what the call reports.
+    const { client } = setup((request) => {
+      request.signal?.addEventListener("abort", () => caller.abort(new Error("the user left")))
+      return new Promise<Response>(() => {})
+    }, { timeoutMs: 1_000 })
+    const pending = client.getObject(TASK, { signal: caller.signal })
+    await time.tickAsync(1_000)
+    assert(caller.signal.aborted, "the caller did not abort, so the race was not exercised")
+    assertEquals(failure(await pending).code, CalDavErrorCode.Timeout)
+  })
+
   it("rejects every method with the reason of an already aborted signal, sending nothing", async () => {
     const { client, seen } = setup(() => new Response("", { status: 200 }))
     const reason = new Error("already gone")
@@ -1168,6 +1184,39 @@ describe("limits", () => {
       maxResponseBytes: 1024,
     })
     assertEquals(failure(await client.getObject(TASK)).code, CalDavErrorCode.TooLarge)
+  })
+
+  it("reports Timeout when the body reader's deadline ends the read before the call's timer", async () => {
+    using time = new FakeTime()
+    const fakeDate = globalThis.Date
+    // The answer arrives when the call's time is up by the clock but its timer has not fired yet,
+    // so only the body reader's own deadline, 1 ms, ends the read. The body ignores the fetch's
+    // signal. FakeTime's `Date` is a proxy, so the skewed clock is a proxy over it.
+    const { client } = setup(() => {
+      const skewed = time.now + 1_000
+      globalThis.Date = new Proxy(fakeDate, {
+        get: (target, key) => key === "now" ? () => skewed : Reflect.get(target, key),
+      })
+      // No buffering, so the first pull is the reader's first read, after its deadline is set.
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull: () => {
+            reading.resolve()
+            return new Promise<void>(() => {})
+          },
+        }, { highWaterMark: 0 }),
+      )
+    }, { timeoutMs: 1_000 })
+    const reading = Promise.withResolvers<void>()
+    try {
+      const pending = client.getObject(TASK)
+      await reading.promise
+      // One millisecond: the call's own timer, 1000 ms away, never fires in this test.
+      await time.tickAsync(1)
+      assertEquals(failure(await pending).code, CalDavErrorCode.Timeout)
+    } finally {
+      globalThis.Date = fakeDate
+    }
   })
 
   it("aborts the fetch when the call ends before its timeout, so no request outlives it", async () => {
