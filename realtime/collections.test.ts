@@ -1,5 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import { IDBFactory } from "npm:fake-indexeddb@6.2.5"
 import type { CallPort } from "./calls.ts"
 import { ConnectionLostError } from "./client-transport.ts"
@@ -1111,18 +1112,36 @@ describe(`a flush for the sync runner`, () => {
   })
 })
 
+/**
+ * Runs `fn` with `console.error` recorded instead of printed, waits one task so a cleanup that
+ * runs after `fn` settles has logged too, and returns what was logged.
+ */
+async function loggedErrors(fn: () => Promise<unknown>): Promise<unknown[][]> {
+  const logged: unknown[][] = []
+  await withProperties(console, { error: (...args: unknown[]) => logged.push(args) }, async () => {
+    await fn()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  return logged
+}
+
 describe(`a cleanup that fails`, () => {
-  it(`still answers withdraw, and leaves the failure to the next flush`, async () => {
+  it(`still answers withdraw, logs the failure and leaves it to the next flush`, async () => {
     const h = setup()
     h.server.state.offline = true
     await h.tags.outbox.submit({ kind: `create`, entityId: `t-new`, payload: { name: `Tag` } })
     await h.notes.outbox.submit({ kind: `create`, entityId: `n1`, payload: note(`One`, [`t-new`]) })
-    h.stores.notes.putEntry = () => Promise.reject(new Error(`disk full`))
+    const failure = new Error(`disk full`)
+    h.stores.notes.putEntry = () => Promise.reject(failure)
 
-    const withdrawn = await h.tags.outbox.withdraw(`t-new`)
+    let withdrawn: boolean | undefined
+    const logged = await loggedErrors(async () => {
+      withdrawn = await h.tags.outbox.withdraw(`t-new`)
+    })
 
     expect(withdrawn).toBe(true)
     expect(h.tags.outbox.entries()).toEqual([])
+    expect(logged).toEqual([[`realtime: an outbox onAbandoned listener threw`, failure]])
   })
 
   it(`reports the failed cleanup to onError with the collection and the create`, async () => {
@@ -1142,7 +1161,7 @@ describe(`a cleanup that fails`, () => {
     expect(reported).toEqual([[failure, `tags`, `t-new`, `withdrawn`]])
   })
 
-  it(`still settles useTheirs when the cleanup fails`, async () => {
+  it(`still settles useTheirs and logs the failure when the cleanup fails`, async () => {
     const h = setup()
     h.server.state.offline = true
     await h.tags.outbox.submit({ kind: `create`, entityId: `t-new`, payload: { name: `Tag` } })
@@ -1150,11 +1169,13 @@ describe(`a cleanup that fails`, () => {
     h.server.state.offline = false
     refuseTagCreates(h.server)
     await h.layer.flush()
-    h.stores.notes.putEntry = () => Promise.reject(new Error(`disk full`))
+    const failure = new Error(`disk full`)
+    h.stores.notes.putEntry = () => Promise.reject(failure)
 
-    await h.tags.outbox.useTheirs(h.tags.outbox.entries()[0])
+    const logged = await loggedErrors(() => h.tags.outbox.useTheirs(h.tags.outbox.entries()[0]))
 
     expect(h.tags.outbox.entries()).toEqual([])
+    expect(logged).toEqual([[`realtime: an outbox onAbandoned listener threw`, failure]])
   })
 })
 

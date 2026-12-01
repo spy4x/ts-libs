@@ -9,6 +9,7 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { type } from "arktype"
+import { withProperties } from "@integration-testing"
 import { isUuid } from "@spy4x/platform/universal/uuid"
 import { REDACTED_ISSUES_MAX } from "@spy4x/validation"
 
@@ -286,6 +287,8 @@ interface Scenario {
   expected: { result: unknown } | { code: RealtimeErrorCode; details?: unknown }
   /** Whether a handler must have run. */
   handled: boolean
+  /** The messages the server logs with `console.error` over both transports; none when absent. */
+  logged?: string[]
 }
 
 const SCENARIOS: readonly Scenario[] = [
@@ -392,6 +395,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: "note.count",
     expected: { code: "internal" },
     handled: true,
+    logged: ["realtime: cannot encode server.result"],
   },
 ]
 
@@ -436,9 +440,14 @@ async function overHttp(scenario: Scenario): Promise<{ outcome: Outcome; handled
 describe("one operations table over the socket and over HTTP", () => {
   for (const scenario of SCENARIOS) {
     it(`answers ${scenario.title} the same over both`, async () => {
-      const socket = await overSocket(scenario)
-      const http = await overHttp(scenario)
+      const logged: unknown[] = []
+      const record = (message: unknown) => void logged.push(message)
+      const [socket, http] = await withProperties(console, { error: record }, async () => [
+        await overSocket(scenario),
+        await overHttp(scenario),
+      ])
 
+      expect(logged).toEqual(scenario.logged ?? [])
       for (const { outcome, handled } of [socket, http]) {
         if ("result" in scenario.expected) {
           expect(outcome).toEqual({ result: scenario.expected.result })
