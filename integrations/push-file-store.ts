@@ -33,6 +33,10 @@
  * @example
  * ```ts
  * import { denoFileSystem } from "@spy4x/platform/server/deno-fs"
+ * import type { PushSubscriptionJson } from "@spy4x/platform/model"
+ * import { createWebPushSender, type VapidKeys } from "@spy4x/integrations/push"
+ *
+ * declare const userId: string, subscription: PushSubscriptionJson, vapidKeys: VapidKeys
  *
  * const store = createFilePushSubscriptionStore({ fs: denoFileSystem, path: "/data/push.json" })
  * await store.save(userId, subscription) // the body of the subscribe request
@@ -72,6 +76,7 @@ export class PushFileStoreError extends Error {
   /** What went wrong. */
   readonly code: PushFileStoreErrorCode
 
+  /** Makes the error for `code`, with `message` for a log. */
   constructor(code: PushFileStoreErrorCode, message: string) {
     super(message)
     this.name = "PushFileStoreError"

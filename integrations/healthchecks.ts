@@ -7,6 +7,8 @@
  * status, so a caller can tell a delivered ping from a dead endpoint.
  *
  * ```ts
+ * declare const pingUrl: string // the check's ping URL
+ *
  * const client = new HealthchecksClient({ pingUrl })
  * const result = await client.ping({ outcome: HealthchecksOutcome.Fail, body: "3 of 5 failed" })
  * ```

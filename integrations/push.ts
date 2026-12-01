@@ -27,6 +27,8 @@
  *    a response body: statuses and error class names only.
  *
  * ```ts
+ * declare const store: PushSubscriptionStore, user: { id: string }
+ *
  * const { publicKey, keys } = await generateVapidKeyPair() // once; store `keys`, serve `publicKey`
  * const sender = await createWebPushSender({
  *   vapidKeys: keys,
@@ -95,6 +97,7 @@ export type PushUrgency = "very-low" | "low" | "normal" | "high"
 
 /** Delivery options of one send. */
 export interface PushOptions {
+  /** How soon the device should be woken for the message; `normal` by default. */
   urgency?: PushUrgency
   /** Seconds the push service keeps the message while the device is offline. */
   ttl?: number
@@ -118,7 +121,9 @@ export interface PushSubscriptionStore {
 
 /** A VAPID key pair as two JWKs (ECDSA P-256). The private half is a secret. */
 export interface VapidKeys {
+  /** The public half, which the page subscribes with. */
   publicKey: JsonWebKey
+  /** The private half, which signs each send. A secret. */
   privateKey: JsonWebKey
 }
 
@@ -128,6 +133,7 @@ export interface WebPushSenderOptions {
   vapidKeys: VapidKeys
   /** Contact for the push service, a `mailto:` or `https:` URL (RFC 8292). */
   subject: string
+  /** Where the subscriptions of each user are read and removed. */
   store: PushSubscriptionStore
   /** Defaults to `globalThis.fetch`. Called with `redirect: "manual"` and an abort signal. */
   fetch?: typeof fetch
@@ -139,6 +145,7 @@ export interface WebPushSenderOptions {
 
 /** Outcome for one subscription. */
 export interface PushDelivery {
+  /** The subscription's push service URL. */
   endpoint: string
   /** `sent`; `gone` (404 or 410, deleted by `send`, left to the caller by `sendTo`); `failed`. */
   status: "sent" | "gone" | "failed"
@@ -152,9 +159,13 @@ export interface PushDelivery {
 
 /** Outcome of {@link WebPushSender.send}; `success` is false when any delivery `failed`. */
 export interface PushSendResult {
+  /** False when any delivery `failed`. */
   success: boolean
+  /** A count of the deliveries, such as `2 sent, 1 removed, 0 failed of 3`. */
   output: string
+  /** Each distinct failure, joined with `; `, or empty when none failed. */
   error: string
+  /** One outcome per subscription. */
   deliveries: readonly PushDelivery[]
 }
 
@@ -196,7 +207,9 @@ export interface WebPushSender {
    *
    * @example
    * ```ts
-   * const result = await sender.send(user.id, { title: "Backup done" })
+   * declare const sender: WebPushSender, user: { id: string }
+   *
+   * const result = await sender.send(user.id, { title: "Backup done", body: null, url: null })
    * if (!result.success) console.warn(result.error)
    * ```
    */
@@ -214,6 +227,11 @@ export interface WebPushSender {
    *
    * @example
    * ```ts
+   * import type { PushSubscriptionJson } from "@spy4x/platform/model"
+   *
+   * declare const sender: WebPushSender, subscription: PushSubscriptionJson
+   * declare const myStore: { delete(endpoint: string): Promise<void> } // the app's own table
+   *
    * const result = await sender.sendTo(subscription, { title: "Welcome", body: null, url: null })
    * if (result.deliveries[0]?.status === "gone") await myStore.delete(subscription.endpoint)
    * ```

@@ -286,6 +286,7 @@ export interface RetryRunResult<R> {
 
 /** What `runWithRetry` takes: the retry policy and the attempt to run. */
 export interface RetryRunOptions<R> {
+  /** How many attempts, and the time they may take together. */
   policy: RetryPolicy
   /**
    * Performs one attempt. Return `{ failed: true }` to request a retry.
@@ -301,8 +302,11 @@ export interface RetryRunOptions<R> {
     attempt: number,
     remainingBudgetMs: number,
   ) => Promise<{ failed: boolean; retryAfterMs?: number; value: R }>
+  /** Waits between attempts; a test passes one that returns at once. */
   sleep: Sleeper
+  /** The current time in milliseconds, for the budget. */
   clock: NowFn
+  /** The delay before the next attempt. */
   backoff: BackoffFn
 }
 

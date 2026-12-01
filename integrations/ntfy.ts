@@ -16,6 +16,8 @@
  *    never logged.
  *
  * ```ts
+ * declare const baseUrl: string, topic: string, token: string
+ *
  * const client = new NtfyClient({ baseUrl, topic, token })
  * const result = await client.notifyFailure("backup failed", "3 of 5 repositories failed")
  * ```

@@ -38,6 +38,8 @@
  *   withFallback,
  * } from "@spy4x/integrations/exchange-rates"
  *
+ * declare const apiKey: string // an ExchangeRate-API key
+ *
  * const rates = withFallback(
  *   createFrankfurterRates({ providers: [`ECB`] }), // or baseUrl: a self-hosted Frankfurter
  *   createExchangeRateApiRates({ apiKey }),
@@ -105,8 +107,11 @@ export type RatesErrorCode =
 
 /** A failed call: which source, and why. `message` never holds a URL or a key. */
 export interface RatesError {
+  /** The source that failed, such as `frankfurter`. */
   source: string
+  /** What kind of failure it was. */
   code: RatesErrorCode
+  /** What went wrong, for a log. */
   message: string
   /** The HTTP status, when the server answered with one. */
   status?: number
@@ -114,6 +119,7 @@ export interface RatesError {
 
 /** What a source found for one day. */
 export interface Rates {
+  /** The rates found, one per quote. */
   rates: ExchangeRate[]
   /** The asked quotes with no rate, in the order asked. */
   missing: string[]
@@ -613,7 +619,9 @@ export const COINGECKO_COINS: Readonly<Record<string, string>> = Object.freeze({
 
 /** Options of {@link createCoinGeckoRates}. */
 export interface CoinGeckoRatesOptions extends ExchangeRateClientOptions {
+  /** The CoinGecko API key. Never logged. */
   apiKey: string
+  /** The key's plan, which picks the host and the header the key goes in. */
   plan: CoinGeckoPlan
   /** Coin code to CoinGecko id; defaults to {@link COINGECKO_COINS}. */
   coins?: Readonly<Record<string, string>>

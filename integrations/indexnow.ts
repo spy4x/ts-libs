@@ -70,8 +70,11 @@ export interface IndexNowOptions {
 
 /** Outcome of a submission: `output` describes what happened on success, `error` on failure. */
 export interface IndexNowResult {
+  /** Whether the search engine accepted the submission. */
   success: boolean
+  /** What was submitted, when `success` is true. */
   output: string
+  /** Why the submission failed, when `success` is false. */
   error: string
 }
 

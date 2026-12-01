@@ -27,6 +27,8 @@
  *
  * @example
  * ```ts
+ * declare const accessToken: string, postId: string
+ *
  * const posted = await postMastodonStatus({
  *   instanceUrl: "https://mastodon.social",
  *   accessToken,

@@ -30,6 +30,14 @@
  *
  * @example
  * ```ts
+ * import { createReminderRunner } from "@spy4x/platform/server/reminder-runner"
+ * import type { DueReminder } from "@spy4x/time/ical-tasks-reminders"
+ * import type { WebPushSender } from "@spy4x/integrations/push"
+ * import type { FilePushSubscriptionStore } from "@spy4x/integrations/push-file-store"
+ *
+ * declare const sender: WebPushSender, store: FilePushSubscriptionStore
+ * declare function listTasks(signal: AbortSignal): Promise<string[]> // iCalendar texts
+ *
  * const runner = createReminderRunner({
  *   listTasks,
  *   notify: createReminderNotify({
