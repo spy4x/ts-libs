@@ -46,9 +46,7 @@ import { uuidV7 } from "@spy4x/platform/universal/uuid"
 /**
  * The event kinds a repository claims: only the listed ones, or every kind except the listed ones.
  */
-export type OutboxKindFilter =
-  | { only: readonly string[]; except?: never }
-  | { except: readonly string[]; only?: never }
+export type OutboxKindFilter = { only: readonly string[] } | { except: readonly string[] }
 
 /** Options of a {@link PostgresOutboxRepository}. */
 export interface PostgresOutboxRepositoryOptions {
@@ -75,7 +73,10 @@ export class PostgresOutboxRepository implements OutboxRepository {
 
   /** @throws {RangeError} When `kinds` sets both keys or neither, or `kinds.only` is empty. */
   constructor(private readonly sql: Sql, options: PostgresOutboxRepositoryOptions = {}) {
-    const kinds = options.kinds
+    // The type allows both keys (narrowing it would break 1.x callers), so the check is at runtime.
+    const kinds = options.kinds as
+      | { only?: readonly string[] | null; except?: readonly string[] | null }
+      | undefined
     if (kinds && (kinds.only == null) === (kinds.except == null)) {
       throw new RangeError("kinds must set exactly one of only and except")
     }

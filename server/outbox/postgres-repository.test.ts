@@ -19,8 +19,6 @@ Deno.test("refuses a kind filter with both keys or with neither", () => {
     throw new Error("the client must not be used")
   }) as unknown as Sql
   const both = { only: ["a"], except: ["b"] }
-  // @ts-expect-error: a filter names `only` or `except`, never both.
-  const typedBoth: ConstructorParameters<typeof PostgresOutboxRepository>[1] = { kinds: both }
   for (
     const kinds of [both, {}, { only: undefined }, { except: null }, { only: null, except: null }]
   ) {
@@ -30,5 +28,4 @@ Deno.test("refuses a kind filter with both keys or with neither", () => {
       "exactly one of",
     )
   }
-  void typedBoth
 })
