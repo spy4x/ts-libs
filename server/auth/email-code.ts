@@ -314,8 +314,10 @@ export type EmailCodeErrorReason =
 
 /** Thrown by {@link EmailCodeSignIn}. The message is fixed per reason and never echoes input. */
 export class EmailCodeError extends Error {
+  /** Why the call was refused. */
   readonly reason: EmailCodeErrorReason
 
+  /** An error for `reason`, with a message naming it. */
   constructor(reason: EmailCodeErrorReason) {
     super(ERROR_MESSAGES[reason])
     this.name = "EmailCodeError"
@@ -516,12 +518,14 @@ export function createEmailCodeSignIn(deps: EmailCodeSignInDeps): Required<Email
 
 /** What {@link createEmailProof} needs from the app. */
 export interface EmailProofDeps {
+  /** Users, keys and challenges. */
   store: AuthStore
   /**
    * Sends `code` to `email`, the normalised address. A rejection reaches the caller of
    * `requestCode`; the code is already issued then.
    */
   sendCode(email: string, code: string): Promise<void>
+  /** The time source. Defaults to the system clock. */
   clock?: Clock
   /** How long a code stays valid, in whole minutes. Defaults to {@link DEFAULT_CODE_TTL_MINUTES}. */
   codeTtlMinutes?: number

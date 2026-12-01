@@ -23,7 +23,9 @@ export type MailOutcome = void | { ok: true } | { ok: false; error: string }
 
 /** Where the flows write. Every line is free of addresses: a relay error is redacted first. */
 export interface SubscriberLog {
+  /** Logs a failure. */
   error(...args: unknown[]): void
+  /** Logs something worth a look that did not fail the request. */
   warn(...args: unknown[]): void
 }
 
@@ -41,7 +43,9 @@ export interface SubscriberLimits {
 
 /** Everything the flows need. Built once per app; nothing in it is per request. */
 export interface FlowDeps {
+  /** Signs and checks the confirm and unsubscribe tokens. */
   crypto: SubscriptionCrypto
+  /** Where the list lives. */
   store: SubscriberStore
   /** Builds the app's absolute URLs around a token. */
   links: {
@@ -53,6 +57,7 @@ export interface FlowDeps {
   sendMail(mail: SubscriberMail): Promise<MailOutcome>
   /** Defaults to `console`. */
   log?: SubscriberLog
+  /** Rate limits; none when left out. */
   limits?: SubscriberLimits
   /** Clock in Unix milliseconds, for `subscribedAt` and unsubscribe records. Defaults to
    * `Date.now`. */
@@ -74,9 +79,11 @@ export interface FlowRequest {
  * link could not be built or a limiter failed.
  */
 export interface SubscribeRequestOutcome {
+  /** The HTTP status to answer with. */
   status: 200 | 400 | 429 | 500
   /** Set with 429: how long until the client may try again. */
   retryAfterMs?: number
+  /** Settles when the confirm mail was handed over or failed. Never rejects. */
   mails: Promise<void>
 }
 
@@ -137,12 +144,14 @@ export async function requestSubscription(
 
 /** Everything {@link queueSubscription} needs. Built once per app; nothing in it is per request. */
 export interface QueueSubscriptionDeps {
+  /** Makes the key the recipient limit counts under. */
   crypto: Pick<SubscriptionCrypto, "subscriberKey">
   /** Stores the request for the confirm mail, such as an outbox row, and resolves once it is
    * stored. A throw answers 500. */
   queue(email: string): Promise<void>
   /** Defaults to `console`. */
   log?: SubscriberLog
+  /** Rate limits; none when left out. */
   limits?: SubscriberLimits
 }
 
@@ -152,6 +161,7 @@ export interface QueueSubscriptionDeps {
  * failed or the request could not be queued.
  */
 export interface QueueSubscriptionOutcome {
+  /** The HTTP status to answer with. */
   status: 200 | 400 | 429 | 500
   /** Set with 429: how long until the client may try again. */
   retryAfterMs?: number

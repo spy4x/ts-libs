@@ -340,7 +340,9 @@ export interface OAuthProviderConfig {
    * `oauth:<id>`.
    */
   id: string
+  /** The client id the provider issued for the app. */
   clientId: string
+  /** The client secret the provider issued for the app. Keep it in the server's env. */
   clientSecret: string
   /** `https:` URL the browser is sent to. */
   authorizationEndpoint: string
@@ -348,6 +350,7 @@ export interface OAuthProviderConfig {
   tokenEndpoint: string
   /** `https:` URL that answers the person's profile for the access token. */
   userInfoEndpoint: string
+  /** The scopes the authorization URL asks for. */
   scopes: readonly string[]
   /**
    * Extra query parameters for the authorization URL, such as `prompt`. They cannot replace the
@@ -369,6 +372,7 @@ export interface OAuthProviderConfig {
 
 /** Options of {@link createOAuthSignIn}. */
 export interface OAuthSignInOptions extends ProviderDeps {
+  /** The provider to sign in with. */
   provider: OAuthProviderConfig
   /** Absolute `http:` or `https:` URL of the app's callback route, registered with the provider. */
   redirectUri: string
@@ -403,8 +407,11 @@ export interface ConfirmableOAuthSignInOptions extends OAuthSignInOptions {
 
 /** A started flow: send the browser to `url`, and keep `state` in an HttpOnly cookie until the callback. */
 export interface OAuthAuthorization {
+  /** The provider's authorization URL to redirect the browser to. */
   url: URL
+  /** The flow's secret, for the HttpOnly cookie. */
   state: string
+  /** When the flow can no longer be completed. */
   expiresAt: Date
 }
 
@@ -439,7 +446,9 @@ export enum OAuthOutcome {
 
 /** A successful callback: the session, plus how the person was resolved and what the provider said. */
 export interface OAuthSignInResult extends SignInResult {
+  /** Whether the person signed in, signed up, or had the key linked to their user. */
   outcome: OAuthOutcome.SignedIn | OAuthOutcome.SignedUp | OAuthOutcome.Linked
+  /** What the provider said about the person. */
   profile: OAuthProfile
 }
 
@@ -448,6 +457,7 @@ export interface OAuthSignInResult extends SignInResult {
  * the person `profile`, and call `confirmSignUp(token)` when they choose to create the account.
  */
 export interface OAuthPendingSignUp {
+  /** Always `PendingSignUp`. */
   outcome: OAuthOutcome.PendingSignUp
   /** What the provider said about the person. */
   profile: OAuthProfile
@@ -478,7 +488,9 @@ export interface OAuthConnectCallbackInput {
  * There is no session: the person stays signed in as they were.
  */
 export interface OAuthConnectResult {
+  /** The user the flow was started for. */
   user: AuthUser
+  /** This provider's key on that user. */
   key: AuthKey
   /** `Connected` when the key was added now, `AlreadyConnected` when this user already had it. */
   outcome: OAuthOutcome.Connected | OAuthOutcome.AlreadyConnected
@@ -512,8 +524,10 @@ export type OAuthFailure =
  * `handleConnectCallback`. `reason` says why; the message is not an API.
  */
 export class OAuthSignInError extends Error {
+  /** Why the callback was refused. */
   readonly reason: OAuthFailure
 
+  /** An error for `reason`, with the underlying failure as `cause` when there is one. */
   constructor(reason: OAuthFailure, options?: { cause?: unknown }) {
     super(`OAuth sign-in failed: ${reason}`, options)
     this.name = "OAuthSignInError"
@@ -629,6 +643,12 @@ const tokenResponse = type({
  *     or a number option is not valid.
  */
 export function createOAuthSignIn(options: ConfirmableOAuthSignInOptions): ConfirmableOAuthSignIn
+/**
+ * Creates sign-in with one provider, whose callback creates a user without asking.
+ *
+ * @throws {TypeError} When the provider id, a credential, an endpoint, the redirect URI or a
+ *     number option is not valid.
+ */
 export function createOAuthSignIn(options: OAuthSignInOptions): OAuthSignIn
 export function createOAuthSignIn(
   options: OAuthSignInOptions | ConfirmableOAuthSignInOptions,

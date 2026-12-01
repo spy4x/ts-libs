@@ -49,6 +49,11 @@ export class JobPublisher implements OutboxPublisher {
   readonly #handlers: Map<string, JobHandler>
   readonly #fallback: OutboxPublisher
 
+  /**
+   * A publisher running `options.handlers` for its aggregate type.
+   *
+   * @throws {TypeError} When a handler is not a function.
+   */
   constructor(options: JobPublisherOptions) {
     this.#aggregateType = options.aggregateType
     this.#fallback = options.fallback
@@ -62,6 +67,7 @@ export class JobPublisher implements OutboxPublisher {
     }
   }
 
+  /** Runs the job's handler, or passes an event of another aggregate type to the fallback. */
   async publish(event: OutboxEvent): Promise<void> {
     if (event.aggregateType !== this.#aggregateType) return await this.#fallback.publish(event)
     const handler = this.#handlers.get(event.eventKind)

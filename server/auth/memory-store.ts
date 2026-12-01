@@ -59,6 +59,7 @@ export class MemoryAuthStore implements AuthStore {
   #nextUserId = 1
   #nextKeyId = 1
 
+  /** An empty store, on `options.clock` or the system clock. */
   constructor(options: MemoryAuthStoreOptions = {}) {
     this.#clock = options.clock ?? systemClock
   }

@@ -109,14 +109,19 @@ export interface ResourceServerOptions {
 
 /** The protected resource metadata document (RFC 9728). */
 export interface ProtectedResourceMetadata {
+  /** The canonical resource URL. */
   resource: string
+  /** The issuer URLs of the authorization servers whose tokens it accepts. */
   authorization_servers: string[]
+  /** `["header"]`: the token goes in the `Authorization` header. */
   bearer_methods_supported: string[]
+  /** The scopes the resource understands, when it names them. */
   scopes_supported?: string[]
 }
 
 /** Hono variables the guard sets. */
 export interface ResourceGuardEnv {
+  /** The variables `c.get` reads. */
   Variables: {
     /** The grant behind the request's access token. */
     oauth: VerifiedAccessToken

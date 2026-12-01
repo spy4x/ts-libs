@@ -40,6 +40,7 @@ export class MemoryIdempotencyStore implements IdempotencyStore<IdempotencyUserI
   private readonly retentionMs: number
   private readonly now: () => number
 
+  /** An empty store with the lease and retention from `options`. */
   constructor(options: MemoryIdempotencyStoreOptions = {}) {
     const leaseSeconds = options.leaseSeconds ?? IDEMPOTENCY_LEASE_SECONDS
     const retentionDays = options.retentionDays ?? IDEMPOTENCY_RETENTION_DAYS

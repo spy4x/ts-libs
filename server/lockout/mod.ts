@@ -313,6 +313,7 @@ export interface Lockout {
 
 /** Options for {@link createLockout}. Every policy number defaults to {@link DEFAULT_LOCKOUT_POLICY}. */
 export interface LockoutOptions extends Partial<LockoutPolicy> {
+  /** Where failure counts and locks are kept. */
   store: LockoutStore
   /** Defaults to the host clock. */
   clock?: Clock

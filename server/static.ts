@@ -193,6 +193,7 @@ export function isPathInsideRoot(candidate: string, root: string): boolean {
 
 /** Statistics the adapter needs from a filesystem entry. */
 export interface StaticFileInfo {
+  /** Whether the entry is a regular file: a directory or anything else is not served. */
   isFile: boolean
 }
 

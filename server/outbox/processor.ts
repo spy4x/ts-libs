@@ -20,9 +20,13 @@ import { type CronSchedule, nextCronRun, parseCron } from "@spy4x/time/cron"
  * row, per the module doc above; that is the whole point of an identity-only outbox.
  */
 export interface OutboxEvent {
+  /** The event's id. */
   id: string
+  /** What happened, such as `"note.created"`. */
   eventKind: string
+  /** The kind of record the event is about. */
   aggregateType: string
+  /** The id of the record the event is about. */
   aggregateId: string
   /** BIGINT, carried as a decimal string so large values survive JSON. */
   aggregateVersion: string
@@ -32,6 +36,7 @@ export interface OutboxEvent {
 
 /** Delivers one outbox event to its transport, such as realtime or a queue. */
 export interface OutboxPublisher {
+  /** Delivers `event`. A rejection counts as a failed attempt, retried later. */
   publish(event: OutboxEvent): Promise<void>
 }
 
@@ -43,6 +48,10 @@ export type OutboxNextRun = number | { at: Date }
 
 /** Where outbox events are stored: claimed in batches, then marked done, retried or given up. */
 export interface OutboxRepository {
+  /**
+   * Claims up to `limit` due events with fewer than `maxAttempts` attempts, hides them from other
+   * workers for `leaseSeconds`, and counts the attempt.
+   */
   claimBatch(limit: number, maxAttempts: number, leaseSeconds: number): Promise<OutboxEvent[]>
   /**
    * Marks the event done. With `repeat`, also writes the event's next run, in the same atomic
@@ -53,6 +62,7 @@ export interface OutboxRepository {
    * processor option except `repeatCron`, the one that passes `{ at }`.
    */
   markProcessed(id: string, repeat?: OutboxNextRun): Promise<void>
+  /** Makes the event due again in `delaySeconds` and stores `errorCode` as its last error. */
   scheduleRetry(
     id: string,
     delaySeconds: number,
@@ -117,6 +127,7 @@ export type OutboxFailureStage = "publish" | "markProcessed" | "lease"
 
 /** One failed attempt, as `OutboxProcessorOptions.onAttemptFailed` gets it. */
 export interface OutboxAttemptFailure {
+  /** The event whose attempt failed. */
   event: OutboxEvent
   /**
    * What the publisher or `markProcessed` threw. For the `lease` stage, an
@@ -133,6 +144,7 @@ export interface OutboxAttemptFailure {
    * closed it.
    */
   lastAttempt: boolean
+  /** Which step failed. */
   stage: OutboxFailureStage
   /**
    * Only for the `lease` stage: the error name an earlier failed attempt had stored on the row, or
@@ -147,18 +159,23 @@ export interface OutboxAttemptFailure {
  * reported. Its `name`, `OutboxLeaseExpired`, is stored as the error code of a row that had none.
  */
 export class OutboxLeaseExpiredError extends Error {
+  /** `OutboxLeaseExpired`, the error code stored on the row. */
   override name = "OutboxLeaseExpired"
+  /** The error, with a fixed message. */
   constructor() {
     super("the last attempt ended with no outcome: its worker died or outlived its lease")
   }
 }
 
+/** Options for {@link OutboxProcessor}. Every one has a default. */
 export interface OutboxProcessorOptions {
   /** Rows claimed per drain. */
   batchSize?: number
   /** A row is abandoned once this many attempts have been made. */
   maxAttempts?: number
+  /** The delay before the first retry; each later retry doubles it. */
   baseRetryDelayMs?: number
+  /** The longest delay between retries. */
   maxRetryDelayMs?: number
   /**
    * How long a claimed batch stays invisible to other workers. It must comfortably
@@ -297,8 +314,11 @@ export interface OutboxProcessorOptions {
  * untried because the batch ran too close to the end of its lease.
  */
 export interface DrainResult {
+  /** Events claimed. */
   claimed: number
+  /** Events delivered and marked done. */
   published: number
+  /** Events whose attempt failed. */
   failed: number
 }
 
@@ -382,6 +402,7 @@ export class OutboxProcessor {
   /** Whether each drain looks for events whose last attempt was lost. */
   readonly #findsLost: boolean
 
+  /** A processor that delivers the events of `repository` through `publisher`. */
   constructor(
     private readonly repository: OutboxRepository,
     private readonly publisher: OutboxPublisher,

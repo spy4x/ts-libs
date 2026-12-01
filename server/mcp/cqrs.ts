@@ -13,7 +13,9 @@ import type { JsonSchemaObject, McpServer } from "./server.ts"
 interface McpCqrsToolBase {
   /** The tool's name in `tools/list` and `tools/call`. */
   name: string
+  /** A human-readable name for clients that show one. */
   title?: string
+  /** What the tool does, for the model. */
   description: string
   /**
    * Validates `arguments` before anything is dispatched. Its input side, as JSON Schema, is the
@@ -22,18 +24,23 @@ interface McpCqrsToolBase {
   input: Type<unknown>
   /** A scope the caller must hold, or the call is refused before validation and dispatch. */
   scope?: string
+  /** MCP tool annotations, such as `readOnlyHint`, passed through to `tools/list`. */
   annotations?: Record<string, unknown>
 }
 
 /** A tool that sends one command class through the command bus. */
 export interface McpCommandTool extends McpCqrsToolBase {
+  /** The command class the tool sends, built from the validated arguments. */
   command: CommandConstructor<Command<unknown, unknown>>
+  /** Never set on a command tool. */
   query?: never
 }
 
 /** A tool that sends one query class through the query bus. */
 export interface McpQueryTool extends McpCqrsToolBase {
+  /** The query class the tool sends, built from the validated arguments. */
   query: QueryConstructor<Query<unknown, unknown>>
+  /** Never set on a query tool. */
   command?: never
 }
 

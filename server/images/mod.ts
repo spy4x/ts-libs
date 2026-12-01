@@ -100,9 +100,13 @@ export enum ImageRefusal {
 
 /** One stored variant: its file, `Content-Type` and size in pixels. */
 export interface ImageVariant {
+  /** The variant's file, inside the output directory. */
   path: string
+  /** The variant's `Content-Type`. */
   type: "image/avif" | "image/webp"
+  /** Width in pixels. */
   width: number
+  /** Height in pixels. */
   height: number
 }
 

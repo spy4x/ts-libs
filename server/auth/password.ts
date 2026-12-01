@@ -275,8 +275,10 @@ export type PasswordSignInFailure =
  * subject and `email-taken` means the subject is in use.
  */
 export class PasswordSignInError extends Error {
+  /** Why the call was refused. */
   readonly reason: PasswordSignInFailure
 
+  /** An error for `reason`, with a message naming it unless `message` is given. */
   constructor(reason: PasswordSignInFailure, message?: string) {
     super(message ?? `password sign-in refused: ${reason}`)
     this.name = "PasswordSignInError"
@@ -333,6 +335,7 @@ export interface PasswordCredentials {
    * when it is set.
    */
   email: string
+  /** The password as the person typed it. */
   password: string
   /**
    * What the new session shows in the user's list of signed-in devices. `checkCredentials` creates
@@ -343,7 +346,9 @@ export interface PasswordCredentials {
 
 /** What {@link PasswordSignIn.checkCredentials} returns: whose password matched, and its key. */
 export interface CheckedCredentials {
+  /** The user whose password matched. */
   user: AuthUser
+  /** The password key that matched. */
   key: AuthKey
 }
 
@@ -351,7 +356,9 @@ export interface CheckedCredentials {
 export interface ChangePasswordInput {
   /** The signed-in user, from a validated session. */
   userId: number
+  /** The password the person has now, checked before anything changes. */
   currentPassword: string
+  /** The password that replaces it. */
   newPassword: string
   /** What the new session shows in the user's list of signed-in devices. */
   device?: SessionDevice
@@ -366,7 +373,9 @@ export interface ChangePasswordInput {
 export interface ChangePasswordKeepingSessionsInput {
   /** The signed-in user, from a validated session. */
   userId: number
+  /** The password the person has now, checked before anything changes. */
   currentPassword: string
+  /** The password that replaces it. */
   newPassword: string
   /**
    * Replaces the password and touches no session: the caller's and every other one stay as they
@@ -378,9 +387,11 @@ export interface ChangePasswordKeepingSessionsInput {
 
 /** Input of {@link PasswordSignIn.completeReset}. */
 export interface CompleteResetInput {
+  /** The address the reset code was sent to. */
   email: string
   /** The code {@link PasswordSignIn.requestReset} returned, as the person entered it. */
   code: string
+  /** The password that replaces the old one. */
   newPassword: string
   /** What the new session shows in the user's list of signed-in devices. */
   device?: SessionDevice
@@ -392,6 +403,7 @@ export interface IssuedReset {
   email: string
   /** The raw code. Only its hash is stored; send it and forget it. */
   code: string
+  /** When the code stops working. */
   expiresAt: Date
 }
 
@@ -415,6 +427,7 @@ export interface IssuedVerification {
   email: string
   /** The raw code. Only its hash is stored; send it and forget it. */
   code: string
+  /** When the code stops working. */
   expiresAt: Date
 }
 

@@ -54,6 +54,7 @@ export interface S3ObjectInfo {
   contentType?: string
   /** Entity tag, quotes included, as the store sends it. */
   etag?: string
+  /** When the object was last written, when the store reports it. */
   lastModified?: Date
 }
 
@@ -61,13 +62,17 @@ export interface S3ObjectInfo {
 export interface S3ListedObject {
   /** Object key, relative to the bucket. */
   key: string
+  /** Size in bytes. */
   size: number
+  /** Entity tag, quotes included, as the store sends it. */
   etag?: string
+  /** When the object was last written, when the store reports it. */
   lastModified?: Date
 }
 
 /** One page of `S3Storage.list`. */
 export interface S3ListPage {
+  /** The objects of this page, in the store's key order. */
   objects: S3ListedObject[]
   /** Pass to the next `list` call to read the next page; absent on the last page. */
   continuationToken?: string
@@ -132,10 +137,15 @@ const MAX_PART_NUMBER = 10000
 
 type SignedMethod = "GET" | "PUT" | "POST" | "HEAD" | "DELETE"
 
+/** Configuration of {@link S3Storage}: the region, the credentials and the injectable parts. */
 export interface S3StorageConfig {
+  /** The region requests are signed for, such as `eu-central-1`. Must not be empty. */
   region: string
+  /** The access key id of the credentials. */
   accessKeyId: string
+  /** The secret access key of the credentials. */
   secretAccessKey: string
+  /** The session token of temporary credentials, when there is one. */
   sessionToken?: string
   /** Custom endpoint, e.g. `http://127.0.0.1:9000` for MinIO. */
   endpoint?: string
@@ -179,6 +189,11 @@ export class S3Storage implements FileStorage {
   private readonly expiresIn: number
   private readonly timeoutMs: number
 
+  /**
+   * Checks `config` and keeps it.
+   *
+   * @throws StorageError `invalid_config` when the region is empty or an option is out of range.
+   */
   constructor(config: S3StorageConfig) {
     if (config.region.length === 0) {
       throw new StorageError("invalid_config", "region is required for the s3 provider")
@@ -227,6 +242,7 @@ export class S3Storage implements FileStorage {
     return await this.presign("GET", address, { expiresIn: options?.expiresIn })
   }
 
+  /** Writes `body` to `path` in `bucket` with one PUT. */
   async upload(
     bucket: string,
     path: string,

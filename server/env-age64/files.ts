@@ -168,8 +168,11 @@ export async function atomicWrite(path: string, content: string, mode: number): 
 
 /** `.age/key.txt`'s two pieces once resolved for a root: where it is, and what it decrypts with. */
 export interface AgeKey {
+  /** Where the key file is. */
   path: string
+  /** The secret identity that decrypts. Never log it. */
   identity: string
+  /** The public recipient that encrypts, safe to share. */
   recipient: string
 }
 
@@ -198,7 +201,9 @@ export async function readAgeKey(root: string): Promise<AgeKey> {
 
 /** Result of {@link generateAgeKey}: where the key landed, and its recipient (safe to share). */
 export interface GenerateAgeKeyResult {
+  /** Where the key file was written. */
   path: string
+  /** The public recipient, safe to share. */
   recipient: string
 }
 
@@ -248,10 +253,13 @@ export async function generateAgeKey(root: string): Promise<GenerateAgeKeyResult
 
 /** A project's env-encryption posture: what files exist and whether a key is available. */
 export interface AgeStatus {
+  /** Whether a key file was found. */
   keyPresent: boolean
   /** The key's recipient, when a key is present (safe to log or display). */
   recipient?: string
+  /** The plain env files found. */
   envFiles: string[]
+  /** The encrypted `.age` env files found. */
   ageFiles: string[]
 }
 

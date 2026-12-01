@@ -157,6 +157,7 @@ export enum UserSecretErrorCode {
  * label; not enough to carry a payload, because no string the rejection supplied is ever read.
  */
 export class UserSecretError extends Error {
+  /** What failed. */
   readonly code: UserSecretErrorCode
 
   /**
@@ -167,6 +168,7 @@ export class UserSecretError extends Error {
    */
   readonly rejectionName: string | undefined
 
+  /** An error with `code`, a constant `message` and the type of the underlying failure. */
   constructor(code: UserSecretErrorCode, message: string, rejectionName?: string) {
     super(message)
     this.name = "UserSecretError"
@@ -217,14 +219,23 @@ function providerKey(provider: string): string {
 
 /** A stored row, as the port sees it. `secretEncrypted` is the only place a secret may live. */
 export interface StoredUserSecret {
+  /** The user who owns the secret. */
   userId: string
+  /** The provider, lower-cased. */
   provider: string
+  /** The API key, sealed by the cipher. */
   secretEncrypted: string
+  /** The key with all but its last few characters masked. */
   keyHint: string
+  /** The provider's API base URL, or an empty string for its default. */
   baseUrl: string
+  /** The model to call, or an empty string for the provider's default. */
   model: string
+  /** Whether this row is the one in use. */
   isActive: boolean
+  /** When the row was first saved, as an ISO 8601 string. */
   createdAt: string
+  /** When the row was last saved, as an ISO 8601 string. */
   updatedAt: string
 }
 
@@ -235,34 +246,51 @@ export interface StoredUserSecret {
  * No SQL, no driver and no connection lives in this module.
  */
 export interface UserSecretPort {
+  /** Inserts the row, or replaces the user's row for its provider as described above. */
   upsert(record: StoredUserSecret): Promise<void>
+  /** Every row of the user. */
   listByUser(userId: string): Promise<StoredUserSecret[]>
   /** Only the active row for the pair, or null. */
   findActive(userId: string, provider: string): Promise<StoredUserSecret | null>
+  /** Deletes the user's row for the provider, if there is one. */
   remove(userId: string, provider: string): Promise<void>
 }
 
 /** What `UserSecretStore.save` takes: the provider, its API key, and an optional base URL and model. */
 export interface SaveUserSecretInput {
+  /** The provider's name, compared without case. */
   provider: string
+  /** The raw API key. Only its sealed form and a masked hint are stored. */
   apiKey: string
+  /** The provider's API base URL, checked against internal addresses. */
   baseUrl?: string
+  /** The model to call. */
   model?: string
 }
 
 /** What a list/UI may see: metadata plus a hint. There is no field that can carry the secret. */
 export interface UserSecretSummary {
+  /** The provider, lower-cased. */
   provider: string
+  /** The key with all but its last few characters masked. */
   keyHint: string
+  /** The provider's API base URL, or an empty string for its default. */
   baseUrl: string
+  /** The model to call, or an empty string for the provider's default. */
   model: string
+  /** Whether this row is the one in use. */
   isActive: boolean
+  /** When the row was first saved, as an ISO 8601 string. */
   createdAt: string
+  /** When the row was last saved, as an ISO 8601 string. */
   updatedAt: string
 }
 
+/** Options for {@link createUserSecretStore}. */
 export interface UserSecretStoreOptions {
+  /** Where rows are kept. */
   port: UserSecretPort
+  /** Seals and opens the API keys. */
   cipher: SecretCipher
   /** Injected clock for deterministic tests. Defaults to `() => new Date()`. */
   now?: () => Date
@@ -295,10 +323,13 @@ export interface UserSecretStoreOptions {
 
 /** Stores each user's encrypted provider API keys and lists them without the secret. */
 export interface UserSecretStore {
+  /** Validates, seals and stores the user's key for the provider, and answers its summary. */
   save(userId: string, input: SaveUserSecretInput): Promise<UserSecretSummary>
+  /** The summaries of every key of the user, without the secrets. */
   list(userId: string): Promise<UserSecretSummary[]>
   /** The decrypted secret for an outbound provider call. Never logged, never returned in a summary. */
   openSecret(userId: string, provider: string): Promise<string>
+  /** Deletes the user's key for the provider. */
   remove(userId: string, provider: string): Promise<void>
 }
 

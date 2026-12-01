@@ -112,6 +112,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore<IdempotencyUse
   private readonly leaseSeconds: number
   private readonly retentionDays: number
 
+  /** A store on `sql`, with the lease and retention from `options`. */
   constructor(private readonly sql: Sql, options: PostgresIdempotencyStoreOptions = {}) {
     this.leaseSeconds = options.leaseSeconds ?? IDEMPOTENCY_LEASE_SECONDS
     this.retentionDays = options.retentionDays ?? IDEMPOTENCY_RETENTION_DAYS

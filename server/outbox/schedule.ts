@@ -57,7 +57,9 @@ export async function scheduleOutboxEvent(
 
 /** A row {@link ensureScheduledOutboxEvent} closed because it had used up its attempts. */
 export interface ReplacedOutboxEvent {
+  /** The closed row's id. */
   id: string
+  /** The attempts it had made. */
   attemptCount: number
   /** The error name stored by its last reported failure, or `null` when none was stored. */
   lastErrorCode: string | null

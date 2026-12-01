@@ -45,8 +45,11 @@ export interface SessionRecord {
   userId: number
   /** Lower-case hex HMAC-SHA-256 of the session token. The token itself is never stored. */
   tokenHash: string
+  /** Whether the session is active or revoked. */
   status: SessionStatus
+  /** Whether the session still waits for a second factor. */
   secondFactor: SecondFactorStatus
+  /** When the session stops being valid, unless a validation extends it. */
   expiresAt: Date
 }
 
@@ -73,7 +76,9 @@ export interface NewSessionDevice extends SessionDevice {
 
 /** One live session of a user, as {@link SessionManager.listForUser} returns it. */
 export interface SessionListEntry extends SessionDevice {
+  /** The session's id. */
   id: number
+  /** When the session was created. */
   createdAt: Date
   /** Created, or last recorded by {@link SessionManager.touch}, whichever is later. */
   lastUsedAt: Date
@@ -180,6 +185,7 @@ export type NewSessionFields<S extends SessionRecord = SessionRecord> = Omit<
 
 /** Options for {@link SessionManager}. */
 export interface SessionManagerOptions<S extends SessionRecord = SessionRecord> {
+  /** Where sessions are kept. */
   store: SessionStore<S>
   /** HMAC key for session tokens, at least 32 printable characters. */
   pepper: string
@@ -191,6 +197,7 @@ export interface SessionManagerOptions<S extends SessionRecord = SessionRecord> 
 
 /** A session that passed {@link SessionManager.validate}. */
 export interface ValidSession<S extends SessionRecord = SessionRecord> {
+  /** The session, as the store holds it after this validation. */
   session: S
   /** True when this validation moved `expiresAt`; the cookie should be sent again. */
   extended: boolean
@@ -198,6 +205,7 @@ export interface ValidSession<S extends SessionRecord = SessionRecord> {
 
 /** A newly created session and the cookie value that proves it. */
 export interface CreatedSession<S extends SessionRecord = SessionRecord> {
+  /** The stored session. */
   session: S
   /** `<id>:<token>`. The only place the token exists; it is not stored. */
   cookieValue: string
@@ -240,6 +248,8 @@ export class SessionManager<S extends SessionRecord = SessionRecord> {
   readonly #key: Promise<CryptoKey>
 
   /**
+   * A manager over `options.store`, checking its options once, here.
+   *
    * @throws {TypeError} When the pepper is missing or shorter than 32 characters.
    * @throws {RangeError} When `durationMinutes` is not an integer from 1 to
    *     {@link MAX_SESSION_MINUTES}.
