@@ -1,6 +1,7 @@
 import { decodeBase64 } from "@std/encoding"
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import { NotificationSeverity, NtfyClient, ntfyConfigFromEnv, NtfyPriority } from "./ntfy.ts"
 import { createAsciiHeaders } from "./header-safety.ts"
 import type { Sleeper } from "./retry.ts"
@@ -94,25 +95,6 @@ const clientFor = (
   return { client, transport, timer }
 }
 
-/**
- * Runs `fn` with the globals Node and Bun have and Deno's hidden, so the default env reader has to
- * take the `process.env` path. Restored before returning, even when `fn` throws.
- */
-const withNodeLikeHost = <T>(env: Record<string, string>, fn: () => T): T => {
-  const saved = ["Deno", "process"].map((name) =>
-    [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
-  )
-  Object.defineProperty(globalThis, "Deno", { value: undefined, configurable: true })
-  Object.defineProperty(globalThis, "process", { value: { env }, configurable: true })
-  try {
-    return fn()
-  } finally {
-    for (const [name, descriptor] of saved) {
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
-    }
-  }
-}
-
 describe("ntfyConfigFromEnv", () => {
   it("reads URL, topic and token", () => {
     const env: Record<string, string> = { NTFY_URL: BASE_URL, NTFY_TOPIC: TOPIC, NTFY_TOKEN: TOKEN }
@@ -135,7 +117,11 @@ describe("ntfyConfigFromEnv", () => {
 
   it("reads process.env by default on a runtime without Deno", () => {
     const env = { NTFY_URL: BASE_URL, NTFY_TOPIC: TOPIC, NTFY_TOKEN: TOKEN }
-    const config = withNodeLikeHost(env, () => ntfyConfigFromEnv())
+    const config = withProperties(
+      globalThis,
+      { Deno: undefined, process: { env } },
+      () => ntfyConfigFromEnv(),
+    )
     expect(config).toEqual({ baseUrl: BASE_URL, topic: TOPIC, token: TOKEN })
   })
 })
