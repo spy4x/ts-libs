@@ -77,8 +77,10 @@
  *
  * **Delete expired challenges on a schedule.** The Postgres store does not remove a challenge when
  * it expires, and every `requestBoundCode` adds one. An app on the Postgres store runs
- * `DELETE FROM auth_challenges WHERE expires_at <= now()` from a scheduled job (hourly is plenty),
- * or the table grows by one row per code for ever.
+ * `DELETE FROM auth_challenges WHERE expires_at <= now() - interval '5 minutes'` from a scheduled
+ * job (hourly is plenty), or the table grows by one row per code for ever. The margin is for clock
+ * skew: the store compares expiry with the app's clock and the `DELETE` with the database's, so
+ * without it a database clock that runs ahead deletes a live challenge seconds early.
  *
  * Binding a code to the browser stops a stranger from locking the owner out; it does not stop a
  * phished code. A person who types their code into an attacker's page signs the attacker in,
@@ -176,7 +178,8 @@
  * 4. Both routes are `POST` and refuse a cross-site request with `createSameOriginMutationGuard`
  *    from `@spy4x/server/http/same-origin`, `requireSessionCookie: false`.
  * 5. A scheduled job deletes expired challenges:
- *    `DELETE FROM auth_challenges WHERE expires_at <= now()`.
+ *    `DELETE FROM auth_challenges WHERE expires_at <= now() - interval '5 minutes'`, the margin
+ *    covering a database clock that runs ahead of the app's.
  *
  * ```ts
  * const binding = await codes.requestBoundCode(email)

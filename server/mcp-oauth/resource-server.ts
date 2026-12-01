@@ -169,10 +169,12 @@ export interface ResourceServer {
  * // The issuer's URL, and `verifier` from its authorization server (or createAccessTokenVerifier).
  * declare const issuer: string, verifier: AccessTokenVerifier
  *
- * const app = new Hono()
+ * // Typed with ResourceGuardEnv, so handlers behind the guard read the grant as `c.var.oauth`.
+ * const app = new Hono<ResourceGuardEnv>()
  * const rs = createResourceServer({ resource: "https://mcp.example.com/mcp", issuer, verifier })
  * app.get(rs.metadataPath, rs.metadataHandler)
  * app.use("/mcp", rs.guard)
+ * app.post("/mcp", (c) => c.json({ client: c.var.oauth.clientId }))
  * ```
  *
  * A request with no token gets `401` and `WWW-Authenticate: Bearer resource_metadata="…"`; one
