@@ -283,7 +283,7 @@ function readRow(
 
   const amount = inflow.value - outflow.value
   if (!Number.isSafeInteger(amount)) {
-    return fail("inflow minus outflow is over the largest safe amount")
+    return fail("inflow minus outflow is outside the safe amount range")
   }
   const row: RegisterRow = { item, account, amount }
   if (split) row.split = { part: split.part, parts: split.parts }
