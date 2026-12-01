@@ -84,8 +84,12 @@ export interface MoneyOptions {
    * The symbol to print in place of the currency, such as `"₿"` for a coin `Intl` has no symbol
    * for. A symbol that ends in a sign next to the digits (`"₿"`, `"CA$"`) sits where the locale puts
    * the euro sign, `"₿1.00"` in `en`; a letter-shaped one (`"pts"`) sits where it puts a code, with
-   * the same space, `"pts 1"`. A {@link CustomCurrency} can be passed as the options whole. A
-   * blank symbol throws a `RangeError`. Read by {@link formatMoney} and {@link formatMoneyParts}.
+   * the same space, `"pts 1"`; a variation selector or joiner at its end does not count. A
+   * {@link CustomCurrency} can be passed as the options whole. A symbol with nothing visible in it
+   * (spaces, zero-width characters, marks alone) throws a `RangeError`. A symbol does not say how
+   * many decimals the currency has: a code neither the ISO table nor `Intl` knows (`USDT`) still
+   * needs `decimals`, or `Intl`'s `RangeError` reaches the caller. Read by {@link formatMoney} and
+   * {@link formatMoneyParts}.
    */
   symbol?: string
 }
@@ -219,7 +223,8 @@ export function formatMoneyParts(
     const symbol = checkedSymbol(options.symbol)
     const signShaped = swap(format("EUR"), symbol)
     const at = signShaped.findIndex((part) => part.type === "currency")
-    const chars = [...symbol]
+    // A variation selector or a joiner at the edge (`"⭐️"`) is part of the sign before it.
+    const chars = [...symbol.replace(INVISIBLE_EDGES, "")]
     const before = signShaped.findIndex((part) => part.type === "integer") > at
     // CLDR spaces a currency from the digits when its character next to them is not a sign.
     const edge = before ? chars[chars.length - 1] : chars[0]
@@ -251,8 +256,13 @@ function moneyFormatter(
   })
 }
 
+/** Characters that show nothing on their own: spaces, invisible format characters and marks. */
+const INVISIBLE = /[\s\p{Cf}\p{M}]/gu
+/** Invisible characters and marks at either end of a symbol, which never decide its spacing. */
+const INVISIBLE_EDGES = /^[\p{Cf}\p{M}]+|[\p{Cf}\p{M}]+$/gu
+
 function checkedSymbol(symbol: string): string {
-  if (symbol.trim() === "") {
+  if (symbol.replace(INVISIBLE, "") === "") {
     throw new RangeError(`a currency symbol must not be blank, got ${JSON.stringify(symbol)}`)
   }
   return symbol
