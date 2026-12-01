@@ -56,6 +56,9 @@
     // an entry (#916). Tasks run by `check` may never resolve such an entry, so CI runs this first
     // in its cold cache: `deno task check:cold install:frozen check publish:dry`.
     "install:frozen": "deno install --frozen",
+    // `install:frozen` up to three attempts, ten seconds apart (#392): every Deno step in
+    // `.woodpecker.yml` runs it first, so a dropped download no longer fails the step.
+    "install:retry": "deno run --allow-run=deno infra/scripts/install-retry.ts",
     // Every test in the workspace reads its own sources, and a few read env
     // vars. Both grants are as narrow as the tests allow; they are repo-wide
     // only because `deno test` discovers every member's suite in one process.

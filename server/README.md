@@ -8,7 +8,7 @@ Server-side primitives and adapters for Hono and Fresh apps.
 deno add jsr:@spy4x/server
 ```
 
-Runs on: server (Deno).
+Runs on: server.
 
 ## Modules
 

@@ -104,6 +104,13 @@ services:
 # The three integration steps share no state, so they start together once `check` is green
 # (#962). Once one step has `depends_on`, a step without it starts at once, so every step
 # after `check` names what it waits for.
+#
+# Every Deno step starts in a fresh container and downloads every dependency itself, and one
+# dropped connection fails it: tag build 2491 (v1.133.0) died in `integration-postgres-17` on
+# "Failed caching npm package 'sql.js@1.16.0' … error reading a body from connection", so
+# `publish` never ran (#392). So each Deno step runs `deno task install:retry` first, up to three
+# attempts, and its own command finds the cache filled; `check` retries `install:frozen` inside
+# `check:cold` instead, since that script gives each task an empty cache.
 steps:
   check:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
@@ -116,6 +123,7 @@ steps:
       # catches, such as two packages importing each other, then fails the PR instead of the tag.
       # `install:frozen` (#916) runs first: it installs every dependency and fails on a lockfile
       # entry that no task in `check` resolves, which the before-and-after compare cannot see.
+      # It is the one task `check:cold` retries (#392).
       - deno task check:cold install:frozen check publish:dry
 
   # The unit tier on Node and Bun (#1052): `deno task test:runtimes`, which `docs/testing.md`
@@ -144,6 +152,7 @@ steps:
   jsr-exists:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
     commands:
+      - deno task install:retry
       - deno task jsr:exists
 
   integration:
@@ -163,6 +172,7 @@ steps:
       TS_LIBS_IT_RADICALE_URL: http://radicale:5232
       TS_LIBS_IT_STALWART_URL: http://stalwart:8080
     commands:
+      - deno task install:retry
       - deno task test:integration
 
   # The same tier against Postgres 17 (#556). Only the Postgres address differs, so every
@@ -184,6 +194,7 @@ steps:
       TS_LIBS_IT_RADICALE_URL: http://radicale:5232
       TS_LIBS_IT_STALWART_URL: http://stalwart:8080
     commands:
+      - deno task install:retry
       - deno task test:integration
 
   # `@spy4x/server/images` against the real `vips`, `exiftool` and `heif-enc` (#762):
@@ -193,6 +204,7 @@ steps:
     image: antonshubin/ts-libs-ci:vips-deno2.9.7-2@sha256:72ab46b42057738014f758eff6cc109aa3cdfd0ea305870e6a87a7db75ec9458
     depends_on: [check]
     commands:
+      - deno task install:retry
       - deno task test:vips
 
   # Guards against an accidental release: a `v*` tag publishes to JSR with the global token, so
@@ -225,6 +237,7 @@ steps:
       JSR_TOKEN:
         from_secret: JSR_TOKEN
     commands:
+      - deno task install:retry
       # A stalled upload is retried (#683): each attempt gets 10 minutes, and a version already
       # on JSR is skipped, so a retry publishes only what is missing. Each attempt logs its start,
       # end and exit code, so a stall shows whether the time went to the upload or to JSR. An
@@ -258,4 +271,5 @@ steps:
       NTFY_TOKEN:
         from_secret: ntfy_token
     commands:
+      - deno task install:retry
       - deno task jsr:published "$${CI_COMMIT_TAG#v}"

@@ -9,7 +9,7 @@ client is a thin `fetch` wrapper with an injectable transport.
 deno add jsr:@spy4x/integrations
 ```
 
-Runs on: server (Deno).
+Runs on: server.
 
 ## Modules
 
