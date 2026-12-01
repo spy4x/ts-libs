@@ -700,6 +700,29 @@ describe("the checks on a request and its reply", () => {
     assertEquals(output(price), { rates: [], missing: ["ZZZ"] })
   })
 
+  it("times out a fetch that ignores its signal and never answers", async () => {
+    const fetcher = (() => new Promise<Response>(() => {})) as typeof fetch
+    const source = createFrankfurterRates({ fetch: fetcher, timeoutMs: 50 })
+
+    const result = await within(5_000, source.daily("2026-10-30", "EUR", ["USD"]))
+
+    assertEquals(result.success ? null : result.error.code, "timeout")
+  })
+
+  it("releases the body of a reply that arrives after the deadline", async () => {
+    let answer: (response: Response) => void = () => {}
+    let cancelled = false
+    const fetcher = (() => new Promise<Response>((resolve) => answer = resolve)) as typeof fetch
+    const source = createFrankfurterRates({ fetch: fetcher, timeoutMs: 50 })
+
+    const result = await within(5_000, source.daily("2026-10-30", "EUR", ["USD"]))
+    answer(new Response(new ReadableStream({ cancel: () => void (cancelled = true) })))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    assertEquals(result.success ? null : result.error.code, "timeout")
+    assertEquals(cancelled, true)
+  })
+
   it("times out a reply whose body stalls after the headers", async () => {
     const { fetcher } = stub(() => new Response(new ReadableStream({ start() {} })))
     const source = createFrankfurterRates({ fetch: fetcher, timeoutMs: 50 })

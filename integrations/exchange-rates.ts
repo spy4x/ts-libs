@@ -235,15 +235,28 @@ const getJson = async (
   const deadline = Date.now() + timeoutMs
   const signal = AbortSignal.timeout(timeoutMs)
   let response: Response
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    response = await transport.fetch(url, {
+    const reply = transport.fetch(url, {
       headers: { Accept: "application/json", ...transport.headers },
       redirect: "manual",
       signal,
     })
+    // The fetch loses a race against the deadline, so one that ignores `signal` still ends.
+    const expired = new Promise<"expired">((resolve) => {
+      timer = setTimeout(() => resolve("expired"), timeoutMs)
+    })
+    const winner = await Promise.race([reply, expired])
+    if (winner === "expired") {
+      reply.then(releaseResponseBody).catch(() => {})
+      return timedOut()
+    }
+    response = winner
   } catch (cause) {
     if (isRequestTimeout(cause)) return timedOut()
     return failure(source, "network-error", `request failed (${describeTransportError(cause)})`)
+  } finally {
+    clearTimeout(timer)
   }
   if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
     await releaseResponseBody(response).catch(() => {})
