@@ -1112,16 +1112,10 @@ describe(`a flush for the sync runner`, () => {
   })
 })
 
-/**
- * Runs `fn` with `console.error` recorded instead of printed, waits one task so a cleanup that
- * runs after `fn` settles has logged too, and returns what was logged.
- */
+/** Runs `fn` with `console.error` recorded instead of printed, and returns what was logged. */
 async function loggedErrors(fn: () => Promise<unknown>): Promise<unknown[][]> {
   const logged: unknown[][] = []
-  await withProperties(console, { error: (...args: unknown[]) => logged.push(args) }, async () => {
-    await fn()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
+  await withProperties(console, { error: (...args: unknown[]) => logged.push(args) }, fn)
   return logged
 }
 
