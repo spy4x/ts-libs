@@ -1,6 +1,7 @@
 /**
  * Files `doc-check.ts` does not check yet, because their docs failed when the check arrived
- * (#1056). Fix a file and remove it here; never add one. Paths are relative to the repository.
+ * (#1056) or when `examples` grew to the files entry points re-export from (#1069). Fix a file and
+ * remove it here; never add one. Paths are relative to the repository.
  *
  * @module
  */
@@ -33,12 +34,16 @@ export const PENDING_EXAMPLES: string[] = [
   "integrations/push-file-store.ts",
   "integrations/push-reminders.ts",
   "integrations/push.ts",
+  "integrations/telegram-bot.ts",
+  "integrations/telegram-client.ts",
   "integrations/telegram.ts",
   "integrations/umami.ts",
   "integrations/webhooks.ts",
   "net/ip.ts",
   "net/redirect-path.ts",
   "net/user-agent.ts",
+  "platform/api/api.ts",
+  "platform/api/offline-fetch.ts",
   "platform/browser/build-env.ts",
   "platform/browser/data-cache.ts",
   "platform/browser/offline-shell.ts",
@@ -46,7 +51,10 @@ export const PENDING_EXAMPLES: string[] = [
   "platform/browser/runtime-config.ts",
   "platform/browser/storage.ts",
   "platform/browser/testing.ts",
+  "platform/cqrs/command-bus.ts",
+  "platform/cqrs/event-bus.ts",
   "platform/cqrs/mod.ts",
+  "platform/cqrs/query-bus.ts",
   "platform/keyset-cursor.ts",
   "platform/rate-limit/client-ip.ts",
   "platform/rate-limit/hono.ts",
@@ -70,6 +78,7 @@ export const PENDING_EXAMPLES: string[] = [
   "realtime/changes.ts",
   "realtime/client-transport.ts",
   "realtime/collections.ts",
+  "realtime/errors.ts",
   "realtime/operations.ts",
   "realtime/outbox.ts",
   "realtime/read-cache.ts",
@@ -79,7 +88,9 @@ export const PENDING_EXAMPLES: string[] = [
   "server/auth/mod.ts",
   "server/auth/oauth.ts",
   "server/auth/password.ts",
+  "server/config/config.ts",
   "server/config/index.ts",
+  "server/db/like.ts",
   "server/db/notify.ts",
   "server/http/bounded-body.ts",
   "server/http/health.ts",
@@ -89,7 +100,10 @@ export const PENDING_EXAMPLES: string[] = [
   "server/images/mod.ts",
   "server/lockout/mod.ts",
   "server/mcp/mod.ts",
+  "server/outbox/job-log.ts",
+  "server/outbox/job-publisher.ts",
   "server/outbox/mod.ts",
+  "server/outbox/schedule.ts",
   "server/quota.ts",
   "server/request-log/base-middleware.ts",
   "server/request-log/log.ts",
@@ -111,7 +125,9 @@ export const PENDING_EXAMPLES: string[] = [
   "time/ical.ts",
   "time/ics.ts",
   "time/rrule.ts",
+  "validation/fields.ts",
   "validation/mod.ts",
+  "validation/redact.ts",
   "validation/validate.ts",
 ]
 
