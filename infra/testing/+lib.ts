@@ -1,11 +1,13 @@
 /**
- * The integration tier's shared harness, imported as `@integration-testing`.
+ * The shared test harness, imported as `@integration-testing`: the integration tier's services,
+ * and the growth check that unit tests use too.
  *
  * Five jobs, and nothing else belongs here:
  *
  * 1. **Addresses.** Where Postgres, MinIO, Garage, Mailpit, the two Redis servers, Radicale
- *    and Stalwart are, from one environment variable each, defaulting to
- *    `infra/compose.integration.yml`. `createStalwartUser` adds a per-run Stalwart login.
+ *    and Stalwart are, from one `TS_LIBS_IT_*` environment variable each, which
+ *    `deno task test:integration` fills from the ports `infra/compose.integration.yml` published.
+ *    `createStalwartUser` adds a per-run Stalwart login.
  * 2. **Failing loudly.** `requireReachable` turns a missing container into a red
  *    test that names the service, the address and the command that starts it.
  * 3. **Isolation.** Unique schema names, key prefixes and recipients, so several

@@ -27,7 +27,7 @@ export interface GrowthOptions {
   now?: () => number
 }
 
-/** Timings under this many milliseconds are rounded up to it, below a timer's resolution. */
+/** The small runs' time is rounded up to this, below which a timer's noise dominates. */
 const FLOOR_MS = 5
 
 /**
@@ -35,7 +35,9 @@ const FLOOR_MS = 5
  * `large / small` runs on `small`, then one run on `large`; each side keeps its fastest round,
  * so one slow moment does not fail the check, and the first round within the ratio passes it.
  * Throws when after every round the large run still takes more than `maxRatio` times as long as
- * the small runs: about 1 for linear code, `large / small` for quadratic code.
+ * the small runs: about 1 for linear code, `large / small` for quadratic code. The small runs
+ * count as at least 5 ms, so a large run under `maxRatio` × 5 ms passes whatever its growth:
+ * choose `large` so that quadratic code would take well over that.
  */
 export async function assertLinearGrowth(
   run: (size: number) => unknown,
