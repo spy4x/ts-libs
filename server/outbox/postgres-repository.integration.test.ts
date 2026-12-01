@@ -42,6 +42,12 @@ const OUTBOX_EVENTS_TABLE = `
   )
 `
 
+/** The unique index `mod.ts` recommends, so a test whose code writes a clashing version fails. */
+const OUTBOX_EVENTS_INDEX = `
+  CREATE UNIQUE INDEX outbox_events_identity
+  ON outbox_events (aggregate_type, aggregate_id, aggregate_version, event_kind)
+`
+
 /** Open a client on a fresh schema holding an `outbox_events` table, dropped after. */
 async function withOutboxSchema(
   body: (sql: Sql, schema: string) => Promise<void>,
@@ -57,6 +63,7 @@ async function withOutboxSchema(
     await sql`CREATE SCHEMA ${sql(schema)}`
     await sql`SELECT set_config('search_path', ${schema}, false)`
     await sql.unsafe(OUTBOX_EVENTS_TABLE)
+    await sql.unsafe(OUTBOX_EVENTS_INDEX)
     await body(sql, schema)
   } finally {
     await sql`DROP SCHEMA IF EXISTS ${sql(schema)} CASCADE`
@@ -80,16 +87,20 @@ async function openSecondClient(schema: string): Promise<Sql> {
   return sql
 }
 
-/** Inserts one row with the given id, kind and starting attempt count of 0. */
+/**
+ * Inserts one row with the given id, kind and version (1 unless given) and a starting attempt
+ * count of 0. Rows of one kind and aggregate need versions of their own: the table's unique index.
+ */
 async function insertRow(
   sql: Sql,
   id: string,
   eventKind: string,
   aggregateId: string,
+  aggregateVersion = 1,
 ): Promise<void> {
   await sql`
     INSERT INTO outbox_events (id, event_kind, aggregate_type, aggregate_id, aggregate_version)
-    VALUES (${id}, ${eventKind}, 'group', ${aggregateId}, 1)
+    VALUES (${id}, ${eventKind}, 'group', ${aggregateId}, ${aggregateVersion})
   `
 }
 
@@ -480,10 +491,6 @@ describe("delayed and repeating jobs against a real server", () => {
   it("writes the next run of a job run early for the slot it was due at, with a later version", async () => {
     for (const close of ["markProcessed", "giveUp"] as const) {
       await withOutboxSchema(async (sql) => {
-        await sql`
-          CREATE UNIQUE INDEX outbox_events_identity
-          ON outbox_events (aggregate_type, aggregate_id, aggregate_version, event_kind)
-        `
         const slot = new Date(Date.now() + DAY_MS)
         const id = await scheduleOutboxEvent(sql, NIGHTLY, { at: slot })
         // "Run now": the consumer makes the row due at once and leaves its version alone.
@@ -871,7 +878,9 @@ describe("given-up events against a real server", () => {
         processed: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
         givenUp: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
       }
-      for (const id of Object.values(ids)) await insertRow(sql, id, "group.created", ROW_A)
+      for (const [index, id] of Object.values(ids).entries()) {
+        await insertRow(sql, id, "group.created", ROW_A, index + 1)
+      }
       const repository = new PostgresOutboxRepository(sql)
       // Every row is claimed for the second time, with a lease that is over at once.
       await repository.claimBatch(10, 2, 0)

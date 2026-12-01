@@ -1046,11 +1046,9 @@ describe("OutboxProcessor repeatCron", () => {
     ])
   })
 
-  it("counts the next run from now when the row's version is not a run time", async () => {
+  it("counts the next run from now when the row's version is not a number", async () => {
     const repository = new NextRunRepository([[
       event({ id: "text", eventKind: "nightly.cleanup", aggregateVersion: "not-a-number" }),
-      // Past the largest moment a Date holds.
-      event({ id: "huge", eventKind: "nightly.cleanup", aggregateVersion: "9007199254740991" }),
     ]])
     const processor = new OutboxProcessor(repository, ok, {
       repeatCron: { "nightly.cleanup": "0 3 * * *" },
@@ -1061,8 +1059,104 @@ describe("OutboxProcessor repeatCron", () => {
 
     expect(repository.nextRuns).toEqual([
       { id: "text", repeat: { at: new Date("2026-10-24T03:00:00Z") } },
-      { id: "huge", repeat: { at: new Date("2026-10-24T03:00:00Z") } },
     ])
+  })
+
+  it("refuses a cron row whose version lies far past now, without publishing it", async () => {
+    const micros = String(Date.parse("2026-10-23T03:00:00Z") * 1000)
+    const versions = [
+      micros,
+      // Past the largest moment a Date holds.
+      "9007199254740991",
+      String(Date.parse("2026-10-24T05:00:01Z")),
+    ]
+    for (const aggregateVersion of versions) {
+      const repository = new NextRunRepository([[
+        event({ id: "nightly", eventKind: "nightly.cleanup", aggregateVersion }),
+      ]])
+      const published: string[] = []
+      const failures: OutboxAttemptFailure[] = []
+      const processor = new OutboxProcessor(
+        repository,
+        { publish: (e) => Promise.resolve(void published.push(e.id)) },
+        {
+          repeatCron: { "nightly.cleanup": "0 3 * * *" },
+          now,
+          onAttemptFailed: (failure) => void failures.push(failure),
+        },
+      )
+
+      expect(await processor.drainOnce()).toEqual({ claimed: 1, published: 0, failed: 1 })
+
+      expect(published).toEqual([])
+      expect(repository.nextRuns).toEqual([])
+      expect(repository.retries.map((retry) => retry.id)).toEqual(["nightly"])
+      expect(failures.map((f) => [f.stage, (f.error as Error).message])).toEqual([[
+        "publish",
+        `outbox event nightly: version ${aggregateVersion} is more than a day after now; a cron ` +
+        `row's version is its run time in epoch milliseconds`,
+      ]])
+    }
+  })
+
+  it("accepts a cron row's version up to a day past now, as clock skew", async () => {
+    const repository = new NextRunRepository([[
+      event({
+        id: "nightly",
+        eventKind: "nightly.cleanup",
+        aggregateVersion: String(Date.parse("2026-10-24T05:00:00Z")),
+      }),
+    ]])
+    const processor = new OutboxProcessor(repository, ok, {
+      repeatCron: { "nightly.cleanup": "0 3 * * *" },
+      now,
+    })
+
+    await processor.drainOnce()
+
+    expect(repository.nextRuns).toEqual([
+      { id: "nightly", repeat: { at: new Date("2026-10-25T03:00:00Z") } },
+    ])
+  })
+
+  it("refuses a repeating row at the largest BIGINT version, whose successor cannot be written", async () => {
+    const repository = new NextRunRepository([[
+      event({ id: "every", eventKind: "hourly.ping", aggregateVersion: "9223372036854775807" }),
+    ]])
+    const failures: OutboxAttemptFailure[] = []
+    const processor = new OutboxProcessor(repository, ok, {
+      repeatEveryMs: { "hourly.ping": 3_600_000 },
+      now,
+      onAttemptFailed: (failure) => void failures.push(failure),
+    })
+
+    expect(await processor.drainOnce()).toEqual({ claimed: 1, published: 0, failed: 1 })
+
+    expect(repository.nextRuns).toEqual([])
+    expect(failures.map((f) => (f.error as Error).message)).toEqual([
+      "outbox event every: version 9223372036854775807 is the largest BIGINT, so no next run fits",
+    ])
+  })
+
+  it("with repeatAfterGiveUp, closes a refused row on its last attempt without a next run", async () => {
+    const repository = new NextRunRepository([[
+      event({
+        id: "nightly",
+        eventKind: "nightly.cleanup",
+        attemptCount: 3,
+        aggregateVersion: "9007199254740991",
+      }),
+    ]])
+    const processor = new OutboxProcessor(repository, ok, {
+      maxAttempts: 3,
+      repeatCron: { "nightly.cleanup": "@daily" },
+      repeatAfterGiveUp: true,
+      now,
+    })
+
+    expect(await processor.drainOnce()).toEqual({ claimed: 1, published: 0, failed: 1 })
+
+    expect(repository.nextRuns).toEqual([{ id: "nightly", repeat: undefined }])
   })
 
   it("refuses an invalid expression, naming the kind and the field", () => {
