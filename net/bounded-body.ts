@@ -305,8 +305,10 @@ async function* readBoundedChunks(
       yield value
     }
   } catch (error) {
-    // An abandoned read must not keep the socket alive: cancel, then rethrow.
-    await cancelQuietly(reader)
+    // An abandoned read must not keep the socket alive: start the cancel, then
+    // rethrow without waiting, so a source whose cancel hangs cannot stretch the
+    // deadline. `cancelQuietly` swallows its own failure.
+    void cancelQuietly(reader)
     throw error
   } finally {
     if (deadlineTimer !== undefined) clearTimeout(deadlineTimer)
