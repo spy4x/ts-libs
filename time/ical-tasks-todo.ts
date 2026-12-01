@@ -290,7 +290,10 @@ export interface EventPatch {
   start?: IcalDateValue | null
   /** Setting `end` removes DURATION; setting `duration` removes DTEND. */
   end?: IcalDateValue | null
-  /** An RFC 5545 duration with a length, such as `PT1H30M`; `P`, `PT` and `P1DT` are refused. */
+  /**
+   * An RFC 5545 duration with a length, such as `PT1H30M`; `P`, `PT`, `P1DT` and a negative one
+   * are refused.
+   */
   duration?: string | null
   categories?: string[] | null
   rrule?: string | null
@@ -1178,7 +1181,7 @@ export function patchTodo(
  * Patch the first VEVENT of `root` in place and return the event as it now reads. Changes only
  * the patched fields plus DTSTAMP, LAST-MODIFIED and SEQUENCE (+1); recurrence overrides are
  * untouched. Refusals are those of {@link patchTodo}, with DTEND in place of DUE, plus a start or
- * end that leaves DTEND before DTSTART; a reminder
+ * end that leaves DTEND before DTSTART and a negative `duration`; a reminder
  * counted from the end has its date while the event keeps DTEND, or DTSTART with DURATION.
  */
 export function patchEvent(
@@ -1221,6 +1224,9 @@ function applyEvent(
   if (patch.duration != null && !isRfcDuration(patch.duration)) {
     return fail(IcalErrorCode.InvalidValue, "DURATION must be an RFC 5545 duration")
   }
+  if (patch.duration?.startsWith("-")) {
+    return fail(IcalErrorCode.InvalidValue, "an event cannot end before it starts")
+  }
   const mismatch = checkPair(event, patch as Record<string, unknown>, ["start", "DTSTART"], [
     "end",
     "DTEND",
@@ -1253,14 +1259,23 @@ function applyEvent(
   )
 }
 
-/** A refusal when the event's DTEND is before its DTSTART; both are read with floating as UTC. */
+/**
+ * A refusal when the event's DTEND is before its DTSTART. A floating value next to a zoned one is
+ * read in that zone, the only reading in which the two can be compared; two floating values are
+ * read as UTC.
+ */
 function endBeforeStart(event: IcalComponent, root: IcalComponent): IcalResult<never> | undefined {
-  const at = (name: string) => {
-    const value = dateOf(event, name)
-    return value && resolveInstant(value, { zone: "UTC", root })?.getTime()
+  const startValue = dateOf(event, "DTSTART")
+  const endValue = dateOf(event, "DTEND")
+  if (!startValue || !endValue) return undefined
+  const at = (value: IcalDateValue, other: IcalDateValue) => {
+    const inZone = value.kind === IcalDateKind.Floating && other.kind === IcalDateKind.Zoned
+      ? { ...value, kind: IcalDateKind.Zoned, tzid: other.tzid }
+      : value
+    return resolveInstant(inZone, { zone: "UTC", root })?.getTime()
   }
-  const start = at("DTSTART")
-  const end = at("DTEND")
+  const start = at(startValue, endValue)
+  const end = at(endValue, startValue)
   if (start === undefined || end === undefined || end >= start) return undefined
   return fail(IcalErrorCode.InvalidValue, "an event cannot end before it starts")
 }
