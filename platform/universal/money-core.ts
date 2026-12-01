@@ -204,14 +204,17 @@ export function formatMoneyParts(
   const code = checkedCurrency(currency)
   const decimals = currencyDecimals(code, locale, options)
   const digits = moneyDecimalString(amount, decimals) as unknown as number
-  const format = (currency: string) => moneyFormatter(currency, locale, decimals, options)
+  const format = (currency: string, display?: "code") =>
+    moneyFormatter(currency, locale, decimals, options, display)
   // A stand-in code lets the locale decide where the currency and the sign go; the caller's symbol
   // or code then replaces it. `EUR` and `XXX` are always valid codes, so a throw there is the
-  // locale's own error: let it reach the caller.
+  // locale's own error: let it reach the caller. `XXX` is shown as a code: Node's and Bun's CLDR
+  // give it the sign `¤`, which the locale does not space from the digits as it spaces a code.
   const swap = (formatter: Intl.NumberFormat, value: string) =>
     formatter.formatToParts(digits).map((part) =>
       part.type === "currency" ? { type: part.type, value } : part
     )
+  const codeShaped = (value: string) => swap(format("XXX", "code"), value)
   if (options.symbol !== undefined) {
     const symbol = checkedSymbol(options.symbol)
     const signShaped = swap(format("EUR"), symbol)
@@ -220,13 +223,13 @@ export function formatMoneyParts(
     const before = signShaped.findIndex((part) => part.type === "integer") > at
     // CLDR spaces a currency from the digits when its character next to them is not a sign.
     const edge = before ? chars[chars.length - 1] : chars[0]
-    return /\p{S}/u.test(edge) ? signShaped : swap(format("XXX"), symbol)
+    return /\p{S}/u.test(edge) ? signShaped : codeShaped(symbol)
   }
   try {
     return format(code).formatToParts(digits)
   } catch {
     // `Intl` rejects the code (`USDT`): print the caller's code, in capitals, where `XXX` goes.
-    return swap(format("XXX"), code)
+    return codeShaped(code)
   }
 }
 
@@ -235,10 +238,12 @@ function moneyFormatter(
   locale: string,
   decimals: number,
   { signDisplay, trailingZeroDisplay }: MoneyOptions,
+  currencyDisplay?: "code",
 ): Intl.NumberFormat {
   return new Intl.NumberFormat(locale, {
     style: "currency",
     currency,
+    currencyDisplay,
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
     signDisplay,

@@ -440,9 +440,11 @@ describe("the ISO 4217 currency table", () => {
   })
 
   it("still lets a code the table lacks fall back to Intl", () => {
-    // The Italian lira is no longer in ISO 4217; Intl still knows it, with no decimals.
+    // The Italian lira is no longer in ISO 4217, and runtimes disagree on its decimals: Deno's and
+    // Node's Intl give it none, Bun's two. The promise is only that Intl answers.
     expect(Object.hasOwn(currencies, "ITL")).toBe(false)
-    expect(currencyDecimals("ITL")).toBe(0)
+    const intl = new Intl.NumberFormat("en", { style: "currency", currency: "ITL" })
+    expect(currencyDecimals("ITL")).toBe(intl.resolvedOptions().maximumFractionDigits)
   })
 })
 

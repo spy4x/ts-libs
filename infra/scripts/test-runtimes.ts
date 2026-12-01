@@ -138,24 +138,6 @@ export const RUNTIME_TEST_SKIPPED: Record<string, Record<string, RuntimeSkip>> =
       reason: "compares with Deno.pid",
     },
   },
-  "platform/universal/money.test.ts": {
-    "formats USDT, a code Intl rejects, with the six decimals the caller gives": {
-      reason: "Node's and Bun's Intl format it differently (not yet fixed)",
-    },
-    "spaces a letter-shaped symbol from the digits as the locale spaces a code": {
-      reason: "Node's and Bun's Intl format it differently (not yet fixed)",
-    },
-    "prints a plus on a positive amount where the locale puts the sign": {
-      reason: "Node's and Bun's Intl format it differently (not yet fixed)",
-    },
-    "drops the zero fraction of a whole amount and keeps any other": {
-      reason: "Node's and Bun's Intl format it differently (not yet fixed)",
-    },
-    "still lets a code the table lacks fall back to Intl": {
-      reason: "Bun's Intl formats it differently (not yet fixed)",
-      runtimes: ["bun"],
-    },
-  },
   "search/mod.test.ts": {
     "search speed, 150-word bodies, 20 hits drawn": {
       reason: "a timing bound that takes seconds; Deno runs it",
@@ -171,20 +153,6 @@ export const RUNTIME_TEST_SKIPPED: Record<string, Record<string, RuntimeSkip>> =
     },
     "formatRrule gives back a rule parseRrule reads as the same rule": { reason: FIXTURES },
     "formatRrule leaves a rule Tasks.org wrote as it is": { reason: FIXTURES },
-  },
-  "time/tz.test.ts": {
-    "resolves a slash-less alias through Intl": {
-      reason: "Bun's Intl canonicalises zones differently (not yet fixed)",
-      runtimes: ["bun"],
-    },
-    "canonicalises a valid zone": {
-      reason: "Bun's Intl canonicalises zones differently (not yet fixed)",
-      runtimes: ["bun"],
-    },
-    "returns the canonical zone when valid and the fallback otherwise": {
-      reason: "Bun's Intl canonicalises zones differently (not yet fixed)",
-      runtimes: ["bun"],
-    },
   },
 }
 

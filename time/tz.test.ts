@@ -805,8 +805,13 @@ describe("canonicalTimeZone", () => {
     expect(canonicalTimeZone("Asia/Kolkata")).toBe("Asia/Kolkata")
   })
 
-  it("resolves a slash-less alias through Intl", () => {
+  it("resolves a slash-less alias to the zone it links to", () => {
     expect(canonicalTimeZone("Japan")).toBe("Asia/Tokyo")
+  })
+
+  it("resolves a slash-less alias Node's Intl keeps, in any casing", () => {
+    expect(canonicalTimeZone("EST5EDT")).toBe("America/New_York")
+    expect(canonicalTimeZone("pst8pdt")).toBe("America/Los_Angeles")
   })
 
   it("fixes only the casing of a listed name", () => {
