@@ -629,6 +629,8 @@ const CoinGeckoHistory = type({
 })
 const CoinGeckoErrorCode = type({ "error?": "unknown", "status?": "unknown" })
 const COIN_ID = /^[a-z0-9-]{1,100}$/
+/** Coins one call with a currency `base` may ask: each takes its own request. */
+const MAX_COINS_PER_CALL = 25
 const HEADER_VALUE = /^[\x21-\x7E]+$/
 
 /** CoinGecko's `error_code`, which sits under `status` or under `error.status`. */
@@ -646,7 +648,8 @@ const coinGeckoErrorCode = (body: unknown): unknown => {
  * With a coin as `base`, one call gives its price in every quote CoinGecko lists. With a currency
  * as `base`, each coin among `quotes` takes a call, and its rate comes the other way round: `BTC`
  * buys `rate` `USD`. A quote that is not a coin, or a coin CoinGecko has no price for that day, is
- * listed as missing.
+ * listed as missing. Such a call asks at most 25 coins, so it cannot spend the plan's quota
+ * unbounded; more fail with `invalid-request` before any request is sent.
  *
  * CoinGecko's terms ask for "Data provided by CoinGecko" next to its data on a paid plan, and for
  * stored prices to be refreshed within 24 hours and deleted when access ends.
@@ -721,6 +724,9 @@ export const createCoinGeckoRates = (options: CoinGeckoRatesOptions): ExchangeRa
           if (rate) rates.push({ base, quote, rate, date, source: id })
         }
         return found(rates, asked, base)
+      }
+      if (asked.filter((quote) => coinOf(quote) !== undefined).length > MAX_COINS_PER_CALL) {
+        return failure(id, "invalid-request", `ask at most ${MAX_COINS_PER_CALL} coins per call`)
       }
       for (const quote of asked) {
         const coin = coinOf(quote)
