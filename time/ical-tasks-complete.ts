@@ -54,15 +54,9 @@ import {
   removeProperty,
   resolveInstant,
 } from "./ical.ts"
-import {
-  findMaster,
-  patchTodo,
-  readTodo,
-  RepeatFrom,
-  type Todo,
-  type TodoPatch,
-  TodoStatus,
-} from "./ical-tasks-todo.ts"
+import { RepeatFrom, type Todo, type TodoPatch, TodoStatus } from "./ical-tasks-todo.ts"
+import { findMaster, readTodo } from "./ical-tasks-read.ts"
+import { patchTodo } from "./ical-tasks-patch.ts"
 import { formatIsoDate, parseIsoDate } from "./date.ts"
 import { formatIcsUtc } from "./ics-core.ts"
 import { nextOccurrence, parseRrule, type Rrule, RruleFreq } from "./rrule.ts"

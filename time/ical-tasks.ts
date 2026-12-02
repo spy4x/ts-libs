@@ -99,4 +99,6 @@
  */
 
 export * from "./ical-tasks-todo.ts"
+export { findMaster, readEvent, readTodo } from "./ical-tasks-read.ts"
+export * from "./ical-tasks-patch.ts"
 export * from "./ical-tasks-complete.ts"
