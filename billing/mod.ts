@@ -135,6 +135,8 @@
  *   `PaymentSucceeded` with `amount: 0`. With `trialWithoutPaymentMethod`, checkout asks for no card
  *   (`payment_method_collection=if_required`), and a trial that ends without one is cancelled, so it
  *   arrives as `SubscriptionCanceled`.
+ * - **Promotion codes.** With `allowPromotionCodes`, checkout shows a code field
+ *   (`allow_promotion_codes=true`). The codes and their limits are created in Stripe's dashboard.
  * - **API version.** Requests send `STRIPE_API_VERSION` (`2026-09-30.endive`). A webhook payload
  *   follows the webhook endpoint's version, so the endpoint must be on the same major release (any
  *   `….endive` version). The dashboard offers only the default or the latest version; for an older
