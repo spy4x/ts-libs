@@ -25,8 +25,8 @@
   ],
   "tasks": {
     // Runs `fmt:check`, `lint`, `ts:check`, `doc:examples`, `doc:lint`, `test`, `test:bundle` and
-    // `test:heavy` in parallel and prints only a line per task, plus the output of a task that failed. See
-    // `infra/scripts/check.ts`.
+    // `test:heavy` in parallel and prints only a line per task, plus the output of a task that
+    // failed. See `infra/scripts/check.ts`.
     //
     // `check`, `test:integration`, `test:runtimes`, `test:vips` and `demo-video` run through
     // `infra/scripts/heavy.sh`, which takes a slot of the machine-wide limiter in the owner's

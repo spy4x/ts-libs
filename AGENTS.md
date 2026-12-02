@@ -123,8 +123,9 @@ after the rebase.
 ## Checks
 
 `deno task check` runs `fmt:check`, `lint`, `ts:check`, `doc:examples`, `doc:lint`, `test`,
-`test:bundle` and `test:heavy` in parallel and prints one line per task; a failing task also prints its errors (`infra/scripts/check.ts`). It needs no
-containers, so a package PR can be verified anywhere.
+`test:bundle` and `test:heavy` in parallel and prints one line per task; a failing task also
+prints its errors (`infra/scripts/check.ts`). It needs no containers, so a package PR can be
+verified anywhere.
 
 `check`, `test:integration`, `test:runtimes`, `test:vips` and `demo-video` run through
 `infra/scripts/heavy.sh`: it takes a slot of the dotfiles limiter `tools/heavy.sh` when that file
