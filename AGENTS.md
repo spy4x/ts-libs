@@ -83,8 +83,9 @@ exported name, parameter or return type changes only additively, or it waits for
 an interface an app implements (`BillingProvider`, a store, the double an app writes for its
 tests): a new member is optional, or it waits for 2.0 (#565).
 
-1. One PR sets the new version in every `<dir>/deno.json` with `deno task release:bump <version>`,
-   and passes `deno task check:cold install:frozen check publish:dry`. The background lead cuts
+1. One PR sets the new version in every `<dir>/deno.json` and the `llms.txt` header with
+   `deno task release:bump <version>`, and passes
+   `deno task check:cold install:frozen check publish:dry`. The background lead cuts
    releases from `.ringmaster/release.json`: that bump, those checks, the tag `v{version}` and the
    JSR package list.
 2. After it merges, tag that merge commit on `main` with `v<version>` and push the tag without

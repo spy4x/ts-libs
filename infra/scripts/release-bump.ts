@@ -1,6 +1,7 @@
 /**
- * Sets one new version in every workspace member's `deno.json`, the first step of a release
- * (`AGENTS.md`, "Releasing"). The background lead runs it from `.ringmaster/release.json`.
+ * Sets one new version in every workspace member's `deno.json` and in the header of `llms.txt`,
+ * the first step of a release (`AGENTS.md`, "Releasing"). It writes nothing when any file refuses
+ * the version. The background lead runs it from `.ringmaster/release.json`.
  *
  * ```bash
  * deno task release:bump 1.131.0
@@ -9,6 +10,7 @@
  * @module
  */
 import { workspaceDirs } from "./contract.ts"
+import { header } from "./llms.ts"
 
 /** A plain `X.Y.Z` version: no prefix, pre-release or build part, no leading zeros. */
 const PLAIN_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -96,6 +98,22 @@ export function planBumps(version: string, configs: Map<string, string>): Map<st
   return planned
 }
 
+/**
+ * Swaps the header of `llms.txt` from version `current` to `next`, leaving every other byte as it
+ * was: a version bump changes nothing else in the file, its fingerprint included.
+ *
+ * @throws When the text does not start with the header at `current`, so `llms.txt` is stale.
+ */
+export function bumpLlmsHeader(text: string, current: string, next: string): string {
+  const old = header(current).join("\n") + "\n"
+  if (!text.startsWith(old)) {
+    throw new Error(
+      `llms.txt: the header is not at ${current}; run \`deno task llms\` first, then bump`,
+    )
+  }
+  return header(next).join("\n") + "\n" + text.slice(old.length)
+}
+
 if (import.meta.main) {
   if (Deno.args.length !== 1) {
     console.error("Usage: deno task release:bump <X.Y.Z>")
@@ -108,9 +126,13 @@ if (import.meta.main) {
   for (const dir of dirs) {
     configs.set(dir, await Deno.readTextFile(new URL(`${dir}/deno.json`, root)))
   }
+  const llmsUrl = new URL("llms.txt", root)
   let planned: Map<string, string>
+  let llms: string
   try {
     planned = planBumps(version, configs)
+    const current = currentVersion([...configs.values()][0])
+    llms = bumpLlmsHeader(await Deno.readTextFile(llmsUrl), current, version)
   } catch (error) {
     console.error(`Version bump refused: ${(error as Error).message}`)
     Deno.exit(1)
@@ -118,5 +140,6 @@ if (import.meta.main) {
   for (const [dir, text] of planned) {
     await Deno.writeTextFile(new URL(`${dir}/deno.json`, root), text)
   }
-  console.log(`Set ${version} in all ${planned.size} packages.`)
+  await Deno.writeTextFile(llmsUrl, llms)
+  console.log(`Set ${version} in all ${planned.size} packages and in the llms.txt header.`)
 }
