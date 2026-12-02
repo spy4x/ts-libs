@@ -164,7 +164,7 @@ export const RUNTIME_TEST_SKIPPED: Record<string, Record<string, RuntimeSkip>> =
         "Bun's Response gives a text body no content-type; the Node adapter's test expects one",
       runtimes: ["bun"],
     },
-    "destroys the raw socket when a refused upgrade's response cannot be read": {
+    "destroys the raw socket and logs why when a refused upgrade's response cannot be read": {
       reason: "Bun reports the test's errored stream as an unhandled error",
       runtimes: ["bun"],
     },
