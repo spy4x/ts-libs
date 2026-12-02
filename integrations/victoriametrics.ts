@@ -40,11 +40,13 @@ const MAX_BYTES = 8 * 1024 * 1024
 export interface QueryVictoriaMetricsOptions extends OpsConnection {
   /** A PromQL or MetricsQL expression, such as `sum(rate(http_requests_total[1h])) by (code)`. */
   query: string
+  /** Credentials, for a server behind a proxy; none by default. */
   auth?: OpsAuth
 }
 
 /** Options for {@link readFiringVmalertAlerts}. */
 export interface ReadFiringVmalertAlertsOptions extends OpsConnection {
+  /** Credentials, for a vmalert behind a proxy; none by default. */
   auth?: OpsAuth
 }
 
@@ -54,6 +56,7 @@ export interface VictoriaMetricsSample {
   labels: Record<string, string>
   /** When the sample was evaluated, ISO 8601 UTC. */
   time: string
+  /** The sample's value; `NaN`, `Infinity` and `-Infinity` included. */
   value: number
 }
 
@@ -61,7 +64,9 @@ export interface VictoriaMetricsSample {
 export interface VmalertAlert {
   /** The alerting rule's name (`alertname`). */
   name: string
+  /** The alert's labels, `alertname` and `severity` included when the rule sets them. */
   labels: Record<string, string>
+  /** The rule's annotations, such as `summary`; empty when it has none. */
   annotations: Record<string, string>
   /** When the alert became active, ISO 8601 UTC. */
   activeAt: string

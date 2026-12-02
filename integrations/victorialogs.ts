@@ -47,6 +47,7 @@ export interface VictoriaLogsRange extends OpsConnection {
   start: number
   /** The range's end, exclusive, in milliseconds since the epoch. */
   end: number
+  /** Credentials, for a VictoriaLogs behind a proxy; none by default. */
   auth?: OpsAuth
 }
 
@@ -76,6 +77,7 @@ export interface VictoriaLogsEntry {
 export interface VictoriaLogsHits {
   /** The field's value; `""` for entries without the field. */
   value: string
+  /** Entries with that value over the whole range. */
   hits: number
 }
 

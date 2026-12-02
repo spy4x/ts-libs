@@ -34,6 +34,7 @@ const MAX_BYTES = 8 * 1024 * 1024
 
 /** Options for {@link readGatusStatuses}. */
 export interface ReadGatusStatusesOptions extends OpsConnection {
+  /** Credentials, for a Gatus with `security.basic` or behind a proxy; none by default. */
   auth?: OpsAuth
 }
 
@@ -51,6 +52,7 @@ export interface GatusEndpoint {
 
 /** One check of an endpoint. */
 export interface GatusResult {
+  /** Whether every condition of the check held. */
   success: boolean
   /** When the check ran, ISO 8601 UTC. */
   timestamp: string

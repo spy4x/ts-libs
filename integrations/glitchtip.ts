@@ -46,7 +46,9 @@ export interface ReadGlitchTipIssuesOptions extends OpsConnection {
 
 /** One unresolved issue: every event that grouped as the same error. */
 export interface GlitchTipIssue {
+  /** GlitchTip's id for the issue, as a string. */
   id: string
+  /** The error's type and message, such as `TypeError: x is undefined`. */
   title: string
   /** Where the error was raised, such as a function or a route; `""` when unknown. */
   culprit: string
@@ -75,7 +77,7 @@ const Issues = Issue.array()
  * ```ts
  * const read = await readGlitchTipIssues({
  *   baseUrl: "https://errors.example.com",
- *   token,
+ *   token: "<GlitchTip API token>",
  *   organization: "acme",
  *   project: "api",
  * })

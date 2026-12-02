@@ -40,11 +40,13 @@ export interface ReadWoodpeckerPipelinesOptions extends OpsConnection {
 
 /** One pipeline run. */
 export interface WoodpeckerPipeline {
+  /** The run's number in its repository, as Woodpecker shows it. */
   number: number
   /** Such as `success`, `failure`, `running`, `pending`, `killed`, `error`. */
   status: string
   /** What started it, such as `push`, `pull_request`, `tag`, `cron`, `manual`. */
   event: string
+  /** The branch it ran on; for a pull request, its source branch. */
   branch: string
   /** The commit's SHA. */
   commit: string
@@ -79,7 +81,7 @@ const timeOf = (seconds: number | undefined): string | null =>
  * ```ts
  * const read = await readWoodpeckerPipelines({
  *   baseUrl: "https://ci.example.com",
- *   token,
+ *   token: "<Woodpecker personal token>",
  *   repoId: 7,
  * })
  * if (read.success) console.log(read.output.filter((run) => run.status === "failure").length)
