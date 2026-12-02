@@ -122,6 +122,21 @@ describe("weekdayLabels", () => {
     expect(weekdayLabels("en-US")[6]).toEqual({ short: "Sat", long: "Saturday" })
   })
 
+  it("starts on a chosen first day instead of the locale's", () => {
+    const sundayFirst = weekdayLabels("en-GB", 7)
+    expect(sundayFirst.map((weekday) => weekday.short)).toEqual(
+      ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+    )
+    expect(weekdayLabels("en-US", 3)[0]).toEqual({ short: "Wed", long: "Wednesday" })
+    expect(weekdayLabels("en-GB")[0].long).toBe("Monday")
+  })
+
+  it("rejects a first day that is not a whole number from 1 to 7", () => {
+    for (const firstWeekday of [0, 8, 1.5, Number.NaN]) {
+      expect(() => weekdayLabels("en-GB", firstWeekday)).toThrow(RangeError)
+    }
+  })
+
   it("abbreviates the way the locale does, leaving seven distinguishable columns", () => {
     // Every Arabic weekday opens with the same two characters, so a two-character cut leaves one
     // label repeated seven times; Vietnamese leaves six of seven reading `Th`.

@@ -49,6 +49,8 @@
  * @module
  */
 
+import { checkFirstWeekday } from "./first-weekday.ts"
+
 /** Milliseconds in one UTC calendar day. */
 const MS_PER_DAY = 86_400_000
 
@@ -174,12 +176,6 @@ export function dayInMonth(date: string, dayNumber: number): string {
   }
   const clipped = Math.min(Math.max(dayNumber, 1), daysInMonth(date))
   return `${startOfMonth(date).slice(0, 8)}${pad2(clipped)}`
-}
-
-function checkFirstWeekday(firstWeekday: number): void {
-  if (!Number.isInteger(firstWeekday) || firstWeekday < 1 || firstWeekday > 7) {
-    throw new RangeError(`firstWeekday must be a whole number from 1 to 7, got ${firstWeekday}`)
-  }
 }
 
 /**
