@@ -26,9 +26,12 @@
  * - **The check does not stop DNS rebinding.** The request that follows hands the host name to
  *   `fetch`, which looks it up again, and the platform `fetch` cannot be pinned to the address
  *   that was checked. A host whose DNS answers a public address first and a private one second
- *   passes the check, and the request, with its `Authorization` header, goes to the private
- *   address. An app that takes `instanceUrl` from its users runs with Deno's `--deny-net` list
- *   (`denyNetFlag()` from `@spy4x/net/url-policy`; "The second lookup, and how to close it" in
+ *   passes the check, and the connection goes to the private address and port. The TLS
+ *   certificate check then refuses it, so no request or token is sent, unless the private host
+ *   shows a certificate valid for the name or certificate checks are off. The connection alone
+ *   still lets someone probe which internal ports are open. An app that takes `instanceUrl` from
+ *   its users runs with Deno's `--deny-net` list (`denyNetFlag()` from `@spy4x/net/url-policy`,
+ *   which leaves `0.0.0.0` open; "The second lookup, and how to close it" in
  *   `@spy4x/net/safe-fetch`) or sends these requests through an egress proxy.
  * - `429` is waited out with `Retry-After`, up to 30 s; three attempts at most. Both functions
  *   answer `{ success, output, error }` and never throw.
