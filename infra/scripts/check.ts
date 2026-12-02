@@ -7,7 +7,16 @@
  * lists every passing test (over a megabyte for this workspace).
  */
 
-const TASKS = ["fmt:check", "lint", "ts:check", "doc:examples", "doc:lint", "test", "test:bundle"]
+const TASKS = [
+  "fmt:check",
+  "lint",
+  "ts:check",
+  "doc:examples",
+  "doc:lint",
+  "test",
+  "test:bundle",
+  "test:heavy",
+]
 
 /** The result of one task, as the report needs it. */
 export interface TaskRun {

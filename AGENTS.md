@@ -122,9 +122,14 @@ after the rebase.
 
 ## Checks
 
-`deno task check` runs `fmt:check`, `lint`, `ts:check`, `doc:examples`, `doc:lint`, `test` and
-`test:bundle` in parallel and prints one line per task; a failing task also prints its errors (`infra/scripts/check.ts`). It needs no
+`deno task check` runs `fmt:check`, `lint`, `ts:check`, `doc:examples`, `doc:lint`, `test`,
+`test:bundle` and `test:heavy` in parallel and prints one line per task; a failing task also prints its errors (`infra/scripts/check.ts`). It needs no
 containers, so a package PR can be verified anywhere.
+
+`check`, `test:integration`, `test:runtimes`, `test:vips` and `demo-video` run through
+`infra/scripts/heavy.sh`: it takes a slot of the dotfiles limiter `tools/heavy.sh` when that file
+is executable (`HEAVY_SH` overrides the path) and runs the command plainly elsewhere, as in CI.
+Exit code `75` means no slot came free in time; nothing ran.
 
 `deno task check:cold [task…]` runs the named tasks (default `check`) with `CI=true` and an empty
 `DENO_DIR` under `.volumes/denodir/`, removed afterwards, and fails when the run rewrote
