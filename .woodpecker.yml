@@ -112,8 +112,23 @@ services:
 # attempts, and its own command finds the cache filled; `check` retries `install:frozen` inside
 # `check:cold` instead, since that script gives each task an empty cache.
 steps:
+  # The diff `deno task lines:check` reads (#1066): the Deno image has no git, so this step writes
+  # the change against its merge base with `main` to a file. The clone has no `main` ref, as in
+  # `on-main`, so it fetches one. No merge base fails the step rather than checking nothing. On a
+  # push to `main` or a tag the base is the commit itself, and the diff is empty.
+  added-lines:
+    image: alpine/git:2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c
+    commands:
+      - mkdir -p .volumes
+      - git fetch --no-tags --depth=2147483647 origin main
+      - git merge-base FETCH_HEAD HEAD > .volumes/added-lines.base
+      - git -c core.quotePath=false diff --no-color --no-ext-diff -M -U0 "$$(cat .volumes/added-lines.base)" > .volumes/added-lines.diff
+
   check:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
+    depends_on: [added-lines]
+    environment:
+      LINE_WIDTH_DIFF: .volumes/added-lines.diff
     commands:
       - deno --version
       # `check:cold` (#112), not `check`: `CI=true` alone does not freeze `deno.lock` — a task
