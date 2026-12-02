@@ -280,6 +280,8 @@ const checkConnection = (
  *
  * @example
  * ```ts
+ * declare const token: string, linkId: string
+ *
  * const result = await createUmamiLink({
  *   baseUrl: "https://stats.example.com",
  *   token,
@@ -723,6 +725,8 @@ const isTimeZone = (value: unknown): value is string => {
  *
  * @example
  * ```ts
+ * declare const token: string, websiteId: string
+ *
  * const now = Date.now()
  * const result = await readUmamiStats({
  *   baseUrl: "https://stats.example.com",
@@ -868,7 +872,8 @@ export const checkUmamiWebsite = async (
   // answers the heartbeat.
   if (website.status === 404) {
     const umami = await checkUmami(options)
-    return fail(website.error, umami.success ? "website" : "unreachable")
+    // The heartbeat's reason says why the base address is wrong; the website's 404 does not.
+    return umami.success ? fail(website.error, "website") : fail(umami.error, "unreachable")
   }
   if (website.status !== 401 && website.status !== 403) return fail(website.error, "unreachable")
   const me = await getJson(options, "me", {}, (body) => body ?? null)
@@ -897,6 +902,7 @@ export interface UmamiStep {
 
 /** A saved Goal report: how many visitors did one thing. */
 export interface UmamiGoalReport {
+  /** Always `goal`. */
   type: "goal"
   /** The report's name in Umami, unique among the reports passed: reports are matched by it. */
   name: string
@@ -908,6 +914,7 @@ export interface UmamiGoalReport {
 
 /** A saved Funnel report: of the visitors who did the first step, how many went on to each next. */
 export interface UmamiFunnelReport {
+  /** Always `funnel`. */
   type: "funnel"
   /** The report's name in Umami, unique among the reports passed: reports are matched by it. */
   name: string
@@ -1049,6 +1056,8 @@ const parseReportPage = (body: unknown): { data: SavedReport[]; count: number } 
  *
  * @example
  * ```ts
+ * declare const token: string, websiteId: string
+ *
  * const result = await syncUmamiReports({
  *   baseUrl: "https://stats.example.com",
  *   token,

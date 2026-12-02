@@ -22,6 +22,7 @@ import type { Clock } from "../universal/time.ts"
 export interface TimerPort {
   /** Run `fn` after `ms`. Returns a handle accepted by {@link TimerPort.clear}. */
   set(fn: () => void, ms: number): number
+  /** Cancels the timer `handle`, if it has not run yet. */
   clear(handle: number): void
 }
 
@@ -35,6 +36,7 @@ export const systemTimerPort: TimerPort = {
 
 /** Options for {@link ThrottledJsonSaver}. */
 export interface ThrottledJsonSaverOptions {
+  /** The file system the document is written to. */
   fs: FileSystemPort
   /** Document path. */
   path: string
@@ -46,7 +48,9 @@ export interface ThrottledJsonSaverOptions {
    * Process id for temp paths. Defaults to {@link processId}, or `0` on a runtime without one.
    */
   pid?: number
+  /** Gives "now" for the write interval. Defaults to the real clock. */
   clock?: Clock
+  /** Schedules the delayed write. Defaults to {@link systemTimerPort}. */
   timers?: TimerPort
   /** Minimum milliseconds between writes. Defaults to 2000. */
   flushIntervalMs?: number
@@ -100,6 +104,7 @@ export class ThrottledJsonSaver {
   /** A write was due while another was in flight; run one more when it finishes. */
   #followUp = false
 
+  /** Creates a saver; nothing is written until the first {@link markDirty}. */
   constructor(options: ThrottledJsonSaverOptions) {
     this.#fs = options.fs
     this.#path = options.path

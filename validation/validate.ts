@@ -13,7 +13,7 @@
  *
  * ## One outcome shape
  *
- * ```ts
+ * ```ts ignore
  * type ValidationResult<T extends Type> =
  *   | { error: ValidationError; data: null }
  *   | { error: null; data: SchemaOutput<T> }
@@ -138,9 +138,17 @@ export type ValidationResult<T extends Type> =
  *
  * @example
  * ```ts
- * const { error, data } = validate(userSchema, input)
- * if (error) return error.description
- * await save(data)
+ * import { type } from "arktype"
+ *
+ * const userSchema = type({ name: "string", joinedAt: "string.date.iso.parse" })
+ * declare function save(user: typeof userSchema.infer): Promise<void>
+ *
+ * async function register(input: unknown): Promise<string | null> {
+ *   const { error, data } = validate(userSchema, input)
+ *   if (error) return error.description
+ *   await save(data)
+ *   return null
+ * }
  * ```
  */
 export function validate<T extends Type>(schema: T, value: unknown): ValidationResult<T> {

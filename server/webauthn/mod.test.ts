@@ -76,6 +76,39 @@ function coseKey(entries: [number, number | Uint8Array][]): Uint8Array {
 /** 256 bytes with the top bit set: the size of a 2048-bit RSA modulus. */
 const MODULUS_2048 = new Uint8Array(256).fill(0xab)
 
+const P256_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn
+const P256_B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn
+
+/** `base ** exponent mod P256_P`, by square and multiply. */
+function powModP(base: bigint, exponent: bigint): bigint {
+  let result = 1n
+  base %= P256_P
+  for (; exponent > 0n; exponent >>= 1n) {
+    if (exponent & 1n) result = (result * base) % P256_P
+    base = (base * base) % P256_P
+  }
+  return result
+}
+
+/** A bigint as 32 big-endian bytes. */
+function bytes32(n: bigint): Uint8Array {
+  return Uint8Array.from(n.toString(16).padStart(64, "0").match(/../g)!, (h) => parseInt(h, 16))
+}
+
+/**
+ * A P-256 point whose x coordinate is written as `x + p`: the smallest x on the curve, plus the
+ * field prime, still fits 32 bytes. Reduced mod p it satisfies the curve equation, so only the
+ * check that a coordinate is below p refuses it.
+ */
+function p256PointWithXAboveP(): Uint8Array {
+  for (let x = 0n;; x++) {
+    const rhs = (((x * x * x - 3n * x + P256_B) % P256_P) + P256_P) % P256_P
+    const y = powModP(rhs, (P256_P + 1n) / 4n)
+    if ((y * y) % P256_P !== rhs) continue
+    return coseKey([[1, 2], [3, -7], [-1, 1], [-2, bytes32(x + P256_P)], [-3, bytes32(y)]])
+  }
+}
+
 describe("registrationOptions", () => {
   it("asks for a discoverable passkey with user verification, ES256 or RS256, no attestation", () => {
     const { options, challenge } = registrationOptions(RP, { user: USER, now })
@@ -448,6 +481,35 @@ describe("verifyAuthentication refuses", () => {
       .toEqual({ ok: false, reason: "malformed" })
     const { backupEligible: _, ...storedBeforeTheField } = credential
     expect((await signInWith(device, storedBeforeTheField, { flags: UP | UV })).ok).toBe(true)
+  })
+
+  it("a passkey stored as not backup eligible that now says it is", async () => {
+    const device = new SoftAuthenticator()
+    const credential = await register(device)
+    expect(
+      await signInWith(device, { ...credential, backupEligible: false }, { flags: UP | UV | BE }),
+    )
+      .toEqual({ ok: false, reason: "malformed" })
+  })
+
+  it("a stored ES256 key whose point is not on P-256", async () => {
+    const device = new SoftAuthenticator()
+    const credential = await register(device)
+    const key = isoCBOR.decodeFirst<Map<number, number | Uint8Array>>(
+      new Uint8Array(credential.publicKey),
+    )
+    const y = new Uint8Array(key.get(-3) as Uint8Array)
+    y[31] ^= 1
+    key.set(-3, y)
+    expect(await signInWith(device, { ...credential, publicKey: isoCBOR.encode(key) }))
+      .toEqual({ ok: false, reason: "unsupported_algorithm" })
+  })
+
+  it("a stored ES256 key with a coordinate at or above the field prime", async () => {
+    const device = new SoftAuthenticator()
+    const credential = await register(device)
+    expect(await signInWith(device, { ...credential, publicKey: p256PointWithXAboveP() }))
+      .toEqual({ ok: false, reason: "unsupported_algorithm" })
   })
 })
 

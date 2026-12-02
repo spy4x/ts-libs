@@ -10,7 +10,9 @@
 
 /** A resolved position, reduced to the two numbers a caller stores. */
 export interface GeoCoordinates {
+  /** Degrees north of the equator; negative is south. */
   latitude: number
+  /** Degrees east of Greenwich; negative is west. */
   longitude: number
 }
 

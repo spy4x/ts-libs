@@ -54,6 +54,12 @@ Deno.test(`a new task reads back with the fields it was created with`, () => {
   expect(read.parentUid).toBeUndefined()
 })
 
+Deno.test(`a new task with an empty title has no SUMMARY line, as an edit leaves it`, () => {
+  const output = created({ title: `` })
+  expect(output.ics).not.toContain(`SUMMARY`)
+  expect(readBack(output).title).toBe(``)
+})
+
 Deno.test(`a new task is stamped with the caller's clock and the caller's PRODID`, () => {
   const { ics } = created({ title: `Stamped` })
   expect(ics).toContain(`PRODID:-//example//app//EN`)

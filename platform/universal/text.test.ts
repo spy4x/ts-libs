@@ -45,6 +45,11 @@ describe("fold", () => {
     expect(fold("Ёлка Άλφα")).toBe("елка αλφα")
   })
 
+  it("folds the Arabic letters with a hamza into their bare letter", () => {
+    expect(fold("أ إ آ ؤ ئ")).toBe("ا ا ا و ي")
+    expect(search("أحمد", "احمد")).toBe(true)
+  })
+
   it("keeps vowel signs in scripts where they are spelling, and keeps syllables whole", () => {
     expect(fold("किताब")).toBe("किताब")
     expect(fold("가")).toBe("가")
@@ -163,6 +168,20 @@ describe("slugify", () => {
     expect(slugify("Ёлка")).toBe("елка")
   })
 
+  it("keeps Macedonian ѓ and ќ and Tajik ӣ and ӯ, in either case", () => {
+    expect(slugify("Ѓорѓе Ќерка")).toBe("ѓорѓе-ќерка")
+    expect(slugify("Тоҷикӣ Рӯз ӢӮ")).toBe("тоҷикӣ-рӯз-ӣӯ")
+  })
+
+  it("drops a stray mark typed after a letter it keeps", () => {
+    expect(slugify("й́")).toBe("й")
+  })
+
+  it("lower-cases Greek sigma by its place in the word, not by where a kept letter splits it", () => {
+    expect(slugify("ΑΣй")).toBe("ασй") // σ inside the word
+    expect(slugify("ΟΔΟΣ")).toBe("οδος") // ς at its end
+  })
+
   it("returns an empty string for text with no letter or digit", () => {
     expect(slugify("!!! ???")).toBe("")
   })
@@ -185,6 +204,8 @@ describe("asciiSlug", () => {
 
   it("spells Serbian and Macedonian Cyrillic letters in Latin", () => {
     expect(asciiSlug("Љубљана Ђорђе")).toBe("ljubljana-djordje")
+    expect(asciiSlug("Ѓорѓе Ќерка")).toBe("gjorgje-kjerka")
+    expect(asciiSlug("Рӯзӣ")).toBe("ruzi")
     expect(asciiSlug("Њујорк џеп ћуп")).toBe("njujork-dzep-cup")
   })
 

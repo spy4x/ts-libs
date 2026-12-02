@@ -75,6 +75,7 @@ export class RedisKvStoreClosedError extends Error {
  * unchanged instead of treating the connection as dead.
  */
 export class RedisKvStoreConnectionError extends Error {
+  /** An error that keeps the socket failure as `cause`. */
   constructor(cause: unknown) {
     super("RedisKvStore's connection is no longer usable", { cause })
     this.name = "RedisKvStoreConnectionError"
@@ -97,6 +98,7 @@ export class RedisKvStoreAuthError extends Error {
    */
   readonly code: string
 
+  /** An error with the reply's first word as `code`. */
   constructor(code: string, message: string) {
     super(message)
     this.name = "RedisKvStoreAuthError"

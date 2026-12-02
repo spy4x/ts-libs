@@ -22,6 +22,8 @@
  * label and its link). Escape at the interpolation:
  *
  * ```ts
+ * declare const name: string // a value from the user
+ *
  * htmlWrap({ body: `<p>${escapeHtml(name)}</p>` }) // correct
  * htmlWrap({ body: escapeHtml(`<p>${name}</p>`) }) // escapes the markup too
  * ```

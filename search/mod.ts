@@ -65,7 +65,9 @@ export interface SearchEntry {
 
 /** A run of text, marked when it is a word the query matched. */
 export interface TextPart {
+  /** The run's text, as the entry writes it. */
   text: string
+  /** Whether the run is a word the query matched, to draw highlighted. */
   match: boolean
 }
 
@@ -98,7 +100,9 @@ export interface SearchResults<E extends SearchEntry = SearchEntry> {
 
 /** The plain object {@link SearchIndex.toJSON} returns and {@link loadIndex} reads. */
 export interface SearchIndexJSON<E extends SearchEntry = SearchEntry> {
+  /** The entries the index was built from. */
   entries: E[]
+  /** MiniSearch's own serialised index. */
   index: AsPlainObject
 }
 

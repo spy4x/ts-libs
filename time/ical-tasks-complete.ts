@@ -97,7 +97,9 @@ export enum CompleteTodoErrorCode {
 
 /** The error half of {@link CompleteTodoResult}. */
 export interface CompleteTodoError {
+  /** What kind of failure this is. */
   code: CompleteTodoErrorCode
+  /** One sentence for a log or a developer, in English. */
   message: string
   /** The rule part at fault, upper-case, for {@link CompleteTodoErrorCode.UnsupportedRule}. */
   part?: string
@@ -110,6 +112,7 @@ export type CompleteTodoResult<T> =
 
 /** What a successful {@link completeTodo} reports. */
 export interface CompleteTodoOutput {
+  /** Whether the task was completed or, for a repeating one, moved to its next occurrence. */
   kind: CompleteTodoKind
   /** The task as it now reads. */
   todo: Todo

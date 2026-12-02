@@ -285,6 +285,16 @@ describe("the HTTP port", () => {
     expect((error as RealtimeRequestError).reason).toBeUndefined()
   })
 
+  it("drops a reason over 128 characters, as the socket does, and keeps the code", async () => {
+    const body = { error: { code: "forbidden", message: "no", reason: "r".repeat(129) } }
+    const { fetcher } = recordingFetch(Response.json(body, { status: 403 }))
+
+    const error = await port(fetcher).command("x", {}).catch((e) => e)
+
+    expect(error).toMatchObject({ code: "forbidden", message: "no" })
+    expect((error as RealtimeRequestError).reason).toBeUndefined()
+  })
+
   it("keeps the code of an `internal` answer instead of calling it a lost connection", async () => {
     const body = { error: { code: "internal", message: "Something went wrong" } }
     const { fetcher } = recordingFetch(Response.json(body, { status: 500 }))

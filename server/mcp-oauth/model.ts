@@ -31,10 +31,15 @@ export interface PendingAuthorization {
 export interface CodeRecord {
   /** Every token minted from this code shares this id, so a replay can revoke them all. */
   grantId: string
+  /** The client the code was issued to. */
   clientId: string
+  /** The redirect URI the code was sent to; the token request must repeat it. */
   redirectUri: string
+  /** The PKCE `S256` challenge the code verifier must match. */
   codeChallenge: string
+  /** The resource server the tokens will be for. */
   resource: string
+  /** The scopes granted, space-separated. */
   scope: string
   /** Epoch milliseconds after which the code is refused. */
   expiresAt: number
@@ -49,20 +54,29 @@ export interface CodeRecord {
 
 /** An issued access token. */
 export interface AccessTokenRecord {
+  /** The grant the token was minted from. */
   grantId: string
+  /** The client the token was issued to. */
   clientId: string
   /** The audience: the only resource server that may accept this token. */
   resource: string
+  /** The scopes granted, space-separated. */
   scope: string
+  /** Epoch milliseconds after which the token is refused. */
   expiresAt: number
 }
 
 /** An issued refresh token. Rotated on every use. */
 export interface RefreshTokenRecord {
+  /** The grant the token was minted from. */
   grantId: string
+  /** The client the token was issued to. */
   clientId: string
+  /** The resource server its access tokens are for. */
   resource: string
+  /** The scopes granted, space-separated. */
   scope: string
+  /** Epoch milliseconds after which the token is refused. */
   expiresAt: number
   /** Epoch milliseconds of the redemption that rotated it; `undefined` while it is current. */
   usedAt?: number
@@ -183,5 +197,6 @@ export interface OAuthStore {
  * hits it with `429`; any other store error is a failure and surfaces as `500`.
  */
 export class OAuthStoreContentionError extends Error {
+  /** Always `OAuthStoreContentionError`. */
   override name = "OAuthStoreContentionError"
 }

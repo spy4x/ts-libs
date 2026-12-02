@@ -21,9 +21,13 @@ export interface TimerHandle {
  * package's transport needs on top of the plain instant source.
  */
 export interface TimerClock extends PlatformClock {
+  /** Calls `callback` every `ms` milliseconds until cleared. */
   setInterval(callback: () => void, ms: number): TimerHandle
+  /** Stops an interval; an unknown handle is ignored. */
   clearInterval(handle: TimerHandle): void
+  /** Calls `callback` once after `ms` milliseconds unless cleared first. */
   setTimeout(callback: () => void, ms: number): TimerHandle
+  /** Cancels a timeout; an unknown or fired handle is ignored. */
   clearTimeout(handle: TimerHandle): void
 }
 

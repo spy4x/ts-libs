@@ -17,7 +17,9 @@
  * Node and Bun.
  *
  * ```ts
- * import { fetchDkimPublicKey, verifyDkim } from "@spy4x/email"
+ * import { type DnsTxtResolver, fetchDkimPublicKey, verifyDkim } from "@spy4x/email"
+ *
+ * declare const resolver: DnsTxtResolver, rawMessage: Uint8Array
  *
  * // Key supplied by the caller — no permissions needed.
  * const key = await fetchDkimPublicKey("example.com", "sel", { resolver })
@@ -135,7 +137,7 @@
  *
  * ## Injected resolver contract
  *
- * ```ts
+ * ```ts ignore
  * interface DnsTxtResolver {
  *   resolveTxt: (name: string) => Promise<string[][]>
  * }

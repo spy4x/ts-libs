@@ -53,15 +53,19 @@ export type StoredCalendar<C extends SyncCalendar = SyncCalendar> = C & {
 
 /** One calendar object: the raw iCalendar text and the version it came from. */
 export interface SyncObject {
+  /** The object's address on the server. */
   href: string
   /** Exactly what the server sent, quotes included, or `null` when it sent none. */
   etag: string | null
+  /** The object's iCalendar text. */
   ics: string
 }
 
 /** An object's address and version, without its body. */
 export interface SyncObjectVersion {
+  /** The object's address on the server. */
   href: string
+  /** Exactly what the server sent, quotes included, or `null` when it sent none. */
   etag: string | null
 }
 
@@ -78,6 +82,7 @@ export interface SyncListOptions {
 
 /** How the server is reached. A transport reports failures as values; it should not throw. */
 export interface CalDavSyncTransport<C extends SyncCalendar = SyncCalendar> {
+  /** Every calendar the account has. */
   listCalendars(): Promise<SyncTransportResult<C[]>>
   /** Every object of `calendar` with its body. */
   listObjects(calendar: C, options: SyncListOptions): Promise<SyncTransportResult<SyncObject[]>>
@@ -89,6 +94,7 @@ export interface CalDavSyncTransport<C extends SyncCalendar = SyncCalendar> {
     calendar: C,
     options: SyncListOptions,
   ): Promise<SyncTransportResult<SyncObjectVersion[]>>
+  /** The bodies of the objects at `hrefs`, the other half of the pair with `listVersions`. */
   getObjects?(calendar: C, hrefs: string[]): Promise<SyncTransportResult<SyncObject[]>>
 }
 
@@ -105,6 +111,7 @@ export interface SyncChanges {
  * leaves the previous state. A generic keyed cache with a calendar-to-objects index can satisfy it.
  */
 export interface CalDavSyncStore<C extends SyncCalendar = SyncCalendar> {
+  /** Every stored calendar. */
   listCalendars(): Promise<StoredCalendar<C>[]>
   /** The address and etag of every stored object of one calendar. */
   listVersions(calendarHref: string): Promise<SyncObjectVersion[]>

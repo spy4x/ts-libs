@@ -30,7 +30,18 @@
  * ## Server wiring
  *
  * ```ts
- * import { AggregateNotifier, ConnectionRegistry, createSystemClock } from "@spy4x/realtime"
+ * import {
+ *   AggregateNotifier,
+ *   ConnectionRegistry,
+ *   createSystemClock,
+ *   type ManagedSocket,
+ * } from "@spy4x/realtime"
+ *
+ * declare const membership: { readGroupMemberIds(groupId: string): Promise<string[]> }
+ * declare const logger: Pick<Console, "warn">, request: Request
+ * declare const userId: string, groupId: string, nextChangeSequence: number
+ * declare function upgrade(request: Request): Promise<WebSocket> // the runtime's upgrade
+ * declare function adaptSocket(socket: WebSocket): ManagedSocket // e.g. `adaptWebSocket`
  *
  * const clock = createSystemClock()
  * const registry = new ConnectionRegistry({
@@ -70,11 +81,18 @@
  * ### Requests
  *
  * ```ts
- * import { RealtimeRequestError } from "@spy4x/realtime"
+ * import { type ConnectionRegistry, RealtimeRequestError } from "@spy4x/realtime"
+ *
+ * type Handler = (call: {
+ *   userId: string
+ *   payload: unknown
+ *   idempotencyKey?: string
+ *   signal: AbortSignal
+ * }) => Promise<unknown>
+ * declare const registry: ConnectionRegistry, handlers: Map<string, Handler>
  *
  * // One dispatcher per registry. The library does not know what a name means.
  * registry.onRequest(async ({ userId, kind, name, payload, idempotencyKey, signal }) => {
- *   const bus = kind === "command" ? commandBus : queryBus
  *   const handler = handlers.get(name)
  *   if (!handler) throw new RealtimeRequestError("not_found", `unknown ${kind}: ${name}`)
  *   // Authorize inside the handler with `userId`; validate `payload` with the handler's own schema.
@@ -120,39 +138,53 @@ export enum CloseReason {
 export interface ConnectionHandle {
   /** Registry-local id, stable for the life of the socket. */
   readonly id: string
+  /** The user the socket belongs to. */
   readonly userId: string
 }
 
 /** What a close handler is told. */
 export interface RegistryCloseInfo {
+  /** Why the socket closed. */
   reason: CloseReason
   /** Platform close code when the peer closed, otherwise the code the registry asked for. */
   code: number
+  /** More about the close, such as the peer's close reason. */
   detail?: string
 }
 
 /** A client frame the registry does not own, handed to the application. */
 export interface FrameContext {
+  /** The socket the frame arrived on. */
   socketId: string
+  /** The socket's user. */
   userId: string
+  /** The decoded frame. */
   message: ClientMessage
 }
 
 /** A frame that could not be decoded, or arrived in the wrong direction. */
 export interface MalformedFrame {
+  /** The socket the frame arrived on. */
   socketId: string
+  /** The socket's user. */
   userId: string
+  /** Why the frame was refused. */
   reason: string
 }
 
 /** A request handed to the dispatcher. `name` and `payload` are unvalidated beyond the envelope. */
 export interface RequestContext {
+  /** The socket the request arrived on. */
   socketId: string
+  /** The socket's user. */
   userId: string
   /** The frame's `id`; the answer carries it as `requestId`. */
   requestId: string
+  /** Whether the request is a command or a query. */
   kind: "command" | "query"
+  /** The command or query name. */
   name: string
+  /** What the request sent, not yet validated. */
   payload: unknown
   /** Present on commands that carry one. The registry does not store or compare keys. */
   idempotencyKey?: string
@@ -182,6 +214,7 @@ export type MalformedFrameHandler = (frame: MalformedFrame) => void
 
 /** Options for {@link ConnectionRegistry}. */
 export interface ConnectionRegistryOptions {
+  /** The timers for heartbeats and request deadlines. */
   clock: TimerClock
   /** Interval between liveness pings. */
   heartbeatIntervalMs?: number
@@ -214,7 +247,9 @@ export interface ConnectionRegistryOptions {
 
 /** The frame {@link ConnectionRegistryOptions.onEncodeError} is told about. */
 export interface EncodeFailure {
+  /** The socket the message was meant for. */
   socketId: string
+  /** The socket's user. */
   userId: string
   /** The message that could not be encoded. */
   message: ServerMessage
@@ -278,6 +313,7 @@ export class ConnectionRegistry {
   #heartbeat: TimerHandle | null = null
   #nextSocketId = 1
 
+  /** Creates an empty registry with the given clock, codec and limits. */
   constructor(options: ConnectionRegistryOptions) {
     this.#clock = options.clock
     this.#codec = options.codec ?? createJsonCodec()

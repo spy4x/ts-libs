@@ -592,6 +592,41 @@ describe("reminder notify with a URL per reminder", () => {
     })
   }
 
+  it("drops only the reminder whose URL function throws, tells onDeviceFailure what it threw, and sends the others", async () => {
+    const sender = fakeSender(() => result([delivery("sent")]))
+    const told: unknown[] = []
+    const broken = new Error("no route for this task")
+    const notify = createReminderNotify({
+      sender,
+      userId: "owner",
+      url: (task: TaskReminder) => {
+        if (task.uid === "broken") throw broken
+        return taskUrl(task)
+      },
+      onDeviceFailure: (error) => told.push(error),
+    })
+    expect(await notify(taskReminder("broken"))).toBe("drop")
+    expect(await notify(taskReminder("b"))).toBe("delivered")
+    expect(sender.sent.map((entry) => entry.message.url)).toEqual(["/tasks/b"])
+    expect(told).toEqual([broken])
+  })
+
+  it("drops a reminder whose URL function returns neither a string nor null, with a TypeError", async () => {
+    const sender = fakeSender(() => result([delivery("sent")]))
+    const told: unknown[] = []
+    const notify = createReminderNotify({
+      sender,
+      userId: "owner",
+      url: (() => 42) as unknown as () => string,
+      onDeviceFailure: (error) => told.push(error),
+    })
+    expect(await notify(reminder("a"))).toBe("drop")
+    expect(sender.sent).toEqual([])
+    expect(told).toHaveLength(1)
+    expect(told[0]).toBeInstanceOf(TypeError)
+    expect((told[0] as Error).message).toBe("the url function must return a string or null")
+  })
+
   it("reports a reminder dropped for its URL once through the runner and still sends the other", async () => {
     const clock = fakeClock(Date.parse("2026-10-12T09:59:30Z"))
     const sender = fakeSender(() => result([delivery("sent")]))

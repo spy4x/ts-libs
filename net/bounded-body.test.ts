@@ -202,6 +202,27 @@ describe("readBoundedText", () => {
     assertEquals(cancelled, true)
   })
 
+  it("rejects without waiting for a body whose cancel never settles", async () => {
+    // The guard is a zero-delay timer armed inside `cancel()`. Once the cancel has
+    // started, only microtasks stand between it and the rejection, so the
+    // rejection must arrive before that timer fires.
+    const guard = Promise.withResolvers<string>()
+    const source = response(
+      new ReadableStream<Uint8Array>({
+        cancel() {
+          setTimeout(() => guard.resolve("cancel awaited"), 0)
+          return new Promise<void>(() => {})
+        },
+      }),
+    )
+    const read = readBoundedText(source, { maxBytes: 1024, timeoutMs: 5 }).then(
+      () => "resolved",
+      (error) => error instanceof BodyReadTimeoutError ? "rejected" : String(error),
+    )
+    assertEquals(await Promise.race([read, guard.promise]), "rejected")
+    await guard.promise // Let the guard timer fire, so the test leaves none pending.
+  })
+
   it("does not time out while chunks keep arriving", async () => {
     // A slow-but-live transfer must survive: the budget guards the gap between
     // chunks, not the total duration.

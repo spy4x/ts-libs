@@ -29,7 +29,9 @@ export interface StatementRow {
   amount: number
   /** The ISO 4217 code of `amount`. */
   currency: string
+  /** Who was paid, or who paid, when the file says. */
   payee?: string
+  /** The row's description as the bank writes it. */
   memo?: string
   /** The bank's or the payer's reference for the row. */
   reference?: string
@@ -37,24 +39,31 @@ export interface StatementRow {
   balance?: number
   /** The amount in the currency it was spent in, before conversion. */
   originalAmount?: number
+  /** The ISO 4217 code of `originalAmount`. */
   originalCurrency?: string
 }
 
 /** A balance the file states, with the line it is written on. */
 export interface StatementBalance {
+  /** The balance, in whole minor units of the statement's currency. */
   amount: number
+  /** The 1-based line of the file it is written on. */
   line: number
 }
 
 /** A row the parser could not read, and why. */
 export interface RowError {
+  /** The 1-based line of the file where the row starts. */
   line: number
+  /** Why the row could not be read, for a person. */
   reason: string
 }
 
 /** What a parser read from one file. */
 export interface ParsedStatement {
+  /** The format the file was read as. */
   format: StatementFormat
+  /** The transactions read, in file order. */
   rows: StatementRow[]
   /** The balance before the first row, when the file states it. */
   openingBalance?: StatementBalance
@@ -77,6 +86,7 @@ export type StatementErrorCode =
 
 /** Thrown when a whole file is refused. Problems with single rows go to `rowErrors` instead. */
 export class StatementError extends Error {
+  /** Makes the error; `code` says why the file was refused, `message` says it to a person. */
   constructor(readonly code: StatementErrorCode, message: string) {
     super(message)
     this.name = "StatementError"

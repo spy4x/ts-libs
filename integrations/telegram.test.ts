@@ -9,6 +9,7 @@ import {
   type TelegramConversationStore,
   type TelegramUpdate,
 } from "./telegram.ts"
+import { abortableSleep } from "./telegram-client.ts"
 
 const TOKEN = `123456:TEST-token_not-real`
 const SECRET = `webhook-secret_1`
@@ -173,6 +174,30 @@ describe(`TelegramClient`, () => {
     expect(calls.length).toBe(0)
   })
 
+  it(`quotes at most 64 characters of a method name it refuses`, async () => {
+    const { client, calls } = fakeTelegram()
+    const result = await client.call(`${"a".repeat(64)} and more`)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.message).toBe(`${JSON.stringify("a".repeat(64))} is not a Bot API method name`)
+    expect(calls.length).toBe(0)
+  })
+
+  it(`ends a wait whose injected sleep throws at once, and leaves no abort listener behind`, async () => {
+    const signal = new AbortController().signal
+    let listeners = 0
+    const add = signal.addEventListener.bind(signal)
+    const remove = signal.removeEventListener.bind(signal)
+    signal.addEventListener = (...args: Parameters<typeof add>) => (listeners++, add(...args))
+    signal.removeEventListener = (
+      ...args: Parameters<typeof remove>
+    ) => (listeners--, remove(...args))
+    await abortableSleep(30_000, signal, () => {
+      throw new Error(`sleep failed`)
+    })
+    expect(listeners).toBe(0)
+  })
+
   /** A 429 asking for a 30s wait, so a call that is not cut short would take that long. */
   const tooManyRequests = () =>
     Promise.resolve(Response.json(
@@ -208,7 +233,8 @@ describe(`TelegramClient`, () => {
     try {
       const startedAt = Date.now()
       const result = await client.call(`getMe`, {}, { signal: controller.signal })
-      expect(result).toMatchObject({ ok: false, code: `aborted` })
+      // One request went out; the attempt that only saw the abort sent nothing and is not counted.
+      expect(result).toMatchObject({ ok: false, code: `aborted`, attempts: 1 })
       expect(requests).toBe(1)
       // Five seconds of slack for a loaded machine, against a 30-second retry wait.
       expect(Date.now() - startedAt).toBeLessThan(5_000)

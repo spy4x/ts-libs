@@ -23,6 +23,17 @@ export interface JobPublisherOptions {
  * handles is a deploy that forgot a handler, and that should be visible.
  *
  * ```ts
+ * import type { Sql } from "@spy4x/server/db"
+ * import {
+ *   JobPublisher,
+ *   OutboxProcessor,
+ *   type OutboxPublisher,
+ *   type OutboxRepository,
+ * } from "@spy4x/server/outbox"
+ *
+ * declare const sql: Sql, repository: OutboxRepository, changeNotifier: OutboxPublisher
+ * declare function removeOldRows(sql: Sql): Promise<void>
+ *
  * const publisher = new JobPublisher({
  *   aggregateType: "job",
  *   handlers: { "outbox.cleanup": () => removeOldRows(sql) },
@@ -38,6 +49,11 @@ export class JobPublisher implements OutboxPublisher {
   readonly #handlers: Map<string, JobHandler>
   readonly #fallback: OutboxPublisher
 
+  /**
+   * A publisher running `options.handlers` for its aggregate type.
+   *
+   * @throws {TypeError} When a handler is not a function.
+   */
   constructor(options: JobPublisherOptions) {
     this.#aggregateType = options.aggregateType
     this.#fallback = options.fallback
@@ -51,6 +67,7 @@ export class JobPublisher implements OutboxPublisher {
     }
   }
 
+  /** Runs the job's handler, or passes an event of another aggregate type to the fallback. */
   async publish(event: OutboxEvent): Promise<void> {
     if (event.aggregateType !== this.#aggregateType) return await this.#fallback.publish(event)
     const handler = this.#handlers.get(event.eventKind)

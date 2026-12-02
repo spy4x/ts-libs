@@ -9,6 +9,9 @@
  * import { readBoundedBody } from "@spy4x/net/bounded-body"
  * import { formatMoney } from "@spy4x/platform/universal/money"
  *
+ * declare const secretKey: string, webhookSecret: string, account: { id: string }
+ * declare const subscriptionId: string, idempotencyKey: string
+ *
  * const billing = createStripeBilling({
  *   secretKey, // read from your own config; the library never reads the environment
  *   webhookSecret,
@@ -25,22 +28,24 @@
  *
  * // Webhook: pass the raw bytes, never a parsed body. Stripe's events are small; cap the read.
  * // (`readBoundedBody` throws PayloadTooLargeError past the cap: answer it with a 413.)
- * const raw = await readBoundedBody(request, { maxBytes: 512 * 1024 })
- * const parsed = await billing.parseEvent(raw, request.headers)
- * if (!parsed.ok && parsed.reason !== "malformed_payload") {
- *   return new Response(null, { status: 400 }) // not signed by Stripe with this secret: refuse it
- * }
- * if (!parsed.ok) {
- *   // Signed by Stripe, but in a shape this package cannot read, most often because the webhook
- *   // endpoint uses another API version. Log it and answer 2xx: a 4xx makes Stripe retry for days.
- *   console.error(parsed.message)
+ * async function handleWebhook(request: Request): Promise<Response> {
+ *   const raw = await readBoundedBody(request, { maxBytes: 512 * 1024 })
+ *   const parsed = await billing.parseEvent(raw, request.headers)
+ *   if (!parsed.ok && parsed.reason !== "malformed_payload") {
+ *     return new Response(null, { status: 400 }) // not signed by Stripe with this secret: refuse it
+ *   }
+ *   if (!parsed.ok) {
+ *     // Signed by Stripe, but in a shape this package cannot read, most often because the webhook
+ *     // endpoint uses another API version. Log it and answer 2xx: a 4xx makes Stripe retry for days.
+ *     console.error(parsed.message)
+ *     return new Response(null, { status: 200 })
+ *   }
+ *   if (parsed.event?.type === BillingEventType.PaymentSucceeded) {
+ *     const { amount, currency, decimals } = parsed.event.payment
+ *     formatMoney(amount, currency, "en", { decimals })
+ *   }
  *   return new Response(null, { status: 200 })
  * }
- * if (parsed.event?.type === BillingEventType.PaymentSucceeded) {
- *   const { amount, currency, decimals } = parsed.event.payment
- *   formatMoney(amount, currency, "en", { decimals })
- * }
- * return new Response(null, { status: 200 })
  *
  * // Operator actions. Make one idempotency key per intended action, such as when the dialog opens
  * // (`uuidV7()` from `@spy4x/platform/universal/uuid`), so a double click or a retry within Stripe's

@@ -20,6 +20,7 @@
  * ```ts
  * import { CalDavErrorCode, createCalDavClient } from "@spy4x/caldav"
  *
+ * declare const ics: string, changed: string // iCalendar text, such as from `@spy4x/time/ics`
  * const client = createCalDavClient({
  *   serverUrl: "https://dav.example.com/", // the bare host or `…/dav/cal/` both work
  *   auth: { username: "user@example.com", password: "…" },

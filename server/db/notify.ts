@@ -17,6 +17,14 @@
  * `MAX_NOTIFY_CHANNEL_BYTES` and the type `JsonListenerOptions`.
  *
  * ```ts
+ * import { type } from "arktype"
+ * import type { Sql } from "@spy4x/server/db"
+ * import { announceJson, listenJson } from "@spy4x/server/db/notify"
+ *
+ * declare const sql: Sql, userId: number
+ * declare function tellSocketsOf(userId: number): void
+ * declare function resyncEveryone(): Promise<void>
+ *
  * await sql.begin(async (tx) => {
  *   await tx`UPDATE inboxes SET unread = unread + 1 WHERE user_id = ${userId}`
  *   await announceJson(tx, "inbox_changed", { userId })
@@ -78,6 +86,7 @@ export const MAX_NOTIFY_CHANNEL_BYTES = 63
 
 /** The payload is over {@link MAX_NOTIFY_PAYLOAD_BYTES}. Nothing was sent. */
 export class NotifyPayloadTooLargeError extends RangeError {
+  /** An error naming the channel and the payload's size. */
   constructor(
     /** The channel the payload was for. */
     readonly channel: string,
@@ -118,6 +127,11 @@ function assertChannel(channel: string): void {
  * rolls back:
  *
  * ```ts
+ * import type { Sql } from "@spy4x/server/db"
+ * import { announceJson } from "@spy4x/server/db/notify"
+ *
+ * declare const sql: Sql, userId: number
+ *
  * await sql.begin(async (tx) => {
  *   await tx`UPDATE inboxes SET unread = unread + 1 WHERE user_id = ${userId}`
  *   await announceJson(tx, "inbox_changed", { userId })
@@ -177,6 +191,14 @@ export interface JsonListenerOptions<S extends Type> {
  * resolves once the channel is subscribed, with a function that stops listening.
  *
  * ```ts
+ * import { type } from "arktype"
+ * import type { Sql } from "@spy4x/server/db"
+ * import { listenJson } from "@spy4x/server/db/notify"
+ *
+ * declare const sql: Sql
+ * declare function tellSocketsOf(userId: number): void
+ * declare function resyncEveryone(): Promise<void>
+ *
  * const stop = await listenJson(sql, "inbox_changed", {
  *   schema: type({ userId: "number.integer > 0", "+": "reject" }),
  *   onMessage: ({ userId }) => tellSocketsOf(userId),

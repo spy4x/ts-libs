@@ -31,6 +31,7 @@ export function isAge64Value(value: string): boolean {
 export interface EnvAssignment {
   /** Text before the value, verbatim — e.g. `FOO=` or `export FOO=`. */
   prefix: string
+  /** The variable's name. */
   key: string
   /** Text after `=`, verbatim — including any `age64:` prefix or surrounding quotes. */
   value: string
@@ -40,6 +41,7 @@ export interface EnvAssignment {
 export interface EnvEntry {
   /** The original source line, verbatim (no trailing newline). */
   raw: string
+  /** The parsed assignment, when the line is one. */
   assignment?: EnvAssignment
 }
 
@@ -69,6 +71,7 @@ const SUPPORTED_FORMS =
  * reaches stderr, CI logs, and any error-reporting service a caller has wired up.
  */
 export class UnsupportedEnvSyntaxError extends Error {
+  /** An error naming the line number and a fixed reason, never the line's text. */
   constructor(
     line: number,
     reason: "no '=' found" | "unterminated quote" | "invalid key name" | "carriage return",
@@ -85,6 +88,7 @@ export class UnsupportedEnvSyntaxError extends Error {
 
 /** Thrown by {@link parseEnvFile} when the content uses CRLF line endings. */
 export class CrlfNotSupportedError extends Error {
+  /** An error naming the file, when `path` is given. */
   constructor(path?: string) {
     super(
       `CRLF line endings are not supported${

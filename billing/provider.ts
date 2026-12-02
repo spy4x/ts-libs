@@ -78,6 +78,7 @@ export interface Subscription {
   id: string
   /** The provider's customer ID. */
   customerId: string
+  /** Where the subscription stands now. */
   status: SubscriptionStatus
   /** The app's plan ID, or `null` when the subscription's price is in no {@link PlanRef}. */
   planId: string | null
@@ -136,12 +137,14 @@ export interface Payment {
 export interface SubscriptionEvent {
   /** The provider's event ID. Record it to skip a delivery that arrives twice. */
   id: string
+  /** What happened to the subscription. */
   type:
     | BillingEventType.SubscriptionCreated
     | BillingEventType.SubscriptionUpdated
     | BillingEventType.SubscriptionCanceled
   /** When the provider created the event. Not an ordering: several events share a second. */
   occurredAt: Date
+  /** The subscription as the event carries it; re-read it with `readSubscription` before storing. */
   subscription: Subscription
 }
 
@@ -149,9 +152,11 @@ export interface SubscriptionEvent {
 export interface PaymentEvent {
   /** The provider's event ID. Record it to skip a delivery that arrives twice. */
   id: string
+  /** Whether the payment went through or failed. */
   type: BillingEventType.PaymentSucceeded | BillingEventType.PaymentFailed
   /** When the provider created the event. Not an ordering: several events share a second. */
   occurredAt: Date
+  /** The payment the event is about. */
   payment: Payment
 }
 
@@ -302,6 +307,7 @@ export interface Refund {
   currency: string
   /** How many decimals {@link amount} carries; see {@link Payment.decimals}. */
   decimals: number
+  /** Whether the money is on its way, went back, or did not. */
   status: RefundStatus
 }
 
@@ -378,7 +384,9 @@ export type BillingErrorCode =
 
 /** A failed request, safe to log: it never carries the secret key. */
 export interface BillingError {
+  /** What kind of failure it was. */
   code: BillingErrorCode
+  /** What went wrong, for the log. */
   message: string
   /** The provider's HTTP status, or `null` when there was no answer. */
   status: number | null

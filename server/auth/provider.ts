@@ -13,8 +13,11 @@ import type { AuthStore } from "./store.ts"
 
 /** What a provider returns after a successful sign-up or sign-in. */
 export interface SignInResult {
+  /** The user who signed in or signed up. */
   user: AuthUser
+  /** The key the person signed in with. */
   key: AuthKey
+  /** The new session, with the token for the cookie. */
   session: CreatedSession<AuthSessionRecord>
 }
 
@@ -25,8 +28,12 @@ export interface SignInResult {
  * it requires it and throws a `TypeError` without it.
  */
 export interface ProviderDeps {
+  /** Users, keys and challenges. */
   store: AuthStore
+  /** Creates the session a successful sign-in returns. */
   sessions: SessionManager<AuthSessionRecord>
+  /** The time source. Defaults to the system clock; a test pins it. */
   clock?: Clock
+  /** The second-factor status of a new session for `user`. */
   secondFactorFor?(user: AuthUser): Promise<SecondFactorStatus>
 }

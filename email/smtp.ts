@@ -75,6 +75,8 @@
  * with no socket and no `--allow-net`:
  *
  * ```ts
+ * declare const options: SmtpOptions
+ *
  * const sender = createSmtpSender(options, (config) => ({
  *   sendMail: (message) => {
  *     // assert on `config` and `message`, or forward to a real transport
@@ -255,10 +257,14 @@ export function createSmtpSender(
           accepted: [],
           rejected: [],
           duplicates: recipients.duplicates,
-          error: redact(
-            `SMTP send failed (${options.host}, ${envelope.length} recipient(s)): ` +
-              hideAddresses(describeError(error), envelope),
-            matcher,
+          // The address-shape scan runs after the credential pass: masking an address-shaped
+          // part of a password first would leave the rest of it for that pass to miss.
+          error: hideAddressShapes(
+            redact(
+              `SMTP send failed (${options.host}, ${envelope.length} recipient(s)): ` +
+                hideAddresses(describeError(error), envelope),
+              matcher,
+            ),
           ),
         }
       }
@@ -389,14 +395,15 @@ interface CredentialMatcher {
 }
 
 /**
- * The shortest credential the *decoded* scan looks for inside a base64 run.
+ * The shortest credential form redaction looks for, exact or inside a decoded base64 run.
  *
- * Exact forms are always matched whatever their length. The scan skips shorter
- * values because a one-character password would otherwise match almost every
- * decoded byte string and turn the whole diagnostic into redaction noise — and it
- * need not: a credential that short is fully enumerable, so the exact forms
- * already cover every blob nodemailer can emit. {@link CredentialMatcher.plainSentinel}
- * keeps the PLAIN case covered at any password length.
+ * Shorter values are skipped because a one- or two-character password would otherwise
+ * match inside ordinary words and turn `b@example.com` into `b@exam<REDACTED>le.com`,
+ * hiding what went wrong. A password that short is guessable anyway, and every blob
+ * nodemailer sends for it is still matched: padded base64 is at least four characters, and
+ * the PLAIN and `user:pass` blobs carry the user name. {@link CredentialMatcher.plainSentinel}
+ * keeps the PLAIN
+ * case covered at any password length.
  */
 const MIN_SCANNABLE_CREDENTIAL = 4
 
@@ -429,7 +436,9 @@ function credentialMatcher(options: SmtpOptions): CredentialMatcher {
   }
 
   return {
-    forms: [...forms].filter((form) => form !== "").sort((a, b) => b.length - a.length),
+    forms: [...forms]
+      .filter((form) => form.length >= MIN_SCANNABLE_CREDENTIAL)
+      .sort((a, b) => b.length - a.length),
     plainSentinel: options.user.length >= 2 ? `\0${options.user}\0` : "",
     userPass: `${options.user}:${options.pass}`,
     pass: options.pass,
@@ -526,12 +535,13 @@ function decodeCandidates(run: string): string[] {
   return decoded
 }
 
-/** Base64-decode with the padding restored, or `undefined` when that is impossible. */
+/**
+ * Base64-decode, or `undefined` when `value` is not base64. Padding is optional: `@std/encoding`
+ * accepts a blob with its `=` stripped, all or one of two, as a logging layer leaves it.
+ */
 function tryDecodeBase64(value: string): Uint8Array | undefined {
-  if (value.length % 4 === 1) return undefined
-  const padded = value + "=".repeat((4 - (value.length % 4)) % 4)
   try {
-    return decodeBase64(padded)
+    return decodeBase64(value)
   } catch {
     return undefined
   }
@@ -550,6 +560,16 @@ function tryDecodePercent(value: string): string | undefined {
 /** Placeholder for a recipient address in an error: callers log that text. */
 const REDACTED_EMAIL = "<REDACTED:EMAIL>"
 
+/**
+ * Anything shaped like an address: a quoted or unquoted local part, `@`, a domain.
+ * A server may echo a recipient in a form the envelope does not hold (the domain in
+ * punycode, the local part quoted), so the exact match cannot be the only one. Each part is
+ * capped at 254 characters, the longest addr-spec, so a long error without an `@` costs a
+ * bounded scan from every position rather than one to the end of the text.
+ */
+const ADDRESS_SHAPE_PATTERN =
+  /(?:"(?:[^"\\\r\n]|\\.){0,254}"|[^\s<>()[\]\\,;:"']{1,254})@[^\s<>()[\]\\,;:"']{1,254}/g
+
 /** `text` with every address of `addresses` replaced, in any letter case, as a server echoes it. */
 function hideAddresses(text: string, addresses: readonly string[]): string {
   let hidden = text
@@ -558,6 +578,11 @@ function hideAddresses(text: string, addresses: readonly string[]): string {
     hidden = hidden.replace(pattern, REDACTED_EMAIL)
   }
   return hidden
+}
+
+/** `text` with every address-shaped token replaced. Over-masking is the safe direction. */
+function hideAddressShapes(text: string): string {
+  return text.replace(ADDRESS_SHAPE_PATTERN, REDACTED_EMAIL)
 }
 
 /** A message for a thrown value that may not be an `Error`. */

@@ -13,6 +13,8 @@
  * import { createSmtpSender } from "@spy4x/email/smtp"
  * import { escapeHtml, htmlWrap } from "@spy4x/email/html"
  *
+ * declare const guestName: string
+ *
  * const sender = createSmtpSender({
  *   host: "smtp.example.com",
  *   port: 587,

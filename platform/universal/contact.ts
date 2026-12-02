@@ -72,6 +72,19 @@ const PROFILE_HOSTS: Partial<Record<ContactKind, readonly string[]>> = {
   facebook: ["facebook.com", "www.facebook.com", "m.facebook.com", "fb.com"],
 }
 
+/** Instagram's first path segments that start no profile link: posts, reels, stories, pages. */
+const INSTAGRAM_PATHS: ReadonlySet<string> = new Set([
+  "p",
+  "reel",
+  "reels",
+  "s",
+  "stories",
+  "explore",
+  "tv",
+  "accounts",
+  "direct",
+])
+
 /** Kinds whose value is a phone number, and so loses its spaces, dashes, dots and brackets. */
 const NUMBER_KINDS: ReadonlySet<ContactKind> = new Set(["zalo", "whatsapp", "phone"])
 
@@ -146,6 +159,9 @@ function fromProfileLink(input: string, hosts: readonly string[]): string {
   if (PROFILE_HOSTS.telegram!.includes(url.hostname) && segments[0] === "s") segments.shift()
   const segment = segments[0]
   if (segment === undefined) return input
+  // A post, reel, story or highlight link names no profile: keep it whole, so the check refuses
+  // it instead of taking `p` or `s` for a user name.
+  if (PROFILE_HOSTS.instagram!.includes(url.hostname) && INSTAGRAM_PATHS.has(segment)) return input
   try {
     return decodeURIComponent(segment)
   } catch {
@@ -217,10 +233,14 @@ export function contactHref(kind: ContactKind, value: string): string {
       return `https://www.facebook.com/${value}`
     case "phone":
       return `tel:${value}`
-    case "email":
-      // `?`, `#`, `&` and `%` are legal in an address but would start a header, a fragment or an
-      // escape in the link.
-      return `mailto:${value.replace(/[?#&%]/g, encodeURIComponent)}`
+    case "email": {
+      // The local part may hold characters a `mailto:` link must percent-encode (RFC 6068):
+      // `?` and `#` would start the headers or a fragment, `%` an escape, and `/`, `=`, `{`, `}`,
+      // `|`, `^` and a backtick fall outside what the link allows unencoded. A valid domain is
+      // ASCII letters, digits, dots and dashes, so it needs none.
+      const at = value.lastIndexOf("@")
+      return `mailto:${encodeURIComponent(value.slice(0, at))}${value.slice(at)}`
+    }
     case "url":
       return new URL(value).href
   }

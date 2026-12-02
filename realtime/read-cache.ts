@@ -1,7 +1,7 @@
 /**
  * A read cache in front of any list read: every answer from the server is kept on the device, and
- * a read that cannot reach the server answers from that copy, with the time it was taken. It is
- * the "offline-readable" level of ADR 003.
+ * a read that cannot reach the server answers from that copy, with the time it was taken: the
+ * "offline-readable" level of local data.
  *
  * - {@link cachedRead} asks the server, keeps the answer and returns it as fresh. When the server
  *   is unreachable (`ConnectionLostError`, a `RequestTimeoutError`, or the `TypeError` a failed
@@ -22,11 +22,18 @@
  * The cache holds server state only. Values must be structured-cloneable. Writes made offline wait
  * in the outbox (`@spy4x/realtime/outbox`), and the app layers them on top of what a read returns.
  *
- * The offline-readable level of ADR 003: a copy of a list read, kept on the device, that answers when
+ * The offline-readable level: a copy of a list read, kept on the device, that answers when
  * the server cannot be reached. One cache per signed-in user, over `createDataCache`.
  *
  * ```ts
  * import { cachedRead, createReadCache, readCopy } from "@spy4x/realtime/read-cache"
+ *
+ * interface Group {
+ *   id: string
+ *   name: string
+ * }
+ * declare const userId: string
+ * declare function fetchGroups(): Promise<Group[]>
  *
  * const cache = createReadCache({ name: `reads:${userId}` }) // or undefined: no local data
  *
@@ -65,7 +72,13 @@
  * app does not write them again:
  *
  * ```ts
- * import { createLocalReads, ReadRefused } from "@spy4x/realtime/read-cache"
+ * import { createLocalReads, type ReadCache, ReadRefused } from "@spy4x/realtime/read-cache"
+ *
+ * interface Group {
+ *   id: string
+ *   name: string
+ * }
+ * declare const currentUserCache: ReadCache | undefined, groups: { value: Group[] }
  *
  * const reads = createLocalReads(() => currentUserCache) // undefined: no local data, nothing kept
  *
@@ -111,6 +124,7 @@ import { RealtimeRequestError } from "./errors.ts"
 
 /** What a read answered, and how old it is. */
 export interface ReadResult<T> {
+  /** The server's answer, or the saved copy of it. */
   value: T
   /** `true` when the server answered just now, `false` when `value` is a saved copy. */
   fresh: boolean
@@ -128,7 +142,16 @@ export interface ReadCacheOptions {
   clock?: Pick<TimerClock, "now">
 }
 
-/** The copies of one user: see the module documentation. */
+/**
+ * The copies of one user: see the module documentation.
+ *
+ * A custom cache must apply `set` and `delete` calls on one key in the order they were made: when
+ * two of them overlap, the one called last is what stays, even if the earlier one finishes later.
+ * {@link cachedRead} and {@link createLocalReads} rely on it to keep the newest answer and a
+ * refusal's delete. `createReadCache` (IndexedDB runs writes to one store in call order) and
+ * `createMemoryReadCache` keep it. Reads are ordered per `ReadCache` object, so two objects over
+ * one store are not ordered with each other: keep one per user.
+ */
 export interface ReadCache {
   /** The copy kept under `key` and when it was taken, or `undefined` when there is none. */
   get<T>(key: string): Promise<{ value: T; savedAt: number } | undefined>
@@ -273,6 +296,13 @@ export async function cachedRead<T>(
  *   copy stays.
  */
 export class ReadRefused<F> extends Error {
+  /**
+   * Makes the error for one refused read.
+   *
+   * @param failure What the store shows; a string is also the error's message.
+   * @param status The HTTP status of the answer.
+   * @param code The error code of the answer's body, when it carried one.
+   */
   constructor(readonly failure: F, readonly status: number, readonly code?: string | null) {
     super(typeof failure === "string" ? failure : "The server refused the read")
     this.name = "ReadRefused"

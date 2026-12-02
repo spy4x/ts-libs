@@ -66,10 +66,13 @@ const MAX_PAGE_BYTES = 32 * 1024 * 1024
 
 /** The article to post. Field names are Forem's. */
 export interface DevtoArticleInput {
+  /** The article's title. */
   title: string
+  /** The article's body, in Markdown. */
   body_markdown: string
   /** The original's address, which search engines are told to rank. `http` or `https`. */
   canonical_url: string
+  /** The summary shown in feeds and link previews. */
   description?: string
   /** At most {@link DEVTO_MAX_TAGS}; sent as the comma-separated string Forem documents. */
   tags?: readonly string[]
@@ -81,7 +84,9 @@ export interface DevtoArticleInput {
 
 /** A Dev.to article: its numeric id and public address. */
 export interface DevtoArticleRef {
+  /** The article's numeric id. */
   id: number
+  /** The article's public address. */
   url: string
 }
 
@@ -102,6 +107,7 @@ export interface DevtoClientOptions {
 
 /** Options for {@link createDevtoArticle}. */
 export interface CreateDevtoArticleOptions extends DevtoClientOptions {
+  /** The article to post. */
   article: DevtoArticleInput
 }
 
@@ -209,6 +215,8 @@ const prepare = (options: DevtoClientOptions): PostTransport | string => {
  *
  * @example
  * ```ts
+ * declare const apiKey: string, canonicalUrl: string, title: string, body_markdown: string
+ *
  * const found = await findDevtoArticleByCanonical({ apiKey, canonicalUrl })
  * if (found.success && found.output === null) {
  *   const made = await createDevtoArticle({

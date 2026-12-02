@@ -142,7 +142,7 @@ Deno.test("reports the create's failure when the read-back answers a link under 
 })
 
 Deno.test("reports only the create's failure when an admin's read-back answers null", async () => {
-  const { fetcher } = stub((call) =>
+  const { calls, fetcher } = stub((call) =>
     call.method === "POST"
       ? json({ error: { message: "That slug is already taken." } }, 400)
       : json(null)
@@ -153,6 +153,7 @@ Deno.test("reports only the create's failure when an admin's read-back answers n
     output: null,
     error: "create failed (HTTP 400: That slug is already taken.)",
   })
+  assertEquals(calls.map((call) => call.method), ["POST", "GET"])
 })
 
 Deno.test("does not read the link back after a refused token", async () => {
@@ -556,7 +557,7 @@ Deno.test("checkUmamiWebsite calls a 404 unreachable when the heartbeat fails to
     fetch: fetcher,
   })
   assert(!result.success && result.problem === "unreachable")
-  assertStringIncludes(result.error, "404")
+  assertEquals(result.error, "heartbeat failed (HTTP 404)")
   assertEquals(calls.map((call) => new URL(call.url).pathname), [
     `/wrong-path/api/websites/${WEBSITE}`,
     "/wrong-path/api/heartbeat",

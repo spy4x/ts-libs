@@ -200,7 +200,9 @@ function cutCycles(parent: number[]): void {
 
 /** A task and how deep it sits, for a screen that draws the tree as indented rows. */
 export interface TreeRow {
+  /** The task on this row. */
   task: Task
+  /** How many ancestors the task has: `0` for a top-level task. */
   depth: number
 }
 
@@ -253,6 +255,7 @@ export interface TodayView {
 export interface UpcomingDay {
   /** `YYYY-MM-DD` in the viewer's zone. */
   date: string
+  /** The tasks due that day, in due order. */
   tasks: Task[]
 }
 
@@ -313,7 +316,9 @@ export function upcomingView(tasks: readonly Task[], now: Date, zone: string): U
 
 /** A new `X-APPLE-SORT-ORDER` to write for one task. */
 export interface SortOrderChange {
+  /** The task's `UID`. */
   uid: string
+  /** The new `X-APPLE-SORT-ORDER` value. */
   sortOrder: number
 }
 

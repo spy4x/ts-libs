@@ -2224,6 +2224,43 @@ describe("outbox ports for a group of outboxes", () => {
     expect(logged[0]).toContain(failure)
   })
 
+  it("logs an onError that throws and still answers withdraw", async () => {
+    const failure = new Error("logger down")
+    const { outbox } = grouped({
+      ready: () => false,
+      onAbandoned: () => Promise.reject(new Error("disk full")),
+      onError: () => {
+        throw failure
+      },
+    })
+    await outbox.submit(create("a"))
+
+    const logged = await withConsoleErrors(async () => {
+      expect(await outbox.withdraw("a")).toBe(true)
+    })
+
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain(failure)
+  })
+
+  it("logs an async onError that rejects instead of leaving the rejection unhandled", async () => {
+    const failure = new Error("logger down")
+    const { outbox } = grouped({
+      ready: () => false,
+      onAbandoned: () => Promise.reject(new Error("disk full")),
+      onError: () => Promise.reject(failure),
+    })
+    await outbox.submit(create("a"))
+
+    const logged = await withConsoleErrors(async () => {
+      expect(await outbox.withdraw("a")).toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain(failure)
+  })
+
   it("still answers withdraw when the listener that is told about it throws", async () => {
     const { outbox } = grouped({
       ready: () => false,

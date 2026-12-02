@@ -281,6 +281,15 @@ Deno.test("refuses a private instance host without a caller's fetch, and sends n
   assertEquals(calls.length, 0)
 })
 
+Deno.test("reports an invalid status before it checks the instance host", async () => {
+  const { calls, fetcher } = stub(created)
+  await withGlobalFetch(fetcher, async () => {
+    const post = await postMastodonStatus({ ...POST, instanceUrl: "https://127.0.0.1", status: "" })
+    assertStringIncludes(post.error, "invalid status")
+  })
+  assertEquals(calls.length, 0)
+})
+
 Deno.test("reads from a public instance host through the global fetch by default", async () => {
   const { calls, fetcher } = stub(() =>
     json({ favourites_count: 4, reblogs_count: 0, replies_count: 1 })

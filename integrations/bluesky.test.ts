@@ -202,6 +202,40 @@ Deno.test("adds no facet when the link is the tail of a longer URL", async () =>
   assertEquals("facets" in (calls[0].body as { record: object }).record, false)
 })
 
+/** The facets of a post whose text is `text`. */
+const facetsOf = async (text: string) => {
+  const { calls, fetcher } = stub(created)
+  await postBlueskyLink({
+    session: SESSION,
+    text,
+    link: CARD,
+    createdAt: CREATED_AT,
+    fetch: fetcher,
+  })
+  return (calls[0].body as { record: { facets?: { index: unknown; features?: unknown }[] } })
+    .record.facets
+}
+
+for (const after of [">", "…", "🎉", "!🎉"]) {
+  Deno.test(`puts the facet on a link followed by ${JSON.stringify(after)}`, async () => {
+    assertEquals(await facetsOf(`See ${LINK}${after} now`), [{
+      index: { byteStart: 4, byteEnd: 4 + LINK.length },
+      features: [{ $type: "app.bsky.richtext.facet#link", uri: LINK }],
+    }])
+  })
+}
+
+for (const opener of ["(", `"`, "'"]) {
+  Deno.test(`adds no facet when the link follows ${opener} inside a longer URL`, async () => {
+    assertEquals(await facetsOf(`See https://evil.example/r?to=${opener}${LINK}`), undefined)
+  })
+}
+
+Deno.test("puts the facet on a link in brackets after a space", async () => {
+  const facets = await facetsOf(`See (${LINK}) now`)
+  assertEquals(facets?.[0].index, { byteStart: 5, byteEnd: 5 + LINK.length })
+})
+
 Deno.test("adds no facet when the link appears only inside a longer URL", async () => {
   const { calls, fetcher } = stub(created)
   await postBlueskyLink({

@@ -13,7 +13,9 @@ export type SortDirection = "asc" | "desc"
 
 /** One column in the sort order. The first rule is the primary sort. */
 export interface SortRule<K extends string = string> {
+  /** The column to sort by. */
   key: K
+  /** Ascending or descending. */
   direction: SortDirection
 }
 

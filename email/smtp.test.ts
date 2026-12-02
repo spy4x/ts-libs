@@ -628,13 +628,80 @@ Deno.test("reports a thrown non-Error without leaking the credentials", async ()
  * it could not parse into the message, so the credential lands in whatever logs
  * the returned error.
  */
-Deno.test("redacts a credential that a bad recipient carried into the error", async () => {
+Deno.test("keeps a credential that a bad recipient carried out of the error", async () => {
   const { sender } = makeSender()
   const failed = failure(await sender.send({ ...MESSAGE, to: `<${PASSWORD}` }))
 
   assertFalse(failed.error.includes(PASSWORD), "the password must not survive a parse failure")
-  assertStringIncludes(failed.error, REDACTED_CREDENTIAL)
   assertEquals(failed.accepted, [])
+})
+
+Deno.test("leaves the error readable when the password is shorter than four characters", async () => {
+  for (const pass of ["a", "am", "exa"]) {
+    const { sender } = makeSender({ pass }, {
+      fail: new Error("550 5.1.1 mailbox unavailable at smtp.example.com, try again later"),
+    })
+    const failed = failure(await sender.send(MESSAGE))
+
+    assertStringIncludes(
+      failed.error,
+      "550 5.1.1 mailbox unavailable at smtp.example.com, try again later",
+      `pass ${JSON.stringify(pass)}`,
+    )
+    assertFalse(failed.error.includes(REDACTED_CREDENTIAL), failed.error)
+  }
+})
+
+Deno.test("still redacts the AUTH blobs of a password shorter than four characters", async () => {
+  const pass = "pw"
+  const login = encodeBase64(new TextEncoder().encode(pass))
+  const plain = encodeBase64(new TextEncoder().encode(`\0${USER}\0${pass}`))
+  const { sender } = makeSender({ pass }, { fail: new Error(`AUTH rejected: ${login} ${plain}`) })
+  const failed = failure(await sender.send(MESSAGE))
+
+  assertFalse(failed.error.includes(login), failed.error)
+  assertFalse(failed.error.includes(plain), failed.error)
+})
+
+Deno.test("finds a credential in an unpadded or single-padded base64 run", async () => {
+  // Not one of the enumerated blobs: the one-byte prefix shifts the password off the base64
+  // grouping, so only the decoded scan can catch it. The payload encodes with two `=`, which
+  // a logging layer may strip to one or none.
+  const run = encodeBase64(new TextEncoder().encode(`x${PASSWORD}!!`))
+  assert(run.endsWith("=="), run)
+  for (const form of [run.slice(0, -1), run.slice(0, -2)]) {
+    const { sender } = makeSender({}, { fail: new Error(`rejected ${form} end`) })
+    const failed = failure(await sender.send(MESSAGE))
+
+    assertFalse(failed.error.includes(form), failed.error)
+    assertStringIncludes(failed.error, `rejected ${REDACTED_CREDENTIAL} end`)
+  }
+})
+
+Deno.test("redacts a whole password that holds an address-shaped part", async () => {
+  const { sender } = makeSender({ pass: "pa@ss wordnotreal" }, {
+    fail: new Error("535 auth failed: pa@ss wordnotreal"),
+  })
+  const failed = failure(await sender.send(MESSAGE))
+
+  assertFalse(failed.error.includes("wordnotreal"), failed.error)
+  assertStringIncludes(failed.error, `535 auth failed: ${REDACTED_CREDENTIAL}`)
+})
+
+Deno.test("masks an address the server echoes in a form the envelope does not hold", async () => {
+  const { sender } = makeSender({}, {
+    fail: new Error(
+      `550 <"guest"@example.com> and "Guest Two"@example.com unknown, forwarded to ` +
+        `guest.2@xn--exmple-cua.example`,
+    ),
+  })
+  const failed = failure(await sender.send({ ...MESSAGE, to: "guest@example.com" }))
+
+  assertFalse(failed.error.toLowerCase().includes("guest"), failed.error)
+  assertStringIncludes(
+    failed.error,
+    "550 <<REDACTED:EMAIL>> and <REDACTED:EMAIL> unknown, forwarded to <REDACTED:EMAIL>",
+  )
 })
 
 Deno.test("keeps the diagnostic usable when nothing needs redacting", async () => {

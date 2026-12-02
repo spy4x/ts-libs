@@ -24,7 +24,9 @@ import { errorBodyFields } from "../universal/error-body.ts"
  * server's machine-readable `code` when the error body carried one.
  */
 export interface ApiError {
+  /** The response's HTTP status. */
   status: number
+  /** The error body's message, or `"Request failed"` when it carried none. */
   message: string
   /** The error body's string `code` field (e.g. `caldav_unreachable`), for a caller to branch on. */
   code?: string
@@ -104,9 +106,11 @@ export type ApiResult<T> =
  *
  * @example
  * ```ts
+ * interface User {
+ *   name: string
+ * }
  * const result = await apiFetch<User>("/api/me")
- * if (!result.ok) return result.error.message
- * return result.data
+ * const greeting = result.ok ? `Hi, ${result.data.name}` : result.error.message
  * ```
  */
 export async function apiFetch<T>(

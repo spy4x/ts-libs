@@ -1,5 +1,6 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
+import { withProperties } from "@integration-testing"
 
 import type { OsSignal } from "./process.ts"
 import { shutdownSignal, ShutdownSignalError } from "./shutdown-signal.ts"
@@ -169,27 +170,6 @@ describe("shutdownSignal", () => {
   })
 })
 
-/**
- * Runs `fn` with the named globals replaced, `undefined` removing one, and restores every one
- * before returning, even when `fn` throws.
- */
-function withGlobals<T>(globals: Record<string, unknown>, fn: () => T): T {
-  const saved = Object.keys(globals).map((name) =>
-    [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
-  )
-  for (const [name, value] of Object.entries(globals)) {
-    if (value === undefined) delete (globalThis as Record<string, unknown>)[name]
-    else Object.defineProperty(globalThis, name, { value, configurable: true })
-  }
-  try {
-    return fn()
-  } finally {
-    for (const [name, descriptor] of saved) {
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
-    }
-  }
-}
-
 describe("shutdownSignal without injected listeners", () => {
   it("listens through Deno.addSignalListener on Deno", () => {
     const fake = fakeSignals()
@@ -197,7 +177,7 @@ describe("shutdownSignal without injected listeners", () => {
       addSignalListener: fake.addSignalListener,
       removeSignalListener: fake.removeSignalListener,
     }
-    withGlobals({ Deno, process: { on: () => {}, off: () => {} } }, () => {
+    withProperties(globalThis, { Deno, process: { on: () => {}, off: () => {} } }, () => {
       const signal = shutdownSignal()
       expect(fake.listening()).toEqual(["SIGINT", "SIGTERM"])
       fake.fire("SIGTERM")
@@ -209,7 +189,7 @@ describe("shutdownSignal without injected listeners", () => {
   it("listens through process.on on a runtime without Deno, as Node and Bun are", () => {
     const fake = fakeSignals()
     const process = { on: fake.addSignalListener, off: fake.removeSignalListener }
-    withGlobals({ Deno: undefined, process }, () => {
+    withProperties(globalThis, { Deno: undefined, process }, () => {
       const signal = shutdownSignal()
       expect(fake.listening()).toEqual(["SIGINT", "SIGTERM"])
       fake.fire("SIGINT")

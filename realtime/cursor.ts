@@ -1,7 +1,7 @@
 /**
  * Per-group monotonic cursors, and the gap rule that keeps a hint-only socket honest.
  *
- * ADR 002: a pushed change carries the per-group `next_change_sequence` it was committed at. A
+ * A pushed change carries the per-group `next_change_sequence` it was committed at. A
  * client applies it only when that sequence is contiguous with the cursor it already holds, and on
  * any gap it discards the hint and pulls from its cursor over REST. Correctness therefore lives in
  * one path — the cursor pull — and a dropped frame, a duplicate or a reorder degrades to a
@@ -38,6 +38,7 @@ export enum ApplyStatus {
 
 /** One group's applied sequence. */
 export interface CursorSnapshot {
+  /** The group the sequence belongs to. */
   groupId: string
   /** Highest contiguous sequence applied for this group; {@link SEQUENCE_START} when none has. */
   sequence: number
@@ -45,12 +46,15 @@ export interface CursorSnapshot {
 
 /** A pushed change, reduced to the only fields correctness depends on. */
 export interface SequenceChange {
+  /** The group the change was committed in. */
   groupId: string
+  /** The sequence the change was committed at. */
   sequence: number
 }
 
 /** A non-contiguous sequence, with the cursor a pull must resume from. */
 export interface GapReport {
+  /** The group with the gap. */
   groupId: string
   /** Cursor the client holds: the `since` a pull is requested with. */
   since: number
@@ -92,6 +96,7 @@ export interface SyncRequest {
 export class CursorTracker {
   readonly #cursors: Map<string, number>
 
+  /** Starts from `initial`, pairs of group id and applied sequence, or from no cursors. */
   constructor(initial?: Iterable<readonly [string, number]>) {
     this.#cursors = new Map(initial)
   }
@@ -218,6 +223,7 @@ export class PersistentCursorStore {
   #loaded = false
   #syncedAt: number | null = null
 
+  /** Creates a store over `options.storage`; nothing is read until first use. */
   constructor(options: PersistentCursorStoreOptions) {
     this.#storage = options.storage
     this.#prefix = options.namespace ?? "realtime"

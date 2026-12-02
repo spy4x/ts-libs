@@ -6,6 +6,12 @@
  *
  * @example
  * ```ts
+ * import { dueReminders } from "@spy4x/tasks/reminders"
+ * import type { Task } from "@spy4x/tasks/model"
+ *
+ * declare const task: Task
+ * declare const lastRun: Date
+ *
  * const due = dueReminders(task.ics, { after: lastRun, upTo: new Date() }, { zone: "Europe/Berlin" })
  * ```
  *

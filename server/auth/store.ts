@@ -19,18 +19,23 @@ export interface IssueChallengeInput {
   subject: string
   /** A hash of the code. Never the raw code. */
   secretHash: string
+  /** When the code stops working. */
   expiresAt: Date
+  /** The current time, which decides whether an earlier challenge is still live. */
   now: Date
 }
 
 /** Input of {@link AuthStore.attemptChallenge}. */
 export interface AttemptChallengeInput {
+  /** What the challenge is for, as it was issued. */
   purpose: string
+  /** Whom it is for, as it was issued. */
   subject: string
   /** The hash of the guessed code, computed the same way as the issued `secretHash`. */
   secretHash: string
   /** Guesses allowed per challenge, a positive integer. */
   maxAttempts: number
+  /** The current time; an expired challenge never matches. */
   now: Date
 }
 
@@ -39,13 +44,17 @@ export interface AttemptChallengeInput {
  * refused write changes nothing.
  */
 export interface AuthStore {
+  /** The user with `id`, deleted or not, or null. */
   findUser(id: number): Promise<AuthUser | null>
   /** Creates a user and its first key atomically. Throws AuthConflictError; creates nothing then. */
   createUserWithKey(key: NewAuthKey): Promise<{ user: AuthUser; key: AuthKey }>
   /** Adds a key to an existing user. Throws AuthConflictError. */
   addKey(userId: number, key: NewAuthKey): Promise<AuthKey>
+  /** The key with this `(method, subject)`, or null. */
   findKey(method: string, subject: string): Promise<AuthKey | null>
+  /** The key with `id`, or null. */
   findKeyById(id: number): Promise<AuthKey | null>
+  /** Every key of the user. */
   listKeys(userId: number): Promise<AuthKey[]>
   /** The user who owns this proven address, or null. At most one user owns a proven address. */
   findUserIdByProvenEmail(email: string): Promise<number | null>

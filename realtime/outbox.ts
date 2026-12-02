@@ -35,6 +35,22 @@
  * ```ts
  * import { createMemoryOutboxStore, createOutbox, createWebLock } from "@spy4x/realtime/outbox"
  *
+ * interface Note {
+ *   id: string
+ *   version: number
+ *   title: string
+ * }
+ * interface NotePayload {
+ *   title: string
+ * }
+ * declare const userId: string, id: string, payload: NotePayload
+ * declare function socketIsOpen(): boolean
+ * declare function pageUserIs(userId: string): boolean
+ * declare function callOverSocket(command: OutboxCommand<NotePayload>, key: string): Promise<Note>
+ * declare function readEntity(id: string): Promise<Note | null>
+ * declare function saveToLocalCache(note: Note): Promise<void>
+ * declare function removeFromLocalCache(id: string): Promise<void>
+ *
  * const outbox = createOutbox<NotePayload, Note>({
  *   store: createMemoryOutboxStore(), // tests; browsers use createIndexedDbOutboxStore, one per user
  *   lock: createWebLock(navigator.locks, `outbox:${userId}`),
@@ -129,10 +145,15 @@ export type ConflictReason = "version" | "gone" | "rejected"
 
 /** The parts of an {@link OutboxEntry} that an edit merged into it changes. */
 export interface OutboxEntrySnapshot<P> {
+  /** The entry's idempotency key at this step. */
   key: string
+  /** The entry's kind at this step. */
   kind: OutboxKind
+  /** The entry's content at this step. */
   payload: P
+  /** The version the write was based on at this step. */
   baseVersion: number
+  /** Whether a send was started at this step. */
   attempted: boolean
   /** The snapshot's own step back, so `withdraw` walks back one merged edit at a time. */
   before?: OutboxEntrySnapshot<P>
@@ -191,7 +212,9 @@ export interface OutboxEntry<P, S> {
   seq?: number
   /** The idempotency key the write is sent with, so a send that is repeated runs once. */
   key: string
+  /** The id of the entity the write is about. */
   entityId: string
+  /** Whether the write creates, updates or deletes the entity. */
   kind: OutboxKind
   /** The entity's content as this person wrote it; for a delete, what it had when deleted. */
   payload: P
@@ -199,6 +222,7 @@ export interface OutboxEntry<P, S> {
   baseVersion: number
   /** Whether a send was started: its outcome may be unknown, so the key must not be reused. */
   attempted: boolean
+  /** `pending` while the write waits to be sent; `conflict` once the server refused it. */
   status: "pending" | "conflict"
   /**
    * What the entry was just before the latest edit was merged into it, so `withdraw` can take that
@@ -213,7 +237,9 @@ export interface OutboxEntry<P, S> {
    * create, so the edit goes out as the create when the server does not have the entity.
    */
   ownCreate?: boolean
+  /** Present on a conflict: why, the server's message, and the server's copy if it still has one. */
   conflict?: { reason: ConflictReason; message: string; server: S | null }
+  /** When the write was queued, as an ISO string. */
   queuedAt: string
 }
 
@@ -226,6 +252,7 @@ export interface OutboxStore<P, S> {
   readOutbox(): Promise<OutboxEntry<P, S>[]>
   /** Saves an entry; one without `seq` goes to the end of the queue. Resolves the saved entry. */
   putEntry(entry: OutboxEntry<P, S>): Promise<OutboxEntry<P, S>>
+  /** Removes the entry with that `seq`; a missing one is ignored. */
   removeEntry(seq: number): Promise<void>
 }
 
@@ -234,6 +261,7 @@ export type OutboxLock = <T>(work: () => Promise<T>) => Promise<T>
 
 /** The part of a browser's `LockManager` the outbox uses. `navigator.locks` fits it. */
 export interface LockManagerLike {
+  /** Runs `callback` while holding the lock named `name`. */
   request<T>(name: string, callback: () => Promise<T>): Promise<T>
 }
 
@@ -256,13 +284,17 @@ export type SendFailure =
 export interface ConflictRef {
   /** Saved entries have one; an entry without it matches nothing. */
   seq?: number
+  /** The entry's idempotency key when the conflict was shown. */
   key: string
 }
 
 /** The command the app sends for one entry. */
 export interface OutboxCommand<P> {
+  /** Whether the command creates, updates or deletes the entity. */
   kind: OutboxKind
+  /** The id of the entity the command is about. */
   entityId: string
+  /** The content to write. */
   payload: P
   /** The version the write is based on; `0` for a create. */
   baseVersion: number
@@ -303,6 +335,7 @@ export type Outcome<S> =
 
 /** What the outbox needs from the outside. Injected so tests need no network or IndexedDB. */
 export interface OutboxPorts<P, S extends { version: number }> {
+  /** Where the queue is kept. */
   store: OutboxStore<P, S>
   /**
    * Sends one command over the connection with the idempotency key. One try; the outbox retries.
@@ -356,7 +389,8 @@ export interface OutboxPorts<P, S extends { version: number }> {
   /**
    * Told when `onAbandoned` throws or rejects, with the create it was told about. The caller's
    * own change still resolves: the queue is consistent, but what refers to the create may not
-   * have been removed. Defaults to `console.error`.
+   * have been removed. Defaults to `console.error`. When `onError` itself throws or rejects, that
+   * is logged with `console.error` and the change still resolves.
    */
   onError?(
     error: unknown,

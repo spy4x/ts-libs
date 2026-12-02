@@ -75,6 +75,18 @@ Deno.test("redacts a secret both as it is and URL-encoded", () => {
   assert(!clean.includes(encodeURIComponent(SECRET)))
 })
 
+Deno.test("redacts a secret form-encoded and with lower-case escapes", () => {
+  const secret = "a b~c/d"
+  // How a form body, and a server that writes its escapes in lower case, echo it.
+  const text = "form a+b%7Ec%2Fd lower a%20b~c%2fd url a%20b~c%2Fd"
+  assertEquals(cleanText(text, [secret]), `form ${REDACTED} lower ${REDACTED} url ${REDACTED}`)
+})
+
+Deno.test("refuses a clock that is not a function when the transport is built", () => {
+  const options = { clock: 42 } as unknown as Parameters<typeof createJsonTransport>[0]
+  assertEquals(createJsonTransport(options), "invalid options: clock must be a function")
+})
+
 Deno.test("waits a Retry-After above 30 s as 30 s", async () => {
   const waits: number[] = []
   const transport = createJsonTransport({

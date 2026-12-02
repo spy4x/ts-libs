@@ -77,8 +77,10 @@
  *
  * **Delete expired challenges on a schedule.** The Postgres store does not remove a challenge when
  * it expires, and every `requestBoundCode` adds one. An app on the Postgres store runs
- * `DELETE FROM auth_challenges WHERE expires_at <= now()` from a scheduled job (hourly is plenty),
- * or the table grows by one row per code for ever.
+ * `DELETE FROM auth_challenges WHERE expires_at <= now() - interval '5 minutes'` from a scheduled
+ * job (hourly is plenty), or the table grows by one row per code for ever. The margin is for clock
+ * skew: the store compares expiry with the app's clock and the `DELETE` with the database's, so
+ * without it a database clock that runs ahead deletes a live challenge seconds early.
  *
  * Binding a code to the browser stops a stranger from locking the owner out; it does not stop a
  * phished code. A person who types their code into an attacker's page signs the attacker in,
@@ -97,7 +99,12 @@
  * fixed message per `reason`, which never echoes the input.
  *
  * ```ts
+ * import type { ProviderDeps } from "@spy4x/server/auth"
  * import { createEmailCodeSignIn } from "@spy4x/server/auth/email-code"
+ *
+ * declare const store: ProviderDeps["store"], sessions: ProviderDeps["sessions"]
+ * declare const mailer: { send(to: string, text: string): Promise<void> }
+ * declare const email: string, typedCode: string, userId: number
  *
  * const codes = createEmailCodeSignIn({
  *   store,
@@ -176,9 +183,17 @@
  * 4. Both routes are `POST` and refuse a cross-site request with `createSameOriginMutationGuard`
  *    from `@spy4x/server/http/same-origin`, `requireSessionCookie: false`.
  * 5. A scheduled job deletes expired challenges:
- *    `DELETE FROM auth_challenges WHERE expires_at <= now()`.
+ *    `DELETE FROM auth_challenges WHERE expires_at <= now() - interval '5 minutes'`, the margin
+ *    covering a database clock that runs ahead of the app's.
  *
  * ```ts
+ * import type { Context } from "hono"
+ * import { getCookie, setCookie } from "hono/cookie"
+ * import type { EmailCodeSignIn } from "@spy4x/server/auth/email-code"
+ *
+ * declare const codes: Required<EmailCodeSignIn> // from createEmailCodeSignIn, as above
+ * declare const c: Context, email: string, typedCode: string
+ *
  * const binding = await codes.requestBoundCode(email)
  * setCookie(c, "code_binding", binding, {
  *   httpOnly: true,
@@ -299,8 +314,10 @@ export type EmailCodeErrorReason =
 
 /** Thrown by {@link EmailCodeSignIn}. The message is fixed per reason and never echoes input. */
 export class EmailCodeError extends Error {
+  /** Why the call was refused. */
   readonly reason: EmailCodeErrorReason
 
+  /** An error for `reason`, with a message naming it. */
   constructor(reason: EmailCodeErrorReason) {
     super(ERROR_MESSAGES[reason])
     this.name = "EmailCodeError"
@@ -501,12 +518,14 @@ export function createEmailCodeSignIn(deps: EmailCodeSignInDeps): Required<Email
 
 /** What {@link createEmailProof} needs from the app. */
 export interface EmailProofDeps {
+  /** Users, keys and challenges. */
   store: AuthStore
   /**
    * Sends `code` to `email`, the normalised address. A rejection reaches the caller of
    * `requestCode`; the code is already issued then.
    */
   sendCode(email: string, code: string): Promise<void>
+  /** The time source. Defaults to the system clock. */
   clock?: Clock
   /** How long a code stays valid, in whole minutes. Defaults to {@link DEFAULT_CODE_TTL_MINUTES}. */
   codeTtlMinutes?: number

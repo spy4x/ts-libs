@@ -1369,7 +1369,7 @@ isUnknownOutcome	function	@spy4x/realtime/calls	Whether the outcome of a call is
 sendCommand	function	@spy4x/realtime/calls	Sends a command with a fresh idempotency key and, when the outcome is unknown, sends it again with the same key.
 sendQuery	function	@spy4x/realtime/calls	Sends a query, trying again when the connection is down or the answer is late.
 withUnauthorizedHook	function	@spy4x/realtime/calls	Wraps any port so that a call answered with `unauthorized` calls `onUnauthorized` once, then rejects with the same error.
-@spy4x/realtime/changes	module	@spy4x/realtime/changes	The cursor pull of ADR 002: a device that holds a copy of a group's lists asks only for what changed after the sequence it holds, instead of reading every list again on every start, reconnect and hint.
+@spy4x/realtime/changes	module	@spy4x/realtime/changes	The cursor pull: a device that holds a copy of a group's lists asks only for what changed after the sequence it holds, instead of reading every list again on every start, reconnect and hint.
 ChangesAnswer	type	@spy4x/realtime/changes	The answer to a changes request.
 ChangesApply	interface	@spy4x/realtime/changes	One checked page, as the copy applies it.
 ChangesCopy	interface	@spy4x/realtime/changes	The device's copy of each group's rows and the sequence they are complete through.
@@ -1405,7 +1405,7 @@ RequestOptions	interface	@spy4x/realtime/client	Options for one ack-tracked Clie
 RequestTimeoutError	class	@spy4x/realtime/client	No answer to a command or query arrived in time.
 TransportStatus	enum	@spy4x/realtime/client	Where the transport is in its lifecycle.
 TransportStatusSnapshot	interface	@spy4x/realtime/client	Snapshot of transport state, delivered to `onStatus` listeners.
-@spy4x/realtime/collections	module	@spy4x/realtime/collections	Offline-writable collections: the "read cache plus outbox" level of ADR 003, from one adapter per aggregate.
+@spy4x/realtime/collections	module	@spy4x/realtime/collections	Offline-writable collections: the "read cache plus outbox" level of local data, from one adapter per aggregate.
 Collection	interface	@spy4x/realtime/collections	A collection as the app uses it.
 CollectionCall	interface	@spy4x/realtime/collections	A call to make: the name and payload the calls port is given.
 CollectionDefinition	interface	@spy4x/realtime/collections	How one aggregate becomes an offline-writable collection.
@@ -1501,7 +1501,7 @@ findUndeclaredKey	function	@spy4x/realtime/protocol	First own string key of `val
 isChangeHint	function	@spy4x/realtime/protocol	Whether a frame is a change hint, narrowing it for a caller that has already decoded.
 serverMessageSchema	constant	@spy4x/realtime/protocol	Server half of the protocol.
 toWireCursors	function	@spy4x/realtime/protocol	Snapshot of the cursors a handshake advertises, in wire form.
-@spy4x/realtime/read-cache	module	@spy4x/realtime/read-cache	A read cache in front of any list read: every answer from the server is kept on the device, and a read that cannot reach the server answers from that copy, with the time it was taken.
+@spy4x/realtime/read-cache	module	@spy4x/realtime/read-cache	A read cache in front of any list read: every answer from the server is kept on the device, and a read that cannot reach the server answers from that copy, with the time it was taken: the "offline-readable" level of local data.
 LocalReads	interface	@spy4x/realtime/read-cache	The read copies of the offline-readable lists, as a store uses them.
 ReadCache	interface	@spy4x/realtime/read-cache	The copies of one user: see the module documentation.
 ReadRefused	class	@spy4x/realtime/read-cache	Carries an answer of the server that is not the list out of a REST read, so a read through LocalReads neither keeps it nor hides it behind the copy.
@@ -2113,7 +2113,7 @@ TotpEnrolment	interface	@spy4x/server/sign-in	What a user needs to add the accou
 TotpVerifyOptions	interface	@spy4x/server/sign-in	Options for verifyTotp.
 USER_ID_COOKIE_NAME	constant	@spy4x/server/sign-in	Default name of the readable user-id cookie, as in the template.
 ValidSession	interface	@spy4x/server/sign-in	A session that passed SessionManager.validate.
-cleanSessionDevice	function	@spy4x/server/sign-in	A SessionDevice that any store can hold, from whatever the app passed: control, text-direction and invisible characters and lone surrogates removed (`removeUnsafeTextCharacters` from `@spy4x/platform`), the name cut to MAX_DEVICE_NAME_LENGTH and the hint to MAX_IP_HINT_LENGTH.
+cleanSessionDevice	function	@spy4x/server/sign-in	A SessionDevice that any store can hold, from whatever the app passed: control, text-direction and invisible characters and lone surrogates removed (`removeUnsafeTextCharacters` from `@spy4x/platform`), white space trimmed from both ends, the name cut to MAX_DEVICE_NAME_LENGTH and the hint to MAX_IP_HINT_LENGTH.
 createAuth	function	@spy4x/server/sign-in	Builds the session middleware and guards over one SessionManager and SessionCookie.
 createPasswordHasher	function	@spy4x/server/sign-in	Creates a PasswordHasher.
 generateTotpSecret	function	@spy4x/server/sign-in	A new random secret: 20 bytes, base32 without padding (32 characters).
@@ -2151,6 +2151,7 @@ DEFAULT_EXPIRES_IN_SECONDS	constant	@spy4x/server/storage	Fallback URL lifetime,
 DEFAULT_LOCAL_BASE_PATH	constant	@spy4x/server/storage	Default base directory, relative to the process working directory.
 DEFAULT_S3_REGION	constant	@spy4x/server/storage	Default AWS region; overridden by configuration, never read from the environment here.
 DefaultBucketStorage	class	@spy4x/server/storage	Bind a provider to one bucket.
+DenoFsHost	interface	@spy4x/server/storage	Minimal `Deno` surface `createDenoObjectFs` uses.
 FileStorage	interface	@spy4x/server/storage	Wire-level object storage provider.
 LocalStorage	class	@spy4x/server/storage	Local-filesystem provider for development.
 MAX_PRESIGN_EXPIRES_IN_SECONDS	constant	@spy4x/server/storage	The longest lifetime S3 allows for a presigned URL: seven days, in seconds.
@@ -2161,6 +2162,7 @@ PresignOptions	interface	@spy4x/server/storage	Per-call presign overrides.
 PresignPutOptions	interface	@spy4x/server/storage	Options of `S3Storage.presignPut`: the one type and the one size the upload may have.
 PresignRequest	interface	@spy4x/server/storage	Everything SigV4 needs to describe the request being signed.
 PresignUploadPartOptions	interface	@spy4x/server/storage	Options of `S3Storage.presignUploadPart`.
+S3CallOptions	interface	@spy4x/server/storage	Per-call options of every `S3Storage` method that talks to the store.
 S3ListOptions	interface	@spy4x/server/storage	Options of `S3Storage.list`.
 S3ListPage	interface	@spy4x/server/storage	One page of `S3Storage.list`.
 S3ListedObject	interface	@spy4x/server/storage	One object in a `S3Storage.list` page.
@@ -2174,6 +2176,7 @@ StorageError	class	@spy4x/server/storage	Storage failure carrying a machine-read
 StorageErrorCode	type	@spy4x/server/storage	Error codes a caller can branch on without matching on a message string.
 StorageProviderKey	type	@spy4x/server/storage	The two selectable backends, as the wire name used in `FILE_STORAGE_PROVIDER`.
 UploadBody	type	@spy4x/server/storage	Object payload accepted by `FileStorage.upload`.
+WritableFileHandle	interface	@spy4x/server/storage	Minimal file handle `writeToFile` needs.
 assertBucket	function	@spy4x/server/storage	Validate a bucket name.
 createBucketStorage	function	@spy4x/server/storage	Build a bucket-bound storage from an already-constructed provider.
 createDenoObjectFs	function	@spy4x/server/storage	`ObjectFs` backed by `Deno`.
@@ -2619,4 +2622,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 234bed36f2a88d39d01216335983250cd792477c056409fa8fda9a4bc2cd72ae
+# export surface: sha256 393a7474a38c0745102f63f87fe3093eeee6892cd53540b5d9c426a3e2eea39a

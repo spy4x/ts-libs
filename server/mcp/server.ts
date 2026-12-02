@@ -69,36 +69,53 @@ export enum McpErrorCode {
 
 /** A JSON-RPC error object. */
 export interface JsonRpcError {
+  /** The JSON-RPC error code, such as `-32602` for invalid params. */
   code: number
+  /** A short description of the error. */
   message: string
+  /** Further detail, such as validation problems. */
   data?: unknown
 }
 
 /** A JSON-RPC response: `result` on success, `error` on failure. */
 export interface JsonRpcResponse {
+  /** Always `"2.0"`. */
   jsonrpc: "2.0"
+  /** The id of the request this answers; null when it could not be read. */
   id: string | number | null
+  /** The answer, on success. */
   result?: unknown
+  /** The error, on failure. */
   error?: JsonRpcError
 }
 
 /** A JSON Schema describing an object, as MCP requires for `inputSchema` and `outputSchema`. */
 export interface JsonSchemaObject {
+  /** Always `"object"`. */
   type: "object"
+  /** The schema of each property. */
   properties?: Record<string, unknown>
+  /** The properties that must be present. */
   required?: string[]
+  /** Whether, or how, other properties are allowed. */
   additionalProperties?: unknown
+  /** Any other JSON Schema keyword. */
   [keyword: string]: unknown
 }
 
 /** A tool as `tools/list` shows it. */
 export interface McpToolDefinition {
+  /** The tool's name in `tools/list` and `tools/call`. */
   name: string
+  /** A human-readable name for clients that show one. */
   title?: string
+  /** What the tool does, for the model. */
   description?: string
+  /** The schema the call's `arguments` must match. */
   inputSchema: JsonSchemaObject
   /** When set, a successful call also returns its value as `structuredContent`. */
   outputSchema?: JsonSchemaObject
+  /** MCP tool annotations, such as `readOnlyHint`. */
   annotations?: Record<string, unknown>
 }
 
@@ -110,7 +127,9 @@ export type McpToolFn<C> = (args: Record<string, unknown>, context: C) => unknow
 
 /** Who the server says it is. */
 export interface McpServerInfo {
+  /** The server's name. */
   name: string
+  /** The server's version. */
   version: string
   /** Shown to the model by clients that support it. */
   instructions?: string
@@ -121,6 +140,7 @@ export interface McpServerInfo {
  * stdio loop keeps one per process, and the HTTP handler builds one per request from its headers.
  */
 export interface McpSession {
+  /** The protocol revision `initialize` agreed on, unset before it ran. */
   protocolVersion?: string
 }
 
@@ -128,6 +148,7 @@ export interface McpSession {
 export interface McpHandleOptions<C> {
   /** Handed to every tool function, such as the authenticated principal. */
   context?: C
+  /** The connection's legacy state, which `initialize` writes and later messages read. */
   session?: McpSession
 }
 

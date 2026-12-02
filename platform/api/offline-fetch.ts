@@ -83,6 +83,11 @@ export interface OfflineFetch {
  *
  * @example
  * ```ts
+ * import { type } from "arktype"
+ *
+ * declare function showOfflineNotice(): void
+ * declare function render(requestFailed: boolean): void
+ *
  * const api = createOfflineFetch()
  * const result = await api.fetch("/api/me", {}, type({ id: "number" }))
  * if (!result.ok && result.offline) showOfflineNotice()

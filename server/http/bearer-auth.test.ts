@@ -314,6 +314,15 @@ describe("bearerTokenFromEnv", () => {
     }
     assert(thrown instanceof Error)
   })
+
+  it("refuses a token shorter than 16 characters without echoing it", () => {
+    const short = "a".repeat(15)
+    const env = { get: () => short }
+    const error = assertThrows(() => bearerTokenFromEnv("MCP_BEARER_TOKEN", env), Error)
+    assert(error.message.includes("MCP_BEARER_TOKEN"))
+    assert(!error.message.includes(short))
+    assertEquals(bearerTokenFromEnv("MCP_BEARER_TOKEN", { get: () => "a".repeat(16) }).length, 16)
+  })
 })
 
 describe("redactor", () => {
@@ -353,6 +362,11 @@ describe("redactor", () => {
     const line = redact(`${FAKE_TOKEN} and ${FAKE_TOKEN_WRONG}`)
     assertNotMatch(line, new RegExp(FAKE_TOKEN))
     assertNotMatch(line, new RegExp(FAKE_TOKEN_WRONG))
+  })
+
+  it("redacts a longer secret whole when a shorter one inside it comes first", () => {
+    const line = redactor(["abcd", "xxabcdyy"])("token xxabcdyy end")
+    assertEquals(line, `token ${REDACTED_TOKEN} end`)
   })
 })
 

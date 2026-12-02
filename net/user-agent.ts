@@ -12,6 +12,7 @@
  * import { ipHint } from "@spy4x/net/ip"
  * import { deviceName } from "@spy4x/net/user-agent"
  *
+ * declare const request: Request
  * deviceName(request.headers.get("user-agent")) // "Safari on iPhone"
  * deviceName("curl/8.9.1") // "Unknown device"
  * ipHint("203.0.113.42") // "203.0.113.*"
