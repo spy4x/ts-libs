@@ -79,6 +79,9 @@
  *   meantime stays queued.
  * - **One writer at a time.** Every step runs under the lock: `createPromiseLock()` for one tab,
  *   `createWebLock(navigator.locks, name)` for every tab of one browser. Name the lock for the user.
+ * - **Every tab sees the queue.** With a `channel` (a `BroadcastChannel` the app opens per user and
+ *   closes on sign-out), a write in one tab makes the others reload, so a conflict settled in one
+ *   tab leaves every tab's screen. Without one, a tab hears only its own writes.
  * - **Never as someone else.** `canSend()` is checked before every entry; a queue is not sent while
  *   the page is signed in as another user.
  * - **Conflicts wait for a person.** A stale, gone or refused write is marked, never applied over
@@ -402,6 +405,27 @@ export interface OutboxPorts<P, S extends { version: number }> {
    * through the same flush as the queue.
    */
   flushQueues?(): Promise<void>
+  /** Tells the other tabs that share the store about every change: see {@link OutboxChannel}. */
+  channel?: OutboxChannel
+}
+
+/**
+ * Tells the other tabs of a browser that the outbox queue they share changed: the part of a
+ * `BroadcastChannel` the outbox uses, so a real one fits as it is,
+ * `new BroadcastChannel("outbox:" + userId)`. After every write to the store the outbox posts one
+ * message; any message from another tab makes it run `reload`, which waits for the lock the
+ * writing tab holds, reads the settled queue and tells the subscribers. A reload never posts, so
+ * two tabs cannot ping-pong. The message's content is ignored: whatever arrives costs one read of
+ * the store and nothing else. A reload that fails is logged with `console.error`.
+ *
+ * The app owns the channel: it opens one per queue (per user and collection) and closes it on
+ * sign-out. Without it, each tab's subscribers hear only that tab's writes.
+ */
+export interface OutboxChannel {
+  /** Called with no meaningful content after every write to the store. */
+  postMessage(message: unknown): void
+  /** The outbox registers one `message` listener when it is created. */
+  addEventListener(type: "message", listener: () => void): void
 }
 
 /**
@@ -574,14 +598,24 @@ export function createOutbox<P, S extends { version: number }>(
     return all
   }
 
+  // Another tab wrote to the shared store. The message itself is ignored (any one costs one read),
+  // and this reload never posts, so tabs cannot answer each other forever.
+  ports.channel?.addEventListener("message", () => {
+    stepped(reload).catch((error) =>
+      console.error("realtime: an outbox reload after another tab's change failed", error)
+    )
+  })
+
   async function save(entry: Entry): Promise<Entry> {
     const saved = await store.putEntry(entry)
+    ports.channel?.postMessage("changed")
     await reload()
     return saved
   }
 
   async function drop(seq: number): Promise<void> {
     await store.removeEntry(seq)
+    ports.channel?.postMessage("changed")
     await reload()
   }
 

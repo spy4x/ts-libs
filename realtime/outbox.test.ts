@@ -9,12 +9,16 @@ import {
   createPromiseLock,
   createWebLock,
   type LockManagerLike,
+  type Outbox,
+  type OutboxChannel,
   type OutboxCommand,
+  type OutboxEntry,
   type OutboxLock,
   type OutboxStore,
   type SendFailure,
 } from "./outbox.ts"
 import { describeOutboxStoreContract } from "./outbox-store-contract.test.ts"
+import { channelPair } from "./testing.ts"
 
 interface Text {
   title: string
@@ -2305,5 +2309,179 @@ async function withConsoleErrors(action: () => void | Promise<void>): Promise<un
   }
   return logged
 }
+
+/** The entries `outbox` tells its subscribers next that satisfy `done`. */
+function nextEntries<P, S extends { version: number }>(
+  outbox: Outbox<P, S>,
+  done: (entries: readonly OutboxEntry<P, S>[]) => boolean = () => true,
+): Promise<readonly OutboxEntry<P, S>[]> {
+  return new Promise((resolve) => {
+    const stop = outbox.subscribe((entries) => {
+      if (!done(entries)) return
+      stop()
+      resolve(entries)
+    })
+  })
+}
+
+describe("outbox tabs told of each other's changes", () => {
+  /** Two offline tabs over one store and one Web Lock, each with its end of a channel. */
+  function broadcastTabs(storeOf: (store: Store) => Store = (store) => store) {
+    const store: Store = createMemoryOutboxStore()
+    const locks = fakeLockManager()
+    const [channelA, channelB] = channelPair()
+    let keys = 0
+    const tab = (channel: OutboxChannel | undefined, tabStore: Store) =>
+      createOutbox<Text, Item>({
+        store: tabStore,
+        lock: createWebLock(locks, "outbox:1"),
+        canSend: () => false,
+        newKey: () => `key-${++keys}`,
+        classify,
+        send: () => Promise.resolve(undefined),
+        fetchServer: () => Promise.resolve(null),
+        channel,
+      })
+    return {
+      store,
+      channelA,
+      channelB,
+      a: tab(channelA, store),
+      b: tab(channelB, storeOf(store)),
+      close: () => {
+        channelA.close()
+        channelB.close()
+      },
+    }
+  }
+  const edit = (title: string) =>
+    ({ kind: "update", entityId: "n", payload: text(title), version: 1 }) as const
+
+  it("shows another tab's offline write to this tab's subscribers without a reload", async () => {
+    const t = broadcastTabs()
+    try {
+      const seen = nextEntries(t.b, (entries) => entries.length > 0)
+      await t.a.submit(edit("Offline in A"))
+      expect((await seen).map((e) => e.payload.title)).toEqual(["Offline in A"])
+      expect(t.b.entries().map((e) => e.payload.title)).toEqual(["Offline in A"])
+    } finally {
+      t.close()
+    }
+  })
+
+  it("removes a conflict from another tab's screen once one tab chose the server's version", async () => {
+    const t = broadcastTabs()
+    try {
+      await t.store.putEntry({
+        key: "k-conflict",
+        entityId: "n",
+        kind: "update",
+        payload: text("Mine"),
+        baseVersion: 1,
+        attempted: true,
+        status: "conflict",
+        conflict: { reason: "version", message: "m", server: item("n", 2, "Theirs") },
+        queuedAt: "",
+      })
+      await t.a.reload()
+      await t.b.reload()
+      expect(t.b.entries()).toHaveLength(1)
+      const gone = nextEntries(t.b, (entries) => entries.length === 0)
+      await t.a.useTheirs(t.a.entries()[0])
+      expect(await gone).toEqual([])
+    } finally {
+      t.close()
+    }
+  })
+
+  it("removes a withdrawn write from another tab's screen", async () => {
+    const t = broadcastTabs()
+    try {
+      const queued = nextEntries(t.b, (entries) => entries.length === 1)
+      await t.a.submit(edit("Offline in A"))
+      await queued
+      const gone = nextEntries(t.b, (entries) => entries.length === 0)
+      expect(await t.a.withdraw("n")).toBe(true)
+      expect(await gone).toEqual([])
+    } finally {
+      t.close()
+    }
+  })
+
+  it("posts nothing when it reloads because of another tab's message", async () => {
+    const t = broadcastTabs()
+    try {
+      const seen = nextEntries(t.b, (entries) => entries.length > 0)
+      await t.a.submit(edit("Offline in A"))
+      await seen
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect([t.channelA.posted, t.channelB.posted]).toEqual([1, 0])
+    } finally {
+      t.close()
+    }
+  })
+
+  it("logs a reload after another tab's message that fails, without an unhandled rejection", async () => {
+    let failing = false
+    let failed!: () => void
+    const read = new Promise<void>((resolve) => (failed = resolve))
+    const t = broadcastTabs((store) => ({
+      ...store,
+      readOutbox: () => {
+        if (!failing) return store.readOutbox()
+        failed()
+        return Promise.reject(new Error("the disk is gone"))
+      },
+    }))
+    try {
+      const logged = await withConsoleErrors(async () => {
+        failing = true
+        await t.a.submit(edit("Offline in A"))
+        await read
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      expect(logged.map(([message]) => message)).toEqual([
+        "realtime: an outbox reload after another tab's change failed",
+      ])
+    } finally {
+      t.close()
+    }
+  })
+
+  it("leaves another tab's screen as it was when the outbox has no channel", async () => {
+    const store: Store = createMemoryOutboxStore()
+    const tab = () =>
+      createOutbox<Text, Item>({
+        store,
+        lock: createPromiseLock(),
+        canSend: () => false,
+        classify,
+        send: () => Promise.resolve(undefined),
+        fetchServer: () => Promise.resolve(null),
+      })
+    const a = tab()
+    const b = tab()
+    await a.submit(edit("Offline in A"))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect([a.entries().length, b.entries().length]).toEqual([1, 0])
+  })
+
+  it("takes a real BroadcastChannel as its channel", () => {
+    const channel = new BroadcastChannel("outbox-test")
+    try {
+      createOutbox<Text, Item>({
+        store: createMemoryOutboxStore(),
+        lock: createPromiseLock(),
+        canSend: () => false,
+        classify,
+        send: () => Promise.resolve(undefined),
+        fetchServer: () => Promise.resolve(null),
+        channel,
+      })
+    } finally {
+      channel.close()
+    }
+  })
+})
 
 describeOutboxStoreContract("createMemoryOutboxStore", () => createMemoryOutboxStore())

@@ -1457,6 +1457,7 @@ ConflictReason	type	@spy4x/realtime/outbox	Why a write stopped the queue for its
 ConflictRef	interface	@spy4x/realtime/outbox	The conflict a person was shown: an OutboxEntry from `entries()` fits.
 LockManagerLike	interface	@spy4x/realtime/outbox	The part of a browser's `LockManager` the outbox uses.
 Outbox	interface	@spy4x/realtime/outbox	The outbox as the app uses it.
+OutboxChannel	interface	@spy4x/realtime/outbox	Tells the other tabs of a browser that the outbox queue they share changed: the part of a `BroadcastChannel` the outbox uses, so a real one fits as it is, `new BroadcastChannel("outbox:" + userId)`.
 OutboxCommand	interface	@spy4x/realtime/outbox	The command the app sends for one entry.
 OutboxEntry	interface	@spy4x/realtime/outbox	One write made while offline, waiting to be sent.
 OutboxEntrySnapshot	interface	@spy4x/realtime/outbox	The parts of an OutboxEntry that an edit merged into it changes.
@@ -1535,12 +1536,14 @@ SyncRunnerTarget	interface	@spy4x/realtime/sync-runner	The parts of `window` and
 createSyncRunner	function	@spy4x/realtime/sync-runner	The runner: see the module documentation for the rules it keeps.
 flushOutbox	function	@spy4x/realtime/sync-runner	A flush for createSyncRunner that sends an outbox.
 @spy4x/realtime/testing	module	@spy4x/realtime/testing	Deterministic test doubles: clock, socket, storage, random source, fan-out.
+FakeChannel	class	@spy4x/realtime/testing	One end of a fake `BroadcastChannel` (an `OutboxChannel`).
 FakeClock	class	@spy4x/realtime/testing	Clock that only moves when a test moves it.
 FakeSocket	class	@spy4x/realtime/testing	In-memory socket: what a test drives, with no network and no WebSocket global.
 FakeSocketFactory	class	@spy4x/realtime/testing	Creates FakeSockets and keeps them, so a test can act as the server.
 KeyValueStore	type	@spy4x/realtime/testing	Deprecated: Use `KeyValueStore` from `@spy4x/platform/universal/key-value-store` — the same three methods, homed there since this package has no dependency of its own to protect either way and `@spy4x/platform` cannot depend on `@spy4x/realtime` without a publish-time dependency cycle (`realtime/backoff.ts` imports `@spy4x/platform/universal/async`). Minimal synchronous key/value store.
 MemoryKeyValueStore	class	@spy4x/realtime/testing	In-memory KeyValueStore.
 RecordingFanout	class	@spy4x/realtime/testing	Fan-out that records what it was asked to deliver.
+channelPair	function	@spy4x/realtime/testing	Two connected ends of a fake channel, as two tabs opening one `BroadcastChannel` name.
 createMemoryReadCache	function	@spy4x/realtime/testing	A ReadCache in memory, for tests that have no IndexedDB.
 drainMicrotasks	function	@spy4x/realtime/testing	Let queued microtasks run, so an awaited chain settles inside a test's own tick.
 sequenceRandom	function	@spy4x/realtime/testing	Uniform source in `[0, 1)` that replays fixed values.
@@ -2622,4 +2625,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 4fbda7a00a8253bdc7fcf02280a88f33b57a52f2fcf5a1fc234979716ba9ef92
+# export surface: sha256 5ecfc99cd4c39b3ab6176366f2b9fd778943dcb54294357a5f2b807d7cdb6b93

@@ -130,6 +130,9 @@
  *   the ordered flush and answers `"unreachable"` only when an entry that nothing holds back is still
  *   queued, so the runner retries with backoff. A note that waits for a person's choice about its tag
  *   is not counted: retrying cannot help it.
+ * - **Every tab sees the queue.** `channel(name)` gives each collection's outbox a
+ *   `BroadcastChannel`, so a write in one tab, a removed reference included, reloads that
+ *   collection in the others, and `subscribe` and `waiting()` follow. The app closes the channels.
  * - **Existing queues.** The database name and the stored entries are exactly what you pass and what
  *   `createOutbox` writes, so a queue an app kept before using this module is read unchanged.
  * - Conflict choices (`keepMine`, `useTheirs`), `withdraw` and the entries for a "queued" badge are on
@@ -157,6 +160,7 @@ import {
   createOutbox,
   createPromiseLock,
   type Outbox,
+  type OutboxChannel,
   type OutboxCommand,
   type OutboxEntry,
   type OutboxEntrySnapshot,
@@ -345,6 +349,13 @@ export interface CollectionsOptions {
   canSend(): boolean
   /** The one lock for every collection. Default: a lock for this tab only. */
   lock?: OutboxLock
+  /**
+   * The channel that tells the other tabs about changes to one collection's queue, called once per
+   * collection when the layer is built: for example
+   * `(name) => new BroadcastChannel("outbox:" + userId + ":" + name)`. One channel per collection, so a
+   * write to notes does not reload tags. The app closes them on sign-out. See `OutboxChannel`.
+   */
+  channel?(collection: string): OutboxChannel
   /** The factory the queues open with. Defaults to `globalThis.indexedDB`. */
   indexedDB?: IDBFactory
   /** A fresh idempotency key. Defaults to `uuidV7`, a UUID version 7. */
@@ -399,6 +410,7 @@ interface Runtime {
   definition: AnyDefinition
   store: OutboxStore<unknown, { version: number }>
   outbox: Outbox<unknown, { version: number }>
+  channel?: OutboxChannel
   bound: Collection<unknown, { version: number }, unknown>
 }
 
@@ -451,9 +463,11 @@ export function createCollections(options: CollectionsOptions): Collections {
       name: definition.database,
       indexedDB: options.indexedDB,
     })
+    const channel = options.channel?.(definition.name)
     const outbox: Outbox<unknown, { version: number }> = createOutbox({
       store,
       lock,
+      channel,
       canSend: options.canSend,
       newKey: options.newKey,
       now: options.now,
@@ -512,6 +526,7 @@ export function createCollections(options: CollectionsOptions): Collections {
       definition,
       store,
       outbox,
+      channel,
       bound: {
         name: definition.name,
         outbox,
@@ -584,6 +599,8 @@ export function createCollections(options: CollectionsOptions): Collections {
         }
       })
       if (changed.length === 0) continue
+      // This write bypasses the outbox, so it tells the other tabs itself.
+      runtime.channel?.postMessage("changed")
       await runtime.outbox.reload()
       options.onReferenceRemoved?.({ parent, reason, children: changed })
     }
