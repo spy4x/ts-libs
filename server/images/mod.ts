@@ -24,6 +24,8 @@
  * ```ts
  * import { processImage } from "@spy4x/server/images"
  *
+ * declare function store(path: string, type: string, width: number): Promise<void>
+ *
  * const result = await processImage("/tmp/upload-1", "/tmp/upload-1-out", {
  *   signal: AbortSignal.timeout(120_000),
  * })
@@ -98,9 +100,13 @@ export enum ImageRefusal {
 
 /** One stored variant: its file, `Content-Type` and size in pixels. */
 export interface ImageVariant {
+  /** The variant's file, inside the output directory. */
   path: string
+  /** The variant's `Content-Type`. */
   type: "image/avif" | "image/webp"
+  /** Width in pixels. */
   width: number
+  /** Height in pixels. */
   height: number
 }
 

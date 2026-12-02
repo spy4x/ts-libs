@@ -74,6 +74,7 @@ export class JsonlLogger {
   readonly #clock: Clock
   #tail: Promise<void> = Promise.resolve()
 
+  /** Creates a logger that appends to the file at `path`, stamping each line with `clock`. */
   constructor(fs: FileSystemPort, path: string, clock: Clock) {
     this.#fs = fs
     this.#path = path

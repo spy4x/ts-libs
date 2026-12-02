@@ -72,8 +72,11 @@ export interface CloudflarePurgeOptions {
 
 /** Outcome of a purge: `output` describes what happened on success, `error` on failure. */
 export interface CloudflarePurgeResult {
+  /** Whether Cloudflare purged the URLs. */
   success: boolean
+  /** What was purged, when `success` is true. */
   output: string
+  /** Why the purge failed, when `success` is false. */
   error: string
 }
 
@@ -138,6 +141,8 @@ const describeThrown = (cause: unknown, requestTimeoutMs: number): string =>
  *
  * @example
  * ```ts
+ * declare const token: string // a Cloudflare API token with Cache Purge rights
+ *
  * const result = await purgeUrls({
  *   token,
  *   zoneName: "example.com",

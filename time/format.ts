@@ -10,6 +10,8 @@
  *
  * @example
  * ```ts
+ * declare const note: { updatedAt: Date }
+ *
  * const format = createFormatters({ locale: "de-DE", timeZone: null, hourCycle: "h23" })
  * format.dateTime(note.updatedAt) // "17.10.2026, 15:45"
  * format.relative(note.updatedAt) // "vor 5 Minuten"
@@ -38,7 +40,9 @@ export interface FormatSettings {
 
 /** What "automatic" resolves to. */
 export interface DeviceFormat {
+  /** The device's BCP 47 region format, e.g. `de-DE`. */
   locale: string
+  /** The device's IANA zone, e.g. `Europe/Berlin`. */
   timeZone: string
 }
 

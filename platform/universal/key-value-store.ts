@@ -13,7 +13,10 @@
  * pulls in nothing but this file.
  */
 export interface KeyValueStore {
+  /** The value stored under `key`, or `null` when there is none. */
   getItem(key: string): string | null
+  /** Stores `value` under `key`, replacing what was there. */
   setItem(key: string, value: string): void
+  /** Removes `key` and its value. */
   removeItem(key: string): void
 }

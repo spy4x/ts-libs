@@ -41,6 +41,7 @@
  * ```ts
  * import { isLoopbackHost } from "@spy4x/net/ip"
  *
+ * declare const publicUrl: string // the app's `PUBLIC_URL` setting
  * const url = new URL(publicUrl)
  * if (url.protocol !== "https:" && !isLoopbackHost(url.hostname)) {
  *   throw new Error("PUBLIC_URL must be https, or http on this machine")

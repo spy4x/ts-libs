@@ -68,6 +68,7 @@ export interface MemoryLockoutStoreOptions {
  * full store (see {@link MemoryLockoutStoreOptions.maxEntries}). Answer it like a lock.
  */
 export class LockoutStoreFullError extends Error {
+  /** An error naming how many subjects the full store holds. */
   constructor(size: number) {
     super(`lockout store is full: it holds ${size} subjects and none can be dropped yet`)
     this.name = "LockoutStoreFullError"
@@ -100,6 +101,7 @@ export class MemoryLockoutStore implements LockoutStore {
   #lastSweepAt: number
   #updatesSinceSweep = 0
 
+  /** An empty store with the limits from `options`. */
   constructor(options: MemoryLockoutStoreOptions = {}) {
     const { quietResetMs, maxEntries } = options
     this.#createMissing = options.createMissing ?? true

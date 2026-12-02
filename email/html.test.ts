@@ -121,6 +121,19 @@ Deno.test("refuses a brand link a mail client should not follow", () => {
   }
 })
 
+Deno.test("refuses a mailto brand link that encodes a header line break", () => {
+  assertThrows(
+    () =>
+      htmlWrap({
+        body: "<p>hi</p>",
+        brand: "Ben & Co",
+        brandUrl: "mailto:hi@example.com?subject=Hi%0D%0ABcc:victim@example.com",
+      }),
+    TypeError,
+    "brandUrl must not percent-encode a control character",
+  )
+})
+
 Deno.test("refuses a brand link that is not an absolute URL", () => {
   // A message is read outside any page, so a relative link resolves against
   // nothing and is a configuration mistake rather than a working link.

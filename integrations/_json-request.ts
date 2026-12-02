@@ -1,10 +1,10 @@
 /**
  * The JSON request every social, publishing and public-read client (`mastodon.ts`, `bluesky.ts`,
  * `hashnode.ts`, `linkedin.ts`, `devto.ts`, `reddit.ts`, `hackernews.ts`) and every operations
- * read (`_ops-read.ts`) shares: one place for the redirect refusal, the byte caps, the secret redaction,
- * the `429` and `Retry-After` handling and the rule that a request which is not idempotent is
- * never sent again after a `5xx` or a lost answer. Each client keeps only what differs: its URL,
- * its headers and how it reads the answer.
+ * read (`_ops-read.ts`) shares: one place for the redirect refusal, the byte caps, the secret
+ * redaction, the `429` and `Retry-After` handling and the rule that a request which is not
+ * idempotent is never sent again after a `5xx` or a lost answer. Each client keeps only what
+ * differs: its URL, its headers and how it reads the answer.
  *
  * Not an entry point: only the type `JsonClientOptions`, which every client's options extend, is
  * exported from the package, through `mod.ts`.
@@ -110,14 +110,22 @@ export type JsonOutcome =
   }
 
 /**
- * Replaces `secret` in `text` with `marker`, both as it is and URL-encoded, since a provider that
- * echoes a query string or a form body echoes the encoded form.
+ * Replaces `secret` in `text` with `marker`: as it is, URL-encoded and form-encoded (`+` for a
+ * space, `%7E` for `~`), with upper- or lower-case escapes, since a provider that echoes a query
+ * string or a form body echoes an encoded form.
  */
 export const redactSecret = (text: string, secret: string, marker: string = REDACTED): string => {
   if (secret === "") return text
-  const clean = text.split(secret).join(marker)
-  const encoded = encodeURIComponent(secret)
-  return encoded === secret ? clean : clean.split(encoded).join(marker)
+  const encoded = [
+    encodeURIComponent(secret),
+    new URLSearchParams({ s: secret }).toString().slice(2),
+  ]
+  const lower = encoded.map((form) =>
+    form.replace(/%[0-9A-F]{2}/g, (escape) => escape.toLowerCase())
+  )
+  // Longest first, so a form that holds a shorter one is replaced whole.
+  const forms = [...new Set([secret, ...encoded, ...lower])].sort((a, b) => b.length - a.length)
+  return forms.reduce((clean, form) => clean.split(form).join(marker), text)
 }
 
 /** Removes control characters from provider text, replaces every secret with `marker`, caps it. */
@@ -169,6 +177,10 @@ export const createJsonTransport = (
   const timeout = options.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS
   if (!Number.isFinite(timeout) || timeout <= 0) {
     return "invalid options: requestTimeoutMs must be a positive number"
+  }
+  // Checked here: a clock that is no function would throw from `sendJson`, which never throws.
+  if (options.clock !== undefined && typeof options.clock !== "function") {
+    return "invalid options: clock must be a function"
   }
   const transport = createPostTransport(POLICY, {
     fetcher: options.fetch ?? ((input, init) => globalThis.fetch(input, init)),

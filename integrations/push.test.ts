@@ -1,6 +1,7 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { decodeBase64Url, encodeBase64Url } from "@std/encoding"
+import { withProperties } from "@integration-testing"
 import type { DnsResolver } from "@spy4x/net/url-policy"
 import type { PushSubscriptionJson } from "@spy4x/platform/model"
 import {
@@ -302,6 +303,24 @@ describe("web push sender", () => {
     expect(calls.filter((c) => c.op === "delete")).toEqual([])
   })
 
+  it("says the request timed out, not that the caller cancelled, when the timeout passes under a live caller signal", async () => {
+    const caller = new AbortController()
+    const { sender, calls } = await build(
+      [await subscription("a")],
+      (request) => {
+        const signal = request.init.signal
+        return new Promise<Response>((_, reject) =>
+          signal?.addEventListener("abort", () => reject(new DOMException("x", "AbortError")))
+        ) as unknown as Response
+      },
+      { requestTimeoutMs: 20 },
+    )
+    const result = await within(sender.send(USER, MESSAGE, { signal: caller.signal }), 2_000)
+    expect(caller.signal.aborted).toBe(false)
+    expect(result.error).toBe("request timed out after 20 ms")
+    expect(calls.filter((c) => c.op === "delete")).toEqual([])
+  })
+
   it("gives up on a stalled DNS lookup within the timeout without sending", async () => {
     const stalled: DnsResolver = { resolve: () => new Promise(() => {}) }
     const { sender, requests } = await build([await subscription("a")], answering(201), {
@@ -420,14 +439,25 @@ describe("web push sender", () => {
     expect(requests).toEqual([])
   })
 
-  it("reports a timeout that is not a positive number as such and sends nothing", async () => {
+  it("reports a timeout that is not a positive number as such, sets no timer and sends nothing", async () => {
     for (const requestTimeoutMs of [0, -1, NaN]) {
       const { sender, requests } = await build([await subscription("a")], answering(201), {
         requestTimeoutMs,
       })
-      const result = await sender.send(USER, MESSAGE)
+      const delays: unknown[] = []
+      const original = globalThis.setTimeout
+      const setTimeout = (fn: () => void, delay?: number) => {
+        delays.push(delay)
+        return original(fn, delay)
+      }
+      const result = await withProperties(
+        globalThis,
+        { setTimeout },
+        () => sender.send(USER, MESSAGE),
+      )
       expect(result.error).toBe("requestTimeoutMs must be a positive number of milliseconds")
       expect(requests).toEqual([])
+      expect(delays).toEqual([])
     }
   })
 

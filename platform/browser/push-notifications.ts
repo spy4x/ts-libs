@@ -19,9 +19,13 @@
  * The worker's file then holds one more line. Bundle it before serving, as for
  * `browser/offline-shell`:
  *
- * ```js
- * // installPushNotifications comes from this package's `browser/push-notifications` entry point
- * import { installPushNotifications } from "<this package>/browser/push-notifications"
+ * ```ts
+ * import {
+ *   installPushNotifications,
+ *   type PushScope,
+ * } from "@spy4x/platform/browser/push-notifications"
+ *
+ * declare const self: PushScope // the service worker's global scope
  * installPushNotifications(self, { icon: "/icon-192.png" })
  * ```
  *
@@ -39,16 +43,23 @@ import { pushNotificationMessageSchema } from "../model/push.ts"
 
 /** The parts of a `Client` this module uses; a `WindowClient` has all three. */
 export interface PushClient {
+  /** The page's address. */
   url: string
+  /** Brings the page's tab to the front. */
   focus?: () => Promise<unknown>
+  /** Loads `url` in the page's tab. */
   navigate?: (url: string) => Promise<unknown>
 }
 
 /** What this module passes to `showNotification`. */
 export interface PushNotificationOptions {
+  /** The text under the title. */
   body?: string
+  /** A notification with the same tag replaces the earlier one. */
   tag?: string
+  /** The image shown beside the text. */
   icon?: string
+  /** The small monochrome image shown in the status bar, on Android. */
   badge?: string
   /** Where a click leads; read back in the `notificationclick` handler. */
   data: { url: string }
@@ -58,25 +69,34 @@ export interface PushNotificationOptions {
 export interface PushScopeEvent {
   /** `null` for a push with no payload. */
   data: { json: () => unknown } | null
+  /** Keeps the worker alive until `promise` settles. */
   waitUntil: (promise: Promise<unknown>) => void
 }
 
 /** The parts of a `NotificationEvent` this module uses. */
 export interface PushClickEvent {
+  /** The clicked notification: `close` hides it, `data` holds its URL. */
   notification: { close: () => void; data?: unknown }
+  /** Keeps the worker alive until `promise` settles. */
   waitUntil: (promise: Promise<unknown>) => void
 }
 
 /** The parts of the service-worker global scope this module uses; `self` fits. */
 export interface PushScope {
+  /** The worker's location; only its origin is read. */
   location: { origin: string }
+  /** The worker's registration, which shows notifications. */
   registration: {
+    /** Shows a notification called `title`. */
     showNotification: (title: string, options?: PushNotificationOptions) => Promise<void>
   }
+  /** The app's open pages. */
   clients: {
+    /** Lists the open pages. */
     matchAll: (
       options?: { type?: "window"; includeUncontrolled?: boolean },
     ) => Promise<readonly PushClient[]>
+    /** Opens `url` in a new tab. */
     openWindow: (url: string) => Promise<unknown>
   }
   /** `any` because the real scope types each event name's listener differently. */

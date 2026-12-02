@@ -756,6 +756,22 @@ describe("money with a custom currency symbol", () => {
   it("refuses a blank symbol", () => {
     expect(() => formatMoney(1, "BTC", "en", { decimals: 8, symbol: " " })).toThrow(RangeError)
   })
+
+  it("refuses a symbol of only zero-width characters or marks", () => {
+    for (const symbol of ["​", "‍﻿", "️", "́"]) {
+      expect(() => formatMoney(1, "BTC", "en", { decimals: 8, symbol })).toThrow(RangeError)
+    }
+  })
+
+  it("places a sign-shaped symbol that ends in a variation selector like the sign alone", () => {
+    expect(formatMoney(100, "STR", "en", { decimals: 0, symbol: "⭐️" }))
+      .toBe("⭐️100")
+  })
+
+  it("still needs decimals for a code Intl does not know, even with a symbol", () => {
+    expect(() => formatMoney(1, "USDT", "en", { symbol: "₮" })).toThrow(RangeError)
+    expect(formatMoney(1_500_000, "USDT", "en", { decimals: 6, symbol: "₮" })).toBe("₮1.500000")
+  })
 })
 
 describe("plainDecimal", () => {

@@ -34,12 +34,16 @@
  *
  * @example
  * ```ts
+ * declare function fetchTaskIcsTexts(): Promise<string[]>
+ * // `createReminderNotify` of `@spy4x/integrations/push-reminders` makes one; a hand-written one
+ * // answers "delivered", "retry" or "drop"
+ * declare const notify: ReminderRunnerOptions["notify"]
+ * declare const state: ReminderStatePort // where the runner keeps what it has sent
+ *
  * const runner = createReminderRunner({
  *   listTasks: () => fetchTaskIcsTexts(),
- *   // from `@spy4x/integrations/push-reminders`; a hand-written one answers "delivered",
- *   // "retry" or "drop"
- *   notify: createReminderNotify({ sender, userId: "owner", url: "/" }),
- *   state: store.state("reminders"),
+ *   notify,
+ *   state,
  *   zone: "Europe/Berlin",
  *   onError: (error, step) => console.error(`reminders: ${step} failed`, error),
  * })
@@ -78,6 +82,7 @@ export interface ReminderRunnerState {
 export interface ReminderStatePort {
   /** The stored state, or `null` when there is none. The runner validates what it gets. */
   load(): Promise<unknown>
+  /** Stores `state`, replacing what was there. */
   save(state: ReminderRunnerState): Promise<void>
 }
 
@@ -137,6 +142,7 @@ export interface ReminderRunnerOptions {
     reminder: DueReminder,
     signal: AbortSignal,
   ) => Promise<ReminderNotifyResult | void> | ReminderNotifyResult | void
+  /** Where the runner keeps which reminders it has sent, so a restart sends none twice. */
   state: ReminderStatePort
   /** Told about every failure; the runner carries on. The error is the caller's own, unchanged. */
   onError: (error: unknown, step: ReminderRunnerStep) => void

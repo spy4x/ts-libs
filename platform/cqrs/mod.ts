@@ -35,6 +35,12 @@
  * ```ts
  * import { CommandBus, type CqrsMiddleware, QueryBus } from "@spy4x/platform/cqrs"
  *
+ * class SignInCommand {
+ *   constructor(public data: { email: string }) {}
+ * }
+ * const commandBus = new CommandBus()
+ * const queryBus = new QueryBus()
+ *
  * const anonymous = new Set<unknown>([SignInCommand])
  * const requireActor: CqrsMiddleware = (message, next) => {
  *   if (anonymous.has(message.constructor)) return next()

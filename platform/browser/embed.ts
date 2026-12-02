@@ -23,29 +23,40 @@
 
 /** The parent frame: all {@link reportHeight} needs from it is `postMessage`. */
 export interface EmbedParent {
+  /** Sends `message` to the parent frame, delivered only when its origin is `targetOrigin`. */
   postMessage(message: unknown, targetOrigin: string): void
 }
 
 /** The observer {@link reportHeight} uses; a `ResizeObserver` fits. */
 export interface EmbedResizeObserver {
+  /** Starts watching `element` for size changes. */
   observe(element: unknown): void
+  /** Stops watching every element. */
   disconnect(): void
 }
 
 /** The measured element: anything with a `getBoundingClientRect`. */
 export interface EmbedMeasurable {
+  /** The element's box; only its height is read. */
   getBoundingClientRect(): { height: number }
 }
 
 /** The subset of `Window` {@link reportHeight} reads. */
 export interface EmbedWindow {
+  /** The frame that embeds this page. */
   parent: EmbedParent
+  /** The page's document. */
   document: {
+    /** `"complete"` once the page has loaded. */
     readyState: string
+    /** Finds the element whose height is reported. */
     querySelector(selector: string): EmbedMeasurable | null
   }
+  /** The observer constructor; without one, only `load` and `resize` trigger a report. */
   ResizeObserver?: new (callback: () => void) => EmbedResizeObserver
+  /** Listens for the page's `load` or `resize`. */
   addEventListener(type: "load" | "resize", listener: () => void): void
+  /** Stops listening again. */
   removeEventListener(type: "load" | "resize", listener: () => void): void
 }
 

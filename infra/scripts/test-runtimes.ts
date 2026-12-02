@@ -12,6 +12,8 @@
  * Usage: `deno task test:runtimes` runs both; `deno task test:runtimes node` or `bun` runs one.
  */
 
+import { workspaceDirs } from "./contract.ts"
+
 /** A runtime the task runs the bundles on. */
 export type Runtime = "node" | "bun"
 
@@ -27,6 +29,43 @@ export const RUNTIME_TEST_ROOTS = [
   "time",
   "validation",
 ]
+
+/**
+ * Workspace packages with no folder in {@link RUNTIME_TEST_ROOTS}, each with the reason. A
+ * package that is in neither list fails the run, so a new package is run on Node and Bun or named
+ * here, never left out unseen.
+ */
+export const RUNTIME_DENO_ONLY: Record<string, string> = {
+  billing: "its tests have not been moved onto Node and Bun yet",
+  caldav: "its tests have not been moved onto Node and Bun yet",
+  email: "its tests have not been moved onto Node and Bun yet",
+  integrations: "its tests have not been moved onto Node and Bun yet",
+  realtime: "its tests have not been moved onto Node and Bun yet",
+  server: "its tests have not been moved onto Node and Bun yet",
+  tasks: "its tests have not been moved onto Node and Bun yet",
+}
+
+/**
+ * Throws on a workspace package that neither has a folder in `roots` nor is named in `denoOnly`,
+ * and on a `denoOnly` name that is no package or that a root covers after all.
+ */
+export function assertPackagesListed(
+  packages: string[],
+  roots: string[] = RUNTIME_TEST_ROOTS,
+  denoOnly: Record<string, string> = RUNTIME_DENO_ONLY,
+): void {
+  const covered = (dir: string) => roots.some((root) => root === dir || root.startsWith(`${dir}/`))
+  const missing = packages.filter((dir) => !covered(dir) && !(dir in denoOnly))
+  if (missing.length > 0) {
+    throw new Error(
+      `Packages neither run on Node and Bun nor in RUNTIME_DENO_ONLY: ${missing.join(", ")}`,
+    )
+  }
+  const stale = Object.keys(denoOnly).filter((dir) => !packages.includes(dir) || covered(dir))
+  if (stale.length > 0) {
+    throw new Error(`RUNTIME_DENO_ONLY names no Deno-only package: ${stale.join(", ")}`)
+  }
+}
 
 const FIXTURES = "reads its fixtures with Deno.readTextFile or Deno.readFile"
 
@@ -125,7 +164,7 @@ export const RUNTIME_TEST_SKIPPED: Record<string, Record<string, RuntimeSkip>> =
         "Bun's Response gives a text body no content-type; the Node adapter's test expects one",
       runtimes: ["bun"],
     },
-    "destroys the raw socket when a refused upgrade's response cannot be read": {
+    "destroys the raw socket and logs why when a refused upgrade's response cannot be read": {
       reason: "Bun reports the test's errored stream as an unhandled error",
       runtimes: ["bun"],
     },
@@ -189,19 +228,20 @@ interface HostTest {
  * call shape of `Deno.test` and honours `ignore`. `t.step` runs in place, as on Deno: a failing
  * step returns `false`, the next step still runs, and the test fails at its end naming the steps
  * that failed. A test or step whose name is in `skip` is skipped; `unused` lists the names in
- * `skip` that no test or step had. Sanitizer and permission options have no meaning off Deno and
- * are dropped.
+ * `skip` that no test or step had, leaving out those in `written`: names the file's source spells
+ * out, which a step inside a skipped test has although it never runs. Sanitizer and permission
+ * options have no meaning off Deno and are dropped.
  *
  * Its source is copied into each bundle with `Function.prototype.toString`, so it may refer to
  * nothing outside its own body.
  */
-export function createDenoTest(hostTest: HostTest, skip: string[]) {
+export function createDenoTest(hostTest: HostTest, skip: string[], written: string[] = []) {
   interface Definition {
     name: string
     fn: (t: unknown) => unknown
     ignore?: boolean
   }
-  const unseen = new Set(skip)
+  const unseen = new Set(skip.filter((name) => !written.includes(name)))
   const skipped = (name: string) => skip.includes(name) && (unseen.delete(name) || true)
   const toDefinition = (first: unknown, second?: unknown, third?: unknown): Definition => {
     if (typeof first === "function") return { name: first.name, fn: first as Definition["fn"] }
@@ -254,21 +294,31 @@ export function createDenoTest(hostTest: HostTest, skip: string[]) {
 
 const HOST_TEST = "__runtimeDenoTest"
 
+/** The bundle's line that loads the host's `test`; the tests swap it for a fake host. */
+export const HOST_IMPORT = `const { test: __hostTest } = await import(\`\${__hostRuntime}:test\`)`
+
+/** Whether `source` holds `name` as a string literal, in any of the three quotes. */
+const spellsOut = (source: string, name: string): boolean =>
+  [JSON.stringify(name), `'${name}'`, `\`${name}\``].some((literal) => source.includes(literal))
+
 /**
  * Makes one bundle runnable on Node or Bun: every `Deno.test` becomes the host-backed one, which a
  * header defines from the runtime's own test module, and a last test fails when a name in `skips`
- * matched no test or step of the file.
+ * matched no test or step of the file and the bundle does not spell it out either. The second
+ * condition keeps a skipped step of a skipped test, which never runs, from failing the file.
  */
 export const prepareBundle = (bundle: string, skips: Record<string, RuntimeSkip> = {}): string => {
   const names = (runtime: Runtime) =>
     Object.entries(skips)
       .filter(([, skip]) => (skip.runtimes ?? RUNTIMES).includes(runtime))
       .map(([name]) => name)
+  const written = Object.keys(skips).filter((name) => spellsOut(bundle, name))
   const header = [
     `const __hostRuntime = globalThis.Bun ? "bun" : "node"`,
-    `const { test: __hostTest } = await import(\`\${__hostRuntime}:test\`)`,
+    HOST_IMPORT,
     `const __runtimeSkips = ${JSON.stringify({ node: names("node"), bun: names("bun") })}`,
-    `const __runtime = (${createDenoTest.toString()})(__hostTest, __runtimeSkips[__hostRuntime])`,
+    `const __runtime = (${createDenoTest.toString()})(`,
+    `  __hostTest, __runtimeSkips[__hostRuntime], ${JSON.stringify(written)})`,
     `const ${HOST_TEST} = __runtime.test`,
   ].join("\n")
   const footer = [
@@ -308,6 +358,7 @@ async function main(args: string[]): Promise<number> {
   if (unknown.length > 0) throw new Error(`Unknown runtime: ${unknown.join(", ")}`)
   const runtimes = args.length > 0 ? args as Runtime[] : RUNTIMES
 
+  assertPackagesListed(workspaceDirs(await Deno.readTextFile("deno.jsonc")))
   const files = (await Promise.all(RUNTIME_TEST_ROOTS.map(listFiles))).flat()
   const tests = selectRuntimeTestFiles(files)
 

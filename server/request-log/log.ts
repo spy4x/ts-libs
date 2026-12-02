@@ -148,6 +148,11 @@ function formatLine(
  *
  * @example
  * ```ts
+ * import { Hono } from "hono"
+ * import { requestLog } from "@spy4x/server/request-log"
+ *
+ * declare function log(line: string): void
+ *
  * const app = new Hono()
  * app.use(requestLog({ write: (line) => log(line), skipPaths: ["/api/health"] }))
  * ```

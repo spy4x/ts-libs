@@ -58,6 +58,12 @@
  * auth user, its key, its session and the app's profile row commit or roll back together:
  *
  * ```ts
+ * import type { NewAuthKey } from "@spy4x/server/auth"
+ * import { createPostgresAuthStore } from "@spy4x/server/auth/postgres"
+ * import type { Sql } from "@spy4x/server/db"
+ *
+ * declare const sql: Sql, newKey: NewAuthKey, name: string
+ *
  * await sql.begin(async (tx) => {
  *   const { user, key } = await createPostgresAuthStore(tx).createUserWithKey(newKey)
  *   await tx`INSERT INTO profiles (user_id, name) VALUES (${user.id}, ${name})`
@@ -127,6 +133,9 @@
  *
  * ```ts
  * import { AUTH_POSTGRES_SESSION_DEVICES_UPGRADE } from "@spy4x/server/auth/postgres"
+ * import type { Sql } from "@spy4x/server/db"
+ *
+ * declare const sql: Sql
  *
  * await sql.unsafe(AUTH_POSTGRES_SESSION_DEVICES_UPGRADE)
  * ```

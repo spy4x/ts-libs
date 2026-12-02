@@ -60,6 +60,7 @@ import type { RateLimitDecision, RateLimiter } from "./memory.ts"
 
 /** JSON-safe response body for a rejected request. */
 export interface RateLimitErrorBody {
+  /** The rejection message, `RateLimitMiddlewareOptions.errorMessage` or its default. */
   error: string
 }
 
@@ -111,9 +112,13 @@ export const REJECTION_STATUSES: ReadonlySet<number> = new Set<number>([
 
 /** Header names, overridable for callers that need a prefixed variant. */
 export interface RateLimitHeaderNames {
+  /** The header that carries the window's request limit. */
   limit: string
+  /** The header that carries the requests left in the window. */
   remaining: string
+  /** The header that carries the seconds until the window resets. */
   reset: string
+  /** The header that carries the seconds to wait after a rejection. */
   retryAfter: string
 }
 
@@ -228,6 +233,11 @@ export interface RateLimitMiddlewareOptions<E extends Env = Record<string, never
    * to record, explicitly, that this deployment has no peer address available.
    *
    * ```ts
+   * import { Hono } from "hono"
+   * import type { RateLimiter } from "@spy4x/platform/rate-limit"
+   *
+   * declare const limiter: RateLimiter
+   * const app = new Hono()
    * app.use(createRateLimitMiddleware(limiter, {
    *   remoteAddr: serveRemoteAddr,
    *   keyResolver: userThenIp(() => undefined, { trustedProxy: false }),

@@ -73,6 +73,7 @@ export class PostgresMigrationLockError extends Error {
   /** The bound that was exceeded, in milliseconds. */
   readonly lockWaitMs: number
 
+  /** An error naming the bound, in milliseconds. */
   constructor(lockWaitMs: number) {
     super(
       `another migration runner has held the lock on this history table for longer than ` +
@@ -142,6 +143,7 @@ export class PostgresIdentifierTransformError extends Error {
    */
   readonly rewrittenTo: string
 
+  /** An error naming the identifier and what the client would send instead. */
   constructor(kind: "table" | "schema", identifier: string, rewrittenTo: string) {
     super(
       `this client's transform.column.to would send the ${kind} name ` +
@@ -253,6 +255,7 @@ export interface PostgresMigrationDriverOptions {
  * Naming the query and what came back replaces that with a message diagnosable on sight.
  */
 export class PostgresUnexpectedRowError extends Error {
+  /** An error naming the query, the row it expected and what came back. */
   constructor(context: string, expected: string, got: unknown) {
     super(`${context}: expected ${expected}, got ${describeUnexpectedRow(got)}`)
     this.name = "PostgresUnexpectedRowError"
@@ -333,6 +336,7 @@ export class PostgresMigrationDriver implements MigrationDriver {
   /** `"migrations"` or `"public.migrations"`, as the driver's identifier helper takes it. */
   private readonly tableRef: string
 
+  /** A driver on `options.sql`, keeping its history in `options.table`. */
   constructor(options: PostgresMigrationDriverOptions) {
     this.sql = options.sql
     this.table = options.table ?? DEFAULT_MIGRATIONS_TABLE

@@ -6,7 +6,7 @@
  * and a fake clock. A signals binding is a thin wrapper over this class and belongs in the
  * component library, not here.
  *
- * The ADR 002 invariant shows up in three places:
+ * The package's invariant (see `@spy4x/realtime`) shows up in three places:
  *
  * - {@link ClientTransport.send} and {@link ClientTransport.request} carry liveness and the sync
  *   handshake only. Application calls go through {@link ClientTransport.command} and
@@ -37,11 +37,17 @@
  *
  * ```ts
  * import {
+ *   type AppliedHint,
  *   ClientTransport,
+ *   createSystemClock,
  *   createWebSocketFactory,
  *   PersistentCursorStore,
  *   TransportStatus,
  * } from "@spy4x/realtime"
+ *
+ * // Reads the changes and applies them to the app's store.
+ * declare const api: { get(path: string, options: { signal: AbortSignal }): Promise<void> }
+ * declare const store: { applyHint(hint: AppliedHint): void }, logger: Pick<Console, "warn">
  *
  * const cursors = new PersistentCursorStore({
  *   storage: localStorage,
@@ -128,6 +134,8 @@
  * ```ts
  * import { watchPageResume } from "@spy4x/realtime/page-lifecycle"
  *
+ * declare const transport: ClientTransport
+ *
  * const stop = watchPageResume(() => transport.resume())
  * ```
  *
@@ -135,6 +143,9 @@
  *
  * ```ts
  * import { uuidV7 } from "@spy4x/platform/universal/uuid"
+ * import { RealtimeRequestError } from "@spy4x/realtime"
+ *
+ * declare const transport: ClientTransport, groupId: string, title: string
  *
  * try {
  *   const group = await transport.command("group.rename", { groupId, title }, {

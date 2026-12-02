@@ -9,6 +9,7 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { type } from "arktype"
+import { withProperties } from "@integration-testing"
 import { isUuid } from "@spy4x/platform/universal/uuid"
 import { REDACTED_ISSUES_MAX } from "@spy4x/validation"
 
@@ -122,6 +123,27 @@ function createTable(): { operations: Operations<Actor>; calls: OperationCall<Ac
       handle: (call) => {
         record(call)
         return new Promise(() => {})
+      },
+    },
+    "note.late": {
+      kind: "query",
+      handle: (call) => {
+        record(call)
+        return new Promise((_resolve, reject) => {
+          call.signal.addEventListener("abort", () => reject(new Error("db write failed")))
+        })
+      },
+    },
+    "note.lateTyped": {
+      kind: "query",
+      handle: (call) => {
+        record(call)
+        return new Promise((_resolve, reject) => {
+          call.signal.addEventListener(
+            "abort",
+            () => reject(new RealtimeRequestError("conflict", "stale version")),
+          )
+        })
       },
     },
     "note.render": {
@@ -265,6 +287,8 @@ interface Scenario {
   expected: { result: unknown } | { code: RealtimeErrorCode; details?: unknown }
   /** Whether a handler must have run. */
   handled: boolean
+  /** The messages the server logs with `console.error` over both transports; none when absent. */
+  logged?: string[]
 }
 
 const SCENARIOS: readonly Scenario[] = [
@@ -371,6 +395,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: "note.count",
     expected: { code: "internal" },
     handled: true,
+    logged: ["realtime: cannot encode server.result"],
   },
 ]
 
@@ -415,9 +440,14 @@ async function overHttp(scenario: Scenario): Promise<{ outcome: Outcome; handled
 describe("one operations table over the socket and over HTTP", () => {
   for (const scenario of SCENARIOS) {
     it(`answers ${scenario.title} the same over both`, async () => {
-      const socket = await overSocket(scenario)
-      const http = await overHttp(scenario)
+      const logged: unknown[] = []
+      const record = (message: unknown) => void logged.push(message)
+      const [socket, http] = await withProperties(console, { error: record }, async () => [
+        await overSocket(scenario),
+        await overHttp(scenario),
+      ])
 
+      expect(logged).toEqual(scenario.logged ?? [])
       for (const { outcome, handled } of [socket, http]) {
         if ("result" in scenario.expected) {
           expect(outcome).toEqual({ result: scenario.expected.result })
@@ -828,6 +858,45 @@ describe("createCallHandler", () => {
     expect(clock.pendingTimers).toBe(0)
   })
 
+  it("tells onError about an operation that fails after handlerTimeoutMs answered timeout", async () => {
+    const clock = new FakeClock()
+    const http = createHttp({ handlerTimeoutMs: 1_000, clock })
+
+    const answer = http.call({ name: "note.late" })
+    await drainMicrotasks(64)
+    await clock.advance(1_000)
+    const { status } = await answer
+    await drainMicrotasks(8)
+
+    expect(status).toBe(CALL_ERROR_STATUS.timeout)
+    expect(http.errors).toEqual([new Error("db write failed")])
+  })
+
+  it("tells onError once about an operation that fails before handlerTimeoutMs", async () => {
+    const clock = new FakeClock()
+    const http = createHttp({ handlerTimeoutMs: 1_000, clock })
+
+    const { status } = await http.call({ name: "note.crash" })
+    await drainMicrotasks(8)
+
+    expect(status).toBe(CALL_ERROR_STATUS.internal)
+    expect(http.errors).toEqual([new Error("password=hunter2 in SQL")])
+  })
+
+  it("does not tell onError about an operation that fails late with a typed error", async () => {
+    const clock = new FakeClock()
+    const http = createHttp({ handlerTimeoutMs: 1_000, clock })
+
+    const answer = http.call({ name: "note.lateTyped" })
+    await drainMicrotasks(64)
+    await clock.advance(1_000)
+    const { status } = await answer
+    await drainMicrotasks(8)
+
+    expect(status).toBe(CALL_ERROR_STATUS.timeout)
+    expect(http.errors).toEqual([])
+  })
+
   it("clears the handler timer when the operation answers or throws in time", async () => {
     const clock = new FakeClock()
     const http = createHttp({ handlerTimeoutMs: 1_000, clock })
@@ -993,17 +1062,52 @@ describe("createCallHandler", () => {
     expect(await response.json()).toEqual(errorBody("internal", "internal error"))
   })
 
-  it("still answers when the error hook throws", async () => {
+  it("still answers when the error hook throws, and logs the throw", async () => {
+    const failure = new Error("logger is down")
     const http = createHttp({
       onError: () => {
-        throw new Error("logger is down")
+        throw failure
       },
     })
 
-    const { status, body } = await http.call({ name: "note.crash" })
+    const logged = await withConsoleErrors(async () => {
+      const { status, body } = await http.call({ name: "note.crash" })
+      expect(status).toBe(500)
+      expect(body).toEqual(errorBody("internal", "internal error"))
+    })
 
-    expect(status).toBe(500)
-    expect(body).toEqual(errorBody("internal", "internal error"))
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain(failure)
+  })
+
+  it("logs an async error hook that rejects instead of leaving the rejection unhandled", async () => {
+    const failure = new Error("logger is down")
+    const http = createHttp({ onError: () => Promise.reject(failure) })
+
+    const logged = await withConsoleErrors(async () => {
+      expect((await http.call({ name: "note.crash" })).status).toBe(500)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain(failure)
+  })
+
+  it("shortens a reason over 128 characters in the answer's body", async () => {
+    const handler = createCallHandler<Actor>({
+      "note.fail": {
+        kind: "query",
+        handle: () => {
+          throw new RealtimeRequestError("forbidden", "no", undefined, { reason: "r".repeat(200) })
+        },
+      },
+    }, { basePath: "/api/call", authenticate: () => ALICE, userIdOf: (actor) => actor.userId })
+
+    const response = await handler(callRequest({ name: "note.fail" }))
+
+    expect(await response.json()).toEqual({
+      error: { code: "forbidden", message: "no", reason: "r".repeat(128) },
+    })
   })
 
   it("tells the error hook which operation and request failed", async () => {
@@ -1272,3 +1376,16 @@ describe("expectNoPayload", () => {
     expect(() => expectNoPayload(0)).toThrow(RealtimeRequestError)
   })
 })
+
+/** Run `action` with `console.error` captured, so a logged throw stays out of the run. */
+async function withConsoleErrors(action: () => void | Promise<void>): Promise<unknown[][]> {
+  const original = console.error
+  const logged: unknown[][] = []
+  console.error = (...args: unknown[]) => logged.push(args)
+  try {
+    await action()
+  } finally {
+    console.error = original
+  }
+  return logged
+}

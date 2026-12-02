@@ -1,5 +1,6 @@
 import { assertEquals, assertRejects } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import {
   defaultResolver,
   DENY_NET_ADDRESSES,
@@ -508,25 +509,11 @@ describe("defaultResolver", () => {
    * `defaultResolver`: it reproduces the two behaviours of the platform API
    * that matter here — an answer, and `Deno.errors.NotFound` on NODATA.
    */
-  async function withStubbedDns(
+  function withStubbedDns(
     resolver: (host: string, type: string) => Promise<string[]>,
     body: () => Promise<void>,
   ): Promise<void> {
-    const original = Deno.resolveDns
-    Object.defineProperty(Deno, "resolveDns", {
-      configurable: true,
-      writable: true,
-      value: resolver,
-    })
-    try {
-      await body()
-    } finally {
-      Object.defineProperty(Deno, "resolveDns", {
-        configurable: true,
-        writable: true,
-        value: original,
-      })
-    }
+    return withProperties(Deno, { resolveDns: resolver }, body)
   }
 
   it("queries A and AAAA and returns both families", async () => {

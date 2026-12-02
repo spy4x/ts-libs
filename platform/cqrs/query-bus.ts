@@ -13,6 +13,8 @@ import type { CqrsMiddleware, Query, QueryConstructor, QueryHandler, QueryResult
  *
  * @example
  * ```ts
+ * import type { Query } from "@spy4x/platform/cqrs"
+ *
  * class GetUser implements Query<{ id: number }, { id: number; name: string }> {
  *   readonly __resultType?: { id: number; name: string }
  *   constructor(public data: { id: number }) {}

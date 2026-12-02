@@ -194,12 +194,38 @@ Deno.test("fails the whole list when one recipient is invalid", () => {
   )
 })
 
-Deno.test("assertNoControlCharacters names the offending value", () => {
-  assertThrows(
+Deno.test("assertNoControlCharacters names the field and the character, not the value", () => {
+  const error = assertThrows(
     () => assertNoControlCharacters("a\r\nBcc: b@example.com", "Subject"),
     TypeError,
-    "Subject contains a control character",
   )
+  assertEquals(
+    error.message,
+    "Subject contains a control character (U+000D at index 1), which would inject a header",
+  )
+})
+
+// Errors end up in logs, and a refused address there is personal data.
+Deno.test("keeps the refused mailbox out of every validation error", () => {
+  const secret = "jane.secret"
+  for (
+    const refused of [
+      `${secret}@example`,
+      `Jane <${secret}@example.com`,
+      `Jane < ${secret}@example.com> trailing`,
+      `Ja<ne <${secret}@example.com>`,
+      `Doe "JJ" Smith <${secret}@example.com>`,
+      `"Jane <${secret}@example.com>`,
+      `"Ja"ne" <${secret}@example.com>`,
+      `Jane\r\nBcc: x <${secret}@example.com>`,
+      `Jane Bcc: x <${secret}@example.com>`,
+      `${"a".repeat(250)}${secret}@example.com`,
+    ]
+  ) {
+    const error = assertThrows(() => parseAddress(refused), TypeError)
+    assertFalse(error.message.includes(secret), error.message)
+    assertFalse(error.message.includes("Jane"), error.message)
+  }
 })
 
 Deno.test("refuses NEL and the Unicode line separators in a mailbox", () => {
@@ -229,13 +255,13 @@ Deno.test("accepts a no-break space, just past the C1 range, in a display name",
   })
 })
 
-Deno.test("escapes a refused line separator in the error instead of quoting it raw", () => {
+Deno.test("names a refused line separator by code point instead of quoting it raw", () => {
   const error = assertThrows(
     () => parseAddress("Jane\u2028Bcc: victim@example.com <jane@example.com>"),
     TypeError,
   )
 
-  assertStringIncludes(error.message, "Jane\\u2028Bcc")
+  assertStringIncludes(error.message, "(U+2028 at index 4)")
   assertFalse(error.message.includes("\u2028"))
   assertFalse(error.message.includes("inject a header"))
 })

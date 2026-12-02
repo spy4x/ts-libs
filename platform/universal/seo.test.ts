@@ -868,13 +868,30 @@ ${urlset}
     expect(xml).toContain(`hreflang="x-default"`)
   })
 
-  it("names the reason when it refuses a grandfathered tag", () => {
-    expect(() =>
+  it("names the reason when it refuses a grandfathered tag, irregular or regular", () => {
+    for (const lang of ["i-klingon", "en-GB-oed", "sgn-BE-FR", "zh-guoyu", "cel-gaulish"]) {
+      expect(() =>
+        sitemapXml([{
+          url: "https://shop.example/",
+          alternates: [{ lang, url: "https://shop.example/" }],
+        }])
+      ).toThrow("grandfathered")
+    }
+  })
+
+  it("gives no grandfathered reason for an invalid tag that only starts like one", () => {
+    let message = ""
+    try {
       sitemapXml([{
         url: "https://shop.example/",
-        alternates: [{ lang: "i-klingon", url: "https://shop.example/" }],
+        alternates: [{ lang: "i-foo", url: "https://shop.example/" }],
       }])
-    ).toThrow("grandfathered")
+    } catch (error) {
+      message = (error as Error).message
+    }
+    expect(message).toBe(
+      "sitemap alternate lang must be a BCP 47 language tag or x-default, received: i-foo",
+    )
   })
 
   it("refuses a language tag that is not BCP 47", () => {

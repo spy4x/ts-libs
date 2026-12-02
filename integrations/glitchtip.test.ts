@@ -69,6 +69,7 @@ Deno.test("refuses a slug that would change the path, and a missing token, witho
   for (
     const options of [
       { ...PROJECT, organization: "../admin" },
+      { ...PROJECT, organization: ".." },
       { ...PROJECT, project: "a/b" },
       { ...PROJECT, token: "" },
     ]

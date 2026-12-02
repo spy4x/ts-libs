@@ -8,10 +8,14 @@
  * import { isValid, validate, validateSchema } from "@spy4x/validation"
  *
  * const userSchema = type({ name: "1 <= string <= 10", joinedAt: "string.date.iso.parse" })
+ * declare function save(user: typeof userSchema.infer): Promise<void>
  *
- * const { error, data } = validate(userSchema, input)
- * if (error) return error.description
- * await save(data) // `data` is parsed, so `joinedAt` is a `Date`
+ * async function register(input: unknown): Promise<string | null> {
+ *   const { error, data } = validate(userSchema, input)
+ *   if (error) return error.description
+ *   await save(data) // `data` is parsed, so `joinedAt` is a `Date`
+ *   return null
+ * }
  * ```
  *
  * ## Field codes for the wire
@@ -24,6 +28,9 @@
  * under `FORM_FIELD`. `fieldErrorsSchema` is the arktype type of that record, for a client reading it.
  *
  * ```ts
+ * import { type ArkErrors, type } from "arktype"
+ * import { fieldErrors } from "@spy4x/validation"
+ *
  * fieldErrors(type({ title: "string <= 120" })({ title: "x".repeat(121) }) as ArkErrors)
  * // { title: { code: "maxLength", values: { rule: 120 } } }
  * ```

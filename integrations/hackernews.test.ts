@@ -147,6 +147,13 @@ Deno.test("does not retry a 4xx other than 429", async () => {
   assertEquals(calls.length, 1)
 })
 
+Deno.test("keeps the text of an error reply out of the message", async () => {
+  const marker = "PROVIDER-TEXT-7f3a"
+  const { fetcher } = stub(() => json({ error: marker, message: marker }, 400))
+  const result = await readHackerNewsItemResults({ id: 5, fetch: fetcher, sleep: recorder().sleep })
+  assertEquals(result.error, "hacker news answered HTTP 400")
+})
+
 Deno.test("finds the stories of an address, ignoring scheme, trailing slash and utm tags", async () => {
   const { calls, fetcher } = stub(() =>
     json({

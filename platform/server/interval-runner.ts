@@ -52,6 +52,7 @@ export interface IntervalRunnerOptions {
  *
  * @example
  * ```ts
+ * declare function removeExpiredRows(): Promise<void>
  * const stop = startIntervalRunner({
  *   task: () => removeExpiredRows(),
  *   intervalMs: 3_600_000,

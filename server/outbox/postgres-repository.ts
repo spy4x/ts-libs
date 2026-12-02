@@ -71,7 +71,11 @@ export class PostgresOutboxRepository implements OutboxRepository {
   /** The `event_kind` condition of `claimBatch` and `findLost`, empty without a filter. */
   readonly #kindFilter
 
-  /** @throws {RangeError} When `kinds` sets both keys or neither, or `kinds.only` is empty. */
+  /**
+   * A repository on `sql`, limited to the event kinds of `options.kinds` when given.
+   *
+   * @throws {RangeError} When `kinds` sets both keys or neither, or `kinds.only` is empty.
+   */
   constructor(private readonly sql: Sql, options: PostgresOutboxRepositoryOptions = {}) {
     // The type allows both keys (narrowing it would break 1.x callers), so the check is at runtime.
     const kinds = options.kinds as
@@ -187,6 +191,7 @@ export class PostgresOutboxRepository implements OutboxRepository {
     `
   }
 
+  /** Makes the event due again in `delaySeconds` and stores `errorCode` as its last error. */
   async scheduleRetry(
     id: string,
     delaySeconds: number,

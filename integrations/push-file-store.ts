@@ -33,6 +33,10 @@
  * @example
  * ```ts
  * import { denoFileSystem } from "@spy4x/platform/server/deno-fs"
+ * import type { PushSubscriptionJson } from "@spy4x/platform/model"
+ * import { createWebPushSender, type VapidKeys } from "@spy4x/integrations/push"
+ *
+ * declare const userId: string, subscription: PushSubscriptionJson, vapidKeys: VapidKeys
  *
  * const store = createFilePushSubscriptionStore({ fs: denoFileSystem, path: "/data/push.json" })
  * await store.save(userId, subscription) // the body of the subscribe request
@@ -72,6 +76,7 @@ export class PushFileStoreError extends Error {
   /** What went wrong. */
   readonly code: PushFileStoreErrorCode
 
+  /** Makes the error for `code`, with `message` for a log. */
   constructor(code: PushFileStoreErrorCode, message: string) {
     super(message)
     this.name = "PushFileStoreError"
@@ -192,13 +197,23 @@ function checkedSubscription(value: unknown): PushSubscriptionJson {
   }
   // `URL` has already turned every spelling of an IPv4 address (`0x7f000001`) into dotted form.
   const host = url.hostname.replace(/^\[|\]$/g, "")
-  if (isLocalHostname(host) || (parseIp(host) !== null && !isPublicAddress(host))) {
+  if (isLocalHostname(host) || !isPublicName(host)) {
     throw new PushFileStoreError(
       "invalid-subscription",
       "a push subscription needs a public endpoint",
     )
   }
   return parsed
+}
+
+/**
+ * False for a host the send would refuse anyway: a non-public address, a single label
+ * (`router`), a name ending in a dot, or one under `.internal`, the private-use name space.
+ */
+function isPublicName(host: string): boolean {
+  if (parseIp(host) !== null) return isPublicAddress(host)
+  const lower = host.toLowerCase()
+  return lower.includes(".") && !lower.endsWith(".") && !/(^|\.)internal$/.test(lower)
 }
 
 /**

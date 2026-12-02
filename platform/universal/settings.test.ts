@@ -148,6 +148,20 @@ describe("resolve", () => {
     })
   })
 
+  it("leaves initial unchanged when a caller edits a nested default a resolve filled in", () => {
+    const first = prefs.resolve({ version: 3, value: { theme: "dark", timeZone: null } })
+    first.value.display.hourCycle = "h12"
+    expect(prefs.initial.value.display.hourCycle).toBeNull()
+  })
+
+  it("hands each resolve its own copy of a Date default", () => {
+    const dated = defineSettings(type({ since: "Date" }), { defaults: { since: new Date(0) } })
+    const first = dated.resolve({ version: 1, value: {} })
+    first.value.since.setTime(5)
+    expect(dated.resolve({ version: 1, value: {} }).value.since.getTime()).toBe(0)
+    expect(dated.initial.value.since.getTime()).toBe(0)
+  })
+
   it("hands each caller its own copy of the defaults when a stored value fails", () => {
     const first = prefs.resolve({ version: 7, value: { theme: "sepia" } })
     first.value.display.hourCycle = "h12"

@@ -39,7 +39,13 @@ export enum IntegrationEnvName {
  */
 export const THROWAWAY_CREDENTIAL = "integration-test-only"
 
-/** Defaults for a developer running `deno task services:up` on their own machine. */
+/**
+ * The addresses used when neither a `TS_LIBS_IT_*` variable nor `docker compose ps` gives one.
+ * `deno task services:up` publishes random host ports since #1055, which `test:integration`
+ * passes on as those variables, so these are no longer where the services listen: they are the
+ * fixed ports of the stacks before #1055, kept high and unusual so that a test without the
+ * services fails with the "start the services" message instead of reaching some other server.
+ */
 export const LOCAL_DEFAULTS = {
   postgresUrl:
     `postgres://${THROWAWAY_CREDENTIAL}:${THROWAWAY_CREDENTIAL}@127.0.0.1:55432/${THROWAWAY_CREDENTIAL}`,

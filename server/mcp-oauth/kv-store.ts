@@ -24,7 +24,9 @@ import {
 
 /** One read from {@link OAuthKv.get}: `versionstamp` is `null` when the key is absent. */
 export interface OAuthKvEntry {
+  /** The stored value, or `null` when the key is absent. */
   value: unknown
+  /** The entry's version, for an atomic check; `null` when the key is absent. */
   versionstamp: string | null
 }
 
@@ -111,6 +113,8 @@ export class KvOAuthStore implements OAuthStore {
   readonly #clock: Clock
 
   /**
+   * A store on `kv`, under the key prefix `options.prefix`.
+   *
    * @param kv An open `Deno.Kv` handle, or anything that implements {@link OAuthKv}.
    * @throws {TypeError} When `prefix` has a part that is not text.
    */

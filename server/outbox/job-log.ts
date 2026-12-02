@@ -11,6 +11,16 @@ import { errorCodeOf, type OutboxAttemptFailure } from "./processor.ts"
  * The log line for one failed attempt of an outbox row, for `OutboxProcessorOptions.onAttemptFailed`:
  *
  * ```ts
+ * import {
+ *   attemptFailureLine,
+ *   OutboxProcessor,
+ *   type OutboxPublisher,
+ *   type OutboxRepository,
+ * } from "@spy4x/server/outbox"
+ *
+ * declare const repository: OutboxRepository, publisher: OutboxPublisher
+ * declare function log(line: string): void
+ *
  * new OutboxProcessor(repository, publisher, { onAttemptFailed: (f) => log(attemptFailureLine(f)) })
  * ```
  *
@@ -48,6 +58,13 @@ export type JobStep = readonly [name: string, run: () => Promise<unknown>]
  * step.
  *
  * ```ts
+ * import type { Sql } from "@spy4x/server/db"
+ * import { type PostgresOutboxRepository, stepsJob } from "@spy4x/server/outbox"
+ *
+ * declare const sql: Sql, repository: PostgresOutboxRepository
+ * declare function removeExpiredSessions(sql: Sql): Promise<void>
+ * declare function log(line: string): void
+ *
  * const handlers = {
  *   "outbox.cleanup": stepsJob("nightly cleanup", [
  *     ["outbox", () => repository.removeProcessed(7)],

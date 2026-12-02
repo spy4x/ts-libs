@@ -171,7 +171,7 @@ describe("loadConfig", () => {
   })
 
   it("names a value-free label, not an empty string, when a root-level check fails", () => {
-    // financy's shape: TELEGRAM_WEBHOOK_URL is required outside dev, checked across two fields.
+    // pursekin's shape: TELEGRAM_WEBHOOK_URL is required outside dev, checked across two fields.
     const telegramSchema = type({
       ENV: "'dev' | 'prod'",
       "TELEGRAM_WEBHOOK_URL?": "string",

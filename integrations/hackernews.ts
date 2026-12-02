@@ -35,7 +35,9 @@ export const HACKERNEWS_SEARCH_LIMIT = 100
 
 /** Options for {@link readHackerNewsItemResults}: the story's id or its discussion address. */
 export interface ReadHackerNewsItemResultsOptions extends JsonClientOptions {
+  /** The story's id. */
   id?: number | string
+  /** The story's discussion address, `https://news.ycombinator.com/item?id=<id>`. */
   url?: string
 }
 
@@ -47,10 +49,13 @@ export interface FindHackerNewsStoriesByUrlOptions extends JsonClientOptions {
 
 /** A story that links to the address asked for. */
 export interface HackerNewsStoryRef {
+  /** The story's id. */
   id: number
   /** `https://news.ycombinator.com/item?id=<id>` */
   url: string
+  /** The story's points, or `null` when the answer had none. */
   points: number | null
+  /** The story's comment count, or `null` when the answer had none. */
   comments: number | null
   /** ISO 8601, UTC. */
   createdAt: string

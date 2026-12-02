@@ -59,7 +59,9 @@ export interface RedditClientOptions extends JsonClientOptions {
  * or address.
  */
 export interface ReadRedditPostResultsOptions extends RedditClientOptions {
+  /** The post's id, `1abc2d` or `t3_1abc2d`. */
   id?: string
+  /** The post's address on reddit.com. */
   url?: string
 }
 
@@ -71,6 +73,7 @@ export interface FindRedditPostsByUrlOptions extends RedditClientOptions {
 
 /** A post's {@link ShareResults}, plus the share of its votes that are upvotes (0 to 1). */
 export interface RedditPostResults extends ShareResults {
+  /** The share of votes that are upvotes, 0 to 1, or `null` when Reddit gave none. */
   upvoteRatio: number | null
 }
 
@@ -80,6 +83,7 @@ export interface RedditPostRef {
   id: string
   /** `https://www.reddit.com/r/<subreddit>/comments/<id>/…/` */
   url: string
+  /** The subreddit's name, without `r/`. */
   subreddit: string
   /** ISO 8601, UTC. */
   createdAt: string

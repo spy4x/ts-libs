@@ -37,6 +37,8 @@ export interface LoadRuntimeConfigOptions<S extends Type> {
  *
  * @example
  * ```ts
+ * import { type } from "arktype"
+ *
  * const schema = type({ "env?": "string" }).onUndeclaredKey("delete")
  * const config = await loadRuntimeConfig(schema, { defaults: {} })
  * ```

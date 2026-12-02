@@ -43,15 +43,24 @@
  * ```ts
  * import { createLockout } from "@spy4x/server/lockout"
  * import { createPostgresLockoutStore } from "@spy4x/server/lockout/postgres"
+ * import type { Sql } from "@spy4x/server/db"
+ *
+ * declare const sql: Sql
+ * declare function codeIsValid(userId: number, code: string): Promise<boolean>
+ * declare function tooManyAttempts(waitMs: number): Response
  *
  * const lockout = createLockout({
  *   store: createPostgresLockoutStore({ sql, table: "user_totp", columns: { subject: "user_id" } }),
  * })
  *
- * const waitMs = await lockout.begin(userId)
- * if (waitMs > 0) return tooManyAttempts(waitMs)
- * if (await codeIsValid(userId, code)) await lockout.refund(userId)
- * else await lockout.fail(userId)
+ * export async function checkCode(userId: number, code: string): Promise<Response | boolean> {
+ *   const waitMs = await lockout.begin(userId)
+ *   if (waitMs > 0) return tooManyAttempts(waitMs)
+ *   const valid = await codeIsValid(userId, code)
+ *   if (valid) await lockout.refund(userId)
+ *   else await lockout.fail(userId)
+ *   return valid
+ * }
  * ```
  *
  * **Count first, refund on success.** `begin` counts the check as a failure before the secret is
@@ -74,6 +83,16 @@
  * new device can still be held out.
  *
  * ```ts
+ * import type { Context } from "hono"
+ * import { getCookie, setCookie } from "hono/cookie"
+ * import { createLockout } from "@spy4x/server/lockout"
+ * import { createPostgresLockoutStore } from "@spy4x/server/lockout/postgres"
+ * import type { Sql } from "@spy4x/server/db"
+ *
+ * declare const sql: Sql, env: { LOCKOUT_DEVICE_SECRET: string }
+ * declare function passwordIsValid(name: string, password: string): Promise<boolean>
+ * declare function tooManyAttempts(waitMs: number): Response
+ *
  * const lockout = createLockout({
  *   store: createPostgresLockoutStore({ sql, table: "sign_in_lockouts" }),
  *   devices: {
@@ -82,15 +101,17 @@
  *   },
  * })
  *
- * const check = { device: getCookie(c, "known_device") }
- * const waitMs = await lockout.begin(name, check)
- * if (waitMs > 0) return tooManyAttempts(waitMs)
- * if (await passwordIsValid(name, password)) {
- *   await lockout.refund(name, check)
- *   setCookie(c, "known_device", await lockout.rememberDevice(name), {
- *     httpOnly: true, secure: true, sameSite: "Lax", maxAge: 400 * 24 * 60 * 60,
- *   })
- * } else await lockout.fail(name, check)
+ * export async function signIn(c: Context, name: string, password: string) {
+ *   const check = { device: getCookie(c, "known_device") }
+ *   const waitMs = await lockout.begin(name, check)
+ *   if (waitMs > 0) return tooManyAttempts(waitMs)
+ *   if (await passwordIsValid(name, password)) {
+ *     await lockout.refund(name, check)
+ *     setCookie(c, "known_device", await lockout.rememberDevice(name), {
+ *       httpOnly: true, secure: true, sameSite: "Lax", maxAge: 400 * 24 * 60 * 60,
+ *     })
+ *   } else await lockout.fail(name, check)
+ * }
  * ```
  *
  * The device store is a counters-only store that counts every subject it has not seen: in Postgres,
@@ -134,6 +155,8 @@
  * the same rows the `DELETE` above removes. Add `maxEntries` for a hard bound:
  *
  * ```ts
+ * import { MemoryLockoutStore } from "@spy4x/server/lockout/memory-store"
+ *
  * const store = new MemoryLockoutStore({ quietResetMs: 7 * 24 * 60 * 60_000, maxEntries: 100_000 })
  * ```
  *
@@ -290,6 +313,7 @@ export interface Lockout {
 
 /** Options for {@link createLockout}. Every policy number defaults to {@link DEFAULT_LOCKOUT_POLICY}. */
 export interface LockoutOptions extends Partial<LockoutPolicy> {
+  /** Where failure counts and locks are kept. */
   store: LockoutStore
   /** Defaults to the host clock. */
   clock?: Clock

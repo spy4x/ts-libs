@@ -195,7 +195,9 @@ async function writeFully(file: WritableFileHandle, data: Uint8Array): Promise<v
 
 /** Minimal file handle `writeToFile` needs. A `Deno.FsFile` satisfies it. */
 export interface WritableFileHandle {
+  /** Writes some of `data` and resolves with how many bytes it wrote. */
   write(data: Uint8Array): Promise<number>
+  /** Closes the handle. */
   close(): void
 }
 
@@ -229,9 +231,13 @@ function closeQuietly(file: WritableFileHandle): void {
  * file (`.<uuid>.part` beside the target) behind: give a host both or neither.
  */
 export interface DenoFsHost {
+  /** Reads a whole file. */
   readFile(path: string): Promise<Uint8Array>
+  /** Resolves when the file exists and rejects when it does not. */
   stat(path: string): Promise<unknown>
+  /** Writes a whole file, replacing it. */
   writeFile(path: string, data: Uint8Array): Promise<void>
+  /** Opens a file for writing. */
   open(path: string): Promise<WritableFileHandle>
   /** Creates a directory and its parents. Without it, the running runtime's `mkdirp` is used. */
   mkdir?(path: string): Promise<void>

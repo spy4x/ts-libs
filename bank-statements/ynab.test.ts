@@ -1,4 +1,4 @@
-import { assertEquals, assertRejects } from "@std/assert"
+import { assertEquals, assertRejects, assertStringIncludes } from "@std/assert"
 import { parseYnab } from "./app-exports.ts"
 import { StatementError } from "./statement.ts"
 
@@ -492,6 +492,15 @@ Deno.test("a stored register in a zip reads too", async () => {
   assertEquals(history.entries.map((entry) => entry.amount), [-100])
 })
 
+Deno.test("a stored register whose header declares another size than its data is refused", async () => {
+  // A day over 12 tells the date order, so nothing but the sizes can refuse the file.
+  const file = stored(REGISTER, register([row("Checking", "01/25/2026", "Shop")]))
+  for (const uncompressedSize of [file.data.length - 1, file.data.length + 1]) {
+    const error = await refused(zip([{ ...file, uncompressedSize }]), "malformed")
+    assertStringIncludes(error.message, "declares")
+  }
+})
+
 Deno.test("amounts read in the budget's currency format, in minor units", async () => {
   const cases: [string, string, string, number][] = [
     ["EUR", "1.234,56€", "", -123456],
@@ -544,7 +553,7 @@ Deno.test("a row whose inflow minus outflow passes the largest safe integer is a
   ])
   const history = await parseYnab(csv, { currency: "USD" })
   assertEquals(history.rowErrors, [
-    { line: 2, reason: "inflow minus outflow is over the largest safe amount" },
+    { line: 2, reason: "inflow minus outflow is outside the safe amount range" },
   ])
   assertEquals(history.entries.map((entry) => entry.amount), [Number.MAX_SAFE_INTEGER])
 })

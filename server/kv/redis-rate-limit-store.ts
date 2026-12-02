@@ -17,7 +17,9 @@ import { uuidV7 } from "@spy4x/platform/universal/uuid"
 
 /** The part of {@link RedisKvStore} the store needs. A fake satisfies it in tests. */
 export interface RateLimitRedisScriptStore {
+  /** Runs a Lua `script` with `keys` and `args` and answers its reply. */
   eval(script: string, keys: string[], args?: Array<string | number>): Promise<unknown>
+  /** Deletes `key`. */
   del(key: string): Promise<void>
 }
 

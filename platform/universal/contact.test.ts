@@ -71,6 +71,14 @@ describe("normalizeContactValue", () => {
     expect(normalizeContactValue("facebook", "https://m.facebook.com/myshop.vn")).toBe("myshop.vn")
   })
 
+  it("keeps an Instagram highlight or post link whole, so the user-name check refuses it", () => {
+    for (const link of ["https://instagram.com/s/aGlnaGxpZ2h0", "instagram.com/p/C0abc/"]) {
+      const value = normalizeContactValue("instagram", link)
+      expect(value).toBe(link)
+      expect(contactValueProblemCode("instagram", value)).toBe("instagram")
+    }
+  })
+
   it("reduces a Telegram preview link to the username", () => {
     expect(normalizeContactValue("telegram", "https://t.me/s/my_shop")).toBe("my_shop")
   })
@@ -141,8 +149,13 @@ describe("contactHref", () => {
   })
 
   it("percent-encodes ?, #, & and % in an e-mail address, so the link adds no header", () => {
-    expect(contactHref("email", "a?cc=x@example.com")).toBe("mailto:a%3Fcc=x@example.com")
+    expect(contactHref("email", "a?cc=x@example.com")).toBe("mailto:a%3Fcc%3Dx@example.com")
     expect(contactHref("email", "a%b#c&d@example.com")).toBe("mailto:a%25b%23c%26d@example.com")
+  })
+
+  it("percent-encodes every character RFC 6068 refuses unencoded in the local part", () => {
+    expect(contactHref("email", "a/b={c}|d^e`f@example.com"))
+      .toBe("mailto:a%2Fb%3D%7Bc%7D%7Cd%5Ee%60f@example.com")
   })
 
   it("throws rather than build a javascript: or credential-bearing link", () => {

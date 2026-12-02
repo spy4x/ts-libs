@@ -89,7 +89,9 @@ export interface ProbeFetcher {
 
 /** Timer used for deadlines. Injected so a test never waits on the wall clock. */
 export interface ProbeTimer {
+  /** Calls `handler` once after `ms` milliseconds and returns a handle for `clearTimer`. */
   setTimer: (handler: () => void, ms: number) => ReturnType<typeof setTimeout>
+  /** Cancels a timer `setTimer` started. */
   clearTimer: (handle: ReturnType<typeof setTimeout>) => void
 }
 
@@ -170,6 +172,7 @@ export interface HealthcheckOptions {
 
 /** Deadline exceeded. A distinct class so the probe can tell it from a real network error. */
 export class HealthcheckTimeoutError extends Error {
+  /** An error naming the deadline, `timeoutMs`, that a step exceeded. */
   constructor(timeoutMs: number) {
     super(`healthcheck step exceeded ${timeoutMs}ms`)
     this.name = "HealthcheckTimeoutError"

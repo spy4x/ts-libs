@@ -7,6 +7,7 @@
  * @example A tag colour from a form, and the text colour to draw on it
  * ```ts
  * import { type } from "arktype"
+ * import { contrastRatio, hexColor, readableTextColor } from "@spy4x/platform/universal/color"
  *
  * const tagSchema = type({ name: "string", color: hexColor })
  * readableTextColor("#1d4ed8") // "#ffffff"

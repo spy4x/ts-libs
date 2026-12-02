@@ -7,14 +7,20 @@
  *
  * @example
  * ```ts
+ * import { SortMode, sortTasks } from "@spy4x/tasks/view"
+ * import type { Task } from "@spy4x/tasks/model"
+ *
+ * declare const tasks: Task[]
+ *
  * const byDue = sortTasks(tasks, SortMode.Due, "Europe/Berlin")
  * ```
  *
  * ```ts
- * import { parseTask } from "@spy4x/tasks/model"
+ * import { parseTask, type TaskSource } from "@spy4x/tasks/model"
  * import { SortMode, sortTasks, todayView } from "@spy4x/tasks/view"
  * import { parseQuickAdd } from "@spy4x/tasks/quick-add"
  *
+ * declare const resources: TaskSource[]
  * const zone = "Europe/Berlin"
  * const tasks = resources.map(parseTask).flatMap((result) => result.success ? [result.output] : [])
  *

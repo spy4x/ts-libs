@@ -355,8 +355,9 @@ describe("createChangesPull", () => {
   })
 
   /**
-   * A copy at cursor 4 and a pull whose server answers `answer` to `after=4`, and rejects any
-   * other.
+   * A copy at cursor 4 and a pull whose server answers `answer` to the first request, when it asks
+   * after 4, and rejects every other request, so a pull that does not move forward fails instead
+   * of looping.
    */
   async function pullAnswering(answer: Record<string, unknown>) {
     const copy = createChangesCopy<Rows>({
@@ -365,11 +366,12 @@ describe("createChangesPull", () => {
       indexedDB: new IDBFactory() as unknown as IDBFactory,
     })
     await copy.replace("g1", { notes: [note("a")], tags: [] }, 4)
+    let asked = 0
     const pull = createChangesPull<Rows>({
       kinds,
       copy,
       fetch: (_g, after) =>
-        after === 4
+        after === 4 && ++asked === 1
           ? Promise.resolve({
             status: "changes",
             after: 4,

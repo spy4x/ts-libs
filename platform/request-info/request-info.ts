@@ -28,8 +28,11 @@ import { clientIp, type TrustedProxyHeader, UNKNOWN_CLIENT_IP } from "../rate-li
 
 /** Request metadata worth attaching to a log line or an error report. */
 export interface RequestInfo {
+  /** The context's `requestId` variable, as Hono's `hono/request-id` middleware sets it. */
   requestId?: string
+  /** The client's address, as `clientIp` resolves it. */
   ip?: string
+  /** The request's `user-agent` header. */
   userAgent?: string
 }
 

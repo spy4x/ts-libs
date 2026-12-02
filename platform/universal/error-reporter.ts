@@ -65,6 +65,7 @@ export interface ReportContext {
 
 /** The target of `install`: `window`, or anything with `addEventListener`. */
 export interface ErrorEventTarget {
+  /** Listens for `error` and `unhandledrejection`; `any` because each event has its own type. */
   // deno-lint-ignore no-explicit-any
   addEventListener(type: string, listener: (event: any) => void): void
 }

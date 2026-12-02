@@ -23,6 +23,7 @@
  *
  * @example
  * ```ts
+ * declare const path: string
  * const remote = `cd ${shellQuote(path)} && ls`
  * // path `it's here` → cd 'it'\''s here' && ls
  * ```

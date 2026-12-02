@@ -11,6 +11,7 @@ import type { OutboxEvent, OutboxPublisher } from "./processor.ts"
 
 /** An outbox publisher that only logs each event, for development and smoke tests. */
 export class LoggingOutboxPublisher implements OutboxPublisher {
+  /** Logs `event` and resolves. */
   publish(event: OutboxEvent): Promise<void> {
     console.log(
       `outbox ${event.eventKind} ${event.aggregateType}#${event.aggregateId}` +

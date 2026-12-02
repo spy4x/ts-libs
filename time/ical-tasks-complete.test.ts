@@ -303,6 +303,22 @@ Deno.test(`a date-only start that would move past the year 9999 is refused, not 
   assertRefused(text, CompleteTodoErrorCode.UnusableDate)
 })
 
+Deno.test(`a date-only start that would move before the year 0000 is refused with the reason`, () => {
+  // Completed centuries early and counted from completion, the due date moves back 474 years, and
+  // the start with it. A date before the year 0100 does not read, so the start begins there.
+  const text = vtodo(
+    `DTSTART;VALUE=DATE:01000101`,
+    `DUE;VALUE=DATE:25000101`,
+    `RRULE:FREQ=DAILY`,
+    `X-REPEAT-FROM:COMPLETION`,
+  )
+  const { result, text: after } = complete(text, { now: NOW, timeZone: `UTC` })
+  assert(!result.success, `expected a refusal`)
+  assertEquals(result.error.code, CompleteTodoErrorCode.UnusableDate)
+  assertEquals(result.error.message, `the date would move outside the years 0000 to 9999`)
+  assertEquals(after, serializeIcal(parse(text)), `a refusal leaves the document as it was`)
+})
+
 Deno.test(`a weekly restart from completion that would pass the year 9999 is refused, not thrown`, () => {
   const text = vtodo(
     `DUE;VALUE=DATE:99991201`,

@@ -117,6 +117,47 @@ describe("createClientMetadataFetcher", () => {
     }
   })
 
+  it("refuses a body when the headers took the whole time budget, and cancels it", async () => {
+    let cancelled = false
+    let offset = 0
+    const realNow = Date.now
+    Date.now = () => realNow() + offset
+    try {
+      const source = createClientMetadataFetcher({
+        fetcher: fetcherFor(() => {
+          // The headers arrive just as the 200 ms budget runs out; the body is complete at once.
+          offset = 200
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(JSON.stringify(goodDocument)))
+              controller.close()
+            },
+            cancel() {
+              cancelled = true
+            },
+          })
+          return new Response(body, { headers: { "content-type": "application/json" } })
+        }),
+        resolver: publicResolver,
+        timeoutMs: 200,
+      })
+      expect(await source.load(CLIENT_ID)).toBeUndefined()
+      expect(cancelled).toBe(true)
+    } finally {
+      Date.now = realNow
+    }
+  })
+
+  it("refuses a JSON answer with no body", async () => {
+    const source = createClientMetadataFetcher({
+      fetcher: fetcherFor(() =>
+        new Response(null, { headers: { "content-type": "application/json" } })
+      ),
+      resolver: publicResolver,
+    })
+    expect(await source.load(CLIENT_ID)).toBeUndefined()
+  })
+
   it("refuses a document whose client_id is not its own URL", async () => {
     const fetcher = fetcherFor(() => json({ ...goodDocument, client_id: "https://evil.example/c" }))
     const source = createClientMetadataFetcher({ fetcher, resolver: publicResolver })
