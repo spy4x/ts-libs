@@ -338,6 +338,13 @@ describe("startOfWeek", () => {
     expect(() => startOfWeek("2026-02-30")).toThrow()
   })
 
+  it("rejects a first weekday that is not a whole number from 1 to 7", () => {
+    for (const firstWeekday of [0, 8, 9, -1, 1.5, NaN]) {
+      expect(() => startOfWeek("2026-06-03", firstWeekday)).toThrow(RangeError)
+      expect(() => monthFirstWeekday("2026-06-03", firstWeekday)).toThrow(RangeError)
+    }
+  })
+
   it("answers a year-0000 date for a week that opens before 0001-01-01", () => {
     expect(startOfWeek("0001-01-02", 7)).toBe("0000-12-31")
     expect(() => startOfWeek("0000-01-01")).toThrow()

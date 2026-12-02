@@ -1,5 +1,6 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
+import { FakeTime } from "@std/testing/time"
 import {
   createTelegramWebhookHandler,
   pollTelegramUpdates,
@@ -8,6 +9,7 @@ import {
   type TelegramConversationStore,
   type TelegramUpdate,
 } from "./telegram.ts"
+import { abortableSleep } from "./telegram-client.ts"
 
 const TOKEN = `123456:TEST-token_not-real`
 const SECRET = `webhook-secret_1`
@@ -158,6 +160,100 @@ describe(`TelegramClient`, () => {
     const result = await client.getMe()
     expect(result).toMatchObject({ ok: false, code: `redirected`, status: 302 })
     expect(calls.length).toBe(1)
+  })
+
+  it(`names the method it refuses to call`, async () => {
+    const { client, calls } = fakeTelegram()
+    const result = await client.call(`send message`)
+    expect(result).toEqual({
+      ok: false,
+      code: `invalid_response`,
+      message: `"send message" is not a Bot API method name`,
+      attempts: 0,
+    })
+    expect(calls.length).toBe(0)
+  })
+
+  it(`quotes at most 64 characters of a method name it refuses`, async () => {
+    const { client, calls } = fakeTelegram()
+    const result = await client.call(`${"a".repeat(64)} and more`)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.message).toBe(`${JSON.stringify("a".repeat(64))} is not a Bot API method name`)
+    expect(calls.length).toBe(0)
+  })
+
+  it(`ends a wait whose injected sleep throws at once, and leaves no abort listener behind`, async () => {
+    const signal = new AbortController().signal
+    let listeners = 0
+    const add = signal.addEventListener.bind(signal)
+    const remove = signal.removeEventListener.bind(signal)
+    signal.addEventListener = (...args: Parameters<typeof add>) => (listeners++, add(...args))
+    signal.removeEventListener = (
+      ...args: Parameters<typeof remove>
+    ) => (listeners--, remove(...args))
+    await abortableSleep(30_000, signal, () => {
+      throw new Error(`sleep failed`)
+    })
+    expect(listeners).toBe(0)
+  })
+
+  /** A 429 asking for a 30s wait, so a call that is not cut short would take that long. */
+  const tooManyRequests = () =>
+    Promise.resolve(Response.json(
+      {
+        ok: false,
+        error_code: 429,
+        description: `Too Many Requests`,
+        parameters: { retry_after: 30 },
+      },
+      { status: 429 },
+    ))
+
+  it(`ends at once when aborted while it waits to retry, leaving no timer behind`, async () => {
+    const controller = new AbortController()
+    let requests = 0
+    const client = new TelegramClient({ token: TOKEN }, {
+      fetcher: () => (requests++, tooManyRequests()),
+      // Runs once the wait has started, the way a person cancels during it.
+      onDelay: () => queueMicrotask(() => controller.abort()),
+    })
+    // Tracks the retry wait's timer: the test runner does not report one left pending.
+    const pendingWaits = new Set<number>()
+    const { setTimeout: realSet, clearTimeout: realClear } = globalThis
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      const id = realSet(fn, ms)
+      if ((ms ?? 0) >= 20_000) pendingWaits.add(id)
+      return id
+    }) as typeof setTimeout
+    globalThis.clearTimeout = (id?: number) => {
+      pendingWaits.delete(id!)
+      realClear(id)
+    }
+    try {
+      const startedAt = Date.now()
+      const result = await client.call(`getMe`, {}, { signal: controller.signal })
+      // One request went out; the attempt that only saw the abort sent nothing and is not counted.
+      expect(result).toMatchObject({ ok: false, code: `aborted`, attempts: 1 })
+      expect(requests).toBe(1)
+      // Five seconds of slack for a loaded machine, against a 30-second retry wait.
+      expect(Date.now() - startedAt).toBeLessThan(5_000)
+      expect(pendingWaits.size).toBe(0)
+    } finally {
+      globalThis.setTimeout = realSet
+      globalThis.clearTimeout = realClear
+    }
+  })
+
+  it(`ends when aborted during an injected retry wait that never finishes`, async () => {
+    const controller = new AbortController()
+    const client = new TelegramClient({ token: TOKEN }, {
+      fetcher: tooManyRequests,
+      sleep: () => new Promise(() => {}),
+      onDelay: () => queueMicrotask(() => controller.abort()),
+    })
+    const result = await client.call(`getMe`, {}, { signal: controller.signal })
+    expect(result).toMatchObject({ ok: false, code: `aborted` })
   })
 
   it(`throws on a malformed token without quoting it`, () => {
@@ -397,6 +493,58 @@ describe(`TelegramBot conversations`, () => {
     expect(values.size).toBe(0)
   })
 
+  it(`drops a saved state whose step is a name every object inherits, such as constructor`, async () => {
+    const { store, values } = memoryStore()
+    values.set(
+      `telegram:conversation:42:7`,
+      JSON.stringify({ name: `rename`, step: `constructor`, data: {} }),
+    )
+    const { bot } = renameBot(store)
+    expect(await bot.handleUpdate(textUpdate(`hello`))).toBe(false)
+    expect(values.size).toBe(0)
+  })
+
+  it(`refuses a next step named constructor`, async () => {
+    const { store } = memoryStore()
+    const bot = new TelegramBot({ client: fakeTelegram().client, conversations: { store } })
+      .command(`go`, (ctx) => ctx.conversation.start(`flow`))
+      .conversation(`flow`, { first: () => ({ step: `constructor` }) })
+    await bot.handleUpdate(textUpdate(`/go`))
+    await expect(bot.handleUpdate(textUpdate(`answer`))).rejects.toThrow(
+      `Conversation "flow" has no step "constructor"`,
+    )
+  })
+
+  it(`gives two answers sent at once each their own step`, async () => {
+    const { store } = memoryStore()
+    const { bot, calls } = renameBot(store)
+    await bot.handleUpdate(textUpdate(`/rename`))
+    await Promise.all([
+      bot.handleUpdate(textUpdate(`Budget`)),
+      bot.handleUpdate(textUpdate(`yes`)),
+    ])
+    expect(calls.map((call) => call.params.text)).toEqual([
+      `New name?`,
+      `Sure? yes or no`,
+      `Renamed to Budget`,
+    ])
+  })
+
+  it(`runs a person's next update after the previous one threw`, async () => {
+    const { client } = fakeTelegram()
+    const seen: string[] = []
+    const bot = new TelegramBot({ client })
+      .command(`fail`, () => Promise.reject(new Error(`boom`)))
+      .text((ctx) => void seen.push(ctx.text ?? ``))
+    const [failed, next] = await Promise.allSettled([
+      bot.handleUpdate(textUpdate(`/fail`)),
+      bot.handleUpdate(textUpdate(`after`)),
+    ])
+    expect(failed.status).toBe(`rejected`)
+    expect(next).toEqual({ status: `fulfilled`, value: true })
+    expect(seen).toEqual([`after`])
+  })
+
   it(`refuses to register a conversation without a store`, () => {
     const bot = new TelegramBot({ client: fakeTelegram().client })
     expect(() => bot.conversation(`rename`, { name: () => ({ done: true }) })).toThrow(
@@ -424,8 +572,9 @@ describe(`pollTelegramUpdates`, () => {
     while (calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 0))
     controller.abort()
     await loop
-    // Without the abort the call would hang until its 40s timeout.
-    expect(Date.now() - started).toBeLessThan(900)
+    // Five seconds of slack for a loaded machine; without the abort the call would hang until its
+    // 40s timeout.
+    expect(Date.now() - started).toBeLessThan(5_000)
     expect(calls.length).toBe(1)
     expect(calls[0].params.timeout).toBe(30)
     expect(errors).toEqual([])
@@ -437,9 +586,10 @@ describe(`pollTelegramUpdates`, () => {
       Response.json({ ok: false, error_code: 409, description: `Conflict` }, { status: 409 })
     )
     const errors: unknown[] = []
-    const started = Date.now()
-    // The real wait: the first backoff is 1s, and the abort comes 20ms into it.
-    await pollTelegramUpdates({
+    using time = new FakeTime()
+    let stopped = false
+    // The first backoff is 1s, and the abort comes 20ms into it.
+    const loop = pollTelegramUpdates({
       client,
       signal: controller.signal,
       onUpdate: () => {},
@@ -447,8 +597,11 @@ describe(`pollTelegramUpdates`, () => {
         errors.push(error)
         setTimeout(() => controller.abort(), 20)
       },
-    })
-    expect(Date.now() - started).toBeLessThan(900)
+    }).then(() => stopped = true)
+    // Half a second in steps of 10 ms, so the failed call's retries settle before the clock moves.
+    for (let step = 0; step < 50 && !stopped; step++) await time.tickAsync(10)
+    expect(stopped).toBe(true)
+    await loop
     expect(errors.map(String)).toEqual([`Error: Telegram getUpdates failed: http_error: Conflict`])
   })
 

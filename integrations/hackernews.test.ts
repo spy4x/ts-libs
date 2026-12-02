@@ -87,6 +87,20 @@ Deno.test("refuses a bad id or address without a request", async () => {
   assertEquals(calls.length, 0)
 })
 
+Deno.test("reads the hit with the asked id, not the first hit the index answers", async () => {
+  const { fetcher } = stub(() =>
+    json({ hits: [hit(999, null), hit(5, null, { points: 7, num_comments: 2 })] })
+  )
+  const result = await readHackerNewsItemResults({ id: 5, fetch: fetcher })
+  assertEquals(result.output, { views: null, reactions: null, comments: 2, score: 7 })
+})
+
+Deno.test("answers null when the only hit has another id", async () => {
+  const { fetcher } = stub(() => json({ hits: [hit(999, null)] }))
+  const result = await readHackerNewsItemResults({ id: 5, fetch: fetcher })
+  assertEquals(result, { success: true, output: null, error: "" })
+})
+
 Deno.test("answers null when the index has no such story", async () => {
   const { fetcher } = stub(() => json({ hits: [] }))
   const result = await readHackerNewsItemResults({ id: 5, fetch: fetcher })
@@ -131,6 +145,13 @@ Deno.test("does not retry a 4xx other than 429", async () => {
   const result = await readHackerNewsItemResults({ id: 5, fetch: fetcher, sleep: recorder().sleep })
   assertStringIncludes(result.error, "HTTP 400")
   assertEquals(calls.length, 1)
+})
+
+Deno.test("keeps the text of an error reply out of the message", async () => {
+  const marker = "PROVIDER-TEXT-7f3a"
+  const { fetcher } = stub(() => json({ error: marker, message: marker }, 400))
+  const result = await readHackerNewsItemResults({ id: 5, fetch: fetcher, sleep: recorder().sleep })
+  assertEquals(result.error, "hacker news answered HTTP 400")
 })
 
 Deno.test("finds the stories of an address, ignoring scheme, trailing slash and utm tags", async () => {

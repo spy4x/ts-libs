@@ -55,6 +55,32 @@ function translator(
   return { ...translate, missing }
 }
 
+/** Run `body` and list the locale of every `Intl.PluralRules` and `Intl.NumberFormat` it built. */
+function countIntl(body: () => void): { plural: string[]; number: string[] } {
+  const made = { plural: [] as string[], number: [] as string[] }
+  const { PluralRules, NumberFormat } = Intl
+  const intl = Intl as { PluralRules: unknown; NumberFormat: unknown }
+  intl.PluralRules = class extends PluralRules {
+    constructor(locales?: string, options?: Intl.PluralRulesOptions) {
+      super(locales, options)
+      made.plural.push(String(locales))
+    }
+  }
+  intl.NumberFormat = class extends NumberFormat {
+    constructor(locales?: string, options?: Intl.NumberFormatOptions) {
+      super(locales, options)
+      made.number.push(String(locales))
+    }
+  }
+  try {
+    body()
+  } finally {
+    intl.PluralRules = PluralRules
+    intl.NumberFormat = NumberFormat
+  }
+  return made
+}
+
 describe("createTranslator", () => {
   it("returns English text and English plurals with grouped numbers", () => {
     const { t, missing } = translator("en")
@@ -123,6 +149,32 @@ describe("createTranslator", () => {
     const { t, missing } = translator("ru", { "notes.count": { ...ru["notes.count"], many: "" } })
     expect(t("notes.count", { count: 5 })).toBe("5 notes")
     expect(missing).toEqual(["ru:notes.count"])
+  })
+
+  it("falls back to English for a plural translation with no forms", () => {
+    const { t, missing } = translator("ru", { "notes.count": {} })
+    expect(t("notes.count", { count: 5 })).toBe("5 notes")
+    expect(missing).toEqual(["ru:notes.count"])
+  })
+
+  it("builds one plural rule and one number format for a locale in any letter case", () => {
+    const made = countIntl(() => {
+      translator("it-CH").t("notes.count", { count: 2 })
+      translator("it-ch").t("notes.count", { count: 2 })
+      translator("IT-ch").t("notes.count", { count: 2 })
+    })
+    expect(made).toEqual({ plural: ["it-CH"], number: ["it-CH"] })
+  })
+
+  it("forgets the oldest locale once many locales have been used", () => {
+    const locales = Array.from({ length: 100 }, (_, index) => `en-x-cache${index}`)
+    const made = countIntl(() => {
+      for (const locale of [...locales, locales[0]]) {
+        translator(locale).t("notes.count", { count: 2 })
+      }
+    })
+    expect(made.plural).toEqual([...locales, locales[0]])
+    expect(made.number).toEqual([...locales, locales[0]])
   })
 
   it("treats prototype names as unknown keys and unknown values", () => {
@@ -219,6 +271,16 @@ describe("createTranslator", () => {
       { tag: "a", text: "\u2068Q3 plan\u2069" },
       " الآن",
     ])
+  })
+
+  it("wraps a value the caller already isolated only once, in Arabic", () => {
+    const { t } = createTranslator<"by">({
+      language: "ar",
+      catalogs: [{ source: { by: "By {name}" }, translation: { by: "كتبه {name}" } }],
+    })
+    expect(t("by", { name: "\u2068Team (EU)\u2069" })).toBe("كتبه \u2068Team (EU)\u2069")
+    expect(t("by", { name: "\u2068a\u2069b\u2069" })).toBe("كتبه \u2068\u2068a\u2069b\u2069\u2069")
+    expect(t("by", { name: "\u2068\u2067a\u2069" })).toBe("كتبه \u2068\u2068\u2067a\u2069\u2069")
   })
 
   it("leaves inserted values unwrapped in English", () => {

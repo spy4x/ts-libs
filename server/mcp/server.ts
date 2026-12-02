@@ -21,10 +21,18 @@ export const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = [
   ...LEGACY_PROTOCOL_VERSIONS,
 ]
 
-/** The one revision with JSON-RPC batches: added in 2025-03-26, removed in 2025-06-18. */
+/**
+ * The one revision with JSON-RPC batches: added in 2025-03-26, removed in 2025-06-18.
+ *
+ * @deprecated Removed in 2.0; internal.
+ */
 export const BATCH_PROTOCOL_VERSION = "2025-03-26"
 
-/** Most messages one batch may hold; a larger batch is refused whole, before any is run. */
+/**
+ * Most messages one batch may hold; a larger batch is refused whole, before any is run.
+ *
+ * @deprecated Removed in 2.0; internal.
+ */
 export const MAX_BATCH_SIZE = 20
 
 /** The `_meta` key a 2026-07-28 request names its revision with. */
@@ -36,9 +44,15 @@ const META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 /**
  * How long a client may cache `server/discover` and `tools/list`. Zero, because a deploy can change
  * the tool list at any time and the list call is cheap.
+ *
+ * @deprecated Removed in 2.0; internal.
  */
 export const CACHE_TTL_MS = 0
-/** `private`, because a tool list may depend on who is asking. */
+/**
+ * `private`, because a tool list may depend on who is asking.
+ *
+ * @deprecated Removed in 2.0; internal.
+ */
 export const CACHE_SCOPE = "private"
 
 /** JSON-RPC and MCP error codes this handler answers with. */
@@ -55,36 +69,53 @@ export enum McpErrorCode {
 
 /** A JSON-RPC error object. */
 export interface JsonRpcError {
+  /** The JSON-RPC error code, such as `-32602` for invalid params. */
   code: number
+  /** A short description of the error. */
   message: string
+  /** Further detail, such as validation problems. */
   data?: unknown
 }
 
 /** A JSON-RPC response: `result` on success, `error` on failure. */
 export interface JsonRpcResponse {
+  /** Always `"2.0"`. */
   jsonrpc: "2.0"
+  /** The id of the request this answers; null when it could not be read. */
   id: string | number | null
+  /** The answer, on success. */
   result?: unknown
+  /** The error, on failure. */
   error?: JsonRpcError
 }
 
 /** A JSON Schema describing an object, as MCP requires for `inputSchema` and `outputSchema`. */
 export interface JsonSchemaObject {
+  /** Always `"object"`. */
   type: "object"
+  /** The schema of each property. */
   properties?: Record<string, unknown>
+  /** The properties that must be present. */
   required?: string[]
+  /** Whether, or how, other properties are allowed. */
   additionalProperties?: unknown
+  /** Any other JSON Schema keyword. */
   [keyword: string]: unknown
 }
 
 /** A tool as `tools/list` shows it. */
 export interface McpToolDefinition {
+  /** The tool's name in `tools/list` and `tools/call`. */
   name: string
+  /** A human-readable name for clients that show one. */
   title?: string
+  /** What the tool does, for the model. */
   description?: string
+  /** The schema the call's `arguments` must match. */
   inputSchema: JsonSchemaObject
   /** When set, a successful call also returns its value as `structuredContent`. */
   outputSchema?: JsonSchemaObject
+  /** MCP tool annotations, such as `readOnlyHint`. */
   annotations?: Record<string, unknown>
 }
 
@@ -96,7 +127,9 @@ export type McpToolFn<C> = (args: Record<string, unknown>, context: C) => unknow
 
 /** Who the server says it is. */
 export interface McpServerInfo {
+  /** The server's name. */
   name: string
+  /** The server's version. */
   version: string
   /** Shown to the model by clients that support it. */
   instructions?: string
@@ -107,6 +140,7 @@ export interface McpServerInfo {
  * stdio loop keeps one per process, and the HTTP handler builds one per request from its headers.
  */
 export interface McpSession {
+  /** The protocol revision `initialize` agreed on, unset before it ran. */
   protocolVersion?: string
 }
 
@@ -114,6 +148,7 @@ export interface McpSession {
 export interface McpHandleOptions<C> {
   /** Handed to every tool function, such as the authenticated principal. */
   context?: C
+  /** The connection's legacy state, which `initialize` writes and later messages read. */
   session?: McpSession
 }
 
@@ -138,7 +173,19 @@ class RpcFailure extends Error {
   }
 }
 
-type Json = Record<string, unknown>
+/** A parsed JSON object. */
+interface Json {
+  [key: string]: unknown
+}
+
+/** 2026-07-28 has no batches, so an item that names that revision is refused inside one. */
+const MODERN_IN_BATCH = "A 2026-07-28 request cannot be part of a batch"
+
+/** True for a message whose `params._meta` names its revision: a 2026-07-28 request. */
+function isModern(message: unknown): message is Json & { params: { _meta: Json } } {
+  return isObject(message) && isObject(message.params) && isObject(message.params._meta) &&
+    META_PROTOCOL_VERSION in message.params._meta
+}
 
 /**
  * Create an MCP server that speaks 2026-07-28 statelessly and the `initialize` handshake of the
@@ -159,9 +206,15 @@ export function createMcpServer<C = undefined>(info: McpServerInfo): McpServer<C
     try {
       const value = await tool.fn(args as Json, context)
       const failed = isObject(value) && typeof value.error === "string"
-      const result: Json = { content: [text(JSON.stringify(value) ?? "null")] }
+      const serialized = JSON.stringify(value)
+      const result: Json = { content: [text(serialized ?? "null")] }
       if (failed) result.isError = true
-      else if (tool.definition.outputSchema) result.structuredContent = value
+      else if (tool.definition.outputSchema) {
+        // MCP wants an object here. Judged on the JSON the client gets, so an array, `null`, a
+        // scalar or a `Date` (sent as a string) stays in the text only.
+        const sent = serialized === undefined ? undefined : JSON.parse(serialized)
+        if (isObject(sent)) result.structuredContent = sent
+      }
       return result
     } catch (err) {
       return { content: [text(err instanceof Error ? err.message : String(err))], isError: true }
@@ -243,8 +296,8 @@ export function createMcpServer<C = undefined>(info: McpServerInfo): McpServer<C
     }
     const params = isObject(message.params) ? message.params : {}
     try {
-      const result = isObject(params._meta) && META_PROTOCOL_VERSION in params._meta
-        ? await modern(message.method, params, params._meta, context)
+      const result = isModern(message)
+        ? await modern(message.method, params, params._meta as Json, context)
         : await legacy(message.method, params, context, session)
       return { jsonrpc: "2.0", id, result }
     } catch (err) {
@@ -270,7 +323,10 @@ export function createMcpServer<C = undefined>(info: McpServerInfo): McpServer<C
       }
       const answers: JsonRpcResponse[] = []
       for (const item of message) {
-        const answer = await handleOne(item, context as C, session)
+        // A notification is never answered, so only a request of that revision gets the error.
+        const answer = isModern(item) && "id" in item
+          ? rpcError(isId(item.id) ? item.id : null, McpErrorCode.InvalidRequest, MODERN_IN_BATCH)
+          : await handleOne(item, context as C, session)
         if (answer) answers.push(answer)
       }
       return answers.length > 0 ? answers : undefined

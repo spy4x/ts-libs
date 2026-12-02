@@ -58,6 +58,14 @@
  * own error shape without a `try`/`catch` of its own:
  *
  * ```ts
+ * import type { Context } from "hono"
+ * import { readJsonBody } from "@spy4x/server/http/bounded-body"
+ *
+ * declare const c: Context
+ * declare class NoteError extends Error { // the app's own error class
+ *   constructor(code: string, message: string)
+ * }
+ *
  * const body = await readJsonBody(c, {
  *   maxBytes: 64 * 1024,
  *   requireJsonContentType: true,
@@ -74,11 +82,17 @@
  * client sent: validate it before use.
  *
  * ```ts
- * try {
- *   const form = await readFormBody(request, { maxBytes: 256 * 1024 })
- * } catch (error) {
- *   if (error instanceof HTTPException) return new Response(error.message, { status: error.status })
- *   throw error
+ * import { HTTPException } from "hono/http-exception"
+ * import { readFormBody } from "@spy4x/server/http/bounded-body"
+ *
+ * export async function handle(request: Request): Promise<Response> {
+ *   try {
+ *     const form = await readFormBody(request, { maxBytes: 256 * 1024 })
+ *     return new Response(`got ${[...form.keys()].length} fields`)
+ *   } catch (error) {
+ *     if (error instanceof HTTPException) return new Response(error.message, { status: error.status })
+ *     throw error
+ *   }
  * }
  * ```
  *
@@ -188,6 +202,14 @@ function isJsonContentType(header: string | null): boolean {
  * A route whose errors have their own class passes `toError` and gets that class thrown instead:
  *
  * ```ts
+ * import type { Context } from "hono"
+ * import { readJsonBody } from "@spy4x/server/http/bounded-body"
+ *
+ * declare const c: Context
+ * declare class NoteError extends Error { // the app's own error class
+ *   constructor(code: string, message: string)
+ * }
+ *
  * const body = await readJsonBody(c, {
  *   maxBytes: 64 * 1024,
  *   requireJsonContentType: true,
@@ -282,8 +304,8 @@ export const FORM_BODY_INVALID = "Request body is not a form"
  * `timeoutMs`.
  * @throws {HTTPException} 400 ({@link FORM_BODY_INVALID}) when the request has no `content-type`,
  * names a type that is not a form, or its body does not parse as that form.
- * @throws TypeError when the body was already read: that is a mistake in the server, not in the
- * request, so it is not turned into a 400.
+ * @throws TypeError when the body was already read, or another reader holds its stream: that is a
+ * mistake in the server, not in the request, so it is not turned into a 400.
  * @throws Any other error unchanged, such as the `RangeError` for a `maxBytes` that is not a
  * positive finite number (`0`, a negative value, `NaN` or `Infinity`), which Hono answers with 500,
  * not 413, because the cap is the server's mistake.
@@ -292,7 +314,10 @@ export async function readFormBody(
   request: Request,
   options: BodyReadOptions = {},
 ): Promise<FormData> {
-  if (request.bodyUsed) throw new TypeError("readFormBody: the request body was already read")
+  // A locked body is being read elsewhere: as much the server's mistake as one read to the end.
+  if (request.bodyUsed || request.body?.locked) {
+    throw new TypeError("readFormBody: the request body was already read")
+  }
   try {
     return await parseBoundedFormData(request, options)
   } catch (error) {

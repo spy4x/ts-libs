@@ -163,6 +163,27 @@ describe("searchEntries", () => {
   it("returns nothing for an unrelated query", () => {
     expect(searchEntries("xylophone", entries)).toEqual([])
   })
+
+  it("keeps the vowel signs of Devanagari words, so different words do not match", () => {
+    const entries = [{ label: "कि" }, { label: "का" }, { label: "काम" }]
+    expect(searchEntries("का", entries).map((m) => [m.entry.label, m.how])).toEqual([
+      ["का", "exact"],
+      ["काम", "prefix"],
+    ])
+    expect(searchEntries("कि", entries).map((m) => m.entry.label)).toEqual(["कि"])
+  })
+
+  it("finds Arabic and Hebrew labels written with vowel marks from a query without them", () => {
+    expect(searchEntries("كتب", [{ label: "كَتَبَ" }]).map((m) => m.how)).toEqual(["exact"])
+    expect(searchEntries("שלום", [{ label: "שָׁלוֹם" }]).map((m) => m.how)).toEqual(["exact"])
+  })
+
+  it("reads a mark after an emoji, a digit or a space as a separator", () => {
+    expect(searchEntries("❤️ cats", [{ label: "cats" }]).map((m) => m.how)).toEqual(["exact"])
+    expect(searchEntries("favourites", [{ label: "❤️ Favourites" }]).map((m) => m.how))
+      .toEqual(["exact"])
+    expect(searchEntries("1\u0301", [{ label: "1" }]).map((m) => m.how)).toEqual(["exact"])
+  })
 })
 
 describe("swapLayout", () => {
@@ -190,6 +211,12 @@ describe("cyrillicToLatin", () => {
 
   it("passes Latin letters and digits through unchanged", () => {
     expect(cyrillicToLatin("gosuslugi 2024")).toBe("gosuslugi 2024")
+  })
+
+  it("leaves the Serbian and Macedonian letters, which only asciiSlug spells", () => {
+    expect(cyrillicToLatin("ђак јеж љубав њива ћерка џеп ѕвезда")).toBe(
+      "ђak јezh љubav њiva ћerka џep ѕvezda",
+    )
   })
 
   it("passes unfolded й and ё through unchanged", () => {

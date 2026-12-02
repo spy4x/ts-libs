@@ -32,6 +32,7 @@ export enum QuickAddSpanKind {
 
 /** One recognised token, as a half-open range of UTF-16 offsets into the original line. */
 export interface QuickAddSpan {
+  /** What the token sets: a tag, a context, a date, a priority or a time. */
   kind: QuickAddSpanKind
   /** Offset of the first character of the token in the line. */
   start: number
@@ -57,7 +58,9 @@ export interface QuickAddResult {
   tags: string[]
   /** `@context` names without the `@`, nested as `work/meetings`; case-insensitively unique. */
   contexts: string[]
+  /** When the task is due, when the line named a date or a time. */
   due?: QuickAddDue
+  /** The priority, when the line named one. */
   priority?: QuickAddPriority
   /** Every recognised token, in order of appearance. */
   spans: QuickAddSpan[]

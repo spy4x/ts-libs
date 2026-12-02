@@ -1,11 +1,10 @@
 /**
  * Wire protocol for a hint-only socket.
  *
- * Originally (ADR 001) the socket was a hint lane and nothing here could mutate anything. ADR 002
- * (both ADRs are spy4x/seed's, `docs/decisions/001-*.md` and `002-realtime-transport-and-sync.md`)
- * moves every non-auth call onto the socket, so the protocol now carries request and response
- * frames. It still does not dispatch, validate a payload or authorize: the envelope is the
- * library's, the meaning of `name` and `payload` is the host's.
+ * Originally the socket was a hint lane and nothing here could mutate anything. Every call but
+ * sign-in now goes over the socket too, so the protocol carries request and response frames. It
+ * still does not dispatch, validate a payload or authorize: the envelope is the library's, the
+ * meaning of `name` and `payload` is the host's.
  *
  * Two rules follow, and both are visible in the shapes below:
  *
@@ -70,9 +69,11 @@ import {
 } from "@spy4x/validation"
 import {
   errorExtras,
+  isReceivableReason,
   REALTIME_ERROR_CODES,
   type RealtimeErrorCode,
   type RealtimeRequestErrorOptions,
+  REASON_MAX_LENGTH,
 } from "./errors.ts"
 
 /** A client liveness frame. */
@@ -143,10 +144,9 @@ export interface ServerAckMessage {
  * A hint that a group moved to `sequence`. Carries no entity payload by design — the payload is what
  * the REST pull returns.
  *
- * `aggregate` is optional so the minimal frame the design doc specifies
- * (`sync.hint { groupId, sequence }`, `docs/design/realtime-websockets.md:90`) decodes here too. It
- * is an addition, not a requirement: a server that routes by aggregate server-side does not have to
- * name it on the wire.
+ * `aggregate` is optional so a minimal hint that carries only `groupId` and `sequence` decodes here
+ * too. It is an addition, not a requirement: a server that routes by aggregate server-side does not
+ * have to name it on the wire.
  */
 export interface ChangeHint {
   groupId: string
@@ -271,7 +271,7 @@ export const serverMessageSchema: Type<ServerMessage> = type({
     code: type.enumerated(...REALTIME_ERROR_CODES),
     message: errorMessageSchema,
     "details?": "unknown",
-    "reason?": "string <= 128",
+    "reason?": type.string.atMostLength(REASON_MAX_LENGTH),
     "fields?": fieldErrorsSchema,
   }),
 )
@@ -431,6 +431,10 @@ export function isChangeHint(message: WireMessage): message is ServerHintMessage
  * `decode` treats an unparsable frame, and a frame that is not one of the known kinds, as a
  * rejection with a reason string — the caller drops it and counts it. A transport that guesses at a
  * malformed frame is a transport that can act on it.
+ *
+ * One exception: a `server.error` frame whose `reason` or `fields` is malformed (a `reason` that is
+ * empty or over 128 characters included) is kept without that detail, so the call still gets its
+ * code and message instead of waiting for its timeout.
  */
 export function createJsonCodec(): MessageCodec {
   return {
@@ -454,7 +458,7 @@ export function createJsonCodec(): MessageCodec {
       } catch (error) {
         return { ok: false, reason: `frame is not JSON: ${describeError(error)}` }
       }
-      const parsed = wireMessageSchema(json)
+      const parsed = wireMessageSchema(withoutBadErrorExtras(json))
       if (parsed instanceof type.errors) {
         return { ok: false, reason: redactIssues(parsed).summary }
       }
@@ -465,6 +469,20 @@ export function createJsonCodec(): MessageCodec {
       return { ok: true, message: parsed }
     },
   }
+}
+
+/**
+ * A received `server.error` frame without the `reason` or `fields` that break the protocol (an
+ * empty `reason` included), so a malformed detail costs only that detail: dropping the whole frame
+ * would leave the call waiting for its timeout. Any other value comes back as it is.
+ */
+function withoutBadErrorExtras(json: unknown): unknown {
+  if (typeof json !== "object" || json === null || Array.isArray(json)) return json
+  const frame: Record<string, unknown> = { ...json }
+  if (frame.kind !== "server.error") return json
+  if ("reason" in frame && !isReceivableReason(frame.reason)) delete frame.reason
+  if ("fields" in frame && !fieldErrorsSchema.allows(frame.fields)) delete frame.fields
+  return frame
 }
 
 /** Snapshot of the cursors a handshake advertises, in wire form. */

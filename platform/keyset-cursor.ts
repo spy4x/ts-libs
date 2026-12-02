@@ -12,6 +12,11 @@
  *
  * @example Note list cursor bound to the user and the group
  * ```ts
+ * declare const cookieSecret: string
+ * declare const groupId: string
+ * declare const lastRow: UpdatedAtIdPageKey // the last note on this page
+ * class NoteError extends Error {}
+ *
  * const notes = await createKeysetCursorCodec({
  *   secret: cookieSecret,
  *   purpose: "notes.list",

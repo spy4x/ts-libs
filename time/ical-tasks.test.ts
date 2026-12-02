@@ -513,6 +513,12 @@ Deno.test("newTodo builds a document from the caller's uid, clock and PRODID and
   )
 })
 
+Deno.test("newTodo escapes a comma or semicolon in PRODID, as for any text value", () => {
+  const made = newTodo({ summary: "a" }, { uid: "1", now: NOW, prodid: "-//Acme, Inc.//App;1//EN" })
+  assert(made.success)
+  assert(serializeIcal(made.output).includes("PRODID:-//Acme\\, Inc.//App\\;1//EN\r\n"))
+})
+
 Deno.test("newTodo can create a completed task, and refuses a bad uid or a zoned date", () => {
   const options = { uid: "u1", now: NOW, prodid: "-//Example//EN" }
   const done = newTodo({ summary: "x", status: TodoStatus.Completed }, options)
@@ -594,6 +600,63 @@ Deno.test("patchEvent setting an end replaces DURATION and refuses an end of a d
     now: NOW,
   })
   assertEquals(both.error?.code, IcalErrorCode.InvalidValue)
+})
+
+Deno.test("patchEvent refuses to move the start after the end, or the end before the start", () => {
+  const text =
+    "BEGIN:VEVENT\r\nUID:1\r\nDTSTART:20261009T100000Z\r\nDTEND:20261009T110000Z\r\nEND:VEVENT\r\n"
+  const root = parse(text)
+  const late = patchEvent(root, { start: utc("2026-10-09", "12:00:00") }, { now: NOW })
+  assertEquals(late.error?.code, IcalErrorCode.InvalidValue)
+  const early = patchEvent(root, { end: utc("2026-10-09", "09:00:00") }, { now: NOW })
+  assertEquals(early.error?.code, IcalErrorCode.InvalidValue)
+  assertEquals(serializeIcal(root), serializeIcal(parse(text)))
+  const both = patchEvent(root, {
+    start: utc("2026-10-09", "12:00:00"),
+    end: utc("2026-10-09", "13:00:00"),
+  }, { now: NOW })
+  assert(both.success)
+})
+
+Deno.test("patchEvent compares a floating start with a zoned end in the end's zone", () => {
+  const text = "BEGIN:VEVENT\r\nUID:1\r\nDTSTART:20261009T100000\r\n" +
+    "DTEND;TZID=Asia/Tokyo:20261009T120000\r\nEND:VEVENT\r\n"
+  const floating = (time: string) => ({ kind: IcalDateKind.Floating, date: "2026-10-09", time })
+  const root = parse(text)
+  const before = patchEvent(root, { start: floating("11:00:00") }, { now: NOW })
+  assert(before.success, before.error?.message)
+  const after = patchEvent(parse(text), { start: floating("13:00:00") }, { now: NOW })
+  assertEquals(after.error?.code, IcalErrorCode.InvalidValue)
+})
+
+Deno.test("patchEvent compares a floating end with a zoned start in the start's zone", () => {
+  const text = "BEGIN:VEVENT\r\nUID:1\r\nDTSTART;TZID=Asia/Tokyo:20261009T100000\r\n" +
+    "DTEND:20261009T110000\r\nEND:VEVENT\r\n"
+  const floating = (time: string) => ({ kind: IcalDateKind.Floating, date: "2026-10-09", time })
+  const early = patchEvent(parse(text), { end: floating("09:00:00") }, { now: NOW })
+  assertEquals(early.error?.code, IcalErrorCode.InvalidValue)
+  const later = patchEvent(parse(text), { end: floating("10:30:00") }, { now: NOW })
+  assert(later.success, later.error?.message)
+})
+
+Deno.test("patchEvent refuses a negative duration, which would end the event before it starts", () => {
+  const text = "BEGIN:VEVENT\r\nUID:1\r\nDTSTART:20261009T100000Z\r\nEND:VEVENT\r\n"
+  const root = parse(text)
+  const result = patchEvent(root, { duration: "-PT1H" }, { now: NOW })
+  assertEquals(result.error?.code, IcalErrorCode.InvalidValue)
+  assertEquals(serializeIcal(root), serializeIcal(parse(text)))
+  assert(patchEvent(root, { duration: "+PT1H" }, { now: NOW }).success)
+})
+
+Deno.test("patchEvent refuses a duration with no length instead of writing DURATION:P", () => {
+  for (const duration of ["P", "PT", "P1DT", "PT1H1S"]) {
+    const root = parse("BEGIN:VEVENT\r\nUID:1\r\nDTSTART:20261009T100000Z\r\nEND:VEVENT\r\n")
+    const result = patchEvent(root, { duration }, { now: NOW })
+    assertEquals(result.error?.code, IcalErrorCode.InvalidValue, duration)
+    assertEquals(getProperty(root, "DURATION"), undefined, duration)
+  }
+  const root = parse("BEGIN:VEVENT\r\nUID:1\r\nDTSTART:20261009T100000Z\r\nEND:VEVENT\r\n")
+  assert(patchEvent(root, { duration: "PT1H30M" }, { now: NOW }).success)
 })
 
 Deno.test("newEvent builds an event that reads back and has no SEQUENCE yet", () => {
@@ -998,6 +1061,16 @@ Deno.test("a reminder counted from the start is refused on a task without DTSTAR
   }, options)
   assert(tasksOrg.success)
   assert(serializeIcal(tasksOrg.output).includes("TRIGGER;RELATED=END:-PT1H\r\n"))
+})
+
+Deno.test("patchTodo giving a due date drops DURATION, since a task has one or the other", () => {
+  const root = parse(
+    "BEGIN:VTODO\r\nUID:1\r\nDTSTART:20261010T100000Z\r\nDURATION:PT1H\r\nEND:VTODO\r\n",
+  )
+  const todo = mustPatch(root, { due: utc("2026-10-10", "12:00:00") })
+  assertEquals(getProperty(root, "DURATION"), undefined)
+  assertEquals(getProperty(root, "DUE")?.value, "20261010T120000Z")
+  assertEquals(todo.due, utc("2026-10-10", "12:00:00"))
 })
 
 Deno.test("a reminder counted from the end needs DUE or DTSTART with DURATION on a task", () => {

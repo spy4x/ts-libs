@@ -24,6 +24,7 @@ export interface EnvReader {
 
 /** Raised when a required environment variable is missing or blank. Never carries a value. */
 export class MissingEnvError extends Error {
+  /** An error naming the variable `name`, never its value. */
   constructor(name: string) {
     super(`missing required environment variable: ${name}`)
     this.name = "MissingEnvError"

@@ -69,12 +69,17 @@ export interface Task {
   ics: string
   /** The `href` of the list (calendar) the task belongs to. */
   listHref: string
+  /** The `SUMMARY`; empty when the task has none. */
   title: string
+  /** The `DESCRIPTION`; empty when the task has none. */
   notes: string
+  /** The `STATUS`: needs action, in process, completed or cancelled. */
   status: TodoStatus
   /** The iCalendar `PRIORITY`, 0 to 9. */
   priority: number
+  /** The `DUE` date, when the task has one. */
   due?: TaskDate
+  /** The `DTSTART` date, when the task has one. */
   start?: TaskDate
   /** The `CATEGORIES` values. */
   tags: string[]
@@ -94,12 +99,15 @@ export interface Task {
    * completing it counts the next date from the day it was completed. Absent: from the due date.
    */
   repeatFrom?: RepeatFrom
+  /** The task's `VALARM` reminders, in the order they are written. */
   reminders: TaskReminder[]
 }
 
 /** A task with its subtasks, for the tree a list shows. */
 export interface TaskNode {
+  /** The task itself. */
   task: Task
+  /** Its direct subtasks, each with their own subtasks. */
   children: TaskNode[]
 }
 
@@ -107,6 +115,7 @@ export interface TaskNode {
 export interface TaskList {
   /** Where the list lives on the CalDAV server. */
   href: string
+  /** The list's display name. */
   name: string
   /** A CSS colour, when the server has one. */
   color?: string
@@ -116,7 +125,9 @@ export interface TaskList {
 
 /** What the CalDAV server hands over for one task. */
 export interface TaskSource {
+  /** Where the task's resource lives on the CalDAV server. */
   href: string
+  /** The resource's `ETag`, as the server sent it, quotes included. */
   etag: string
   /** The `href` of the list the task lives in. */
   listHref: string
@@ -184,8 +195,10 @@ function toReminder(alarm: Todo[`alarms`][number]): TaskReminder[] {
   if (trigger.kind === AlarmTriggerKind.Relative) {
     return [{ trigger: trigger.duration, alarm: trigger }]
   }
-  const { date, time = `00:00:00` } = trigger.at
-  return [{ trigger: `${date.replace(/-/g, ``)}T${time.replace(/:/g, ``)}Z`, alarm: trigger }]
+  const { kind, date, time = `00:00:00` } = trigger.at
+  // Only a UTC value carries the `Z`; a floating or zoned one is a wall clock as written.
+  const z = kind === IcalDateKind.Utc ? `Z` : ``
+  return [{ trigger: `${date.replace(/-/g, ``)}T${time.replace(/:/g, ``)}${z}`, alarm: trigger }]
 }
 
 /** Tasks.org's grouping of the iCalendar priority: 1 to 4 high, 5 medium, 6 to 9 low, 0 none. */

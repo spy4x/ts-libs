@@ -49,6 +49,7 @@ export {
   foldHeader,
   parseWithProfile,
   type PdfColumnRange,
+  type PdfLayoutOptions,
   type PdfToken,
   type StatementPdfLayout,
   type StatementProfile,

@@ -26,6 +26,16 @@ function fakeSql(rowExists: boolean): { sql: Sql; sent: { text: string; values: 
   return { sql: sql as unknown as Sql, sent }
 }
 
+describe("PostgresIdempotencyStore options", () => {
+  it("refuses a lease at or above the retention, naming both values", () => {
+    const { sql } = fakeSql(false)
+    expect(() => new PostgresIdempotencyStore(sql, { leaseSeconds: 86_400, retentionDays: 1 }))
+      .toThrow("leaseSeconds (86400) must be below retentionDays (1 days = 86400 seconds)")
+    expect(() => new PostgresIdempotencyStore(sql, { leaseSeconds: 86_399, retentionDays: 1 })).not
+      .toThrow()
+  })
+})
+
 describe("PostgresIdempotencyStore claim token", () => {
   const claim = { userId: 1, key: "k", commandName: "C", requestHash: "h" }
 

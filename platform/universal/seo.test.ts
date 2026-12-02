@@ -624,9 +624,11 @@ describe("sitemapXml images", () => {
       { url: "https://shop.example/shirt", images: ["https://cdn.shop.example/a.jpg?w=1&h=2"] },
     ])
 
+    const urlset = `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"` +
+      ` xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">`
     expect(xml).toBe(
       `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+${urlset}
   <url>
     <loc>https://shop.example/shirt</loc>
     <image:image>
@@ -658,6 +660,145 @@ describe("sitemapXml images", () => {
     expect(() => sitemapXml([{ url: "https://shop.example/a", images: ["/a.jpg"] }])).toThrow(
       "sitemap image must be an absolute URL",
     )
+  })
+})
+
+describe("sitemapXml videos", () => {
+  const VIDEO = {
+    thumbnailUrl: "https://cdn.shop.example/demo.jpg?w=1&h=2",
+    title: "Admin panel tour",
+    description: "Five minutes through every screen.",
+    contentUrl: "https://cdn.shop.example/demo.mp4",
+  }
+
+  it("writes each video as video:video and declares the video namespace", () => {
+    const xml = sitemapXml([{
+      url: "https://shop.example/admin",
+      videos: [{
+        ...VIDEO,
+        playerUrl: "https://player.example/embed/1",
+        duration: 95,
+        publicationDate: new Date("2026-11-20T10:00:00Z"),
+      }],
+    }])
+
+    const urlset = `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"` +
+      ` xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">`
+    expect(xml).toBe(
+      `<?xml version="1.0" encoding="UTF-8"?>
+${urlset}
+  <url>
+    <loc>https://shop.example/admin</loc>
+    <video:video>
+      <video:thumbnail_loc>https://cdn.shop.example/demo.jpg?w=1&amp;h=2</video:thumbnail_loc>
+      <video:title>Admin panel tour</video:title>
+      <video:description>Five minutes through every screen.</video:description>
+      <video:content_loc>https://cdn.shop.example/demo.mp4</video:content_loc>
+      <video:player_loc>https://player.example/embed/1</video:player_loc>
+      <video:duration>95</video:duration>
+      <video:publication_date>2026-11-20T10:00:00.000Z</video:publication_date>
+    </video:video>
+  </url>
+</urlset>
+`,
+    )
+  })
+
+  it("parses as XML with the video extension's namespace bound", () => {
+    const xml = sitemapXml([{ url: "https://shop.example/a", videos: [VIDEO] }])
+    const video = find(parseFeed(xml), "video")
+
+    expect(video?.namespace).toBe("http://www.google.com/schemas/sitemap-video/1.1")
+  })
+
+  it("leaves the namespace out when no entry has a video", () => {
+    expect(sitemapXml([{ url: "https://shop.example/a", videos: [] }])).not.toContain("xmlns:video")
+  })
+
+  it("writes a video that has only a player address", () => {
+    const { contentUrl: _, ...rest } = VIDEO
+    const xml = sitemapXml([{
+      url: "https://shop.example/a",
+      videos: [{ ...rest, playerUrl: "https://player.example/embed/1" }],
+    }])
+
+    expect(xml).toContain(`<video:player_loc>https://player.example/embed/1</video:player_loc>`)
+    expect(xml).not.toContain("content_loc")
+  })
+
+  it("escapes the title and the description", () => {
+    const xml = sitemapXml([{
+      url: "https://shop.example/a",
+      videos: [{ ...VIDEO, title: `Tom's <b>"tour"</b>`, description: "Q&A\u0001" }],
+    }])
+    const video = find(parseFeed(xml), "video")
+
+    expect(xml).toContain(
+      `<video:title>Tom&apos;s &lt;b&gt;&quot;tour&quot;&lt;/b&gt;</video:title>`,
+    )
+    expect(video === undefined ? undefined : textOf(video, "description")).toBe("Q&A")
+  })
+
+  it("refuses a video with neither a content nor a player address", () => {
+    const { contentUrl: _, ...rest } = VIDEO
+    expect(() => sitemapXml([{ url: "https://shop.example/a", videos: [rest] }])).toThrow(
+      "sitemap video needs a contentUrl or a playerUrl",
+    )
+  })
+
+  it("refuses a relative thumbnail, content or player address", () => {
+    const url = "https://shop.example/a"
+    expect(() => sitemapXml([{ url, videos: [{ ...VIDEO, thumbnailUrl: "/a.jpg" }] }]))
+      .toThrow("sitemap video thumbnail must be an absolute URL")
+    expect(() => sitemapXml([{ url, videos: [{ ...VIDEO, contentUrl: "/a.mp4" }] }]))
+      .toThrow("sitemap video content must be an absolute URL")
+    expect(() => sitemapXml([{ url, videos: [{ ...VIDEO, playerUrl: "/embed" }] }]))
+      .toThrow("sitemap video player must be an absolute URL")
+  })
+
+  it("refuses a content or player address that is the page itself", () => {
+    const url = "https://shop.example/a"
+    expect(() => sitemapXml([{ url, videos: [{ ...VIDEO, contentUrl: url }] }]))
+      .toThrow("sitemap video contentUrl must differ from the page url")
+    expect(() => sitemapXml([{ url, videos: [{ ...VIDEO, playerUrl: `${url}#top` }] }]))
+      .toThrow("sitemap video playerUrl must differ from the page url")
+  })
+
+  it("refuses a blank title or description", () => {
+    const url = "https://shop.example/a"
+    expect(() => sitemapXml([{ url, videos: [{ ...VIDEO, title: " " }] }]))
+      .toThrow("sitemap video title must not be empty")
+    expect(() => sitemapXml([{ url, videos: [{ ...VIDEO, description: "" }] }]))
+      .toThrow("sitemap video description must not be empty")
+  })
+
+  it("accepts a 2048-character description and refuses a longer one", () => {
+    const url = "https://shop.example/a"
+    const long = "é".repeat(2048)
+    expect(sitemapXml([{ url, videos: [{ ...VIDEO, description: long }] }])).toContain(long)
+    expect(() => sitemapXml([{ url, videos: [{ ...VIDEO, description: `${long}x` }] }]))
+      .toThrow("sitemap video description must be at most 2048 characters")
+  })
+
+  it("accepts a duration from 1 to 28800 whole seconds and refuses anything else", () => {
+    const url = "https://shop.example/a"
+    for (const duration of [1, 28800]) {
+      expect(sitemapXml([{ url, videos: [{ ...VIDEO, duration }] }]))
+        .toContain(`<video:duration>${duration}</video:duration>`)
+    }
+    for (const duration of [0, 28801, 1.5, Number.NaN]) {
+      expect(() => sitemapXml([{ url, videos: [{ ...VIDEO, duration }] }]))
+        .toThrow("sitemap video duration must be a whole number of seconds from 1 to 28800")
+    }
+  })
+
+  it("refuses an invalid publication date", () => {
+    expect(() =>
+      sitemapXml([{
+        url: "https://shop.example/a",
+        videos: [{ ...VIDEO, publicationDate: new Date("soon") }],
+      }])
+    ).toThrow("sitemap video publicationDate must be a valid date")
   })
 })
 
@@ -699,8 +840,58 @@ describe("sitemapXml alternates", () => {
     ]
     const xml = sitemapXml(without.map((entry) => ({ ...entry, alternates: [] })))
 
-    expect(xml).toBe(sitemapXml(without))
-    expect(xml).not.toContain("xmlns:xhtml")
+    const urlset = `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"` +
+      ` xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">`
+    expect(xml).toBe(
+      `<?xml version="1.0" encoding="UTF-8"?>
+${urlset}
+  <url>
+    <loc>https://shop.example/</loc>
+    <image:image>
+      <image:loc>https://cdn.shop.example/a.jpg</image:loc>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://shop.example/en/</loc>
+  </url>
+</urlset>
+`,
+    )
+  })
+
+  it("writes x-default in lower case whatever case it is given in", () => {
+    const xml = sitemapXml([{
+      url: "https://shop.example/",
+      alternates: [{ lang: "X-Default", url: "https://shop.example/" }],
+    }])
+
+    expect(xml).toContain(`hreflang="x-default"`)
+  })
+
+  it("names the reason when it refuses a grandfathered tag, irregular or regular", () => {
+    for (const lang of ["i-klingon", "en-GB-oed", "sgn-BE-FR", "zh-guoyu", "cel-gaulish"]) {
+      expect(() =>
+        sitemapXml([{
+          url: "https://shop.example/",
+          alternates: [{ lang, url: "https://shop.example/" }],
+        }])
+      ).toThrow("grandfathered")
+    }
+  })
+
+  it("gives no grandfathered reason for an invalid tag that only starts like one", () => {
+    let message = ""
+    try {
+      sitemapXml([{
+        url: "https://shop.example/",
+        alternates: [{ lang: "i-foo", url: "https://shop.example/" }],
+      }])
+    } catch (error) {
+      message = (error as Error).message
+    }
+    expect(message).toBe(
+      "sitemap alternate lang must be a BCP 47 language tag or x-default, received: i-foo",
+    )
   })
 
   it("refuses a language tag that is not BCP 47", () => {
@@ -709,7 +900,7 @@ describe("sitemapXml alternates", () => {
         url: "https://shop.example/",
         alternates: [{ lang: "en_US!", url: "https://shop.example/" }],
       }])
-    ).toThrow("sitemap alternate lang must be a BCP 47 language tag, received: en_US!")
+    ).toThrow("sitemap alternate lang must be a BCP 47 language tag or x-default, received: en_US!")
   })
 
   it("refuses a relative alternate address", () => {

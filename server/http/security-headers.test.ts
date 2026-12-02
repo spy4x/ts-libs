@@ -310,6 +310,28 @@ Deno.test(`the nginx rendering accepts what a real policy holds: quotes, colons,
   )
 })
 
+Deno.test(`the nginx rendering writes a value of 4093 bytes, the longest nginx loads`, () => {
+  const value = `a`.repeat(4093)
+  expect(nginxAddHeaders([[`content-security-policy`, value]])).toBe(
+    `add_header content-security-policy "${value}" always;\n`,
+  )
+})
+
+Deno.test(`the nginx rendering refuses a value over 4093 bytes, naming the header and its length`, () => {
+  for (const value of [`a`.repeat(4094), `é` + `a`.repeat(4092)]) {
+    let message = ``
+    try {
+      nginxAddHeaders([[`x-ok`, `fine`], [`content-security-policy`, value]])
+    } catch (error) {
+      message = (error as Error).message
+    }
+    expect(message).toContain(`The value of content-security-policy cannot be written`)
+    expect(message).toContain(`4094 bytes`)
+    expect(message).toContain(`4093 bytes`)
+    expect(message).not.toContain(value)
+  }
+})
+
 Deno.test(`the nginx rendering refuses a header name that is more than one word`, () => {
   for (const name of [``, `x evil`, `x-a;`, `x-a"`, `x-$a`, `x-a\n`, `x-a{`, `x:a`]) {
     expect(() => nginxAddHeaders([[name, `ok`]])).toThrow(`header name`)
@@ -438,6 +460,76 @@ Deno.test(`a response with immutable headers is copied, not changed`, async () =
   expect(copy.headers.get(`location`)).toBe(`https://example.com/next`)
   expect(copy.headers.get(`x-frame-options`)).toBe(`DENY`)
   expect(redirect.headers.has(`x-frame-options`)).toBe(false)
+})
+
+/**
+ * A response whose headers refuse every change, as a `fetch` response's do, but which carries any
+ * headers and body a test needs.
+ */
+function immutableResponse(body: string, init: ResponseInit): Response {
+  const response = new Response(body, init)
+  const headers = new Headers(response.headers)
+  for (const change of [`set`, `append`, `delete`] as const) {
+    headers[change] = () => {
+      throw new TypeError(`Headers are immutable`)
+    }
+  }
+  Object.defineProperty(response, `headers`, { value: headers })
+  return response
+}
+
+Deno.test(`the middleware adds its headers to a redirect, whose headers are immutable`, async () => {
+  const [[, middleware]] = APPLIERS
+  const sent = await middleware(() => Response.redirect(`https://example.com/next`, 303))
+
+  expect(sent.status).toBe(303)
+  expect(sent.headers.get(`location`)).toBe(`https://example.com/next`)
+  expect(sent.headers.get(`x-frame-options`)).toBe(`DENY`)
+  expect(sent.headers.get(`content-security-policy`)).toContain(`frame-ancestors 'none'`)
+})
+
+Deno.test(`the middleware copies an immutable response with its status, body and own headers`, async () => {
+  const app = new Hono()
+  app.use(await securityHeaders())
+  app.get(`/`, () => {
+    const response = immutableResponse(`proxied`, {
+      status: 202,
+      statusText: `Accepted Later`,
+      headers: [
+        [`content-security-policy`, SANDBOX],
+        [`x-frame-options`, `ALLOWALL`],
+        [`x-powered-by`, `upstream`],
+        [`x-own`, `kept`],
+        [`set-cookie`, `session=1; Path=/; HttpOnly`],
+        [`set-cookie`, `theme=dark; Path=/`],
+      ],
+    })
+    expect(() => response.headers.set(`x-frame-options`, `DENY`)).toThrow(TypeError)
+    return response
+  })
+  const sent = await app.request(`/`)
+
+  expect(sent.status).toBe(202)
+  expect(sent.statusText).toBe(`Accepted Later`)
+  expect(await sent.text()).toBe(`proxied`)
+  expect(sent.headers.get(`content-security-policy`)).toBe(SANDBOX)
+  expect(sent.headers.get(`x-frame-options`)).toBe(`DENY`)
+  expect(sent.headers.get(`referrer-policy`)).toBe(`no-referrer`)
+  expect(sent.headers.has(`x-powered-by`)).toBe(false)
+  expect(sent.headers.get(`x-own`)).toBe(`kept`)
+  expect(sent.headers.getSetCookie()).toEqual([`session=1; Path=/; HttpOnly`, `theme=dark; Path=/`])
+})
+
+Deno.test(`the middleware leaves a response with changeable headers in place`, async () => {
+  const route = new Response(`ok`, { headers: { "X-Own": `kept` } })
+  const app = new Hono()
+  app.use(await securityHeaders())
+  app.get(`/`, () => route)
+  const sent = await app.request(`/`)
+  await sent.body?.cancel()
+
+  expect(sent).toBe(route)
+  expect(sent.headers.get(`x-frame-options`)).toBe(`DENY`)
 })
 
 Deno.test(`a response without a body is copied without one`, async () => {

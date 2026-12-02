@@ -17,7 +17,8 @@
  *
  * In a right-to-left language, each inserted value is wrapped in a first-strong isolate (U+2068 …
  * U+2069), so an English title, a duration or a negative sum keeps its own order and sign inside
- * the sentence. Left-to-right languages get the value as is. A plural form is picked from the number
+ * the sentence. A value that already is one such isolate is inserted as is, so it is never wrapped
+ * twice. Left-to-right languages get the value as is. A plural form is picked from the number
  * in `values.count`, never from its formatted digits.
  *
  * The checks that keep translations complete and current (`checkCatalogs`, `findUnusedKeys`,
@@ -30,9 +31,13 @@
  * the supported list, so its result is safe as an import key. The loop, from catalog to lock:
  *
  * ```ts
+ * import { expect } from "@std/expect"
+ *
  * // i18n/app/en.json: { "notes.count": { "one": "{count} note", "other": "{count} notes" } }
- * import en from "./i18n/app/en.json" with { type: "json" }
- * import de from "./i18n/app/de.json" with { type: "json" }
+ * // An app imports each one: `import en from "./i18n/app/en.json" with { type: "json" }`.
+ * declare const en: Catalog<"notes.count">
+ * declare const de: Catalog<"notes.count">
+ * declare const header: string | null // the request's `Accept-Language`
  * const language = negotiateLanguage(parseAcceptLanguage(header), ["en", "de"], "en")
  * const { t, dir } = createTranslator<keyof typeof en>({
  *   language,
@@ -119,25 +124,37 @@ export interface Translator<Key extends string> {
   parts(key: Key, values?: MessageValues): MessagePart[]
 }
 
+/** Locales kept per cache; an app uses a handful, so the oldest is dropped past this. */
+const CACHE_LIMIT = 32
 const pluralRulesCache = new Map<string, Intl.PluralRules>()
 const numberFormatCache = new Map<string, Intl.NumberFormat>()
 
-function pluralRules(language: string): Intl.PluralRules {
-  let rules = pluralRulesCache.get(language)
-  if (!rules) {
-    rules = new Intl.PluralRules(language)
-    pluralRulesCache.set(language, rules)
+/**
+ * The cached value for `locale`, made by `make` on a miss. Keyed on the canonical tag, so `en-us`
+ * and `en-US` share one entry; a tag `Intl` rejects keys on itself and `make` throws as before.
+ */
+function cached<T>(cache: Map<string, T>, locale: string, make: (locale: string) => T): T {
+  let key = locale
+  try {
+    key = Intl.getCanonicalLocales(locale)[0] ?? locale
+  } catch {
+    // An invalid tag: `make` reports it.
   }
-  return rules
+  let value = cache.get(key)
+  if (value === undefined) {
+    value = make(key)
+    if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value!)
+    cache.set(key, value)
+  }
+  return value
+}
+
+function pluralRules(language: string): Intl.PluralRules {
+  return cached(pluralRulesCache, language, (locale) => new Intl.PluralRules(locale))
 }
 
 function numberFormat(locale: string): Intl.NumberFormat {
-  let format = numberFormatCache.get(locale)
-  if (!format) {
-    format = new Intl.NumberFormat(locale)
-    numberFormatCache.set(locale, format)
-  }
-  return format
+  return cached(numberFormatCache, locale, (tag) => new Intl.NumberFormat(tag))
 }
 
 /**
@@ -147,7 +164,8 @@ function numberFormat(locale: string): Intl.NumberFormat {
  * calls `onMissing` in both cases. A plural message picks its form with `Intl.PluralRules` and the
  * number in `values.count`; a form the catalog lacks falls back to `other`, because older locale
  * data can pick a category the catalog does not have. When `language` is right to left, each
- * inserted value is wrapped in U+2068 … U+2069 (first-strong isolate), in `t` and `parts` alike.
+ * inserted value is wrapped in U+2068 … U+2069 (first-strong isolate), in `t` and `parts` alike,
+ * unless it already is one such isolate with no other isolate mark inside.
  *
  * `Key` types the keys `t` and `parts` accept: `keyof typeof en`, or the union of every
  * namespace's English keys when there are several (`keyof typeof uiEn | keyof typeof appEn`).
@@ -201,7 +219,8 @@ export function createTranslator<Key extends string = string>(
       if (!Object.hasOwn(values, name)) return whole
       const value = values[name]
       const shown = typeof value === "number" ? numberFormat(numberLocale).format(value) : value
-      return dir === "rtl" ? `\u2068${shown}\u2069` : shown
+      const isolated = /^\u2068[^\u2066-\u2069]*\u2069$/.test(shown)
+      return dir === "rtl" && !isolated ? `\u2068${shown}\u2069` : shown
     })
   }
 

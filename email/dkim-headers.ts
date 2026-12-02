@@ -41,6 +41,7 @@ export const TRANSIT_ADDED_HEADER_NAMES: readonly string[] = Object.freeze([
   "return-path",
   "delivered-to",
   "authentication-results",
+  "dkim-signature",
   "resent-*",
   "arc-*",
 ])

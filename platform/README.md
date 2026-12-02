@@ -6,7 +6,7 @@ Universal, server and browser helpers. No framework, no domain types, no validat
 deno add jsr:@spy4x/platform
 ```
 
-Runs on: shared, with `./browser/*` for the browser and `./server/*` for Deno.
+Runs on: shared, with `./browser/*` for the browser and `./server/*` for the server.
 
 ## Modules
 
@@ -57,6 +57,7 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/server/runtime-fs`](server/runtime-fs.ts): `runtimeFileSystem`, a `FileSystemPort` for whichever runtime runs it, `nodeFileSystem`, the one for Node and Bun, and `fsError` and `isFsError`, which make and recognise a file-system error the same way on all three.
 - [`@spy4x/platform/server/shutdown-signal`](server/shutdown-signal.ts): Turn operating-system signals (`SIGINT`, `SIGTERM`) into one `AbortSignal`, so a worker loop that already takes a signal stops cleanly on Ctrl+C or a container stop.
 - [`@spy4x/platform/server/tcp`](server/tcp.ts): An outgoing TCP connection as a pair of web streams, on Deno, Node and Bun.
+- [`@spy4x/platform/server/testing`](server/testing.ts): Test helpers for server code: `memoryFileSystem`, an in-memory `FileSystemPort` held to the same contract as the real adapters, with their cross-runtime errors.
 - [`@spy4x/platform/server/throttled-saver`](server/throttled-saver.ts): Throttled atomic JSON saver.
 - [`@spy4x/platform/signed-payload`](signed-payload.ts): Signed payload codec.
 - [`@spy4x/platform/tokens`](tokens.ts): Token primitives.

@@ -3,6 +3,10 @@
  * kept in a store the caller passes in, a webhook handler and a long-polling loop.
  *
  * ```ts
+ * declare const token: string, secretToken: string, signal: AbortSignal
+ * declare const store: TelegramConversationStore, menu: TelegramInlineKeyboard
+ * declare function onError(error: unknown): void
+ *
  * const client = new TelegramClient({ token })
  * const bot = new TelegramBot({ client, conversations: { store } }) // store: get, set with TTL, del
  *   .command(`start`, (ctx) => ctx.reply(`Hi`, { reply_markup: menu }))

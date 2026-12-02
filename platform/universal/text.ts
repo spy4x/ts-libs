@@ -1,8 +1,9 @@
 /**
  * Small, dependency-free text helpers: accent and case folding (`fold`), a list filter
  * (`searchWords`, `search`, `filterRows`), a naive English pluraliser (`pluralize`), a
- * kebab-case converter (`convertToKebabCase`), edit distance and a normalised similarity score
- * (`levenshtein`, `similarity`), a forgiving ranked search over labels and aliases that allows
+ * kebab-case converter (`convertToKebabCase`), URL slugs (`slugify`, `asciiSlug`), edit distance
+ * and a normalised similarity score (`levenshtein`, `similarity`), a forgiving ranked search over
+ * labels and aliases that allows
  * any word order, prefixes, one typo, the wrong keyboard layout and Cyrillic or Latin spelling
  * (`searchEntries`, `matchEntry`), its two building blocks on their own, the wrong-layout swap
  * (`swapLayout`) and Cyrillic spelled in Latin letters (`cyrillicToLatin`), a UTF-8 byte-length
@@ -14,10 +15,11 @@
  */
 
 /**
- * Combining marks after a Latin, Greek or Cyrillic letter, where they are accents. In Devanagari,
- * Thai and similar scripts the marks are vowel signs and part of the spelling, so they stay.
+ * Combining marks after a Latin, Greek or Cyrillic letter, where they are accents, or after an
+ * Arabic or Hebrew letter, where they are vowel marks most people do not type. In Devanagari, Thai
+ * and similar scripts the marks are vowel signs and part of the spelling, so they stay.
  */
-const ACCENTS = /([\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}])\p{M}+/gu
+const ACCENTS = /([\p{sc=Latin}\p{sc=Greek}\p{sc=Cyrillic}\p{sc=Arabic}\p{sc=Hebrew}])\p{M}+/gu
 /** Common letters whose stroke is not a combining mark, so `NFD` leaves them whole. */
 const STROKED: Record<string, string> = { "đ": "d", "ł": "l", "ø": "o", "ħ": "h", "ŧ": "t" }
 const ASCII = /^[ -~]*$/
@@ -26,8 +28,9 @@ const ASCII = /^[ -~]*$/
  * Fold text for matching: accents removed and lower-cased.
  *
  * `"Đà Nẵng"` and `"da nang"` fold to the same `"da nang"`, and `"ÉCU"` to `"ecu"`. Accents go
- * through `NFD` and lose the marks that follow a Latin, Greek or Cyrillic letter; marks in other
- * scripts are vowel signs and stay, so Hindi `"का"` and `"कि"` still differ. A few common letters
+ * through `NFD` and lose the marks that follow a Latin, Greek, Cyrillic, Arabic or Hebrew letter,
+ * so `"كتب"` finds `"كَتَبَ"`; marks in other scripts are vowel signs and stay, so Hindi `"का"` and
+ * `"कि"` still differ. A few common letters
  * whose stroke is part of the letter (`đ`, `ł`, `ø`, `ħ`, `ŧ`) are mapped by hand; rarer ones such
  * as `ǥ` stay as they are. Case folding is `toLowerCase()`, not `toLocaleLowerCase()`, so a match
  * never depends on the host locale. Printable ASCII skips normalisation, so the common case stays
@@ -79,6 +82,8 @@ export function search(value: unknown, word: string, condition = true): boolean 
  *
  * @example
  * ```ts
+ * declare const rows: { name: string }[]
+ * declare const query: string
  * const visible = filterRows(rows, query, (row, word) => search(row.name, word))
  * ```
  */
@@ -123,15 +128,30 @@ export function convertToKebabCase(str: string): string {
 }
 
 /**
+ * Cyrillic letters written with a mark that is part of the letter, which a slug keeps whole, and
+ * any further marks after one, which a slug drops. Matched on lower-cased text.
+ */
+const OWN_LETTERS = /([йўїѓќӣӯ])\p{M}*/u
+
+/**
  * A URL- and `id`-safe slug of a title or heading, in any script.
  *
  * `"Why Deno? (and not Node)"` is `"why-deno-and-not-node"` and `"Привет, мир"` is
  * `"привет-мир"`. The text is folded like {@link fold} (accents off, lower case), then every run of
  * characters that is not a letter, a combining mark or a digit becomes one dash, and dashes at
  * either end are dropped. Text with no letter or digit gives `""`; the caller picks a fallback.
+ * Arabic and Hebrew lose their vowel marks and the hamza, so `"كَتَبَ"` is `"كتب"` and `"أحمد"` is
+ * `"احمد"`.
+ * Unlike {@link fold}, the Cyrillic letters `й`, `ў`, `ї`, Macedonian `ѓ` and `ќ` and Tajik `ӣ`
+ * and `ӯ` stay, because a reader sees the bare letter in their place as a misspelling:
+ * `"Офлайн"` is `"офлайн"`; a stray mark typed after one of them is dropped. `ё` still becomes
+ * `е`. The whole text is lower-cased before it is split around those letters, so a Greek `Σ`
+ * takes its final form `ς` only at the end of a word.
  */
 export function slugify(text: string): string {
-  return fold(text).replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "")
+  const folded = text.normalize("NFC").toLowerCase().split(OWN_LETTERS)
+    .map((part, index) => index % 2 ? part : fold(part)).join("")
+  return folded.replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "")
 }
 
 // Han, Hiragana and Katakana, with the marks and punctuation they share (ー, 、, 。, 「」).
@@ -156,19 +176,25 @@ const SLUG_SPELLINGS: Record<string, string> = {
   "ћ": "c",
   "џ": "dz",
   "ѕ": "dz",
+  "ѓ": "gj",
+  "ќ": "kj",
+  "ӣ": "i",
+  "ӯ": "u",
 }
-const SPELLED_IN_SLUG = /[ßæœþðђјљњћџѕ]/g
+const SPELLED_IN_SLUG = /[ßæœþðђјљњћџѕѓќӣӯ]/g
 
 /**
  * A slug of only `a-z`, digits and single dashes, for an address that refuses other scripts.
  *
  * The text goes through {@link slugify}, then {@link cyrillicToLatin}, so `"Футболка"` is
  * `"futbolka"`. Latin letters without an `a-z` form are spelled out (`ß` is `ss`, `æ` is `ae`),
- * and so are the Serbian and Macedonian Cyrillic letters (`љ` is `lj`). Letters of any other script
- * are dropped, and so is a word made only of them. When `maxLength` is given, the slug is cut to it
- * before dashes at either end are dropped, so a cut never ends on a dash. The result matches
- * `^[a-z0-9]+(?:-[a-z0-9]+)*$`, or is `""` when nothing is left; the caller picks a fallback.
- * Every step is a linear scan, so a long untrusted text costs time in proportion to its length.
+ * and so are the Serbian and Macedonian Cyrillic letters (`љ` is `lj`, `ѓ` is `gj`) and Tajik
+ * `ӣ` and `ӯ` (`i`, `u`). Letters of any other script
+ * are dropped, and so is a word made only of them. Dashes at either end are dropped before the
+ * slug is cut to `maxLength`, and a dash the cut leaves at the end is dropped too. The result
+ * matches `^[a-z0-9]+(?:-[a-z0-9]+)*$`, or is `""` when nothing is left; the caller picks a
+ * fallback. Every step is a linear scan, so a long untrusted text costs time in proportion to its
+ * length.
  *
  * @example
  * ```ts
@@ -187,7 +213,7 @@ export function asciiSlug(text: string, maxLength?: number): string {
     .replace(SPELLED_IN_SLUG, (letter) => SLUG_SPELLINGS[letter])
     .replace(/[^a-z0-9-]+/g, "")
     .replace(/-{2,}/g, "-")
-  return slug.slice(0, maxLength).replace(/^-+|-+$/g, "")
+  return slug.replace(/^-+|-+$/g, "").slice(0, maxLength).replace(/-+$/, "")
 }
 
 /**
@@ -421,6 +447,34 @@ export function hasUnsafeTextCharacters(value: string, options?: UnsafeTextOptio
   return pattern.test(value)
 }
 
+const ALL_UNSAFE_IN_SINGLE_LINE_TEXT = new RegExp(UNSAFE_IN_SINGLE_LINE_TEXT.source, "gu")
+/** A lone surrogate, matched without the `u` flag: Bun's engine misses some under `\p{Cs}`. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
+
+/**
+ * `value` without every character {@link hasUnsafeTextCharacters} refuses in one-line text:
+ * control characters (tab and the line breaks among them), the line and paragraph separators, the
+ * bidirectional controls, the listed invisible characters and lone surrogates. Nothing is put in
+ * their place, and nothing else changes: no trimming, no cut. So a label made only of such
+ * characters, or of them and spaces, comes back `""` or blank: trim the result and treat an empty
+ * one as missing before you store or show it.
+ *
+ * Use it for a one-line label that comes from someone else and is shown or stored as it is, such
+ * as a name an OAuth provider sends or a device name: a refused label would fail a sign-in, and a
+ * right-to-left override left in would reorder the text around it on screen. For text a person
+ * types into a form, refuse with {@link hasUnsafeTextCharacters} instead, so they see why.
+ *
+ * @example
+ * ```ts
+ * removeUnsafeTextCharacters("Ann‮ Lee\u0000") // "Ann Lee"
+ * removeUnsafeTextCharacters("Zoë \u{1F680}") // "Zoë 🚀": an emoji is a whole surrogate pair
+ * ```
+ */
+export function removeUnsafeTextCharacters(value: string): string {
+  // Lone surrogates first: removing a character between two halves must not join them into a pair.
+  return value.replace(LONE_SURROGATE, "").replace(ALL_UNSAFE_IN_SINGLE_LINE_TEXT, "")
+}
+
 /**
  * Whether text holds a character that no database text column can store and give back unchanged:
  * NUL (U+0000) or a lone surrogate, which is half of a surrogate pair without its other half.
@@ -579,6 +633,7 @@ export interface EntryMatch {
 
 /** One result of {@link searchEntries}. */
 export interface SearchMatch<E extends SearchEntry> extends EntryMatch {
+  /** The entry that matched. */
   entry: E
 }
 
@@ -630,7 +685,10 @@ export function swapLayout(value: string): string {
   return swapped
 }
 
-/** Cyrillic letters that {@link fold} leaves (`й` and `ё` fold to `и` and `е`) and their Latin spelling. */
+/**
+ * Cyrillic letters that {@link fold} leaves (`й` and `ё` fold to `и` and `е`) and their Latin
+ * spelling.
+ */
 const CYRILLIC_LETTERS = "абвгґдеєжзиіклмнопрстуфхцчшщъыьэюя"
 const LATIN_SPELLINGS =
   "a b v g g d e e zh z i i k l m n o p r s t u f h ts ch sh shch _ y _ e yu ya"
@@ -638,8 +696,9 @@ const LATIN_SPELLINGS =
 const CYRILLIC_LETTER = /[а-яґєі]/g
 
 /**
- * Folded text with each Cyrillic letter spelled in Latin letters: `ж` becomes `zh`, `щ` becomes
- * `shch`, and `ь` and `ъ` disappear. Everything else stays as it is.
+ * Folded text with each Russian, Ukrainian and Belarusian letter spelled in Latin letters: `ж`
+ * becomes `zh`, `щ` becomes `shch`, and `ь` and `ъ` disappear. Everything else stays as it is,
+ * the Serbian and Macedonian letters `ђ ј љ њ ћ џ ѕ` included; `asciiSlug` spells those.
  *
  * It expects text that {@link fold} has already folded: lower case, with `й` and `ё` turned into
  * `и` and `е`. Capital and unfolded letters pass through unchanged.
@@ -663,10 +722,18 @@ interface Prepared {
   compact: string
 }
 
-const NON_WORD = /[^\p{L}\p{N}]+/u
+// A mark after a letter stays in the word: `fold` already dropped the optional ones (Latin, Greek,
+// Cyrillic accents, Arabic and Hebrew vowel marks), and in Devanagari and other Brahmic scripts a
+// mark is a vowel, so "का" and "कि" are different words. A mark after anything else, such as the
+// U+FE0F that colours an emoji, separates words like the emoji itself.
+const NON_WORD = /[^\p{L}\p{M}\p{N}]+/u
+const LOOSE_MARKS = /(?<![\p{L}\p{M}])\p{M}+/gu
 
 function prepare(folded: string, maxWords = Infinity): Prepared {
-  const words = folded.split(NON_WORD).filter(Boolean).slice(0, maxWords)
+  const words = folded.replace(LOOSE_MARKS, " ").split(NON_WORD).filter(Boolean).slice(
+    0,
+    maxWords,
+  )
   return { words, compact: words.join("") }
 }
 

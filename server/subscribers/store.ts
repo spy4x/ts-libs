@@ -10,7 +10,9 @@
 export interface Subscriber {
   /** Trimmed and lowercased, as `parseBareAddress` returns it. */
   email: string
+  /** The subscriber's `SubscriptionCrypto.subscriberKey`; unset on a row stored before keys. */
   key?: string
+  /** When the subscription was confirmed. */
   subscribedAt: Date
 }
 
@@ -20,7 +22,9 @@ export type AddSubscriberResult = "added" | "known" | "replay"
 
 /** The input of {@link SubscriberStore.add}. */
 export interface AddSubscriberInput {
+  /** The normalised address. */
   email: string
+  /** The address's `SubscriptionCrypto.subscriberKey`. */
   key: string
   /** The address's `SubscriptionCrypto.unsubscribeMark`, matched against recorded
    * unsubscribes. */
@@ -33,9 +37,11 @@ export interface AddSubscriberInput {
 
 /** The input of {@link SubscriberStore.remove}. */
 export interface RemoveSubscriberInput {
+  /** The normalised address. */
   email: string
   /** The address's `SubscriptionCrypto.unsubscribeMark`, recorded with `at`. */
   mark: string
+  /** When the address unsubscribed. */
   at: Date
   /** Recorded unsubscribes older than this are dropped: no confirm link issued before it still
    * verifies, so none can be replayed. */
@@ -60,11 +66,13 @@ export interface RemoveSubscriberInput {
 export interface SubscriberStore {
   /** Every subscriber, oldest first. */
   list(): Promise<Subscriber[]>
+  /** The subscriber with this `key`, or `undefined`. */
   findByKey(key: string): Promise<Subscriber | undefined>
   /** Checks, in this order: the address is already listed (`"known"`), the link is a replay
    * (`"replay"`), else stores it (`"added"`). */
   add(input: AddSubscriberInput): Promise<AddSubscriberResult>
   /** Removes the address and records the unsubscribe. True when a row was removed. */
   remove(input: RemoveSubscriberInput): Promise<boolean>
+  /** How many subscribers the list holds. */
   count(): Promise<number>
 }

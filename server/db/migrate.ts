@@ -229,6 +229,7 @@ export class MigrationEditedError extends Error {
   /** The checksum of the file as it is now. */
   readonly fileChecksum: string
 
+  /** An error naming the migration and both checksums. */
   constructor(migration: string, recordedChecksum: string, fileChecksum: string) {
     super(
       `migration ${migration} was applied from a different body than the file now holds ` +
@@ -275,6 +276,7 @@ export class MigrationRenamedError extends Error {
   /** The checksum both of them have. */
   readonly checksum: string
 
+  /** An error naming both migrations and the checksum they share. */
   constructor(recordedName: string, pendingName: string, checksum: string) {
     super(
       `migration ${pendingName} has the body of ${recordedName}, which was applied and ` +
@@ -343,8 +345,8 @@ export interface DiscoverMigrationsOptions {
   /** Extension to accept. Defaults to `.sql`. */
   extension?: string
   /**
-   * Directory listing and file reading. Defaults to `Deno.readDir` /
-   * `Deno.readTextFile`, so a caller that does nothing gets real files.
+   * Directory listing and file reading. Defaults to {@link fileMigrationReader}, which reads
+   * real files on Deno, Node and Bun, so a caller that does nothing gets real files.
    */
   reader?: MigrationReader
 }
@@ -372,12 +374,13 @@ export interface MigrationReader {
  */
 export const fileMigrationReader: MigrationReader = {
   async list(folder: string): Promise<string[]> {
-    if (!(await runtimeFileSystem.exists(folder))) {
+    // `readDir` lists a missing folder as empty, so an empty listing is checked after it: a folder
+    // that disappears between a check and the listing still throws.
+    const entries = await runtimeFileSystem.readDir(folder)
+    if (entries.length === 0 && !(await runtimeFileSystem.exists(folder))) {
       throw new Error(`Migrations folder not found: ${folder}`)
     }
-    return (await runtimeFileSystem.readDir(folder))
-      .filter((entry) => entry.isFile)
-      .map((entry) => entry.name)
+    return entries.filter((entry) => entry.isFile).map((entry) => entry.name)
   },
   async readText(folder: string, fileName: string): Promise<string> {
     const text = await runtimeFileSystem.readText(join(folder, fileName))

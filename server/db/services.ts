@@ -459,6 +459,7 @@ export interface DbServiceBaseOptions {
 
 /** Arguments to {@link RowMethods.findOne}. */
 export interface FindOneParams {
+  /** The row's id. */
   id: string | number
   /**
    * Return the row even when it is soft-deleted. Defaults to `false`.
@@ -486,6 +487,7 @@ export interface RowMethods<
   findOne(params: FindOneParams): Promise<null | M>
   /** Every row touched since `updatedAtGt`, deleted ones included; this is the sync read. */
   findChanged(updatedAtGt: Date): Promise<M[]>
+  /** Inserts a row from `data` and answers it. */
   createOne(params: { data: C }): Promise<M>
   /**
    * Updates a live row. An empty `data` touches `updated_at` and nothing else.
@@ -503,7 +505,9 @@ export interface RowMethods<
   undeleteOne(params: { id: string | number }): Promise<M | undefined>
 }
 
+/** A base class for a Postgres service: holds the SQL client and runs nested transactions. */
 export class DbServiceBase {
+  /** The executor queries run on: the client, or the open transaction. */
   protected sql: Sql
 
   /** The client a nested `begin` opens through. Never reassigned. */
@@ -511,6 +515,7 @@ export class DbServiceBase {
 
   private pendingCacheOperations: Array<() => Promise<void>> | null = null
 
+  /** A service on `options.sql`. */
   constructor(options: DbServiceBaseOptions) {
     this.sql = options.sql
     this.client = options.sql
@@ -697,6 +702,7 @@ export class DbServiceBase {
     return (cached as T | undefined) ?? null
   }
 
+  /** Runs the insert, caches the new row and answers it. */
   async createOne<T extends postgres.Row>(
     cache: RowCache<T>,
     command: postgres.PendingQuery<T[]>,
@@ -934,6 +940,7 @@ export class DbServiceBase {
     return Object.create(Object.getPrototypeOf(value), descriptors)
   }
 
+  /** Caches `value` under `id`, or after the commit when a transaction is open. */
   protected setCache<T extends postgres.Row>(
     cache: RowCache<T>,
     id: string | number,
@@ -942,6 +949,7 @@ export class DbServiceBase {
     return this.runCacheOperation(() => cache.set(id, value))
   }
 
+  /** Drops `id` from the cache, or after the commit when a transaction is open. */
   protected deleteCache<T extends postgres.Row>(
     cache: RowCache<T>,
     id: string | number,
@@ -949,6 +957,7 @@ export class DbServiceBase {
     return this.runCacheOperation(() => cache.delete(id))
   }
 
+  /** Runs `operation` now, or queues it until the open transaction commits. */
   private runCacheOperation(operation: () => Promise<void>): Promise<void> {
     if (this.pendingCacheOperations) {
       this.pendingCacheOperations.push(() => this.executeCacheOperation(operation))
@@ -957,6 +966,7 @@ export class DbServiceBase {
     return this.executeCacheOperation(operation)
   }
 
+  /** Runs `operation` and logs a failure instead of throwing: the database write already landed. */
   private async executeCacheOperation(operation: () => Promise<void>): Promise<void> {
     try {
       await operation()

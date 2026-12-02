@@ -28,10 +28,15 @@ export type UploadBody = Uint8Array | string
  *   world-read is an explicit per-call opt-in.
  */
 export interface FileStorage {
+  /** A URL a client can PUT the object to; private unless `options.acl` says otherwise. */
   getUploadURL(bucket: string, path: string, options?: PresignOptions): Promise<string>
+  /** A URL a client can GET the object from. */
   getDownloadURL(bucket: string, path: string, options?: PresignOptions): Promise<string>
+  /** Writes `body` to the object, byte for byte. */
   upload(bucket: string, path: string, body: UploadBody): Promise<void>
+  /** Copies the object to the local file `toPath` and returns the number of bytes written. */
   download(bucket: string, fromPath: string, toPath: string): Promise<number>
+  /** Whether the object exists; any failure but a missing object throws. */
   doesExist(bucket: string, path: string): Promise<boolean>
 }
 
@@ -65,5 +70,6 @@ export interface ObjectFs {
    * written, so streaming callers can report a byte count without re-reading.
    */
   writeObject(path: string, data: Uint8Array | ReadableStream<Uint8Array>): Promise<number>
+  /** Whether a file exists at `path`. */
   existsObject(path: string): Promise<boolean>
 }

@@ -16,7 +16,9 @@ export type MetricLabels = Readonly<Record<string, string>>
  * from a small fixed set (an event name, a status), never user ids, paths or other open-ended text.
  */
 export interface Counter {
+  /** The metric's name, as the exposition prints it. */
   readonly name: string
+  /** The one-line description printed as its `# HELP` line. */
   readonly help: string
   /** Adds `by` (default 1, a non-negative integer) to the series with exactly these labels. */
   increment(labels?: MetricLabels, by?: number): void

@@ -1,0 +1,72 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>
+endobj
+5 0 obj
+<< /Length 820 >>
+stream
+BT /F1 10 Tf 50 750 Td (Example Bank) Tj ET
+BT /F1 10 Tf 50 700 Td (Date) Tj ET
+BT /F1 10 Tf 130 700 Td (Description) Tj ET
+BT /F1 10 Tf 360 700 Td (Amount) Tj ET
+BT /F1 10 Tf 450 700 Td (Balance) Tj ET
+BT /F1 10 Tf 130 684 Td (Opening balance) Tj ET
+BT /F1 10 Tf 460 684 Td (1,000.00) Tj ET
+BT /F1 10 Tf 50 668 Td (02.01.2026) Tj ET
+BT /F1 10 Tf 130 668 Td (Salary Example) Tj ET
+BT /F1 10 Tf 360 668 Td (2,500.00) Tj ET
+BT /F1 10 Tf 460 668 Td (3,500.00) Tj ET
+BT /F1 10 Tf 130 652 Td (Employer January) Tj ET
+BT /F1 10 Tf 130 636 Td (payroll) Tj ET
+BT /F1 10 Tf 50 620 Td (03.01.2026) Tj ET
+BT /F1 10 Tf 130 620 Td (Coffee Shop) Tj ET
+BT /F1 10 Tf 375 620 Td (-4.50) Tj ET
+BT /F1 10 Tf 460 620 Td (3,495.50) Tj ET
+BT /F1 10 Tf 50 40 Td (Page 1 of 2) Tj ET
+BT /F1 10 Tf 130 24 Td (Thank you for banking with us) Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 3 0 R >> >> >>
+endobj
+7 0 obj
+<< /Length 452 >>
+stream
+BT /F1 10 Tf 50 750 Td (Example Bank) Tj ET
+BT /F1 10 Tf 130 734 Td (Statement continued) Tj ET
+BT /F1 10 Tf 50 700 Td (05.01.2026) Tj ET
+BT /F1 10 Tf 130 700 Td (Rent January Flat) Tj ET
+BT /F1 10 Tf 355 700 Td (-1,200.00) Tj ET
+BT /F1 10 Tf 460 700 Td (2,295.50) Tj ET
+BT /F1 10 Tf 130 684 Td (4B Example Street) Tj ET
+BT /F1 10 Tf 130 668 Td (Closing balance) Tj ET
+BT /F1 10 Tf 460 668 Td (2,295.50) Tj ET
+BT /F1 10 Tf 50 40 Td (Page 2 of 2) Tj ET
+
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000344 00000 n 
+0000001215 00000 n 
+0000001341 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+1844
+%%EOF

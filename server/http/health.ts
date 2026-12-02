@@ -23,6 +23,13 @@
  * back.
  *
  * ```ts
+ * import { Hono } from "hono"
+ * import { createHealthHandler } from "@spy4x/server/http/health"
+ *
+ * declare function isDbConnected(): Promise<boolean>
+ * declare function isCacheConnected(): Promise<boolean>
+ * const app = new Hono()
+ *
  * const health = createHealthHandler({
  *   required: { database: () => isDbConnected() },
  *   optional: { cache: () => isCacheConnected() },
@@ -89,6 +96,13 @@ export type HealthHandler = () => Promise<Response>
  * It is a plain function that returns a `Response`, so it fits any server:
  *
  * ```ts
+ * import { Hono } from "hono"
+ * import { createHealthHandler } from "@spy4x/server/http/health"
+ *
+ * declare function isDbConnected(): Promise<boolean>
+ * declare function isCacheConnected(): Promise<boolean>
+ * const app = new Hono()
+ *
  * const health = createHealthHandler({
  *   required: { database: () => isDbConnected() },
  *   optional: { cache: () => isCacheConnected() },

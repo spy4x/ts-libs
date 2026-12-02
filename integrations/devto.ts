@@ -45,17 +45,9 @@
  */
 
 import { type } from "arktype"
-import { readBoundedJson } from "@spy4x/net/bounded-body"
-import { createPostTransport, type PostTransport } from "./_post.ts"
-import {
-  describeTransportError,
-  isRequestTimeout,
-  parseRetryAfterMs,
-  releaseResponseBody,
-  type RetryPolicy,
-  runWithRetry,
-  type Sleeper,
-} from "./retry.ts"
+import { createJsonTransport, failure, sendJson, TOKEN_SHAPE, webUrl } from "./_json-request.ts"
+import type { PostTransport } from "./_post.ts"
+import type { Sleeper } from "./retry.ts"
 import type { ShareResults } from "./share-results.ts"
 
 const API = "https://dev.to/api"
@@ -71,24 +63,16 @@ export const DEVTO_MAX_PAGES = 100
 
 /** A page lists whole articles, Markdown included; a smaller answer would cut a large blog. */
 const MAX_PAGE_BYTES = 32 * 1024 * 1024
-const MAX_SMALL_BYTES = 64 * 1024
-const MAX_MESSAGE_CHARS = 200
-const DEFAULT_TIMEOUT_MS = 30_000
-
-const POLICY: RetryPolicy = {
-  maxAttempts: 3,
-  baseDelayMs: 1_000,
-  maxDelayMs: 30_000,
-  totalBudgetMs: 90_000,
-  jitterRatio: 0.2,
-}
 
 /** The article to post. Field names are Forem's. */
 export interface DevtoArticleInput {
+  /** The article's title. */
   title: string
+  /** The article's body, in Markdown. */
   body_markdown: string
   /** The original's address, which search engines are told to rank. `http` or `https`. */
   canonical_url: string
+  /** The summary shown in feeds and link previews. */
   description?: string
   /** At most {@link DEVTO_MAX_TAGS}; sent as the comma-separated string Forem documents. */
   tags?: readonly string[]
@@ -100,11 +84,13 @@ export interface DevtoArticleInput {
 
 /** A Dev.to article: its numeric id and public address. */
 export interface DevtoArticleRef {
+  /** The article's numeric id. */
   id: number
+  /** The article's public address. */
   url: string
 }
 
-/** Settings both calls share. */
+/** Settings all three calls share. */
 export interface DevtoClientOptions {
   /** Dev.to API key, from Settings → Extensions. Never logged. */
   apiKey: string
@@ -112,12 +98,16 @@ export interface DevtoClientOptions {
   fetch?: typeof fetch
   /** Limit for each request, body included; 30 s by default. */
   requestTimeoutMs?: number
-  /** Waits between attempts; injected by tests so nothing sleeps. */
+  /**
+   * Waits between attempts; injected by tests so nothing sleeps. A `Retry-After` above 30 s is
+   * waited as 30 s, without a warning.
+   */
   sleep?: Sleeper
 }
 
 /** Options for {@link createDevtoArticle}. */
 export interface CreateDevtoArticleOptions extends DevtoClientOptions {
+  /** The article to post. */
   article: DevtoArticleInput
 }
 
@@ -154,11 +144,6 @@ export type DevtoFindResult =
   | { success: true; output: DevtoArticleRef | null; error: "" }
   | { success: false; output: null; error: string }
 
-const failure = (error: string) => ({ success: false as const, output: null, error })
-
-/** Printable ASCII without spaces, so `Headers` cannot throw on it. */
-const KEY_SHAPE = /^[\x21-\x7E]+$/
-
 const ArticleInput = type({
   title: "string > 0",
   body_markdown: "string > 0",
@@ -184,168 +169,41 @@ const Page = type({
   "canonical_url?": "string | null",
 }).array()
 
-/** `input` parsed as an `http`/`https` URL, or `undefined`. */
-const webUrl = (input: unknown): URL | undefined => {
-  if (typeof input !== "string") return undefined
-  try {
-    const url = new URL(input)
-    return url.protocol === "http:" || url.protocol === "https:" ? url : undefined
-  } catch {
-    return undefined
-  }
-}
-
 /** Only an `https` address leaves this module as an article's `url`. */
 const toRef = (entry: { id: number; url: string }): DevtoArticleRef | undefined =>
   webUrl(entry.url)?.protocol === "https:" ? { id: entry.id, url: entry.url } : undefined
 
-/** What one request produced. */
-type Outcome =
-  | { ok: true; body: unknown }
-  | {
-    ok: false
-    message: string
-    retryable: boolean
-    /** True when the server may have acted anyway: a `5xx`, a lost answer, a timeout. */
-    uncertain: boolean
-    retryAfterMs?: number
-  }
-
-interface RequestSpec {
-  method: "GET" | "POST"
-  url: string
-  body?: string
-  maxBytes: number
-  /** Whether a `5xx`, a timeout or a transport failure may be sent again. */
-  idempotent: boolean
-}
-
-/** Removes control characters and the key from Forem's error text, then caps it. */
-const cleanMessage = (text: string, apiKey: string): string => {
-  const clean = text.replace(/\p{Cc}+/gu, " ").split(apiKey).join("<REDACTED:API_KEY>").trim()
-  return clean.length > MAX_MESSAGE_CHARS ? `${clean.slice(0, MAX_MESSAGE_CHARS)}...` : clean
-}
-
 /** Forem answers `{ error, status }` on failure; anything else reads as no detail. */
-const describeHttpFailure = async (response: Response, apiKey: string): Promise<string> => {
-  let detail = ""
-  try {
-    const body = await readBoundedJson(response, { maxBytes: MAX_SMALL_BYTES, timeoutMs: 5_000 })
-    const error = (body as { error?: unknown } | null)?.error
-    if (typeof error === "string") detail = cleanMessage(error, apiKey)
-  } catch {
-    // `readBoundedJson` cancels the body on every failure it throws for.
-  }
-  return `dev.to answered HTTP ${response.status}${detail === "" ? "" : `: ${detail}`}`
+const foremError = (body: unknown): string | undefined => {
+  const error = (body as { error?: unknown } | null)?.error
+  return typeof error === "string" ? error : undefined
 }
 
-/** A 3xx to a `redirect: "manual"` request; a browser reports it as `opaqueredirect`. */
-const isRedirect = (response: Response): boolean =>
-  response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)
-
-/** Sends one request; never throws. */
-const sendOnce = async (
+/** Sends one Forem request with the key, retrying what the shared rules allow. Never throws. */
+const send = (
   transport: PostTransport,
   apiKey: string,
-  spec: RequestSpec,
-  remainingBudgetMs: number,
-): Promise<Outcome> => {
-  const timeoutMs = Math.max(Math.min(transport.requestTimeoutMs, remainingBudgetMs), 0)
+  spec: { method: "GET" | "POST"; url: string; body?: string; idempotent: boolean },
+) => {
   const headers = new Headers({ "api-key": apiKey, Accept: "application/vnd.forem.api-v1+json" })
   if (spec.body !== undefined) headers.set("Content-Type", "application/json")
-  try {
-    const response = await transport.fetcher(spec.url, {
-      method: spec.method,
-      headers,
-      body: spec.body,
-      redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    if (isRedirect(response)) {
-      await releaseResponseBody(response).catch(() => undefined)
-      return {
-        ok: false,
-        message: `dev.to answered with a redirect (${response.status})`,
-        retryable: false,
-        uncertain: false,
-      }
-    }
-    if (!response.ok) {
-      const status = response.status
-      const retryAfter = response.headers.get("Retry-After")
-      const message = await describeHttpFailure(response, apiKey)
-      return {
-        ok: false,
-        message,
-        retryable: status === 429 || (spec.idempotent && status >= 500),
-        uncertain: status >= 500,
-        retryAfterMs: parseRetryAfterMs(retryAfter),
-      }
-    }
-    try {
-      const body = await readBoundedJson(response, { maxBytes: spec.maxBytes, timeoutMs })
-      return { ok: true, body }
-    } catch (cause) {
-      return {
-        ok: false,
-        message: `dev.to answer unreadable (${
-          cause instanceof SyntaxError ? "not JSON" : describeTransportError(cause)
-        })`,
-        retryable: false,
-        uncertain: true,
-      }
-    }
-  } catch (cause) {
-    return {
-      ok: false,
-      message: isRequestTimeout(cause)
-        ? `dev.to request timed out after ${timeoutMs} ms`
-        : `dev.to request failed (${describeTransportError(cause)})`,
-      retryable: spec.idempotent,
-      uncertain: true,
-    }
-  }
-}
-
-/** Sends `spec`, retrying what {@link sendOnce} marks retryable. */
-const send = async (transport: PostTransport, apiKey: string, spec: RequestSpec) => {
-  const run = await runWithRetry<Outcome>({
-    policy: transport.policy,
-    sleep: transport.sleep,
-    clock: transport.clock,
-    backoff: transport.backoff,
-    attempt: async (_attempt, remainingBudgetMs) => {
-      const value = await sendOnce(transport, apiKey, spec, remainingBudgetMs)
-      return {
-        failed: !value.ok && value.retryable,
-        retryAfterMs: value.ok ? undefined : value.retryAfterMs,
-        value,
-      }
-    },
+  return sendJson(transport, {
+    ...spec,
+    service: "dev.to",
+    headers,
+    maxBytes: MAX_PAGE_BYTES,
+    secrets: [apiKey],
+    redactAs: "<REDACTED:API_KEY>",
+    detail: foremError,
   })
-  return run.result
 }
 
 /** Checks the shared options; returns the transport, or the reason it cannot be built. */
 const prepare = (options: DevtoClientOptions): PostTransport | string => {
-  if (typeof options.apiKey !== "string" || !KEY_SHAPE.test(options.apiKey)) {
+  if (typeof options.apiKey !== "string" || !TOKEN_SHAPE.test(options.apiKey)) {
     return "invalid options: apiKey must be a non-empty string without spaces"
   }
-  const timeout = options.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS
-  if (!Number.isFinite(timeout) || timeout <= 0) {
-    return "invalid options: requestTimeoutMs must be a positive number"
-  }
-  const transport = createPostTransport(POLICY, {
-    fetcher: options.fetch ?? ((input, init) => globalThis.fetch(input, init)),
-    sleep: options.sleep,
-    requestTimeoutMs: timeout,
-  })
-  const jittered = transport.backoff
-  // `Retry-After` is waited exactly, capped at `maxDelayMs`: jitter could cut it short and
-  // spend the next attempt on another 429.
-  transport.backoff = (attempt, retryAfterMs) =>
-    retryAfterMs === undefined ? jittered(attempt) : Math.min(retryAfterMs, POLICY.maxDelayMs)
-  return transport
+  return createJsonTransport(options)
 }
 
 /**
@@ -357,6 +215,8 @@ const prepare = (options: DevtoClientOptions): PostTransport | string => {
  *
  * @example
  * ```ts
+ * declare const apiKey: string, canonicalUrl: string, title: string, body_markdown: string
+ *
  * const found = await findDevtoArticleByCanonical({ apiKey, canonicalUrl })
  * if (found.success && found.output === null) {
  *   const made = await createDevtoArticle({
@@ -399,7 +259,6 @@ export const createDevtoArticle = async (
     method: "POST",
     url: `${API}/articles`,
     body,
-    maxBytes: MAX_PAGE_BYTES,
     idempotent: false,
   })
   if (!outcome.ok) {
@@ -512,7 +371,6 @@ const scanOwnArticles = async (
     const outcome = await send(transport, apiKey, {
       method: "GET",
       url: `${API}/articles/me/all?page=${page}&per_page=${DEVTO_PAGE_SIZE}`,
-      maxBytes: MAX_PAGE_BYTES,
       idempotent: true,
     })
     if (!outcome.ok) return { ok: false, error: outcome.message }

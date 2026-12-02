@@ -28,6 +28,7 @@ export type BackoffFn = (attempt: number, retryAfterMs?: number) => number
  */
 export type RandomSource = PlatformRandomSource
 
+/** How often and how long to retry a failed call: attempts, backoff delays and jitter. */
 export interface RetryPolicy {
   /** Total attempts, including the first. 1 or fewer disables retrying. */
   maxAttempts: number
@@ -135,8 +136,9 @@ export const parseRetryAfterMs = (value: string | null): number | undefined => {
 /**
  * Exponential backoff, clamped and optionally jittered.
  *
- * `Retry-After` short-circuits the computation, then the same clamps apply so a
- * hostile or buggy provider cannot pin a process for a week.
+ * `Retry-After` short-circuits the computation and gets no jitter, so a client
+ * never retries sooner than the server asked. The `maxDelayMs` clamp still
+ * applies, so a hostile or buggy provider cannot pin a process for a week.
  *
  * Jitter is **real randomness**, drawn from `random` (`Math.random` unless a
  * caller injects another source), not a value derived from `attempt` and
@@ -160,9 +162,12 @@ export const createExponentialBackoff = (
   random: RandomSource = Math.random,
 ): BackoffFn =>
 (attempt, retryAfterMs) => {
-  const rawMs = retryAfterMs ?? policy.baseDelayMs * 2 ** (attempt - 1)
+  if (retryAfterMs !== undefined) {
+    // The server named the earliest retry, so jitter must never shorten it.
+    return Math.min(Math.max(retryAfterMs, 0), policy.maxDelayMs)
+  }
   return backoffDelay({
-    rawMs,
+    rawMs: policy.baseDelayMs * 2 ** (attempt - 1),
     maxMs: policy.maxDelayMs,
     jitterRatio: policy.jitterRatio,
     mode: "symmetric",
@@ -198,14 +203,39 @@ export const isPermanentStatus = (status: number): boolean => status >= 400 && s
  * non-string falls back to the plain description instead of becoming
  * `"null: …"` or `"42: …"`, and a `Symbol` cannot throw out of the template
  * literal. See `readErrorName`.
+ *
+ * Even a string `name` is caller text, and a writable one can carry a token, so
+ * only a name in {@link TRANSPORT_ERROR_NAMES} (platform and runtime error
+ * classes) is interpolated; any other falls back to the plain description.
  */
 export const describeTransportError = (cause: unknown): string => {
   const name = readErrorName(cause)
-  if (name !== undefined && name !== "Error") {
+  if (name !== undefined && TRANSPORT_ERROR_NAMES.has(name)) {
     return `${name}: transport failure (url withheld)`
   }
   return "transport failure (url withheld)"
 }
+
+/**
+ * Error names `describeTransportError` may print: the platform's (`fetch`,
+ * `AbortSignal`, `DOMException`) and Deno's network errors. Fixed code, never
+ * caller text.
+ */
+const TRANSPORT_ERROR_NAMES: ReadonlySet<string> = new Set([
+  "TypeError",
+  "SyntaxError",
+  "RangeError",
+  "AbortError",
+  "TimeoutError",
+  "NetworkError",
+  "ConnectionRefused",
+  "ConnectionReset",
+  "ConnectionAborted",
+  "NotConnected",
+  "TimedOut",
+  "Http",
+  "Interrupted",
+])
 
 /**
  * Reads `cause.name`, or `undefined` unless that read yields a string.
@@ -244,6 +274,7 @@ const readErrorName = (cause: unknown): string | undefined => {
   }
 }
 
+/** What `runWithRetry` returns: the last attempt's result, the attempt count and the time waited. */
 export interface RetryRunResult<R> {
   /** Attempts performed, including the first. */
   attempts: number
@@ -253,7 +284,9 @@ export interface RetryRunResult<R> {
   result: R
 }
 
+/** What `runWithRetry` takes: the retry policy and the attempt to run. */
 export interface RetryRunOptions<R> {
+  /** How many attempts, and the time they may take together. */
   policy: RetryPolicy
   /**
    * Performs one attempt. Return `{ failed: true }` to request a retry.
@@ -269,8 +302,11 @@ export interface RetryRunOptions<R> {
     attempt: number,
     remainingBudgetMs: number,
   ) => Promise<{ failed: boolean; retryAfterMs?: number; value: R }>
+  /** Waits between attempts; a test passes one that returns at once. */
   sleep: Sleeper
+  /** The current time in milliseconds, for the budget. */
   clock: NowFn
+  /** The delay before the next attempt. */
   backoff: BackoffFn
 }
 

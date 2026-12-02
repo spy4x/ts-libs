@@ -23,6 +23,8 @@ import {
   releaseResponseBody,
   type RetryPolicy,
   runWithRetry,
+  settle,
+  type Sleeper,
 } from "./retry.ts"
 import { readBoundedJson } from "@spy4x/net/bounded-body"
 
@@ -58,7 +60,7 @@ export type TelegramClientOptions = PostClientOptions
 
 /** Per-call overrides for {@link TelegramClient.call}. */
 export interface TelegramCallOptions {
-  /** Cancels the call. An aborted call resolves with code `aborted`. */
+  /** Cancels the call, also while it waits to retry. An aborted call resolves with code `aborted`. */
   signal?: AbortSignal
   /** Timeout of each attempt, replacing the client's `requestTimeoutMs`. */
   timeoutMs?: number
@@ -77,6 +79,7 @@ export type TelegramErrorCode =
 
 /** Telegram accepted the call. */
 export interface TelegramSuccess<T> {
+  /** Always `true`. */
   ok: true
   /** The envelope's `result`, as Telegram sent it. */
   result: T
@@ -86,11 +89,15 @@ export interface TelegramSuccess<T> {
 
 /** The call failed; `message` is Telegram's `description` when it sent one. */
 export interface TelegramFailure {
+  /** Always `false`. */
   ok: false
+  /** Why the call failed. */
   code: TelegramErrorCode
+  /** What went wrong, for a log. */
   message: string
   /** HTTP status, when Telegram answered. */
   status?: number
+  /** Attempts it took, including the first. */
   attempts: number
 }
 
@@ -99,37 +106,55 @@ export type TelegramResult<T> = TelegramSuccess<T> | TelegramFailure
 
 /** A Telegram user or bot. */
 export interface TelegramUser {
+  /** The user's numeric id. */
   id: number
+  /** Whether this is a bot. */
   is_bot: boolean
+  /** The user's first name. */
   first_name: string
+  /** The user's last name, when set. */
   last_name?: string
+  /** The user's `@username`, without the `@`, when set. */
   username?: string
+  /** The language of the user's app, such as `en`, when Telegram sends it. */
   language_code?: string
 }
 
 /** The chat a message belongs to. */
 export interface TelegramChat {
+  /** The chat's numeric id: `chat_id` for an answer. */
   id: number
+  /** `private`, `group`, `supergroup` or `channel`. */
   type: string
+  /** The name of a group or channel. */
   title?: string
+  /** The chat's `@username`, without the `@`, when it has one. */
   username?: string
 }
 
 /** A message, with the fields a bot routes on. */
 export interface TelegramMessage {
+  /** The message's id within its chat. */
   message_id: number
+  /** When it was sent, in Unix seconds. */
   date: number
+  /** The chat it was sent in. */
   chat: TelegramChat
+  /** Who sent it; absent for a message in a channel. */
   from?: TelegramUser
+  /** The message's text, when it has some. */
   text?: string
 }
 
 /** A press on an inline keyboard button. */
 export interface TelegramCallbackQuery {
+  /** The id to pass to `answerCallbackQuery`. */
   id: string
+  /** Who pressed the button. */
   from: TelegramUser
   /** The message the button was on. Absent for a button on an inline-mode message. */
   message?: TelegramMessage
+  /** The button's `callback_data`. */
   data?: string
 }
 
@@ -138,58 +163,81 @@ export interface TelegramCallbackQuery {
  * sent it, so a caller can still read a kind this type does not name.
  */
 export interface TelegramUpdate {
+  /** The update's id, increasing; long polling asks for the ids after the last one. */
   update_id: number
+  /** A new message. */
   message?: TelegramMessage
+  /** A new version of a message the bot saw before. */
   edited_message?: TelegramMessage
+  /** A press on an inline keyboard button. */
   callback_query?: TelegramCallbackQuery
 }
 
 /** One inline keyboard button: it sends `callback_data` back to the bot, or opens `url`. */
 export interface TelegramInlineButton {
+  /** The button's label. */
   text: string
   /** At most 64 bytes. */
   callback_data?: string
+  /** The address the button opens. */
   url?: string
 }
 
 /** Buttons under a message, as rows. */
 export interface TelegramInlineKeyboard {
+  /** The rows of buttons, top to bottom. */
   inline_keyboard: TelegramInlineButton[][]
 }
 
 /** Parameters of `sendMessage`, named as in the Bot API. */
 export interface TelegramSendMessage {
+  /** The chat's id, or a channel's `@username`. */
   chat_id: number | string
+  /** The message's text. */
   text: string
+  /** How `text` is formatted; plain text when left out. */
   parse_mode?: `HTML` | `MarkdownV2`
+  /** Buttons under the message. */
   reply_markup?: TelegramInlineKeyboard
+  /** `true` delivers the message without a sound. */
   disable_notification?: boolean
+  /** `is_disabled: true` shows no preview of a link in the text. */
   link_preview_options?: { is_disabled?: boolean }
 }
 
 /** Parameters of `editMessageText`, named as in the Bot API. */
 export interface TelegramEditMessageText {
+  /** The chat's id, or a channel's `@username`. */
   chat_id: number | string
+  /** The message to change. */
   message_id: number
+  /** The message's new text. */
   text: string
+  /** How `text` is formatted; plain text when left out. */
   parse_mode?: `HTML` | `MarkdownV2`
+  /** The message's new buttons. */
   reply_markup?: TelegramInlineKeyboard
 }
 
 /** Parameters of `answerCallbackQuery`, named as in the Bot API. */
 export interface TelegramAnswerCallbackQuery {
+  /** The press's `id`. */
   callback_query_id: string
   /** A toast for the person who pressed the button, at most 200 characters. */
   text?: string
+  /** `true` shows `text` as an alert the person dismisses, not a toast. */
   show_alert?: boolean
 }
 
 /** Parameters of `setWebhook`, named as in the Bot API. */
 export interface TelegramSetWebhook {
+  /** The `https` address Telegram posts updates to. */
   url: string
   /** Sent back in `X-Telegram-Bot-Api-Secret-Token`; 1-256 of `A-Z a-z 0-9 _ -`. */
   secret_token?: string
+  /** The update kinds to receive, such as `message`; Telegram's default when left out. */
   allowed_updates?: string[]
+  /** `true` drops the updates waiting to be delivered. */
   drop_pending_updates?: boolean
 }
 
@@ -197,6 +245,7 @@ export interface TelegramSetWebhook {
 export interface TelegramBotCommand {
   /** 1-32 lower-case letters, digits and underscores, without the slash. */
   command: string
+  /** What the command does, shown beside it in the menu. */
   description: string
 }
 
@@ -242,12 +291,17 @@ type Attempt<T> =
   | (Omit<TelegramFailure, "attempts"> & {
     retryable: boolean
     retryAfterMs?: number
+    /** Set when the call was aborted before this attempt sent anything: it is not counted. */
+    unsent?: true
   })
 
 /**
  * Calls the Telegram Bot API as one bot.
  *
  * ```ts
+ * declare const token: string // the bot's token from BotFather
+ * declare function report(code: TelegramErrorCode, message: string): void
+ *
  * const telegram = new TelegramClient({ token })
  * const sent = await telegram.sendMessage({ chat_id: 42, text: `Hello` })
  * if (!sent.ok) report(sent.code, sent.message)
@@ -256,8 +310,14 @@ type Attempt<T> =
 export class TelegramClient {
   readonly #baseUrl: string
   readonly #transport: PostTransport
+  /** The caller's `sleep`, kept apart so a retry wait can still end early on an abort. */
+  readonly #injectedSleep: Sleeper | undefined
 
-  /** @throws {TypeError} When the token or the base URL is malformed. The token is never quoted. */
+  /**
+   * Makes a client for the bot `config.token` names.
+   *
+   * @throws {TypeError} When the token or the base URL is malformed. The token is never quoted.
+   */
   constructor(config: TelegramClientConfig, options: TelegramClientOptions = {}) {
     if (!TOKEN_SHAPE.test(config.token)) {
       throw new TypeError(`Telegram bot token is malformed; expected <digits>:<letters>`)
@@ -268,6 +328,7 @@ export class TelegramClient {
     }
     this.#baseUrl = `${apiBaseUrl}/bot${config.token}`
     this.#transport = createPostTransport(TELEGRAM_RETRY_POLICY, options)
+    this.#injectedSleep = options.sleep
   }
 
   /**
@@ -280,16 +341,23 @@ export class TelegramClient {
     options: TelegramCallOptions = {},
   ): Promise<TelegramResult<T>> {
     if (!METHOD_SHAPE.test(method)) {
-      return { ok: false, code: `invalid_response`, message: `not a method name`, attempts: 0 }
+      return {
+        ok: false,
+        code: `invalid_response`,
+        message: `${JSON.stringify(method.slice(0, 64))} is not a Bot API method name`,
+        attempts: 0,
+      }
     }
     const transport = this.#transport
     const policy = options.retry === false
       ? { ...transport.policy, maxAttempts: 1 }
       : transport.policy
     const body = JSON.stringify(params)
+    const signal = options.signal
     const run = await runWithRetry<Attempt<T>>({
       policy,
-      sleep: transport.sleep,
+      // An abort cuts the wait; the next attempt then sees it and ends the call as `aborted`.
+      sleep: signal ? (ms) => abortableSleep(ms, signal, this.#injectedSleep) : transport.sleep,
       clock: transport.clock,
       backoff: transport.backoff,
       attempt: async (_attempt, remainingBudgetMs) => {
@@ -306,8 +374,8 @@ export class TelegramClient {
     if (run.result.ok) {
       return { ...run.result, attempts: run.attempts }
     }
-    const { code, message, status } = run.result
-    return { ok: false, code, message, status, attempts: run.attempts }
+    const { code, message, status, unsent } = run.result
+    return { ok: false, code, message, status, attempts: run.attempts - (unsent ? 1 : 0) }
   }
 
   /** The bot itself; a cheap way to check the token works. */
@@ -360,7 +428,7 @@ export class TelegramClient {
     callerSignal: AbortSignal | undefined,
   ): Promise<Attempt<T>> {
     if (callerSignal?.aborted) {
-      return { ok: false, code: `aborted`, message: `call aborted`, retryable: false }
+      return { ok: false, code: `aborted`, message: `call aborted`, retryable: false, unsent: true }
     }
     const timeout = AbortSignal.timeout(timeoutMs)
     try {
@@ -404,6 +472,26 @@ export class TelegramClient {
       }
     }
   }
+}
+
+/**
+ * Waits `ms`, or less when `signal` aborts first, and leaves no timer or listener behind.
+ * `wait` replaces the timer, as a test injects one; its promise is raced, not cancelled.
+ * Shared with the bot's polling loop, and not exported from the package.
+ */
+export function abortableSleep(ms: number, signal: AbortSignal, wait?: Sleeper): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve()
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener(`abort`, done)
+      resolve()
+    }
+    signal.addEventListener(`abort`, done, { once: true })
+    const timer = wait ? undefined : setTimeout(done, ms)
+    // A `wait` that throws at once ends the wait too, so the listener is removed.
+    if (wait) settle(Promise.resolve().then(() => wait(ms))).then(done, done)
+  })
 }
 
 /** Reads Telegram's `{ ok, result }` or `{ ok, error_code, description, parameters }` envelope. */

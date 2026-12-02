@@ -45,6 +45,10 @@
  * a non-string included, returns the list unchanged.
  *
  * ```ts
+ * import { securityHeaderList, withSecurityHeaders } from "@spy4x/server/http/security-headers"
+ *
+ * declare function handle(request: Request): Promise<Response> // the app's own handler
+ *
  * const headers = await securityHeaderList({
  *   extraSources: { formAction: ["https://app.example.com"] },
  * })
@@ -207,6 +211,14 @@ const NONCE = /^[A-Za-z0-9+/_-]+={0,2}$/
  *
  * @example
  * ```ts
+ * import {
+ *   securityHeaderList,
+ *   withScriptNonce,
+ *   withSecurityHeaders,
+ * } from "@spy4x/server/http/security-headers"
+ *
+ * declare const response: Response, renderNonce: string // the page and the nonce it was rendered with
+ *
  * const headers = await securityHeaderList()
  * const page = withSecurityHeaders(response, withScriptNonce(headers, renderNonce))
  * ```
@@ -237,6 +249,10 @@ export function withScriptNonce(
  * same options, replacing a header of the same name the route set, and removes `X-Powered-By`.
  * The one exception is a Content-Security-Policy the route set itself: it is kept, so a route can
  * tighten its own policy, such as `sandbox; default-src 'none'` for an uploaded file.
+ *
+ * A response whose headers cannot change, such as one from `fetch` or `Response.redirect`, is
+ * replaced by a copy made with {@link withSecurityHeaders}, which keeps its status, status text,
+ * body and other headers.
  */
 export async function securityHeaders(
   options: SecurityHeadersOptions = {},
@@ -244,7 +260,17 @@ export async function securityHeaders(
   const headers = await securityHeaderList(options)
   return async function securityHeaders(c, next) {
     await next()
-    applyHeaders(c.res.headers, headers)
+    try {
+      applyHeaders(c.res.headers, headers)
+    } catch (error) {
+      // A response from `fetch` or `Response.redirect` refuses header changes on the first `set`,
+      // before any header changed, so a copy takes the headers instead. `c.res` is cleared first:
+      // Hono's setter would put the old response's headers back over the copy's.
+      if (!(error instanceof TypeError)) throw error
+      const copy = withSecurityHeaders(c.res, headers)
+      c.res = undefined
+      c.res = copy
+    }
   }
 }
 
@@ -282,6 +308,10 @@ function applyHeaders(
  *
  * @example
  * ```ts
+ * import { securityHeaderList, withSecurityHeaders } from "@spy4x/server/http/security-headers"
+ *
+ * declare function handle(request: Request): Promise<Response> // the app's own handler
+ *
  * const headers = await securityHeaderList()
  * Deno.serve(async (request) => withSecurityHeaders(await handle(request), headers))
  * ```
@@ -313,6 +343,11 @@ export interface NginxAddHeadersOptions {
 const NGINX_HEADER_NAME = /^[A-Za-z0-9_-]+$/
 /** An nginx variable as a value names it: `$` and the longest run of name characters. */
 const NGINX_VARIABLE = /^\$[A-Za-z0-9_]+$/
+/**
+ * The longest value nginx loads in `add_header <name> "<value>" always;`: its 4096-byte
+ * configuration buffer must hold the value, the closing quote and the space after it.
+ */
+const NGINX_VALUE_MAX_BYTES = 4093
 /** What ends a quoted nginx string or its line: `"`, `\` and every control character. */
 // deno-lint-ignore no-control-regex
 const NGINX_UNSAFE = /["\\\x00-\x1f\x7f]/
@@ -329,6 +364,12 @@ const NGINX_UNSAFE = /["\\\x00-\x1f\x7f]/
  * - a newline, a carriage return or any other control character;
  * - a `$` that does not start one of `allowedVariables` exactly: another variable, a longer name
  *   that starts with an allowed one, `${name}` or a lone `$`.
+ *
+ * It also throws on a value longer than 4093 bytes in UTF-8, naming the header and the length.
+ * nginx reads its configuration through a 4096-byte buffer, and a parameter must fit in it
+ * together with what nginx reads before the next word starts: the closing quote and the space
+ * before `always`. A longer value makes nginx refuse to start with "too long parameter" (checked
+ * with nginx 1.30 and 1.31).
  *
  * It also throws on a header name that is not letters, digits, `-` and `_`, and on an entry of
  * `allowedVariables` that is not `$` and a variable name.
@@ -368,6 +409,13 @@ export function nginxAddHeaders(
             `starts no allowed variable`,
         )
       }
+    }
+    const bytes = new TextEncoder().encode(value).length
+    if (bytes > NGINX_VALUE_MAX_BYTES) {
+      throw new Error(
+        `The value of ${name} cannot be written into nginx configuration: it is ${bytes} bytes, ` +
+          `and nginx refuses to start on a value longer than ${NGINX_VALUE_MAX_BYTES} bytes`,
+      )
     }
     text += `add_header ${name} "${value}" always;\n`
   }

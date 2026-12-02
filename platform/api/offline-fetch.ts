@@ -11,7 +11,7 @@
 
 import type { ArkErrors } from "arktype"
 import { isArkErrors } from "@spy4x/validation"
-import { type ApiError, apiFetch } from "./api.ts"
+import { type ApiError, apiFetch, type ApiFetchInit } from "./api.ts"
 
 /** The `code` of the error result for a reply that does not match the schema. */
 export const INVALID_REPLY_CODE = "invalid_reply"
@@ -40,14 +40,15 @@ export interface OfflineFetch {
    * Sends one request and reports the outcome instead of throwing.
    *
    * - **Sets** the "last request failed" flag: the request got no answer, that is `fetch` threw
-   *   (no connection, DNS, CORS, a blocked request). The result is `ok: false`, `status: 0`,
-   *   `offline: true`.
+   *   (no connection, DNS, CORS, a blocked request), the reply was cut off mid-download, or the
+   *   built-in timeout ran out
+   *   (`init.timeoutMs`, default 30 s, counts as no answer). The result is `ok: false`,
+   *   `status: 0`, `offline: true`.
    * - **Clears** the flag: an answer of any status, including 4xx and 5xx, a reply that is not
    *   JSON and a reply that fails `schema`. The server was reached.
    * - **Leaves the flag alone** and rejects with the signal's reason: the caller aborted through
-   *   `init.signal`, `AbortSignal.timeout()` included (it rejects with `TimeoutError`). An abort
-   *   says nothing about the network; an app that counts a timeout as lost connection passes its
-   *   own timer and calls `report(true)`.
+   *   `init.signal`, an `AbortSignal.timeout()` the caller passes included (it rejects with
+   *   `TimeoutError`). The caller chose to stop, so the abort says nothing about the network.
    *
    * `schema` is an arktype type (or any function that returns the value or `ArkErrors`); `data` has
    * the type the schema returns, so a schema that converts a date string to a `Date` types it as
@@ -58,7 +59,7 @@ export interface OfflineFetch {
    */
   fetch<T = unknown>(
     path: string,
-    init?: RequestInit,
+    init?: ApiFetchInit,
     schema?: (data: unknown) => T | ArkErrors,
   ): Promise<OfflineApiResult<T>>
   /** True while the last request got no answer. Starts `false`. */
@@ -82,6 +83,11 @@ export interface OfflineFetch {
  *
  * @example
  * ```ts
+ * import { type } from "arktype"
+ *
+ * declare function showOfflineNotice(): void
+ * declare function render(requestFailed: boolean): void
+ *
  * const api = createOfflineFetch()
  * const result = await api.fetch("/api/me", {}, type({ id: "number" }))
  * if (!result.ok && result.offline) showOfflineNotice()
@@ -103,7 +109,7 @@ export function createOfflineFetch(options: OfflineFetchOptions = {}): OfflineFe
   return {
     async fetch<T = unknown>(
       path: string,
-      init: RequestInit = {},
+      init: ApiFetchInit = {},
       schema?: (data: unknown) => T | ArkErrors,
     ): Promise<OfflineApiResult<T>> {
       let result

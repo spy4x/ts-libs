@@ -291,6 +291,8 @@ const rows: Row[] = [
       [`2026-01-30T09:00:00Z`, `2026-02-27T09:00:00Z`],
       [`2026-02-27T09:00:00Z`, `2026-03-27T09:00:00Z`],
       [`2026-03-27T09:00:00Z`, `2026-04-24T09:00:00Z`],
+      // July ends on a Friday: the 31st is the last one, the 24th is not.
+      [`2026-06-26T09:00:00Z`, `2026-07-31T09:00:00Z`],
     ],
   },
   {
@@ -743,13 +745,24 @@ Deno.test(`nextOccurrence reports a rule that never matches`, () => {
   assertEquals(result.error.code, RruleErrorCode.SearchLimit)
 })
 
+Deno.test(`nextOccurrence steps a Windows zone name as its IANA zone and keeps the name`, () => {
+  const start = { ...berlin(`2026-03-23`), tzid: `W. Europe Standard Time` }
+  // 29 March is the change to summer time in Berlin: 08:00Z on the 28th is 09:00 local.
+  const result = nextOccurrence(rule(`FREQ=DAILY`), {
+    start,
+    after: new Date(`2026-03-28T08:00:00Z`),
+  })
+  assert(result.success, result.error?.message)
+  assertEquals(result.output, { ...start, date: `2026-03-29` })
+})
+
 Deno.test(`nextOccurrence refuses a start or zone it cannot use`, () => {
   const bad: [IcalDateValue, string | undefined][] = [
     [{ kind: IcalDateKind.Date, date: `2026-02-30` }, undefined],
     [{ kind: IcalDateKind.Date, date: `2026-01-05`, time: `09:00:00` }, undefined],
     [{ kind: IcalDateKind.Utc, date: `2026-01-05` }, undefined],
     [{ kind: IcalDateKind.Zoned, date: `2026-01-05`, time: `09:00:00` }, undefined],
-    [{ ...berlin(`2026-01-05`), tzid: `W. Europe Standard Time` }, undefined],
+    [{ ...berlin(`2026-01-05`), tzid: `Vendor Standard Time` }, undefined],
     [{ kind: IcalDateKind.Floating, date: `2026-01-05`, time: `09:00:00` }, `Mars/Olympus`],
   ]
   for (const [start, timeZone] of bad) {
@@ -761,6 +774,44 @@ Deno.test(`nextOccurrence refuses a start or zone it cannot use`, () => {
     assert(!result.success, JSON.stringify(start))
     assertEquals(result.error.code, RruleErrorCode.InvalidStart)
   }
+})
+
+Deno.test(`nextOccurrence refuses an impossible clock time at once instead of searching`, () => {
+  const bad = [
+    utc(`2026-01-05`, `24:00:00`),
+    utc(`2026-01-05`, `10:60:00`),
+    utc(`2026-01-05`, `10:00:60`),
+    berlin(`2026-01-05`, `25:00:00`),
+  ]
+  for (const start of bad) {
+    const result = nextOccurrence(rule(`FREQ=DAILY`), {
+      start,
+      after: new Date(`2026-01-01T00:00:00Z`),
+    })
+    assert(!result.success, label(start))
+    assertEquals(result.error.code, RruleErrorCode.InvalidStart)
+  }
+  assertEquals(
+    next(`FREQ=DAILY`, utc(`2026-01-05`, `23:59:59`), `2026-01-01T00:00:00Z`),
+    `2026-01-05T23:59:59Z`,
+  )
+})
+
+Deno.test("nextOccurrence refuses an after before year 1 instead of reading it as a year AD", () => {
+  // 6 BC is ISO year -5; Intl prints its year without the era, as 0006.
+  for (const after of [`-000005-06-01T00:00:00Z`, `0001-01-01T00:00:00Z`]) {
+    const result = nextOccurrence(rule(`FREQ=DAILY`), {
+      start: { kind: IcalDateKind.Date, date: `2026-01-05` },
+      after: new Date(after),
+    })
+    assert(!result.success, after)
+    assertEquals(result.error.code, RruleErrorCode.InvalidStart)
+  }
+  const fine = nextOccurrence(rule(`FREQ=DAILY`), {
+    start: { kind: IcalDateKind.Date, date: `2026-01-05` },
+    after: new Date(`0001-01-02T00:00:00Z`),
+  })
+  assert(fine.success)
 })
 
 const descriptions: [string, string][] = [

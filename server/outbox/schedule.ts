@@ -19,6 +19,11 @@ export type OutboxSchedule = { at: Date } | { inMs: number }
  * transaction of the change that needs the job, so both commit together or neither does:
  *
  * ```ts
+ * import type { Sql } from "@spy4x/server/db"
+ * import { scheduleOutboxEvent } from "@spy4x/server/outbox"
+ *
+ * declare const sql: Sql, resetId: string, userId: string
+ *
  * await sql.begin(async (tx) => {
  *   await tx`INSERT INTO password_resets (id, user_id) VALUES (${resetId}, ${userId})`
  *   await scheduleOutboxEvent(
@@ -30,7 +35,9 @@ export type OutboxSchedule = { at: Date } | { inMs: number }
  * ```
  *
  * `aggregateVersion` is the run time in epoch milliseconds: the same job for the same thing at
- * the same moment is the unique-index conflict a caller who wants it once should expect.
+ * the same moment is the unique-index conflict a caller who wants it once should expect. A
+ * repeating job's next run takes its run time too, or one above the finished run's version when
+ * that is not later (a run made early for the slot it was due at), so its versions only grow.
  *
  * The row carries only the library's columns, so any extra column in the caller's table must be
  * nullable or have a default. `{ inMs }` is counted on the database clock, the one the claim reads.
@@ -50,7 +57,9 @@ export async function scheduleOutboxEvent(
 
 /** A row {@link ensureScheduledOutboxEvent} closed because it had used up its attempts. */
 export interface ReplacedOutboxEvent {
+  /** The closed row's id. */
   id: string
+  /** The attempts it had made. */
   attemptCount: number
   /** The error name stored by its last reported failure, or `null` when none was stored. */
   lastErrorCode: string | null

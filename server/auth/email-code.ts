@@ -50,14 +50,41 @@
  * **Rate-limit the route that asks for a code.** This module limits guesses per challenge, not how
  * often a code is asked for. With `requestCode`, every new code moves the expiry of a locked
  * challenge; with `requestBoundCode`, every call opens a new challenge with a full set of guesses
- * and one more row in the store until it expires. Put `createRateLimitMiddleware` from
- * `@spy4x/platform/rate-limit` in front of that route with two limiters: one keyed by the
- * normalised address (`normalizeEmail` of the submitted value), so one mailbox cannot be flooded
- * and the guesses at its codes stay few, and one keyed by `clientIp` from
- * `@spy4x/platform/rate-limit`, so one client cannot walk through many addresses. Rate-limit the
- * route that calls `verifyCode` by `clientIp` too. For {@link createEmailProof}, key the
+ * and one more row in the store until it expires. Put two budgets in front of that route, each its
+ * own `createRateLimitMiddleware` from `@spy4x/platform/rate-limit` (one middleware takes one
+ * limiter). A tight one keyed by the client's network,
+ * `clientIpBucket(clientIp(...), { ipv6Prefix: 48 })` from `@spy4x/platform/rate-limit`, so one
+ * client cannot flood a mailbox or walk through many addresses: keyed by the bare address, a
+ * stranger with one IPv6 /64 would rotate addresses and get a fresh budget each time. And a
+ * separate, looser one keyed by the normalised address (`normalizeEmail` of the submitted value),
+ * which caps the mail and the guesses one address can draw from many clients. Never a limiter
+ * keyed by the address alone: a stranger who knows the address spends its whole budget in a few
+ * requests, and the owner's own request is refused for the rest of the window, every window. The
+ * per-client budget in front does not make that lock-out impossible; it raises how many networks
+ * a stranger needs to drain the per-address budget. Rate-limit the route that calls `verifyCode`
+ * by the same `clientIpBucket(clientIp(...), { ipv6Prefix: 48 })` key too, for the same reason.
+ * For {@link createEmailProof}, key the
  * `requestCode` limiters by the user id and by the normalised target address, so a signed-in user
  * can neither flood one mailbox nor walk through many.
+ *
+ * **Both sign-in routes are `POST` and refuse a cross-site request.** The routes that call
+ * `requestBoundCode` and `verifyCode` run before any session exists, so no `SameSite` session
+ * cookie protects them. Left open, another page can make the victim's browser ask for a new code,
+ * which replaces the binding cookie so the code the victim was about to type is refused; and a code
+ * checked on a `GET` lets another page sign the victim in to the attacker's account. Mount
+ * `createSameOriginMutationGuard` from `@spy4x/server/http/same-origin` on both, with
+ * `requireSessionCookie: false`, since no session cookie exists yet.
+ *
+ * **Delete expired challenges on a schedule.** The Postgres store does not remove a challenge when
+ * it expires, and every `requestBoundCode` adds one. An app on the Postgres store runs
+ * `DELETE FROM auth_challenges WHERE expires_at <= now() - interval '5 minutes'` from a scheduled
+ * job (hourly is plenty), or the table grows by one row per code for ever. The margin is for clock
+ * skew: the store compares expiry with the app's clock and the `DELETE` with the database's, so
+ * without it a database clock that runs ahead deletes a live challenge seconds early.
+ *
+ * Binding a code to the browser stops a stranger from locking the owner out; it does not stop a
+ * phished code. A person who types their code into an attacker's page signs the attacker in,
+ * because the attacker's browser is the one that asked for it.
  *
  * `createEmailCodeSignIn`, `EmailCodeError`, `EmailCodeErrorReason`, `EMAIL_CODE_METHOD`,
  * `EMAIL_CODE_PURPOSE`, `EMAIL_CODE_BYTES`, `DEFAULT_CODE_TTL_MINUTES`, `DEFAULT_CODE_MAX_ATTEMPTS`,
@@ -72,7 +99,12 @@
  * fixed message per `reason`, which never echoes the input.
  *
  * ```ts
+ * import type { ProviderDeps } from "@spy4x/server/auth"
  * import { createEmailCodeSignIn } from "@spy4x/server/auth/email-code"
+ *
+ * declare const store: ProviderDeps["store"], sessions: ProviderDeps["sessions"]
+ * declare const mailer: { send(to: string, text: string): Promise<void> }
+ * declare const email: string, typedCode: string, userId: number
  *
  * const codes = createEmailCodeSignIn({
  *   store,
@@ -140,7 +172,7 @@
  * **Bind the code to the browser that asked for it.** A code from `requestCode` is bound to the
  * address alone. Anyone who knows the address can send five wrong codes, lock its challenge, and keep
  * it locked by asking for a new code before it expires, so the owner cannot sign in with a code for as
- * long as that goes on. `requestBoundCode` closes this. The app does three things:
+ * long as that goes on. `requestBoundCode` closes this. The app does five things:
  *
  * 1. Its route that sends a code calls `requestBoundCode`, and never `requestCode`.
  * 2. It keeps the returned binding in the browser that asked, in a cookie that is `HttpOnly`, `Secure`
@@ -148,8 +180,20 @@
  *    library sets no cookie: the name, the path and the framework are the app's.
  * 3. Its route that checks a code reads the cookie and always passes it as `binding`: an empty string
  *    when the cookie is missing, never `undefined`.
+ * 4. Both routes are `POST` and refuse a cross-site request with `createSameOriginMutationGuard`
+ *    from `@spy4x/server/http/same-origin`, `requireSessionCookie: false`.
+ * 5. A scheduled job deletes expired challenges:
+ *    `DELETE FROM auth_challenges WHERE expires_at <= now() - interval '5 minutes'`, the margin
+ *    covering a database clock that runs ahead of the app's.
  *
  * ```ts
+ * import type { Context } from "hono"
+ * import { getCookie, setCookie } from "hono/cookie"
+ * import type { EmailCodeSignIn } from "@spy4x/server/auth/email-code"
+ *
+ * declare const codes: Required<EmailCodeSignIn> // from createEmailCodeSignIn, as above
+ * declare const c: Context, email: string, typedCode: string
+ *
  * const binding = await codes.requestBoundCode(email)
  * setCookie(c, "code_binding", binding, {
  *   httpOnly: true,
@@ -175,6 +219,7 @@
  *   and counts nothing. `verifyCode` without `binding` only ever reaches a code from `requestCode`.
  * - The person must open the code in the browser they asked from. A code typed into another browser
  *   or device answers `no-code`.
+ * - It does not stop a phished code: on an attacker's page, the attacker's browser asked for it.
  * - `proveAddress` on this provider does not take a bound code; a signed-in user proves an address
  *   with `createEmailProof`.
  * - An app that still calls `requestCode` anywhere keeps the lock-out for the codes sent there.
@@ -199,12 +244,16 @@
  * - **It does not rate-limit, and that is the caller's job.** It limits guesses per challenge, not how
  *   often a code is asked for. Every new code from `requestCode` moves the expiry of a locked
  *   challenge, and every `requestBoundCode` opens a new challenge with a full set of guesses and adds
- *   one row to `auth_challenges` until it expires. Put
- *   `createRateLimitMiddleware` from `@spy4x/platform/rate-limit` in front of the `requestCode` route
- *   with two limiters, one keyed by the normalised address and one by `clientIp`, and in front of the
- *   `verifyCode` and `proveAddress` routes keyed by `clientIp`. The guess counter of a code from
- *   `requestCode` is per address and shared by `verifyCode` and `proveAddress`. No limiter is built in: the client address exists only in
- *   the HTTP layer, and a built-in one would force a choice of store into the provider.
+ *   one row to `auth_challenges`, which in the Postgres store stays after it expires until the app
+ *   deletes it. Put two `createRateLimitMiddleware`s from `@spy4x/platform/rate-limit` in front of
+ *   the route that asks for a code: a tight budget keyed by
+ *   `clientIpBucket(clientIp(...), { ipv6Prefix: 48 })` and a separate, looser one keyed by the
+ *   normalised address, never the per-address one alone (a stranger would spend the owner's budget;
+ *   the per-client one only raises how many networks that takes). Put one keyed by the same
+ *   `clientIpBucket` key in front of the `verifyCode` and `proveAddress` routes. The guess counter
+ *   of a code from `requestCode` is per address and shared by `verifyCode` and `proveAddress`. No
+ *   limiter is built in: the client address exists only in the HTTP layer, and a built-in one
+ *   would force a choice of store into the provider.
  * - **It does not retry a race.** When another sign-in for the same address writes between the lookup
  *   and the write, `verifyCode` throws the store's `AuthConflictError`; the code is used by then, and a
  *   new code succeeds. The same error is thrown on every verification when an email-code key for the
@@ -265,8 +314,10 @@ export type EmailCodeErrorReason =
 
 /** Thrown by {@link EmailCodeSignIn}. The message is fixed per reason and never echoes input. */
 export class EmailCodeError extends Error {
+  /** Why the call was refused. */
   readonly reason: EmailCodeErrorReason
 
+  /** An error for `reason`, with a message naming it. */
   constructor(reason: EmailCodeErrorReason) {
     super(ERROR_MESSAGES[reason])
     this.name = "EmailCodeError"
@@ -467,12 +518,14 @@ export function createEmailCodeSignIn(deps: EmailCodeSignInDeps): Required<Email
 
 /** What {@link createEmailProof} needs from the app. */
 export interface EmailProofDeps {
+  /** Users, keys and challenges. */
   store: AuthStore
   /**
    * Sends `code` to `email`, the normalised address. A rejection reaches the caller of
    * `requestCode`; the code is already issued then.
    */
   sendCode(email: string, code: string): Promise<void>
+  /** The time source. Defaults to the system clock. */
   clock?: Clock
   /** How long a code stays valid, in whole minutes. Defaults to {@link DEFAULT_CODE_TTL_MINUTES}. */
   codeTtlMinutes?: number

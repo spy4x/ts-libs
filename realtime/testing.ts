@@ -9,13 +9,7 @@
  * ```bash
  * deno task test realtime/      # unit tier, this package (docs/testing.md has the tiers)
  * deno task test:integration   # integration tier, the whole workspace
- * ```
- *
- * Scoped to just this package:
- *
- * ```bash
- * deno test --no-prompt --allow-read --allow-env --ignore='**\/*.integration.test.ts' realtime/
- * deno test --no-prompt --allow-read --allow-env --allow-net realtime/*.integration.test.ts
+ * deno task test:integration realtime/   # integration tier, this package
  * ```
  *
  * Almost all of the unit tier has no sleeps, no network, no extra permissions: `FakeClock`
@@ -52,6 +46,7 @@ import type { TimerClock, TimerHandle } from "./clock.ts"
 import type { ServerMessage } from "./codec.ts"
 import type { ReadCache } from "./read-cache.ts"
 import type { UserFanout } from "./notify.ts"
+import type { OutboxChannel } from "./outbox.ts"
 import {
   type ManagedSocket,
   type SocketCloseInfo,
@@ -168,6 +163,7 @@ export interface FakeSocketFactoryOptions {
 
 /** In-memory socket: what a test drives, with no network and no WebSocket global. */
 export class FakeSocket implements ManagedSocket {
+  /** The URL the socket was opened with. */
   readonly url: string
   /** Frames handed to `send`, in order. */
   readonly sent: string[] = []
@@ -180,10 +176,12 @@ export class FakeSocket implements ManagedSocket {
   #sendError: Error | null = null
   #bufferedAmount = 0
 
+  /** Creates a socket for `url`, still connecting. */
   constructor(url: string) {
     this.url = url
   }
 
+  /** Where the socket is in its life. */
   get state(): SocketState {
     return this.#state
   }
@@ -203,6 +201,7 @@ export class FakeSocket implements ManagedSocket {
     return this.sent.map((frame) => JSON.parse(frame))
   }
 
+  /** Records `data` in `sent`, or throws the error a test set. */
   send(data: string): void {
     if (this.#sendError) {
       const error = this.#sendError
@@ -242,16 +241,19 @@ export class FakeSocket implements ManagedSocket {
     )
   }
 
+  /** Calls `handler` when the socket opens. */
   onOpen(handler: () => void): Unsubscribe {
     this.#openHandlers.add(handler)
     return () => this.#openHandlers.delete(handler)
   }
 
+  /** Calls `handler` with each frame a test delivers. */
   onMessage(handler: (data: string) => void): Unsubscribe {
     this.#messageHandlers.add(handler)
     return () => this.#messageHandlers.delete(handler)
   }
 
+  /** Calls `handler` when the socket closes. */
   onClose(handler: (info: SocketCloseInfo) => void): Unsubscribe {
     this.#closeHandlers.add(handler)
     return () => this.#closeHandlers.delete(handler)
@@ -297,13 +299,16 @@ export class FakeSocket implements ManagedSocket {
 
 /** Creates {@link FakeSocket}s and keeps them, so a test can act as the server. */
 export class FakeSocketFactory {
+  /** Every socket opened, in order. */
   readonly sockets: FakeSocket[] = []
   readonly #autoOpen: boolean
 
+  /** Creates a factory; its sockets open on their own unless `autoOpen` is false. */
   constructor(options: FakeSocketFactoryOptions = {}) {
     this.#autoOpen = options.autoOpen ?? true
   }
 
+  /** Opens a {@link FakeSocket} for `url` and keeps it in `sockets`. */
   open(url: string): FakeSocket {
     const socket = new FakeSocket(url)
     this.sockets.push(socket)
@@ -344,9 +349,11 @@ export function sequenceRandom(values: readonly number[]): () => number {
  * a naive notifier would reach for — and prove the fail-closed test catches it.
  */
 export class RecordingFanout implements UserFanout {
+  /** Every `sendToUsers` call, in order. */
   readonly calls: { userIds: string[]; message: ServerMessage }[] = []
   readonly #socketsPerUser: Map<string, number>
 
+  /** Creates a fan-out that reports `socketsPerUser[userId]` sockets per user, `0` when absent. */
   constructor(socketsPerUser: Record<string, number> = {}) {
     this.#socketsPerUser = new Map(Object.entries(socketsPerUser))
   }
@@ -356,6 +363,7 @@ export class RecordingFanout implements UserFanout {
     return [...this.#socketsPerUser.keys()].sort()
   }
 
+  /** Records the call and returns the summed socket count of the listed users. */
   sendToUsers(userIds: readonly string[], message: ServerMessage): number {
     this.calls.push({ userIds: [...userIds], message })
     let delivered = 0
@@ -364,6 +372,50 @@ export class RecordingFanout implements UserFanout {
     }
     return delivered
   }
+}
+
+/**
+ * One end of a fake `BroadcastChannel` (an `OutboxChannel`). A message reaches the other end's
+ * listeners, never its own, in a later microtask, as a real channel delivers it later. `posted`
+ * counts what this end sent; `close` stops delivery both ways. Make a connected pair with
+ * {@link channelPair}.
+ */
+export class FakeChannel implements OutboxChannel {
+  /** How many messages this end posted. */
+  posted = 0
+  /** The other end. */
+  peer?: FakeChannel
+  /** Whether `close` was called: nothing reaches or leaves this end. */
+  closed = false
+  readonly #listeners: (() => void)[] = []
+  /** Counts the message and delivers it to the other end's listeners in a later microtask. */
+  postMessage(_message: unknown): void {
+    this.posted++
+    const peer = this.peer
+    if (this.closed || !peer) return
+    queueMicrotask(() => peer.#deliver())
+  }
+  /** Adds a listener for messages from the other end. */
+  addEventListener(_type: "message", listener: () => void): void {
+    this.#listeners.push(listener)
+  }
+  /** Stops delivery both ways, as a test's `finally` does. */
+  close(): void {
+    this.closed = true
+  }
+  #deliver(): void {
+    if (this.closed) return
+    for (const listener of this.#listeners) listener()
+  }
+}
+
+/** Two connected ends of a fake channel, as two tabs opening one `BroadcastChannel` name. */
+export function channelPair(): [FakeChannel, FakeChannel] {
+  const a = new FakeChannel()
+  const b = new FakeChannel()
+  a.peer = b
+  b.peer = a
+  return [a, b]
 }
 
 /** Let queued microtasks run, so an awaited chain settles inside a test's own tick. */

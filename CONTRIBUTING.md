@@ -43,7 +43,7 @@ an exact version in its own manifest, so read the version there.
   `env:*` tasks.
 - `spy4x/antonshubin.com` — imports `email`, `integrations`, `net`, `platform`, `server` and
   `time`.
-- `spy4x/financy` — imports `platform` and `server`.
+- `spy4x/pursekin` — imports `platform` and `server`.
 - `spy4x/mig` — the meeting scheduler. Imports `email`, `integrations`, `net`, `platform`, `server`
   and `time`.
 - `spy4x/caldav-tasks-web` — imports `caldav`, `integrations`, `net`, `platform`, `realtime`,

@@ -20,9 +20,13 @@ import { type CronSchedule, nextCronRun, parseCron } from "@spy4x/time/cron"
  * row, per the module doc above; that is the whole point of an identity-only outbox.
  */
 export interface OutboxEvent {
+  /** The event's id. */
   id: string
+  /** What happened, such as `"note.created"`. */
   eventKind: string
+  /** The kind of record the event is about. */
   aggregateType: string
+  /** The id of the record the event is about. */
   aggregateId: string
   /** BIGINT, carried as a decimal string so large values survive JSON. */
   aggregateVersion: string
@@ -30,7 +34,9 @@ export interface OutboxEvent {
   attemptCount: number
 }
 
+/** Delivers one outbox event to its transport, such as realtime or a queue. */
 export interface OutboxPublisher {
+  /** Delivers `event`. A rejection counts as a failed attempt, retried later. */
   publish(event: OutboxEvent): Promise<void>
 }
 
@@ -40,7 +46,12 @@ export interface OutboxPublisher {
  */
 export type OutboxNextRun = number | { at: Date }
 
+/** Where outbox events are stored: claimed in batches, then marked done, retried or given up. */
 export interface OutboxRepository {
+  /**
+   * Claims up to `limit` due events with fewer than `maxAttempts` attempts, hides them from other
+   * workers for `leaseSeconds`, and counts the attempt.
+   */
   claimBatch(limit: number, maxAttempts: number, leaseSeconds: number): Promise<OutboxEvent[]>
   /**
    * Marks the event done. With `repeat`, also writes the event's next run, in the same atomic
@@ -51,6 +62,7 @@ export interface OutboxRepository {
    * processor option except `repeatCron`, the one that passes `{ at }`.
    */
   markProcessed(id: string, repeat?: OutboxNextRun): Promise<void>
+  /** Makes the event due again in `delaySeconds` and stores `errorCode` as its last error. */
   scheduleRetry(
     id: string,
     delaySeconds: number,
@@ -74,9 +86,10 @@ export interface OutboxRepository {
    * event with an error code is one that was given up; `markProcessed` clears the code.
    *
    * With `repeat`, also writes the event's next run (a number of seconds from now, or `{ at }` a
-   * moment, as for `markProcessed`), in the same atomic step, unless another unprocessed event of the same kind and aggregate already
-   * waits. Closing and a repeating `markProcessed` must exclude each other on the row, so that a
-   * worker that outlived its lease and then succeeds writes no second next run.
+   * moment, as for `markProcessed`), in the same atomic step, unless another unprocessed event of
+   * the same kind and aggregate already waits. Closing and a repeating `markProcessed` must
+   * exclude each other on the row, so that a worker that outlived its lease and then succeeds
+   * writes no second next run.
    *
    * Resolves to `true` when this call closed the event, and to `false` when it was already
    * processed or given up; then it changes nothing.
@@ -104,7 +117,8 @@ export interface LostOutboxEvent extends OutboxEvent {
 }
 
 /**
- * Where an attempt failed. `publish`: the publisher threw. `markProcessed`: the publisher
+ * Where an attempt failed. `publish`: the publisher threw, or a repeating event's next run could
+ * not be worked out from its version, so it was not published. `markProcessed`: the publisher
  * succeeded and writing the "processed" mark threw, so the event is delivered again on the next
  * attempt. `lease`: nobody reported an outcome for the event's last attempt, even one whole lease
  * length after its lease ran out.
@@ -113,6 +127,7 @@ export type OutboxFailureStage = "publish" | "markProcessed" | "lease"
 
 /** One failed attempt, as `OutboxProcessorOptions.onAttemptFailed` gets it. */
 export interface OutboxAttemptFailure {
+  /** The event whose attempt failed. */
   event: OutboxEvent
   /**
    * What the publisher or `markProcessed` threw. For the `lease` stage, an
@@ -129,6 +144,7 @@ export interface OutboxAttemptFailure {
    * closed it.
    */
   lastAttempt: boolean
+  /** Which step failed. */
   stage: OutboxFailureStage
   /**
    * Only for the `lease` stage: the error name an earlier failed attempt had stored on the row, or
@@ -143,18 +159,23 @@ export interface OutboxAttemptFailure {
  * reported. Its `name`, `OutboxLeaseExpired`, is stored as the error code of a row that had none.
  */
 export class OutboxLeaseExpiredError extends Error {
+  /** `OutboxLeaseExpired`, the error code stored on the row. */
   override name = "OutboxLeaseExpired"
+  /** The error, with a fixed message. */
   constructor() {
     super("the last attempt ended with no outcome: its worker died or outlived its lease")
   }
 }
 
+/** Options for {@link OutboxProcessor}. Every one has a default. */
 export interface OutboxProcessorOptions {
   /** Rows claimed per drain. */
   batchSize?: number
   /** A row is abandoned once this many attempts have been made. */
   maxAttempts?: number
+  /** The delay before the first retry; each later retry doubles it. */
   baseRetryDelayMs?: number
+  /** The longest delay between retries. */
   maxRetryDelayMs?: number
   /**
    * How long a claimed batch stays invisible to other workers. It must comfortably
@@ -219,7 +240,10 @@ export interface OutboxProcessorOptions {
    * Event kinds that repeat on a cron schedule in UTC (`0 3 * * *`, `@daily`; the syntax is
    * `parseCron` of `@spy4x/time/cron`). They behave as under `repeatEveryMs`, except that the next
    * run is the schedule's next minute after the moment the run finished, by the `now` clock, and
-   * reaches the repository as `{ at }`. Start a chain with {@link ensureScheduledOutboxEvent} and
+   * reaches the repository as `{ at }`. When that clock is behind the run time the row was due at
+   * (its `aggregateVersion`), the next run counts from that run time instead, so a slot never runs
+   * twice; a run made early for a later slot ("Run now") stands in for that slot, so that slot
+   * does not run again. Start a chain with {@link ensureScheduledOutboxEvent} and
    * `{ at: nextCronRun(expression, new Date()) }`.
    *
    * Needs a repository whose `markProcessed` (and `giveUp`, with `repeatAfterGiveUp`) accept
@@ -290,8 +314,11 @@ export interface OutboxProcessorOptions {
  * untried because the batch ran too close to the end of its lease.
  */
 export interface DrainResult {
+  /** Events claimed. */
   claimed: number
+  /** Events delivered and marked done. */
   published: number
+  /** Events whose attempt failed. */
   failed: number
 }
 
@@ -302,6 +329,16 @@ const DEFAULTS = {
   maxRetryDelayMs: 5 * 60_000,
   leaseSeconds: 60,
 } as const
+
+/** The largest value of Postgres's BIGINT, the type of `aggregate_version`. */
+const MAX_BIGINT = 2n ** 63n - 1n
+
+/**
+ * The largest cron version read as epoch milliseconds: the year 5138. A fixed bound, not one
+ * relative to the clock, so a "run now" row due early keeps its slot however far ahead it lies,
+ * while epoch microseconds of any moment after 1973 lie past it.
+ */
+const MAX_VERSION_MS = 1e14
 
 /**
  * Exponential backoff on the attempt just made, so the first failure waits `baseMs`
@@ -347,6 +384,7 @@ export function errorCodeOf(error: unknown): string {
   return code.slice(0, 64)
 }
 
+/** Drains the transactional outbox: claims events, publishes them and retries with backoff. */
 export class OutboxProcessor {
   readonly #batchSize: number
   readonly #maxAttempts: number
@@ -354,7 +392,7 @@ export class OutboxProcessor {
   readonly #maxRetryDelayMs: number
   readonly #leaseSeconds: number
   readonly #now: () => number
-  readonly #repeatEveryMs: Readonly<Record<string, number>>
+  readonly #repeatEveryMs: ReadonlyMap<string, number>
   readonly #repeatCron: ReadonlyMap<string, CronSchedule>
   readonly #slowestPublishMs: number
   readonly #onAttemptFailed: OutboxProcessorOptions["onAttemptFailed"]
@@ -364,6 +402,7 @@ export class OutboxProcessor {
   /** Whether each drain looks for events whose last attempt was lost. */
   readonly #findsLost: boolean
 
+  /** A processor that delivers the events of `repository` through `publisher`. */
   constructor(
     private readonly repository: OutboxRepository,
     private readonly publisher: OutboxPublisher,
@@ -375,15 +414,16 @@ export class OutboxProcessor {
     this.#maxRetryDelayMs = options.maxRetryDelayMs ?? DEFAULTS.maxRetryDelayMs
     this.#leaseSeconds = options.leaseSeconds ?? DEFAULTS.leaseSeconds
     this.#now = options.now ?? Date.now
-    this.#repeatEveryMs = options.repeatEveryMs ?? {}
-    for (const [kind, ms] of Object.entries(this.#repeatEveryMs)) {
+    // A Map, so a kind named like an `Object.prototype` member (`constructor`) finds nothing.
+    this.#repeatEveryMs = new Map(Object.entries(options.repeatEveryMs ?? {}))
+    for (const [kind, ms] of this.#repeatEveryMs) {
       if (!Number.isFinite(ms) || ms <= 0) {
         throw new RangeError(`repeatEveryMs for ${kind} must be a finite number above 0, got ${ms}`)
       }
     }
     const crons = new Map<string, CronSchedule>()
     for (const [kind, expression] of Object.entries(options.repeatCron ?? {})) {
-      if (Object.hasOwn(this.#repeatEveryMs, kind)) {
+      if (this.#repeatEveryMs.has(kind)) {
         throw new RangeError(`${kind} is in both repeatEveryMs and repeatCron`)
       }
       try {
@@ -449,9 +489,11 @@ export class OutboxProcessor {
       }
       let stage: OutboxFailureStage = "publish"
       try {
+        // Worked out before the publish, so a row whose next run cannot be written is refused
+        // undelivered instead of being delivered again on every retry.
+        const repeat = this.#nextRun(event)
         await this.publisher.publish(event)
         stage = "markProcessed"
-        const repeat = this.#nextRun(event.eventKind)
         if (repeat === undefined) await this.repository.markProcessed(event.id)
         else await this.repository.markProcessed(event.id, repeat)
         published++
@@ -495,17 +537,50 @@ export class OutboxProcessor {
 
   /** Gives the event up and, for a repeating kind with `repeatAfterGiveUp`, writes its next run. */
   async #giveUp(event: OutboxEvent, errorCode: string): Promise<boolean> {
-    const repeat = this.#repeatAfterGiveUp ? this.#nextRun(event.eventKind) : undefined
+    let repeat: OutboxNextRun | undefined
+    try {
+      repeat = this.#repeatAfterGiveUp ? this.#nextRun(event) : undefined
+    } catch {
+      // The row's version allows no next run (see `#nextRun`): it ends its chain, closed with the
+      // error code its attempts stored, instead of stopping the drain.
+    }
     if (repeat === undefined) return await this.repository.giveUp!(event.id, errorCode)
     return await this.repository.giveUp!(event.id, errorCode, repeat)
   }
 
-  /** The next run of a repeating kind, as the repository takes it; `undefined` for any other. */
-  #nextRun(kind: string): OutboxNextRun | undefined {
-    const cron = this.#repeatCron.get(kind)
-    if (cron !== undefined) return { at: nextCronRun(cron, new Date(this.#now())) }
-    const ms = this.#repeatEveryMs[kind]
-    return ms === undefined ? undefined : ms / 1000
+  /**
+   * The next run of a repeating kind, as the repository takes it; `undefined` for any other.
+   *
+   * A cron run counts from the later of this worker's clock and the row's own run time, its
+   * version in epoch milliseconds: a worker whose clock is behind the database would otherwise
+   * get the slot it just ran once more. A version that is no number is ignored.
+   *
+   * @throws {RangeError} For a repeating kind whose version is the largest BIGINT, since the next
+   * row's version could not be one above it, and for a cron version past `MAX_VERSION_MS`: a
+   * number of another scale, such as epoch microseconds, would schedule the next run thousands of
+   * years away.
+   */
+  #nextRun(event: OutboxEvent): OutboxNextRun | undefined {
+    const cron = this.#repeatCron.get(event.eventKind)
+    const ms = this.#repeatEveryMs.get(event.eventKind)
+    if (cron === undefined && ms === undefined) return undefined
+    const version = /^\d+$/.test(event.aggregateVersion) ? BigInt(event.aggregateVersion) : null
+    if (version !== null && version >= MAX_BIGINT) {
+      throw new RangeError(
+        `outbox event ${event.id}: version ${version} is the largest BIGINT, so no next run fits`,
+      )
+    }
+    if (cron === undefined) return ms! / 1000
+    const now = this.#now()
+    if (version !== null && version > BigInt(MAX_VERSION_MS)) {
+      throw new RangeError(
+        `outbox event ${event.id}: version ${version} is past the year 5138 in epoch ` +
+          `milliseconds; a cron row's version is its run time in epoch milliseconds`,
+      )
+    }
+    return {
+      at: nextCronRun(cron, new Date(version === null ? now : Math.max(now, Number(version)))),
+    }
   }
 
   /**

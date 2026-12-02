@@ -59,7 +59,11 @@ export class MemoryOAuthStore implements OAuthStore {
   /** Counted password attempts per key, oldest first, and when the newest leaves its window. */
   readonly #attempts = new Map<string, { at: number[]; expiresAt: number }>()
 
-  /** @throws {RangeError} When `maxPending` is not a positive integer. */
+  /**
+   * An empty store, on `options.clock` or the system clock.
+   *
+   * @throws {RangeError} When `maxPending` is not a positive integer.
+   */
   constructor(options: MemoryOAuthStoreOptions = {}) {
     this.#clock = options.clock ?? systemClock
     const maxPending = options.maxPending ?? DEFAULT_MAX_PENDING

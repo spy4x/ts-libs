@@ -198,6 +198,28 @@ Deno.test("reuses one transport across sends from the same sender", async () => 
   assertEquals(recorded.messages.length, 2)
 })
 
+Deno.test("builds the transport again on the next send after building it failed", async () => {
+  const recorded: Recorded = { configs: [], messages: [] }
+  const working = recorder(recorded)
+  let builds = 0
+  // The first build rejects, the way the default factory's nodemailer import rejects when the
+  // module cannot be loaded; the cast lets the test hand back that rejected promise.
+  const flaky =
+    ((config: SMTPTransportOptions) =>
+      ++builds === 1
+        ? Promise.reject(new Error("module not found"))
+        : working(config)) as unknown as SmtpTransportFactory
+  const sender = createSmtpSender(BASE_OPTIONS, flaky)
+
+  assertStringIncludes(failure(await sender.send(MESSAGE)).error, "module not found")
+  const second = await sender.send(MESSAGE)
+  const third = await sender.send(MESSAGE)
+
+  assert(second.ok && third.ok)
+  assertEquals(builds, 2)
+  assertEquals(recorded.messages.length, 2)
+})
+
 Deno.test("has no module-scope environment read", async () => {
   // The behavioural half of this requirement is the two tests above: nothing is
   // constructed at import and no two senders share a transport. A subprocess
@@ -433,7 +455,7 @@ Deno.test("reports a per-recipient rejection as a failure, never a silent partia
   const failed = failure(result)
   assertEquals(failed.accepted, ["a@example.com"])
   assertEquals(failed.rejected, ["b@example.com"])
-  assertStringIncludes(failed.error, "server rejected 1 recipient(s): b@example.com")
+  assertStringIncludes(failed.error, "server rejected 1 of 2 recipient(s)")
 })
 
 // ---------- credential redaction ----------
@@ -606,13 +628,80 @@ Deno.test("reports a thrown non-Error without leaking the credentials", async ()
  * it could not parse into the message, so the credential lands in whatever logs
  * the returned error.
  */
-Deno.test("redacts a credential that a bad recipient carried into the error", async () => {
+Deno.test("keeps a credential that a bad recipient carried out of the error", async () => {
   const { sender } = makeSender()
   const failed = failure(await sender.send({ ...MESSAGE, to: `<${PASSWORD}` }))
 
   assertFalse(failed.error.includes(PASSWORD), "the password must not survive a parse failure")
-  assertStringIncludes(failed.error, REDACTED_CREDENTIAL)
   assertEquals(failed.accepted, [])
+})
+
+Deno.test("leaves the error readable when the password is shorter than four characters", async () => {
+  for (const pass of ["a", "am", "exa"]) {
+    const { sender } = makeSender({ pass }, {
+      fail: new Error("550 5.1.1 mailbox unavailable at smtp.example.com, try again later"),
+    })
+    const failed = failure(await sender.send(MESSAGE))
+
+    assertStringIncludes(
+      failed.error,
+      "550 5.1.1 mailbox unavailable at smtp.example.com, try again later",
+      `pass ${JSON.stringify(pass)}`,
+    )
+    assertFalse(failed.error.includes(REDACTED_CREDENTIAL), failed.error)
+  }
+})
+
+Deno.test("still redacts the AUTH blobs of a password shorter than four characters", async () => {
+  const pass = "pw"
+  const login = encodeBase64(new TextEncoder().encode(pass))
+  const plain = encodeBase64(new TextEncoder().encode(`\0${USER}\0${pass}`))
+  const { sender } = makeSender({ pass }, { fail: new Error(`AUTH rejected: ${login} ${plain}`) })
+  const failed = failure(await sender.send(MESSAGE))
+
+  assertFalse(failed.error.includes(login), failed.error)
+  assertFalse(failed.error.includes(plain), failed.error)
+})
+
+Deno.test("finds a credential in an unpadded or single-padded base64 run", async () => {
+  // Not one of the enumerated blobs: the one-byte prefix shifts the password off the base64
+  // grouping, so only the decoded scan can catch it. The payload encodes with two `=`, which
+  // a logging layer may strip to one or none.
+  const run = encodeBase64(new TextEncoder().encode(`x${PASSWORD}!!`))
+  assert(run.endsWith("=="), run)
+  for (const form of [run.slice(0, -1), run.slice(0, -2)]) {
+    const { sender } = makeSender({}, { fail: new Error(`rejected ${form} end`) })
+    const failed = failure(await sender.send(MESSAGE))
+
+    assertFalse(failed.error.includes(form), failed.error)
+    assertStringIncludes(failed.error, `rejected ${REDACTED_CREDENTIAL} end`)
+  }
+})
+
+Deno.test("redacts a whole password that holds an address-shaped part", async () => {
+  const { sender } = makeSender({ pass: "pa@ss wordnotreal" }, {
+    fail: new Error("535 auth failed: pa@ss wordnotreal"),
+  })
+  const failed = failure(await sender.send(MESSAGE))
+
+  assertFalse(failed.error.includes("wordnotreal"), failed.error)
+  assertStringIncludes(failed.error, `535 auth failed: ${REDACTED_CREDENTIAL}`)
+})
+
+Deno.test("masks an address the server echoes in a form the envelope does not hold", async () => {
+  const { sender } = makeSender({}, {
+    fail: new Error(
+      `550 <"guest"@example.com> and "Guest Two"@example.com unknown, forwarded to ` +
+        `guest.2@xn--exmple-cua.example`,
+    ),
+  })
+  const failed = failure(await sender.send({ ...MESSAGE, to: "guest@example.com" }))
+
+  assertFalse(failed.error.toLowerCase().includes("guest"), failed.error)
+  assertStringIncludes(
+    failed.error,
+    "550 <<REDACTED:EMAIL>> and <REDACTED:EMAIL> unknown, forwarded to <REDACTED:EMAIL>",
+  )
 })
 
 Deno.test("keeps the diagnostic usable when nothing needs redacting", async () => {
@@ -621,7 +710,42 @@ Deno.test("keeps the diagnostic usable when nothing needs redacting", async () =
 
   assertStringIncludes(failed.error, "550 mailbox unavailable")
   assertStringIncludes(failed.error, "smtp.example.com")
-  assertStringIncludes(failed.error, "to=guest@example.com")
+  assertStringIncludes(failed.error, "1 recipient(s)")
+})
+
+// Callers log the error text, so it names how many recipients there were, never who.
+Deno.test("keeps recipient addresses out of a transport error", async () => {
+  const { sender } = makeSender({}, {
+    fail: new Error("550 5.1.1 <b@example.com>: mailbox unavailable"),
+  })
+  const failed = failure(await sender.send({ ...MESSAGE, to: ["a@example.com", "b@example.com"] }))
+
+  assertFalse(failed.error.includes("a@example.com"), failed.error)
+  assertFalse(failed.error.includes("b@example.com"), failed.error)
+  assertStringIncludes(failed.error, "2 recipient(s)")
+  assertStringIncludes(failed.error, "<<REDACTED:EMAIL>>: mailbox unavailable")
+})
+
+Deno.test("masks a recipient address the server echoes in another letter case", async () => {
+  const { sender } = makeSender({}, {
+    fail: new Error("550 5.1.1 <Guest@EXAMPLE.com>: mailbox unavailable"),
+  })
+  const failed = failure(await sender.send(MESSAGE))
+
+  assertFalse(failed.error.toLowerCase().includes("guest@example.com"), failed.error)
+  assertStringIncludes(failed.error, "<<REDACTED:EMAIL>>: mailbox unavailable")
+})
+
+Deno.test("keeps recipient addresses out of a rejection error, but returns them in rejected", async () => {
+  const { sender } = makeSender({}, {
+    info: { accepted: ["a@example.com"], rejected: ["b@example.com"] },
+  })
+  const failed = failure(await sender.send({ ...MESSAGE, to: ["a@example.com", "b@example.com"] }))
+
+  assertFalse(failed.error.includes("a@example.com"), failed.error)
+  assertFalse(failed.error.includes("b@example.com"), failed.error)
+  assertStringIncludes(failed.error, "server rejected 1 of 2 recipient(s)")
+  assertEquals(failed.rejected, ["b@example.com"])
 })
 
 // ---------- configuration errors ----------

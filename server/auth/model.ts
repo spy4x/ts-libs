@@ -21,6 +21,7 @@ import type { SessionRecord } from "../sign-in/mod.ts"
 export interface AuthUser {
   /** Positive integer from the store. */
   id: number
+  /** When the user was created. */
   createdAt: Date
   /** A deleted user can never sign in. */
   deletedAt: Date | null
@@ -31,8 +32,11 @@ export interface AuthUser {
  * "email-code", "oauth:google", …) — never an enum, so a provider is added by configuration.
  */
 export interface AuthKey {
+  /** Positive integer from the store. */
   id: number
+  /** The user this key signs in. */
   userId: number
+  /** The way of signing in, such as `"password"` or `"oauth:google"`. */
   method: string
   /**
    * Unique per method: the normalised email for password and email-code, the provider's own user
@@ -49,25 +53,32 @@ export interface AuthKey {
   secret: string | null
   /** When ownership of `email` was proven for this key; null = unproven. */
   provenAt: Date | null
+  /** When the key was created. */
   createdAt: Date
+  /** When the key last changed. */
   updatedAt: Date
 }
 
 /** The fields a caller supplies for a new key. The store assigns the rest. */
 export interface NewAuthKey {
+  /** The way of signing in, as {@link AuthKey.method}. */
   method: string
+  /** Unique per method, as {@link AuthKey.subject}. */
   subject: string
   /**
    * The normalised address, or null. Set it whenever the subject is an address: a key whose subject
    * is an address but whose `email` is null is invisible to eviction.
    */
   email: string | null
+  /** A stored secret such as a password hash, or null. Never a raw secret. */
   secret: string | null
+  /** When ownership of `email` was proven, or null for an unproven address. */
   provenAt: Date | null
 }
 
 /** Session row: `SessionRecord` from `@spy4x/server/sign-in` plus the key that created it. */
 export interface AuthSessionRecord extends SessionRecord {
+  /** The key the person signed in with; deleting it ends the session. */
   keyId: number
 }
 
@@ -108,8 +119,10 @@ export type AuthConflictReason =
 
 /** Thrown by the store when a write would break a uniqueness rule. `reason` names which. */
 export class AuthConflictError extends Error {
+  /** Which uniqueness rule the write would break. */
   readonly reason: AuthConflictReason
 
+  /** An error for `reason`, with a fixed message for it unless `message` is given. */
   constructor(reason: AuthConflictReason, message?: string) {
     super(message ?? defaultConflictMessage(reason))
     this.name = "AuthConflictError"

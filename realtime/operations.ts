@@ -20,8 +20,7 @@
  * Server-side and web-standard: `Request` in, `Response` out, no framework, no `Deno.*`.
  *
  * An app lists what it can do once, in one table, and two adapters serve it: the socket and plain
- * HTTP. A command is then reachable with or without a socket, and the two ways in cannot drift
- * ([ADR 003](https://github.com/spy4x/seed/blob/main/docs/decisions/003-swappable-transport-and-local-data.md)).
+ * HTTP. A command is then reachable with or without a socket, and the two ways in cannot drift.
  *
  * ```ts
  * import {
@@ -30,6 +29,22 @@
  *   type Operations,
  *   RealtimeRequestError,
  * } from "@spy4x/realtime"
+ *
+ * // The app's own actor, buses, messages, parsers and errors.
+ * interface Actor {
+ *   userId: string
+ * }
+ * declare const commandBus: { dispatch(message: object, options?: object): Promise<unknown> }
+ * declare const queryBus: { dispatch(message: object): Promise<unknown> }
+ * declare class CreateNote {
+ *   constructor(actor: Actor, note: { title: string }, idempotencyKey: string | undefined)
+ * }
+ * declare class ListNotes {
+ *   constructor(actor: Actor, filter: { tag?: string })
+ * }
+ * declare class NoteNotFound extends Error {}
+ * declare function parseNote(payload: unknown): { title: string }
+ * declare function parseFilter(payload: unknown): { tag?: string }
  *
  * const operations: Operations<Actor> = {
  *   "note.create": {
@@ -52,6 +67,22 @@
  * Mounted in Hono, beside the socket:
  *
  * ```ts
+ * import type { ConnectionRegistry, OperationErrorMapper, Operations } from "@spy4x/realtime"
+ * import { Hono } from "hono"
+ *
+ * interface Actor {
+ *   userId: string
+ * }
+ * interface Session {
+ *   userId: string
+ * }
+ * declare const operations: Operations<Actor>, mapError: OperationErrorMapper
+ * declare const registry: ConnectionRegistry, logger: Pick<Console, "error">
+ * declare function readSession(request: Request): Promise<Session | null>
+ * declare function readSessionOfSocket(socketId: string): Promise<Session | null>
+ * declare function actorFromSession(session: Session | null): Actor | null
+ *
+ * const app = new Hono()
  * const call = createCallHandler(operations, {
  *   basePath: "/api/call",
  *   // The handler reads no cookie and checks no `Origin`: the app's session gate does.
@@ -98,8 +129,11 @@
  * ```ts
  * import { isBoundToUser, REALTIME_USER_HEADER } from "@spy4x/realtime"
  *
- * if (!isBoundToUser(request.headers.get(REALTIME_USER_HEADER), session.userId)) {
- *   return unauthorized()
+ * function boundOrRefused(request: Request, session: { userId: string }): Response | null {
+ *   if (!isBoundToUser(request.headers.get(REALTIME_USER_HEADER), session.userId)) {
+ *     return new Response(null, { status: 401 })
+ *   }
+ *   return null
  * }
  * ```
  *
@@ -132,7 +166,7 @@
  * | `conflict`     | 409    | thrown by an operation                                              |
  * | `rate_limited` | 429    | thrown by an operation                                              |
  * | `internal`     | 500    | anything unexpected; the message is always `internal error`         |
- * | `timeout`      | 504    | thrown by an operation                                              |
+ * | `timeout`      | 504    | thrown by an operation, or a call that outlasts `handlerTimeoutMs`  |
  *
  * The body is read only after the call passed the gate, so a refused caller costs no parsing. The
  * handler never throws: every failure is a JSON answer, sent with `Cache-Control: no-store`.
@@ -176,6 +210,8 @@ import {
   type RealtimeRequestErrorOptions,
 } from "./errors.ts"
 import type { RequestContext, RequestDispatcher } from "./registry.ts"
+import { createSystemClock, type TimerClock, type TimerHandle } from "./clock.ts"
+import { callListener } from "./listener-guard.ts"
 
 /** The header that carries the id of the user the page was started for. */
 export const REALTIME_USER_HEADER = "X-Realtime-User"
@@ -208,7 +244,9 @@ export interface OperationCall<TActor> {
 
 /** One named operation. It validates its own payload and authorizes the actor itself. */
 export interface Operation<TActor> {
+  /** A command changes state and needs an idempotency key; a query only reads. */
   kind: "command" | "query"
+  /** Runs one call and returns the answer, which goes to the client as JSON. */
   handle(call: OperationCall<TActor>): unknown | Promise<unknown>
 }
 
@@ -230,7 +268,12 @@ export type OperationErrorMapper = (error: unknown) => RealtimeRequestError | nu
  * handshake too:
  *
  * ```ts
- * if (!isBoundToUser(request.headers.get(REALTIME_USER_HEADER), session.userId)) return unauthorized()
+ * function refuseOtherUser(request: Request, session: { userId: string }): Response | null {
+ *   if (!isBoundToUser(request.headers.get(REALTIME_USER_HEADER), session.userId)) {
+ *     return new Response(null, { status: 401 })
+ *   }
+ *   return null
+ * }
  * ```
  *
  * It fails closed: a missing, empty or over-long claim is refused, and so is an authenticated id
@@ -406,6 +449,7 @@ export function createOperationDispatcher<TActor>(
 export interface CallErrorContext {
   /** The operation name from the path, or `null` when the call failed before a name was read. */
   name: string | null
+  /** The id the HTTP adapter generated for the call, for logs. */
   requestId: string
 }
 
@@ -423,12 +467,26 @@ export interface CallHandlerOptions<TActor> {
   userIdOf(actor: TActor): string | number
   /** Turns the app's own errors into typed ones. Anything it returns `null` for is `internal`. */
   mapError?: OperationErrorMapper
-  /** Called with every failure the handler hides from the client. Log it here. */
+  /**
+   * Called with every failure the handler hides from the client. Log it here. That includes an
+   * operation that fails after `handlerTimeoutMs` has answered the call `timeout`, unless it fails
+   * with a typed error. When this hook throws or rejects, that is logged with `console.error` and
+   * the call is still answered.
+   */
   onError?(error: unknown, context: CallErrorContext): void
   /** The body cap in bytes. Defaults to {@link DEFAULT_MAX_CALL_BYTES}. */
   maxBodyBytes?: number
   /** The longest wait for the next piece of a body, in ms. Defaults to 10 seconds. */
   bodyTimeoutMs?: number
+  /**
+   * The longest an operation may take to answer, in ms. When it has not answered by then, its
+   * `signal` is aborted and the call is answered `timeout` (504); a later result is dropped, and a
+   * later failure goes to `onError` as above. Unset, an operation may take as long as the caller
+   * stays.
+   */
+  handlerTimeoutMs?: number
+  /** Schedules `handlerTimeoutMs`. Defaults to the platform timers; a test passes a `FakeClock`. */
+  clock?: TimerClock
 }
 
 /** A web-standard request handler: mount it in Hono with `(c) => handler(c.req.raw)`. */
@@ -493,6 +551,40 @@ function readOperationName(url: string, basePath: string): string | null {
 }
 
 /**
+ * Runs `work` with `outer` as its signal, or, when `timeoutMs` is set, with a signal that also
+ * aborts once `timeoutMs` has passed. Then it throws a `timeout` error without waiting for `work`,
+ * and a later failure of `work` goes to `onLate`, since nobody is left to answer. The timer is
+ * cleared on every path.
+ */
+async function withDeadline<T>(
+  work: (signal: AbortSignal) => T | Promise<T>,
+  outer: AbortSignal,
+  timeoutMs: number | undefined,
+  clock: TimerClock,
+  onLate: (error: unknown) => void,
+): Promise<T> {
+  if (timeoutMs === undefined) return await work(outer)
+  const deadline = new AbortController()
+  let timer: TimerHandle | undefined
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = clock.setTimeout(() => {
+      const error = new RealtimeRequestError("timeout", "the operation took too long")
+      deadline.abort(error)
+      reject(error)
+    }, timeoutMs)
+  })
+  const running = (async () => await work(AbortSignal.any([outer, deadline.signal])))()
+  running.catch((error) => {
+    if (deadline.signal.aborted) onLate(error)
+  })
+  try {
+    return await Promise.race([running, expired])
+  } finally {
+    if (timer !== undefined) clock.clearTimeout(timer)
+  }
+}
+
+/**
  * The HTTP adapter: answers `POST <basePath>/<name>` from an {@link Operations} table.
  *
  * The wire contract, shared with the client's HTTP calls module:
@@ -507,15 +599,16 @@ function readOperationName(url: string, basePath: string): string | null {
  * - failure is `{ "error": { "code", "message", "details"?, "reason"?, "fields"? } }` with the
  *   socket's code and the status in {@link CALL_ERROR_STATUS}. Three refusals use a more exact status with the code
  *   `bad_request`: `405` for a method that is not `POST`, `413` for a body over the cap and `415`
- *   for a body that is not declared as JSON; a body that stalls is `408`.
+ *   for a body that is not declared as JSON; a body that stalls is `408`. An operation that
+ *   outlasts `handlerTimeoutMs` is `timeout` (`504`).
  *
  * Nothing reaches `handle` before authentication and the user-binding check pass, and the body is
  * not read before the call is admitted, so a caller who is refused costs no parsing.
  *
  * The handler never throws and never rejects: every failure is a JSON answer.
  *
- * @throws `RangeError` at creation when `maxBodyBytes` is not a positive finite number or
- * `basePath` does not start with `/`.
+ * @throws `RangeError` at creation when `maxBodyBytes` or `handlerTimeoutMs` is not a positive
+ * finite number or `basePath` does not start with `/`.
  */
 export function createCallHandler<TActor>(
   operations: Operations<TActor>,
@@ -531,13 +624,21 @@ export function createCallHandler<TActor>(
     maxBytes,
     ...(options.bodyTimeoutMs !== undefined ? { timeoutMs: options.bodyTimeoutMs } : {}),
   }
+  const { handlerTimeoutMs } = options
+  if (
+    handlerTimeoutMs !== undefined && (!Number.isFinite(handlerTimeoutMs) || handlerTimeoutMs <= 0)
+  ) {
+    throw new RangeError("handlerTimeoutMs must be a positive finite number")
+  }
+  const clock = options.clock ?? createSystemClock()
+
+  // A failing error hook must not leave the call unanswered.
+  const tell = (error: unknown, context: CallErrorContext) => {
+    if (options.onError) callListener(`the call handler onError`, options.onError, error, context)
+  }
 
   const report = (error: unknown, context: CallErrorContext): Response => {
-    try {
-      options.onError?.(error, context)
-    } catch {
-      // A failing error hook must not leave the call unanswered.
-    }
+    tell(error, context)
     return respond(CALL_ERROR_STATUS.internal, INTERNAL_BODY)
   }
 
@@ -585,15 +686,24 @@ export function createCallHandler<TActor>(
         return refuse("bad_request", "the body is not valid JSON")
       }
 
-      const result = await admitted.operation.handle({
-        actor: admitted.actor,
-        requestId,
-        payload,
-        ...(admitted.idempotencyKey !== undefined
-          ? { idempotencyKey: admitted.idempotencyKey }
-          : {}),
-        signal: request.signal,
-      })
+      const result = await withDeadline(
+        (signal) =>
+          admitted.operation.handle({
+            actor: admitted.actor,
+            requestId,
+            payload,
+            ...(admitted.idempotencyKey !== undefined
+              ? { idempotencyKey: admitted.idempotencyKey }
+              : {}),
+            signal,
+          }),
+        request.signal,
+        handlerTimeoutMs,
+        clock,
+        (late) => {
+          if (!toClientError(late, options.mapError)) tell(late, { name, requestId })
+        },
+      )
       // A result that cannot be encoded throws here and is answered `internal` below. One that JSON
       // has no value for (`undefined`, a function, a symbol) is `null`: the key is always there.
       return respond(200, `{"result":${JSON.stringify(result) ?? "null"}}`)

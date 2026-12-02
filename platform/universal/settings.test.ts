@@ -109,6 +109,26 @@ describe("parse", () => {
   })
 })
 
+describe("parse with a list of records", () => {
+  const listed = defineSettings(type({ rules: type({ name: "string" }).array() }), {
+    defaults: { rules: [] },
+  })
+
+  it("drops keys named after Object.prototype members inside an array", () => {
+    const value = JSON.parse(
+      `{"rules":[{"name":"a","__proto__":{"x":1},"constructor":1},{"name":"b","toString":2}]}`,
+    )
+    const result = listed.parse(value)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value).toEqual({ rules: [{ name: "a" }, { name: "b" }] })
+    for (const rule of result.value.rules) {
+      expect(Object.keys(rule)).toEqual(["name"])
+      expect(Object.getPrototypeOf(rule)).toBe(Object.prototype)
+    }
+  })
+})
+
 describe("resolve", () => {
   it("fills keys a stored value lacks from the defaults", () => {
     expect(prefs.resolve({ version: 3, value: { theme: "light" } })).toEqual({
@@ -126,6 +146,28 @@ describe("resolve", () => {
       version: 2,
       value: defaults,
     })
+  })
+
+  it("leaves initial unchanged when a caller edits a nested default a resolve filled in", () => {
+    const first = prefs.resolve({ version: 3, value: { theme: "dark", timeZone: null } })
+    first.value.display.hourCycle = "h12"
+    expect(prefs.initial.value.display.hourCycle).toBeNull()
+  })
+
+  it("hands each resolve its own copy of a Date default", () => {
+    const dated = defineSettings(type({ since: "Date" }), { defaults: { since: new Date(0) } })
+    const first = dated.resolve({ version: 1, value: {} })
+    first.value.since.setTime(5)
+    expect(dated.resolve({ version: 1, value: {} }).value.since.getTime()).toBe(0)
+    expect(dated.initial.value.since.getTime()).toBe(0)
+  })
+
+  it("hands each caller its own copy of the defaults when a stored value fails", () => {
+    const first = prefs.resolve({ version: 7, value: { theme: "sepia" } })
+    first.value.display.hourCycle = "h12"
+    expect(prefs.resolve({ version: 7, value: { theme: "sepia" } }).value.display.hourCycle)
+      .toBeNull()
+    expect(prefs.initial.value.display.hourCycle).toBeNull()
   })
 })
 

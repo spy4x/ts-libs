@@ -27,15 +27,21 @@
  *  - Fail-closed: every rejection path returns a reason and none of them
  *    accept. Nothing here logs, so a secret or a body cannot leak from it.
  *
- * The module verifies; it does not route. It returns the parsed JSON only
- * after the signature has been accepted, because a 200 from an unverified
- * body is how a forged event reaches a handler.
+ * The module verifies; it does not route or parse. It returns the raw body
+ * bytes only after the signature has been accepted, so the caller parses
+ * nothing unverified: a 200 from an unverified body is how a forged event
+ * reaches a handler.
  *
  * ```ts
- * const raw = new Uint8Array(await request.arrayBuffer())
- * const result = await verifyWebhookRequest(raw, request.headers, { secret })
- * if (!result.ok) return new Response(null, { status: 401 })
- * const payload = JSON.parse(new TextDecoder().decode(result.body))
+ * declare const secret: string // the secret shared with the sender
+ *
+ * async function handle(request: Request): Promise<Response> {
+ *   const raw = new Uint8Array(await request.arrayBuffer())
+ *   const result = await verifyWebhookRequest(raw, request.headers, { secret })
+ *   if (!result.ok) return new Response(null, { status: 401 })
+ *   const payload = JSON.parse(new TextDecoder().decode(result.body))
+ *   return Response.json({ received: payload.id })
+ * }
  * ```
  *
  * - HMAC-SHA256 over `<timestamp seconds>.<raw body>`, compared with `crypto.subtle.verify` —
@@ -59,6 +65,8 @@
  * them:
  *
  * ```ts
+ * declare const raw: Uint8Array, request: Request, secret: string
+ *
  * const result = await verifyWebhookRequest(raw, request.headers, {
  *   secret,
  *   combinedHeader: {

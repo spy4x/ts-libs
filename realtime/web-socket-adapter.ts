@@ -28,15 +28,25 @@ import { callListener } from "./listener-guard.ts"
  * `web-socket-adapter.integration.test.ts`, which is the only place a real `WebSocket` is created.
  */
 export interface NativeSocketLike {
+  /** `WebSocket.readyState`: `0` connecting, `1` open, `2` closing, `3` closed. */
   readonly readyState: number
+  /** Sends one text frame. */
   send(data: string): void
+  /** Closes the socket. */
   close(code?: number, reason?: string): void
+  /** Bytes queued and not yet sent, when the platform reports it. */
   readonly bufferedAmount?: number
+  /** Listens for the socket opening. */
   addEventListener(type: "open", listener: () => void): void
+  /** Listens for each message. */
   addEventListener(type: "message", listener: (event: MessageEvent) => void): void
+  /** Listens for the socket closing. */
   addEventListener(type: "close", listener: (event: CloseEvent) => void): void
+  /** Stops listening for the socket opening. */
   removeEventListener(type: "open", listener: () => void): void
+  /** Stops listening for messages. */
   removeEventListener(type: "message", listener: (event: MessageEvent) => void): void
+  /** Stops listening for the socket closing. */
   removeEventListener(type: "close", listener: (event: CloseEvent) => void): void
 }
 
@@ -68,7 +78,8 @@ export function mapReadyState(readyState: number): SocketState {
 export interface AdaptWebSocketOptions {
   /**
    * Called with the data of every binary frame, which the adapter drops: the protocol is text
-   * only, so a binary frame is a peer's mistake worth seeing. Defaults to `console.warn`.
+   * only, so a binary frame is a peer's mistake worth seeing. Defaults to one `console.warn` per
+   * socket, so a peer that sends many binary frames cannot flood the log.
    */
   onBinaryFrame?: (data: unknown) => void
 }
@@ -86,8 +97,12 @@ export function adaptWebSocket(
   ws: NativeSocketLike,
   options: AdaptWebSocketOptions = {},
 ): ManagedSocket {
-  const onBinaryFrame = options.onBinaryFrame ??
-    (() => console.warn("realtime: dropped a binary frame; this protocol is text only"))
+  let warned = false
+  const onBinaryFrame = options.onBinaryFrame ?? (() => {
+    if (warned) return
+    warned = true
+    console.warn("realtime: dropped a binary frame; this protocol is text only")
+  })
   return {
     get state(): SocketState {
       return mapReadyState(ws.readyState)

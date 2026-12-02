@@ -14,6 +14,7 @@ import { type CsvColumn, toCsvBytes } from "../universal/csv.ts"
 
 /** Minimal document surface this helper needs, so the caller passes its own `document`. */
 export interface DownloadDocument {
+  /** Makes the anchor whose click starts the download. */
   createElement: (tagName: "a") => HTMLAnchorElement
   /** Anchor container. The click needs the anchor attached to fire in every browser. */
   body: {
@@ -24,7 +25,9 @@ export interface DownloadDocument {
 
 /** Object-URL surface, injected so a test never allocates a real blob URL. */
 export interface ObjectUrlAdapter {
+  /** Gives a URL the anchor can point at; `URL.createObjectURL` fits. */
   create: (blob: Blob) => string
+  /** Frees that URL after the click; `URL.revokeObjectURL` fits. */
   revoke: (url: string) => void
 }
 

@@ -43,4 +43,27 @@ describe("createPostgresLockoutStore", () => {
       /transform\.column\.to/,
     )
   })
+
+  it("with poolOnly, accepts a pool and refuses a transaction handle or reserved connection", () => {
+    expect(() => createPostgresLockoutStore({ sql: client(), table: "t", poolOnly: true })).not
+      .toThrow()
+    // Each handle forwards to a real client, so it passes every other check of the constructor:
+    // only the missing `begin` can make it throw.
+    const pool = client()
+    const handle = (extra: Record<string, unknown>) =>
+      Object.assign(
+        (...args: unknown[]) => (pool as unknown as (...a: unknown[]) => unknown)(...args),
+        extra,
+      ) as unknown as Sql
+    const transaction = handle({ savepoint: () => {} })
+    const reserved = handle({ release: () => {} })
+    expect(() =>
+      createPostgresLockoutStore({ sql: handle({ begin: () => {} }), table: "t", poolOnly: true })
+    ).not.toThrow()
+    for (const sql of [transaction, reserved]) {
+      expect(() => createPostgresLockoutStore({ sql, table: "t", poolOnly: true })).toThrow(
+        /poolOnly and needs a pool/,
+      )
+    }
+  })
 })

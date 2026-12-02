@@ -37,6 +37,55 @@ async function packageName(member: string): Promise<string | undefined> {
   }
 }
 
+/**
+ * The lines of `source` that import the package `name` by name, counted from 1.
+ *
+ * It finds `from "…"`, a side-effect `import "…"` and a dynamic `import("…")`: `deno publish`
+ * rewrites all three, so all three fail on JSR the same way. It reads the whole text, not line by
+ * line, so a dynamic import split across lines is seen too, and takes a backtick only after
+ * `import(`, since doc comments quote package names in backticks. Block comments, JSDoc among
+ * them, are blanked first, keeping their line breaks: a usage example in a doc imports by package
+ * name, as a caller does, and `deno publish` never rewrites comments.
+ */
+function selfImportLines(source: string, name: string): number[] {
+  const ownName = new RegExp(
+    `(?:(?:from|import)\\s*["']|import\\s*\\(\\s*["'\`])${name}["'\`/]`,
+    "g",
+  )
+  const text = source.replace(
+    /^[ \t]*\/\*[\s\S]*?\*\//gm,
+    (comment) => comment.replace(/[^\n]/g, " "),
+  )
+  return [...text.matchAll(ownName)].map((match) => text.slice(0, match.index).split("\n").length)
+}
+
+Deno.test("an import by the package's own name in a JSDoc example is not a self-import", () => {
+  const source = [
+    `import { join } from "@std/path"`,
+    `/**`,
+    ` * @example`,
+    " * ```ts",
+    ` * import { serve } from "@spy4x/server/serve"`,
+    ` * const kv = await import("@spy4x/server/kv")`,
+    " * ```",
+    ` */`,
+    `export const a = 1`,
+  ].join("\n")
+  assertEquals(selfImportLines(source, "@spy4x/server"), [])
+})
+
+Deno.test("a real import by the package's own name is a self-import, after a JSDoc example", () => {
+  const source = [
+    `/** Example: \`import { serve } from "@spy4x/server/serve"\` */`,
+    `import { serve } from "@spy4x/server/serve"`,
+    `import "@spy4x/server"`,
+    `const kv = await import(`,
+    `  "@spy4x/server/kv"`,
+    `)`,
+  ].join("\n")
+  assertEquals(selfImportLines(source, "@spy4x/server"), [2, 3, 4])
+})
+
 Deno.test("no published file imports its own package by name", async () => {
   const offenders: string[] = []
   const members = await workspaceMembers()
@@ -45,23 +94,8 @@ Deno.test("no published file imports its own package by name", async () => {
     const name = await packageName(member)
     if (name === undefined) continue
     scanned++
-    // `from "…"`, a side-effect `import "…"` and a dynamic `import("…")`: `deno publish`
-    // rewrites all three, so all three fail on JSR the same way.
-    // The whole text, not line by line, so a dynamic import split across lines is seen too;
-    // a backtick only after `import(`, since doc comments quote package names in backticks.
-    // Block comments are blanked first, keeping their line breaks: a usage example in a module
-    // doc imports by package name, as a caller does, and `deno publish` never rewrites comments.
-    const ownName = new RegExp(
-      `(?:(?:from|import)\\s*["']|import\\s*\\(\\s*["'\`])${name}["'\`/]`,
-      "g",
-    )
     for await (const file of publishedSources(join(root, member))) {
-      const text = (await Deno.readTextFile(file)).replace(
-        /^[ \t]*\/\*[\s\S]*?\*\//gm,
-        (comment) => comment.replace(/[^\n]/g, " "),
-      )
-      for (const match of text.matchAll(ownName)) {
-        const line = text.slice(0, match.index).split("\n").length
+      for (const line of selfImportLines(await Deno.readTextFile(file), name)) {
         offenders.push(`${relative(root, file)}:${line}`)
       }
     }

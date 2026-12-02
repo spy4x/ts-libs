@@ -53,6 +53,8 @@ export interface RedactedIssues {
  *
  * @example
  * ```ts
+ * import { type ArkErrors, type } from "arktype"
+ *
  * redactIssues(type({ pw: "'a' | 'b'" })({ pw: "hunter2" }) as ArkErrors).summary
  * // `pw must be "a" or "b" (was 7 characters)`
  * ```

@@ -1,5 +1,5 @@
 /**
- * The cursor pull of ADR 002: a device that holds a copy of a group's lists asks only for what
+ * The cursor pull: a device that holds a copy of a group's lists asks only for what
  * changed after the sequence it holds, instead of reading every list again on every start,
  * reconnect and hint. Generic over the list kinds: an app names its kinds (notes, tags, members,
  * transactions) and how to check and identify a row of each.
@@ -21,7 +21,7 @@
  * Sequences are the group's change sequence (1-based; `0` means "from the beginning"), as numbers:
  * a safe integer is far beyond what one group reaches.
  *
- * The cursor pull of ADR 002. A device that keeps a copy of a group's lists asks only for what
+ * The cursor pull. A device that keeps a copy of a group's lists asks only for what
  * changed after the sequence it holds, so a reconnect on a group of 10,000 rows with one change
  * downloads one row. One pull covers every list of the group (notes, tags, members, transactions);
  * the app names its kinds.
@@ -30,7 +30,7 @@
  *
  * `GET …/groups/:groupId/changes?after=<sequence>` (or the same as a socket call) answers one of:
  *
- * ```ts
+ * ```ts ignore
  * { status: "changes", after, through, current, more, upserts: { notes: [...], tags: [...] },
  *   tombstones: [{ kind: "notes", id: "…" }] }
  * { status: "too-old", current } // the server cannot say what changed after `after`: read in full
@@ -47,19 +47,26 @@
  * The queries stay in the app; `planChangesPage` decides what one page covers:
  *
  * ```ts
- * import { changesAfterSchema, planChangesPage } from "@spy4x/realtime/changes"
+ * import { type ChangesAnswer, planChangesPage, type Tombstone } from "@spy4x/realtime/changes"
  *
- * const plan = planChangesPage({ after, current, oldest, boundary })
- * if (plan.status === "too-old") return { status: "too-old", current }
- * // read rows and tombstones with after < change_sequence <= plan.through
- * return {
- *   status: "changes",
- *   after,
- *   through: plan.through,
- *   current,
- *   more: plan.more,
- *   upserts,
- *   tombstones,
+ * // Read in one snapshot; `after` is the query parameter, parsed with `changesAfterSchema`.
+ * declare const after: number, current: number, oldest: number, boundary: number | null
+ * declare function readPage(through: number): { upserts: Record<string, unknown[]>; tombstones: Tombstone[] }
+ *
+ * function answer(): ChangesAnswer {
+ *   const plan = planChangesPage({ after, current, oldest, boundary })
+ *   if (plan.status === "too-old") return { status: "too-old", current }
+ *   // read rows and tombstones with after < change_sequence <= plan.through
+ *   const { upserts, tombstones } = readPage(plan.through)
+ *   return {
+ *     status: "changes",
+ *     after,
+ *     through: plan.through,
+ *     current,
+ *     more: plan.more,
+ *     upserts,
+ *     tombstones,
+ *   }
  * }
  * ```
  *
@@ -78,6 +85,20 @@
  *
  * ```ts
  * import { createChangesCopy, createChangesPull } from "@spy4x/realtime/changes"
+ * import type { CallPort } from "@spy4x/realtime/calls"
+ * import { createWebLock } from "@spy4x/realtime/outbox"
+ * import type { Type } from "arktype"
+ *
+ * interface Note {
+ *   id: string
+ *   title: string
+ * }
+ * interface Tag {
+ *   id: string
+ *   name: string
+ * }
+ * declare const noteSchema: Type<Note>, tagSchema: Type<Tag>
+ * declare const userId: string, groupId: string, calls: CallPort
  *
  * const kinds = {
  *   notes: { row: noteSchema, id: (note: Note) => note.id }, // an arktype type checks each row
@@ -109,7 +130,12 @@
  * - The copy stores its kinds beside the cursor. A copy kept for other kinds (the app added or
  *   removed one since) has no cursor, so the next pull reads the group in full once and gets the
  *   rows of a new kind that earlier pulls skipped.
- * - One pull at a time under `lock` (default: one lock for this tab).
+ * - One pull at a time under `lock` (default: one lock for this tab). Two tabs that share the copy
+ *   without a shared `lock` (`createWebLock`) can pull the same group at once.
+ * - A row an app puts into the copy while a full read runs can be dropped when that read replaces
+ *   the copy; the next pull brings it back from the server, where nothing was lost.
+ * - A server restored from a backup whose sequence climbs back to a device's cursor with different
+ *   rows is not detected: the device keeps the rows it held.
  * - `fetch` rejecting (a refusal, no network) rejects the pull. When the person may no longer read
  *   the group, `copy.drop(groupId)` removes its rows and cursor; `copy.clear()` at sign-out removes
  *   every copy and finishes the instance.
@@ -126,12 +152,15 @@ import { createPromiseLock, type OutboxLock } from "./outbox.ts"
 
 /** A row that was deleted, or left the group, after the cursor: its kind and id, nothing else. */
 export interface Tombstone {
+  /** The row's kind, as named in `upserts`. */
   kind: string
+  /** The row's id. */
   id: string
 }
 
 /** One page of the changes of a group after a sequence. */
 export interface ChangesPage {
+  /** Always `changes`. */
   status: "changes"
   /** The `after` this page answers. */
   after: number
@@ -152,6 +181,7 @@ export interface ChangesPage {
 
 /** The server cannot say what changed after this cursor: read the group in full. */
 export interface CursorTooOld {
+  /** Always `too-old`. */
   status: "too-old"
   /** The group's current change sequence. */
   current: number
@@ -244,6 +274,7 @@ export type RowsByKind<Rows> = { [K in keyof Rows]: Rows[K][] }
 
 /** One checked page, as the copy applies it. */
 export interface ChangesApply<Rows> {
+  /** The rows to put, by kind. */
   upserts: RowsByKind<Rows>
   /** Tombstones of the kinds the app knows. */
   tombstones: { kind: keyof Rows & string; id: string }[]
@@ -274,6 +305,7 @@ export interface ChangesCopy<Rows> {
 export interface ChangesCopyOptions<Rows> {
   /** The database name, for example `offline:user:7:changes`. One database per user. */
   name: string
+  /** Every kind the copy holds, with its row check and id. */
   kinds: ChangesKinds<Rows>
   /** The factory to open with. Defaults to `globalThis.indexedDB`. */
   indexedDB?: IDBFactory
@@ -363,7 +395,9 @@ export function createChangesCopy<Rows>(options: ChangesCopyOptions<Rows>): Chan
 
 /** Options of {@link createChangesPull}. */
 export interface ChangesPullOptions<Rows> {
+  /** Every kind the pull checks the answer's rows with; the same as the copy's. */
   kinds: ChangesKinds<Rows>
+  /** The copy the pull applies each page to. */
   copy: ChangesCopy<Rows>
   /**
    * Asks the server for the changes of `groupId` after `after` and resolves with its answer as
@@ -385,8 +419,9 @@ export interface ChangesPullResult {
   cursor: number
   /** Answers read. */
   pages: number
-  /** Rows put and tombstones applied (in a full read, every row the copy now holds). */
+  /** Rows put (in a full read, every row the copy now holds). */
   upserts: number
+  /** Tombstones applied. */
   tombstones: number
 }
 

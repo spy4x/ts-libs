@@ -163,6 +163,46 @@ describe("createOfflineFetch", () => {
     expect(api.requestFailed).toBe(false)
   })
 
+  it("reports offline and sets the flag when the request times out", async () => {
+    const api = createOfflineFetch({
+      send: script(new DOMException("Signal timed out.", "TimeoutError")),
+    })
+    const seen: boolean[] = []
+    api.subscribe((failed) => seen.push(failed))
+
+    const result = await api.fetch("/api/x")
+
+    expect(result).toEqual({
+      ok: false,
+      status: 0,
+      error: { status: 0, message: "The server did not answer" },
+      offline: true,
+    })
+    expect(api.requestFailed).toBe(true)
+    expect(seen).toEqual([true])
+  })
+
+  it("settles offline after the timeout when the server never answers", async () => {
+    const original = globalThis.fetch
+    globalThis.fetch =
+      ((_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          const signal = init?.signal
+          // No signal means no timeout: never settle, so Deno fails the test as left pending.
+          // A rejection here would read as "no answer" and pass the test by accident.
+          if (!signal) return
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+        })) as typeof fetch
+    try {
+      const api = createOfflineFetch()
+      const result = await api.fetch("/x", { timeoutMs: 20 })
+      expect(result.ok === false && result.offline).toBe(true)
+      expect(api.requestFailed).toBe(true)
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+
   it("sends through apiFetch by default, so a rejecting fetch is offline", async () => {
     const original = globalThis.fetch
     globalThis.fetch = (() => Promise.reject(new TypeError("Failed to fetch"))) as typeof fetch
@@ -170,6 +210,32 @@ describe("createOfflineFetch", () => {
       const api = createOfflineFetch()
       const result = await api.fetch("/api/x")
       expect(result.ok === false && result.offline).toBe(true)
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+
+  it("reports offline and sets the flag when the reply is cut off mid-download", async () => {
+    const original = globalThis.fetch
+    globalThis.fetch = (() => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`[{"id":1},`))
+          controller.error(new TypeError("connection dropped"))
+        },
+      })
+      return Promise.resolve(new Response(body, { status: 200 }))
+    }) as typeof fetch
+    try {
+      const api = createOfflineFetch()
+      const result = await api.fetch("/api/x")
+      expect(result).toEqual({
+        ok: false,
+        status: 0,
+        error: { status: 0, message: "The server did not answer" },
+        offline: true,
+      })
+      expect(api.requestFailed).toBe(true)
     } finally {
       globalThis.fetch = original
     }
@@ -204,8 +270,11 @@ describe("createOfflineFetch", () => {
     const signal = new AbortController().signal
     const api = createOfflineFetch({ send })
 
-    await api.fetch("/api/x", { method: "POST", body: `{"a":1}`, signal })
+    await api.fetch("/api/x", { method: "POST", body: `{"a":1}`, signal, timeoutMs: 20 })
 
-    expect(seen).toEqual([{ path: "/api/x", init: { method: "POST", body: `{"a":1}`, signal } }])
+    expect(seen).toEqual([{
+      path: "/api/x",
+      init: { method: "POST", body: `{"a":1}`, signal, timeoutMs: 20 },
+    }])
   })
 })

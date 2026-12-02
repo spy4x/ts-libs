@@ -132,6 +132,16 @@ describe("search ranking", () => {
     expect(many.search("note", { limit: 1 }).hits.map((hit) => hit.entry.label)).toEqual(["Note"])
   })
 
+  it("limit 0 returns no hits", () => {
+    expect(index.search("dark", { limit: 0 }).hits).toEqual([])
+  })
+
+  it("refuses a negative or fractional limit with a RangeError", () => {
+    for (const limit of [-1, 1.5, NaN]) {
+      expect(() => index.search("dark", { limit })).toThrow(RangeError)
+    }
+  })
+
   it("returns the entry the caller passed, with its group, href and id", () => {
     const entry = { label: "Billing", group: "Settings", href: "/billing", id: "billing" }
     expect(createIndex([entry]).search("bill").hits[0].entry).toBe(entry)
@@ -146,6 +156,24 @@ describe("search marks what matched", () => {
 
   it("returns no alias when only the label matched", () => {
     expect(index.search("тема").hits[0].alias).toBeUndefined()
+  })
+
+  it("returns no alias when the matched word sits in the label too", () => {
+    const themed = createIndex([{ label: "Dark theme", aliases: ["dark mode"] }])
+    expect(themed.search("dark").hits[0].alias).toBeUndefined()
+    expect(themed.search("dark mode").hits[0].alias).toBe("dark mode")
+  })
+
+  it("labelParts marks whole Hindi and Thai words, combining marks included", () => {
+    const labelled = createIndex([{ label: "हिन्दी भाषा" }, { label: "การตั้งค่า บัญชี" }])
+    expect(labelled.search("हिन्दी").hits[0].labelParts).toEqual([
+      { text: "हिन्दी", match: true },
+      { text: " भाषा", match: false },
+    ])
+    expect(labelled.search("บัญชี").hits[0].labelParts).toEqual([
+      { text: "การตั้งค่า ", match: false },
+      { text: "บัญชี", match: true },
+    ])
   })
 
   it("labelParts marks exactly the matched Latin words", () => {
@@ -215,6 +243,22 @@ describe("a serialised index", () => {
   it("refuses data that is not a serialised index", () => {
     expect(() => loadIndex("{}")).toThrow("Not a serialised search index")
     expect(() => loadIndex("null")).toThrow("Not a serialised search index")
+  })
+
+  it("refuses an index whose entries do not match its document count", () => {
+    const { index: built } = index.toJSON()
+    expect(() => loadIndex({ entries: [], index: built })).toThrow(
+      "Not a serialised search index: 0 entries for 4 indexed documents",
+    )
+    expect(() => loadIndex({ entries: [...entries, { label: "Extra" }], index: built })).toThrow(
+      "5 entries for 4 indexed documents",
+    )
+  })
+
+  it("refuses an entry without a label", () => {
+    const { index: built } = index.toJSON()
+    const broken = [entries[0], {} as SearchEntry, entries[2], entries[3]]
+    expect(() => loadIndex({ entries: broken, index: built })).toThrow("entry 1 has no label")
   })
 })
 

@@ -198,6 +198,47 @@ describe("requestSubscription", () => {
     expect(mails.map((mail) => mail.email)).toEqual([JANE, JANE, "ann@example.com"])
     expect(logs.filter((line) => line[0] === "warn")).toHaveLength(3)
   })
+
+  /** Requests each spelling from its own client under a recipient limit of 3; returns the mails. */
+  async function mailsUnderLimit(spellings: string[]) {
+    const recipient = createMemoryRateLimiter({ limit: 3, windowMs: 60_000, clock: () => NOW })
+    const { deps, mails } = harness({ limits: { recipient } })
+    for (const [index, spelling] of spellings.entries()) {
+      const outcome = await requestSubscription(spelling, deps, { clientKey: `192.0.2.${index}` })
+      expect(outcome.status).toBe(200)
+      await outcome.mails
+    }
+    return mails.map((mail) => mail.email)
+  }
+
+  it("counts plus-tag spellings of one mailbox as one inbox, mailing the address as typed", async () => {
+    const tagged = [1, 2, 3, 4, 5, 6].map((n) => `jane+${n}@example.com`)
+    expect(await mailsUnderLimit(tagged)).toEqual(tagged.slice(0, 3))
+  })
+
+  it("counts dot spellings of one Gmail mailbox, at either Google domain, as one inbox", async () => {
+    const dotted = [
+      "jane.doe@gmail.com",
+      "j.ane.doe@gmail.com",
+      "jane.d.o.e@googlemail.com",
+      "janedoe+x@gmail.com",
+      "j.a.n.e.doe@gmail.com",
+      "janedoe@googlemail.com",
+    ]
+    expect(await mailsUnderLimit(dotted)).toEqual(dotted.slice(0, 3))
+  })
+
+  it("keeps a budget per mailbox at one domain, and the dots outside Gmail", async () => {
+    const spellings = [
+      "jane.doe@example.com",
+      "janedoe@example.com",
+      "ann@gmail.com",
+      "bob@gmail.com",
+      "jane.doe@example.com",
+      "janedoe@example.com",
+    ]
+    expect(await mailsUnderLimit(spellings)).toEqual(spellings)
+  })
 })
 
 /** A limiter that records every key it is asked about and answers `allowed` to each. */
@@ -290,6 +331,17 @@ describe("queueSubscription", () => {
     expect(logs.filter(([level]) => level === "warn")).toHaveLength(1)
   })
 
+  it("keys the recipient limit on the mailbox and queues the address as typed", async () => {
+    const asked: string[] = []
+    const { deps, queued } = queueHarness({
+      limits: { client: fakeLimiter(true), recipient: fakeLimiter(true, asked) },
+    })
+    expect(await queueSubscription("J.ane+News@GoogleMail.com", deps, request))
+      .toEqual({ status: 200 })
+    expect(asked).toEqual([await deps.crypto.subscriberKey("jane@gmail.com")])
+    expect(queued).toEqual(["j.ane+news@googlemail.com"])
+  })
+
   it("queues the lowercased address once and answers 200", async () => {
     const { deps, queued, logs } = queueHarness({
       limits: { client: fakeLimiter(true), recipient: fakeLimiter(true) },
@@ -333,6 +385,19 @@ describe("confirmSubscription", () => {
       state: "confirm",
       email: JANE,
     })
+  })
+
+  it("stores, welcomes and unsubscribes a plus-tag address as typed", async () => {
+    const tagged = "jane+news@example.com"
+    const { deps, mails, store } = harness()
+    const outcome = await confirmSubscription(await confirmTokenFor(deps, mails, tagged), deps)
+    expect(outcome).toMatchObject({ state: "confirmed", email: tagged })
+    expect((await store.list()).map((subscriber) => subscriber.email)).toEqual([tagged])
+    const welcome = mails.at(-1)
+    if (welcome?.kind !== "welcome") throw new Error("expected a welcome mail")
+    expect(welcome.email).toBe(tagged)
+    expect(await unsubscribe(tokenOf(welcome.unsubscribeLink), deps)).toEqual({ state: "done" })
+    expect(await store.list()).toEqual([])
   })
 
   it("changes nothing and mails nothing when confirmed again", async () => {

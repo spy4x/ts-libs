@@ -12,12 +12,15 @@
 
 /** The parts of `window` and `document` the watcher uses, so a test or a worker can supply them. */
 export interface PageLifecycleTarget {
+  /** The page's document, for its visibility. */
   document: {
     readonly visibilityState: string
     addEventListener(type: "visibilitychange", listener: () => void): void
     removeEventListener(type: "visibilitychange", listener: () => void): void
   }
+  /** Listens for the browser going online or a page restored from the back-forward cache. */
   addEventListener(type: "online" | "pageshow", listener: (event: Event) => void): void
+  /** Stops listening. */
   removeEventListener(type: "online" | "pageshow", listener: (event: Event) => void): void
 }
 

@@ -91,8 +91,11 @@ export function seededRandom(seed: number): () => number {
 
 /** A statistic's value on the data and its bootstrap interval. */
 export interface Interval {
+  /** The statistic computed on the data itself. */
   readonly value: number
+  /** The interval's lower bound. */
   readonly lo: number
+  /** The interval's upper bound. */
   readonly hi: number
 }
 

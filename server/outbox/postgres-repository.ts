@@ -59,25 +59,37 @@ export interface PostgresOutboxRepositoryOptions {
    * claimed by both, and a kind in neither is never claimed. The other methods act on rows by id,
    * and `removeProcessed` purges processed rows of every kind.
    *
-   * An empty `except` filters nothing. An empty `only` throws, since it would claim nothing.
+   * An empty `except` filters nothing. An empty `only` throws, since it would claim nothing, and so
+   * does a filter with both keys or with neither.
    * The kinds travel as one array parameter, never as SQL text.
    */
   kinds?: OutboxKindFilter
 }
 
+/** The outbox repository on a Postgres table. */
 export class PostgresOutboxRepository implements OutboxRepository {
   /** The `event_kind` condition of `claimBatch` and `findLost`, empty without a filter. */
   readonly #kindFilter
 
-  /** @throws {RangeError} When `kinds.only` is empty. */
+  /**
+   * A repository on `sql`, limited to the event kinds of `options.kinds` when given.
+   *
+   * @throws {RangeError} When `kinds` sets both keys or neither, or `kinds.only` is empty.
+   */
   constructor(private readonly sql: Sql, options: PostgresOutboxRepositoryOptions = {}) {
-    const kinds = options.kinds
-    if (kinds && "only" in kinds) {
+    // The type allows both keys (narrowing it would break 1.x callers), so the check is at runtime.
+    const kinds = options.kinds as
+      | { only?: readonly string[] | null; except?: readonly string[] | null }
+      | undefined
+    if (kinds && (kinds.only == null) === (kinds.except == null)) {
+      throw new RangeError("kinds must set exactly one of only and except")
+    }
+    if (kinds?.only) {
       if (kinds.only.length === 0) {
         throw new RangeError(`kinds.only must list at least one event kind`)
       }
       this.#kindFilter = sql`AND event_kind = ANY(${kinds.only}::text[])`
-    } else if (kinds) {
+    } else if (kinds?.except) {
       this.#kindFilter = sql`AND event_kind <> ALL(${kinds.except}::text[])`
     } else {
       this.#kindFilter = sql``
@@ -154,9 +166,12 @@ export class PostgresOutboxRepository implements OutboxRepository {
     }
     // One statement, so the row is finished and its successor written, or neither. A row that
     // was already processed (a redelivery) writes no second successor. The next row copies
-    // only the library's own columns; its version is the run time in epoch milliseconds, so it
-    // stays unique per aggregate and kind. Its id is made here, a UUID version 7 like every other
-    // outbox id: Postgres before 18 has no function for one.
+    // only the library's own columns. Its version is the run time in epoch milliseconds, raised to
+    // one above the finished row's version when that is not later: an interval kind run early,
+    // or a direct caller, can give the very slot the row was due at, and the same version would
+    // break the unique index. So versions stay unique and increasing per aggregate and kind. Its
+    // id is made here, a UUID version 7 like every other outbox id: Postgres before 18 has no
+    // function for one.
     await this.sql`
       WITH done AS (
         UPDATE outbox_events
@@ -164,17 +179,19 @@ export class PostgresOutboxRepository implements OutboxRepository {
             last_error_code = NULL
         WHERE id = ${id}
           AND processed_at IS NULL
-        RETURNING event_kind, aggregate_type, aggregate_id, ${this.#nextAt(repeat)} AS next_at
+        RETURNING event_kind, aggregate_type, aggregate_id, aggregate_version,
+          ${this.#nextAt(repeat)} AS next_at
       )
       INSERT INTO outbox_events (
         id, event_kind, aggregate_type, aggregate_id, aggregate_version, available_at
       )
       SELECT ${uuidV7()}::uuid, event_kind, aggregate_type, aggregate_id,
-        (extract(epoch FROM next_at) * 1000)::bigint, next_at
+        GREATEST((extract(epoch FROM next_at) * 1000)::bigint, aggregate_version + 1), next_at
       FROM done
     `
   }
 
+  /** Makes the event due again in `delaySeconds` and stores `errorCode` as its last error. */
   async scheduleRetry(
     id: string,
     delaySeconds: number,
@@ -220,13 +237,14 @@ export class PostgresOutboxRepository implements OutboxRepository {
             last_error_code = ${errorCode}
         WHERE id = ${id}
           AND processed_at IS NULL
-        RETURNING id, event_kind, aggregate_type, aggregate_id, ${this.#nextAt(repeat)} AS next_at
+        RETURNING id, event_kind, aggregate_type, aggregate_id, aggregate_version,
+          ${this.#nextAt(repeat)} AS next_at
       ), next AS (
         INSERT INTO outbox_events (
           id, event_kind, aggregate_type, aggregate_id, aggregate_version, available_at
         )
         SELECT ${uuidV7()}::uuid, event_kind, aggregate_type, aggregate_id,
-          (extract(epoch FROM next_at) * 1000)::bigint, next_at
+          GREATEST((extract(epoch FROM next_at) * 1000)::bigint, aggregate_version + 1), next_at
         FROM gone
         WHERE NOT EXISTS (
           SELECT 1 FROM outbox_events AS waiting

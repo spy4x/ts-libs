@@ -163,6 +163,16 @@ describe("createExponentialBackoff jitter", () => {
     }
   })
 
+  it("never jitters a Retry-After delay, so it is never shortened", () => {
+    for (const random of [0, 0.25, 0.5, 0.999]) {
+      expect(createExponentialBackoff(jitteredPolicy, () => random)(1, 2000)).toBe(2000)
+    }
+  })
+
+  it("still clamps a jittered Retry-After delay to maxDelayMs", () => {
+    expect(createExponentialBackoff(jitteredPolicy, () => 0)(1, 60_000)).toBe(10_000)
+  })
+
   it("still clamps a jittered delay to maxDelayMs", () => {
     const nearCeiling = { ...jitteredPolicy, baseDelayMs: 9500, maxDelayMs: 10_000 }
     expect(createExponentialBackoff(nearCeiling, () => 1)(1)).toBe(10_000)
@@ -440,6 +450,21 @@ describe("describeTransportError", () => {
     // "null: transport failure (url withheld)" / "42: transport failure …".
     expect(describeTransportError(errorWithRawName(null))).toBe("transport failure (url withheld)")
     expect(describeTransportError(errorWithRawName(42))).toBe("transport failure (url withheld)")
+  })
+
+  it("withholds a caller-set string name that is not a known error class", () => {
+    const described = describeTransportError(errorWithRawName("Bearer sk-live-REALTOKENISH"))
+    expect(described).toBe("transport failure (url withheld)")
+    expect(described).not.toContain("REALTOKENISH")
+  })
+
+  it("names an AbortError and a TimeoutError from the platform", () => {
+    expect(describeTransportError(new DOMException("aborted", "AbortError"))).toBe(
+      "AbortError: transport failure (url withheld)",
+    )
+    expect(describeTransportError(new DOMException("late", "TimeoutError"))).toBe(
+      "TimeoutError: transport failure (url withheld)",
+    )
   })
 
   it("still names a real platform error, so the refusal is not unconditional", () => {

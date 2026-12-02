@@ -28,14 +28,17 @@ export type KeyValueStore = PlatformKeyValueStore
 export class MemoryKeyValueStore implements KeyValueStore {
   readonly #items = new Map<string, string>()
 
+  /** The value stored under `key`, or `null` when there is none. */
   getItem(key: string): string | null {
     return this.#items.get(key) ?? null
   }
 
+  /** Stores `value` under `key`, replacing what was there. */
   setItem(key: string, value: string): void {
     this.#items.set(key, String(value))
   }
 
+  /** Removes `key`; a missing key is ignored. */
   removeItem(key: string): void {
     this.#items.delete(key)
   }

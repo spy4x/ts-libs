@@ -59,8 +59,9 @@ const LOCK_HASH_LENGTH = 16
  * Check translated catalogs against the English source and its locks. Reports, per language and
  * key, a missing, extra or empty message; a stale one, whose English changed after its lock line
  * was stamped; placeholders or tags that differ from the English; and plural categories that
- * differ from those `Intl.PluralRules` lists for the language. The source itself is checked for
- * empty messages and for its own plural categories.
+ * differ from those `Intl.PluralRules` lists for the language, or that are no CLDR category at all,
+ * such as a misspelt `otehr`, named as such. The source itself is checked for empty messages and
+ * for its own plural categories.
  *
  * The source is English (`en`), and every problem ends with the command that fixes it, which is
  * `deno task i18n:stamp`, the task that writes {@link stampLocks}' output to the lock files.
@@ -77,7 +78,15 @@ export async function checkCatalogs(options: CheckCatalogsOptions): Promise<Cata
   for (const key of Object.keys(source).sort()) {
     const message = source[key]
     const fixSource = `Fix it in the ${sourceLanguage} catalog, then run ${stamp}.`
-    if (isEmpty(message)) {
+    const unknown = unknownCategories(message, sourceLanguage)
+    if (unknown) {
+      problems.push({
+        kind: "plural",
+        language: sourceLanguage,
+        key,
+        message: `${sourceLanguage} "${key}" ${unknown}. ${fixSource}`,
+      })
+    } else if (isEmpty(message)) {
       problems.push({
         kind: "empty",
         language: sourceLanguage,
@@ -121,6 +130,11 @@ export async function checkCatalogs(options: CheckCatalogsOptions): Promise<Cata
       }
       const english = source[key]
       const translated = catalog[key]
+      const unknown = unknownCategories(translated, language)
+      if (unknown) {
+        add("plural", key, unknown)
+        continue
+      }
       if (isEmpty(translated)) {
         add("empty", key, "has no text")
         continue
@@ -245,12 +259,33 @@ function isEmpty(message: unknown): boolean {
   return forms.length === 0 || forms.some((text) => text.trim() === "")
 }
 
-/** Why the plural categories of `message` are wrong for `language`, or `undefined`. */
-function pluralMismatch(message: Exclude<Message, string>, language: string): string | undefined {
+/**
+ * The keys of a plural object that are no CLDR category, as a problem text naming the categories
+ * `language` uses, or `undefined`. A key with one is reported for that alone: the other checks
+ * would only repeat the same typo as a missing form.
+ */
+function unknownCategories(message: unknown, language: string): string | undefined {
+  if (typeof message !== "object" || message === null || Array.isArray(message)) return undefined
+  const categories: readonly string[] = PLURAL_CATEGORIES
+  const unknown = Object.keys(message).filter((category) => !categories.includes(category))
+  if (unknown.length === 0) return undefined
+  const want = languageCategories(language)
+  const valid = want.length === 1 ? want[0] : `${want.slice(0, -1).join(", ")} or ${want.at(-1)}`
+  const noun = unknown.length === 1 ? "category" : "categories"
+  return `has unknown plural ${noun} ${list(unknown)}, use ${valid}`
+}
+
+/** The plural categories `Intl.PluralRules` lists for `language`, in CLDR order. */
+function languageCategories(language: string): string[] {
   // CLDR order, so the message reads the same whatever order Intl and the catalog use.
   const needed: readonly string[] =
     new Intl.PluralRules(language).resolvedOptions().pluralCategories
-  const want = PLURAL_CATEGORIES.filter((category) => needed.includes(category))
+  return PLURAL_CATEGORIES.filter((category) => needed.includes(category))
+}
+
+/** Why the plural categories of `message` are wrong for `language`, or `undefined`. */
+function pluralMismatch(message: Exclude<Message, string>, language: string): string | undefined {
+  const want = languageCategories(language)
   const have = PLURAL_CATEGORIES.filter((category) => Object.hasOwn(message, category))
   if (sameSet(want, have)) return undefined
   return `has plural forms ${list(have)}, ${language} needs ${list(want)}`

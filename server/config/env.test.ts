@@ -1,5 +1,6 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
+import { withProperties } from "@integration-testing"
 import { type EnvReader as PlatformEnvReader, processEnv } from "@spy4x/platform/server/process"
 import {
   createEnvReader,
@@ -31,6 +32,22 @@ describe("systemEnv", () => {
     } finally {
       Deno.env.delete(name)
     }
+  })
+
+  it("reads Deno.env when the runtime has both Deno and process, as Deno 2 does", () => {
+    const value = withProperties(globalThis, {
+      Deno: { env: { get: (name: string) => `deno:${name}` } },
+      process: { env: { NAME: "process" } },
+    }, () => systemEnv.get("NAME"))
+    expect(value).toBe("deno:NAME")
+  })
+
+  it("reads process.env on a runtime without Deno, as Node and Bun are", () => {
+    const value = withProperties(globalThis, {
+      Deno: undefined,
+      process: { env: { NAME: "process" } },
+    }, () => systemEnv.get("NAME"))
+    expect(value).toBe("process")
   })
 })
 

@@ -23,7 +23,12 @@
  */
 
 import { type } from "arktype"
-import { createReadTransport, getJson, type ReadClientOptions } from "./_read.ts"
+import {
+  createJsonTransport,
+  type JsonClientOptions,
+  PUBLIC_READ,
+  sendJson,
+} from "./_json-request.ts"
 import type { ShareResults } from "./share-results.ts"
 
 const ORIGIN = "https://www.reddit.com"
@@ -44,14 +49,19 @@ const ID_SHAPE = /^[a-z0-9]{1,16}$/
 const REDDIT_HOSTS = new Set(["reddit.com", "www.reddit.com", "old.reddit.com", "new.reddit.com"])
 
 /** Settings both calls share. */
-export interface RedditClientOptions extends ReadClientOptions {
+export interface RedditClientOptions extends JsonClientOptions {
   /** Sent as `User-Agent`, e.g. `web:seedsaas.com:1.0 (by /u/name)`. Required. */
   userAgent: string
 }
 
-/** Options for {@link readRedditPostResults}: the post's id (`1abc2d` or `t3_1abc2d`) or address. */
+/**
+ * Options for {@link readRedditPostResults}: the post's id (`1abc2d` or `t3_1abc2d`, in any case)
+ * or address.
+ */
 export interface ReadRedditPostResultsOptions extends RedditClientOptions {
+  /** The post's id, `1abc2d` or `t3_1abc2d`. */
   id?: string
+  /** The post's address on reddit.com. */
   url?: string
 }
 
@@ -63,6 +73,7 @@ export interface FindRedditPostsByUrlOptions extends RedditClientOptions {
 
 /** A post's {@link ShareResults}, plus the share of its votes that are upvotes (0 to 1). */
 export interface RedditPostResults extends ShareResults {
+  /** The share of votes that are upvotes, 0 to 1, or `null` when Reddit gave none. */
   upvoteRatio: number | null
 }
 
@@ -72,6 +83,7 @@ export interface RedditPostRef {
   id: string
   /** `https://www.reddit.com/r/<subreddit>/comments/<id>/…/` */
   url: string
+  /** The subreddit's name, without `r/`. */
   subreddit: string
   /** ISO 8601, UTC. */
   createdAt: string
@@ -171,10 +183,11 @@ export const readRedditPostResults = async (
   if ((options.id === undefined) === (options.url === undefined)) {
     return failure("invalid options: give exactly one of id and url")
   }
+  // Base 36 ignores case, as `postIdFromUrl` does; Reddit lists ids in lower case.
   const id = options.url !== undefined
     ? postIdFromUrl(options.url)
     : typeof options.id === "string"
-    ? options.id.replace(/^t3_/, "")
+    ? options.id.toLowerCase().replace(/^t3_/, "")
     : undefined
   if (id === undefined || !ID_SHAPE.test(id)) {
     return failure(
@@ -183,10 +196,11 @@ export const readRedditPostResults = async (
         : "invalid options: id must be a base-36 Reddit post id",
     )
   }
-  const transport = createReadTransport(options)
+  const transport = createJsonTransport(options)
   if (typeof transport === "string") return failure(transport)
 
-  const outcome = await getJson(transport, {
+  const outcome = await sendJson(transport, {
+    ...PUBLIC_READ,
     service: "reddit",
     url: `${ORIGIN}/by_id/t3_${id}.json`,
     headers: headersFor(options.userAgent),
@@ -235,11 +249,12 @@ export const findRedditPostsByUrl = async (
   if (target.protocol !== "https:" && target.protocol !== "http:") {
     return failure("invalid options: url must be an http or https URL")
   }
-  const transport = createReadTransport(options)
+  const transport = createJsonTransport(options)
   if (typeof transport === "string") return failure(transport)
 
   const query = new URLSearchParams({ url: options.url, limit: String(REDDIT_INFO_LIMIT) })
-  const outcome = await getJson(transport, {
+  const outcome = await sendJson(transport, {
+    ...PUBLIC_READ,
     service: "reddit",
     url: `${ORIGIN}/api/info.json?${query}`,
     headers: headersFor(options.userAgent),

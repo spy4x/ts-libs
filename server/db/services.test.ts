@@ -1185,7 +1185,7 @@ const PLAIN_FORMS: Array<[string, (sql: Sql, cache: RowCache<Note>) => NotesServ
 
 /** The ways a service keeps its helper set that add `byName` to it. */
 const EXTENDING_FORMS: Array<[string, (sql: Sql, cache: RowCache<Note>) => NotesService]> = [
-  // financy's shape: every table there is written this way.
+  // pursekin's shape: every table there is written this way.
   ["a spread class field", (sql, cache) => {
     class SpreadService extends DbServiceBase {
       notes = {

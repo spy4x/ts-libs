@@ -25,8 +25,12 @@ describe("cleanOAuthName", () => {
     expect(cleanOAuthName("A\u0000n\ud800n\udc00")).toBe("Ann")
   })
 
+  it("drops control and text-direction characters, so a name cannot reorder the text around it", () => {
+    expect(cleanOAuthName("Ann‮\u0007 ⁦Lee⁩​")).toBe("Ann Lee")
+  })
+
   it("is undefined for a value that is not a string, or nothing but spaces and unstorable characters", () => {
-    for (const value of [undefined, null, 7, {}, "", "   ", "\u0000\ud800"]) {
+    for (const value of [undefined, null, 7, {}, "", "   ", "\u0000\ud800", " ‮ "]) {
       expect(cleanOAuthName(value)).toBeUndefined()
     }
   })

@@ -19,8 +19,12 @@
  * - `score`: a ranking number the channel computes, such as Reddit's or Hacker News's points.
  */
 export interface ShareResults {
+  /** Times the copy was opened, or `null` when the channel does not say. */
   views: number | null
+  /** Likes, favourites, hearts and the like, summed; `null` when unknown. */
   reactions: number | null
+  /** Replies or comments at every level; `null` when unknown. */
   comments: number | null
+  /** The channel's own ranking number; `null` when it has none. */
   score: number | null
 }

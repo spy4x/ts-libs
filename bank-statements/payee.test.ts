@@ -1,4 +1,5 @@
-import { assert, assertEquals } from "@std/assert"
+import { assertEquals } from "@std/assert"
+import { assertLinearGrowth } from "@integration-testing"
 import { payeeKey } from "./payee.ts"
 
 Deno.test("payeeKey gives one key for one shop across card numbers and references", () => {
@@ -55,26 +56,33 @@ Deno.test("payeeKey gives full-width and extra whitespace variants the same key"
   assertEquals(payeeKey("Coffee Bar ４１１１＊＊＊＊１１１１"), "coffee bar")
 })
 
-Deno.test("payeeKey reads a 1 MB payee in well under a second", () => {
+Deno.test("payeeKey reads a 1 MB payee in no more time than a 12 kB one", async () => {
   // The shapes that cost most: one long word of number characters with no break, one long word
   // that alternates number runs with letters, long lists of short number words and of labels.
-  const inputs = [
-    "1".repeat(1_000_000),
-    "1 ".repeat(500_000),
-    "x-".repeat(500_000),
-    "a1x-".repeat(250_000),
-    "ref 1 ".repeat(166_666),
-    "#".repeat(1_000_000),
+  // Each is a function of its length in code units. Past the cut to 1,000 code units the time
+  // must stop growing, so 100 payees of 12,000 take far longer than one of 1,200,000.
+  const inputs: Record<string, (size: number) => string> = {
+    digits: (size) => "1".repeat(size),
+    "digit words": (size) => "1 ".repeat(size / 2),
+    "x-": (size) => "x-".repeat(size / 2),
+    "a1x-": (size) => "a1x-".repeat(size / 4),
+    "ref 1": (size) => "ref 1 ".repeat(size / 6),
+    hashes: (size) => "#".repeat(size),
     // A long word that is no label, then many numbers removed behind it.
-    "#".repeat(150_000) + "a" + "#".repeat(150_000) + " " + "123456/".repeat(100_000),
+    "label then numbers": (size) =>
+      "#".repeat(size * 0.15) + "a" + "#".repeat(size * 0.15) + " " + "123456/".repeat(size / 10),
     // NFKC orders a run of combining marks in quadratic time.
-    "a" + "̖́".repeat(500_000),
-  ]
-  for (const input of inputs) {
-    const start = performance.now()
-    payeeKey(input)
-    const elapsed = performance.now() - start
-    assert(elapsed < 1_000, `${input.slice(0, 8)}… took ${elapsed} ms`)
+    "combining marks": (size) => "a" + "̖́".repeat(size / 2),
+  }
+  for (const [label, input] of Object.entries(inputs)) {
+    // Built before the clock starts, so only `payeeKey` is timed.
+    const built = new Map([12_000, 1_200_000].map((size) => [size, input(size)]))
+    await assertLinearGrowth((size) => payeeKey(built.get(size)!), {
+      small: 12_000,
+      large: 1_200_000,
+      maxRatio: 0.5,
+      label,
+    })
   }
 })
 

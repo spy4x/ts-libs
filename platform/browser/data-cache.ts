@@ -28,6 +28,15 @@
  * import { createDataCache } from "@spy4x/platform/browser/data-cache"
  * import { requestPersistentStorage } from "@spy4x/platform/browser/persistent-storage"
  *
+ * interface Task {
+ *   id: string
+ *   title: string
+ * }
+ * declare const userId: string
+ * declare const calendarId: string
+ * declare const changedTask: Task
+ * declare function fetchTasks(calendarId: string): Promise<Task[]>
+ *
  * const cache = createDataCache<Task>({ name: `data:${userId}`, getId: (t) => t.id })
  * const shown = await cache.read(calendarId) // render this first, then ask the server
  * await cache.replace(calendarId, await fetchTasks(calendarId)) // a full answer

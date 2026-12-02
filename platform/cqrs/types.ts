@@ -6,6 +6,7 @@
 
 /** A write intent: `TPayload` in, `TResult` out. */
 export interface Command<TPayload, TResult> {
+  /** What the command carries to its handler. */
   data: TPayload
   /** Never set at runtime — read only by {@link CommandResult} to infer the handler's return type. */
   readonly __resultType?: TResult
@@ -13,6 +14,7 @@ export interface Command<TPayload, TResult> {
 
 /** A read intent: `TPayload` in, `TResult` out. */
 export interface Query<TPayload, TResult> {
+  /** What the query carries to its handler. */
   data: TPayload
   /** Never set at runtime — read only by {@link QueryResult} to infer the handler's return type. */
   readonly __resultType?: TResult
@@ -47,6 +49,7 @@ export type QueryHandler<T extends Query<unknown, unknown>> = (
 
 /** A fact an {@link EventBus} distributes to its subscribers. */
 export interface Event<TPayload> {
+  /** What the event tells its subscribers. */
   data?: TPayload
 }
 

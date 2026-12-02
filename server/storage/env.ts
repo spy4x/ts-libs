@@ -17,8 +17,11 @@ export enum StorageEnvName {
 
 /** Fully-resolved storage configuration. No field is read from the environment after this. */
 export interface StorageConfig {
+  /** The bucket every object goes to. */
   bucket: string
+  /** The base directory of the local provider, when it is the one selected. */
   localPath?: string
+  /** The S3 provider's settings, when it is the one selected. */
   s3?: {
     region: string
     endpoint?: string

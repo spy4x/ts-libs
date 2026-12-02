@@ -30,6 +30,7 @@ import {
   checkDeleteChallenges,
   checkIssueChallenge,
   checkNewKey,
+  checkReleasable,
   checkSecret,
   isStoreId,
 } from "./input.ts"
@@ -58,6 +59,7 @@ export class MemoryAuthStore implements AuthStore {
   #nextUserId = 1
   #nextKeyId = 1
 
+  /** An empty store, on `options.clock` or the system clock. */
   constructor(options: MemoryAuthStoreOptions = {}) {
     this.#clock = options.clock ?? systemClock
   }
@@ -157,6 +159,7 @@ export class MemoryAuthStore implements AuthStore {
     return settle(() => {
       const key = isStoreId(keyId) ? this.#keys.get(keyId) : undefined
       if (!key || key.userId !== userId) return false
+      checkReleasable(key)
       const released = key.provenAt === null ? null : key.email
       key.email = null
       key.provenAt = null

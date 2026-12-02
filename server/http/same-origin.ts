@@ -1,5 +1,5 @@
 /**
- * Cross-site request forgery guard for cookie-authenticated APIs.
+ * Cross-site request forgery (CSRF) guard for cookie-authenticated APIs.
  *
  * A browser attaches the session cookie to a request that another site starts, so a cookie alone
  * does not prove that the app's own page sent a mutation. This guard lets GET, HEAD and OPTIONS
@@ -116,7 +116,9 @@ export const SAFE_METHODS: readonly string[] = Object.freeze(["GET", "HEAD", "OP
 /**
  * Why the guard refused a request, passed to {@link SameOriginGuardOptions.onReject}:
  *
- *  - `no-session-cookie`: the session cookie is absent or empty.
+ *  - `no-session-cookie`: the session cookie is absent or empty. On a sign-in or sign-up route,
+ *    which has no cookie yet, it means the guard was built without `requireSessionCookie: false`:
+ *    the default refuses every request there.
  *  - `origin-mismatch`: `Origin` is absent, not an expected origin, or `null` without
  *    `Sec-Fetch-Site: same-origin`.
  *  - `not-same-origin-fetch`: `Sec-Fetch-Site` is absent or anything but `same-origin`. Never

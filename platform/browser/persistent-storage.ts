@@ -14,7 +14,9 @@ import type { KeyValueStore } from "../universal/key-value-store.ts"
 
 /** The part of a browser's `StorageManager` this module uses. `navigator.storage` fits it. */
 export interface PersistentStorageManager {
+  /** Whether the site's storage is already persistent. */
   persisted(): Promise<boolean>
+  /** Asks the browser to keep the site's storage; answers whether it agreed. */
   persist(): Promise<boolean>
 }
 

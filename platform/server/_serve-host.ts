@@ -103,6 +103,8 @@ export interface NodeWs {
   readonly bufferedAmount: number
   send(data: string | ArrayBuffer | Uint8Array): void
   close(code?: number, reason?: string): void
+  /** Drops the connection at once, without a closing handshake. */
+  terminate(): void
   on(event: "message", listener: (data: Uint8Array, isBinary: boolean) => void): void
   on(event: "close", listener: (code: number, reason: Uint8Array) => void): void
   on(event: "error", listener: () => void): void
@@ -146,9 +148,17 @@ export interface NodeModules {
 /** The largest message a Node socket accepts: 64 MiB, Deno's limit. */
 const MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 
+/**
+ * How long a Node `shutdown()` waits for its sockets to finish closing before it drops their
+ * connections: 2 seconds, so one silent client cannot hold it for `ws`'s 30.
+ */
+const SHUTDOWN_CLOSE_MS = 2000
+
 async function loadNodeModules(): Promise<NodeModules> {
   // Computed specifiers keep `deno check` from pulling in `@types/node`. `ws` is a literal, so a
-  // `deno bundle` of the app carries it.
+  // `deno bundle` of the app carries it. `deno publish` warns that it cannot analyze the two
+  // computed imports; that is expected and harmless, since a `node:` specifier needs no rewriting,
+  // and Deno has no comment that silences the warning.
   const [http, stream, ws] = await Promise.all([
     import(["node", "http"].join(":")),
     import(["node", "stream"].join(":")),
@@ -480,6 +490,7 @@ function serveNode(
   const wss = node.createWss((req) => protocols.get(req) ?? false)
   const fallbackHost = `${options.hostname}:${options.port}`
   const open = new Set<BridgedSocket>()
+  const live = new Set<NodeWs>()
 
   server.on("request", async (req, res) => {
     const controller = new AbortController()
@@ -513,7 +524,9 @@ function serveNode(
     }
     const response = request ? await answer(handler, request, peerOf(req)) : badRequest()
     if (request) upgraders.delete(request)
-    if (!socket || response.status >= 500) {
+    // An error status refuses the upgrade even after the handler upgraded, as Deno does. Here the
+    // client gets the handler's response; Deno sends it nothing.
+    if (!socket || response.status >= 400) {
       socket?.closed(1006, "")
       const bytes = await rawResponse(node, response)
       raw.end(bytes, () => raw.destroy())
@@ -532,9 +545,11 @@ function serveNode(
         bridged.received(isBinary ? arrayBufferOf(data) : new TextDecoder().decode(data))
       })
       ws.on("close", (code, reason) => {
+        live.delete(ws)
         open.delete(bridged)
         bridged.closed(code, new TextDecoder().decode(reason))
       })
+      live.add(ws)
       open.add(bridged)
       bridged.opened({
         send: (data) => ws.send(data),
@@ -553,7 +568,14 @@ function serveNode(
       ;(options.onListen ?? logListen)({ hostname: options.hostname, port })
       resolve(stoppable(options.signal, () =>
         new Promise<void>((done) => {
-          server.close(done)
+          // A client that never answers the close would hold the server for `ws`'s 30 seconds.
+          const drop = setTimeout(() => {
+            for (const ws of live) ws.terminate()
+          }, SHUTDOWN_CLOSE_MS)
+          server.close(() => {
+            clearTimeout(drop)
+            done()
+          })
           server.closeIdleConnections()
           closeAll(open)
         })))

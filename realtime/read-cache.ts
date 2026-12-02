@@ -1,7 +1,7 @@
 /**
  * A read cache in front of any list read: every answer from the server is kept on the device, and
- * a read that cannot reach the server answers from that copy, with the time it was taken. It is
- * the "offline-readable" level of ADR 003.
+ * a read that cannot reach the server answers from that copy, with the time it was taken: the
+ * "offline-readable" level of local data.
  *
  * - {@link cachedRead} asks the server, keeps the answer and returns it as fresh. When the server
  *   is unreachable (`ConnectionLostError`, a `RequestTimeoutError`, or the `TypeError` a failed
@@ -14,18 +14,26 @@
  * - {@link ReadCache.clear} deletes every copy of the user. One cache per user: name its database
  *   for the user and clear it at sign-out, and at a start that finds no session.
  * - {@link createLocalReads} puts the rules a screen needs on top: a proxy's answer is treated as
- *   an unreachable server, a refusal ({@link isRefusal}) deletes the copy, and a copy painted early
+ *   an unreachable server, a refusal ({@link isRefusal}) deletes the copy and keeps it deleted (an
+ *   older read of the key that answers later saves nothing), and a copy painted early
  *   is taken back when the read then rejects and no copy answers it. REST readers throw
  *   {@link ReadRefused} for an answer that is not `ok`, so these rules can tell the answers apart.
  *
  * The cache holds server state only. Values must be structured-cloneable. Writes made offline wait
  * in the outbox (`@spy4x/realtime/outbox`), and the app layers them on top of what a read returns.
  *
- * The offline-readable level of ADR 003: a copy of a list read, kept on the device, that answers when
+ * The offline-readable level: a copy of a list read, kept on the device, that answers when
  * the server cannot be reached. One cache per signed-in user, over `createDataCache`.
  *
  * ```ts
  * import { cachedRead, createReadCache, readCopy } from "@spy4x/realtime/read-cache"
+ *
+ * interface Group {
+ *   id: string
+ *   name: string
+ * }
+ * declare const userId: string
+ * declare function fetchGroups(): Promise<Group[]>
  *
  * const cache = createReadCache({ name: `reads:${userId}` }) // or undefined: no local data
  *
@@ -37,11 +45,11 @@
  * await cache.clear() // sign-out, or a start that finds no session: every copy of this user
  * ```
  *
- * - Every answer replaces the copy under its key. A read that cannot reach the server
- *   (`ConnectionLostError`, a `RequestTimeoutError`, or the `TypeError` a failed `fetch` rejects with)
- *   answers from the copy,
- *   or throws the connection error when there is none. A `TypeError` thrown by your own `read`
- *   function counts as unreachable too.
+ * - Every answer replaces the copy under its key, except one that arrives after a newer read of
+ *   that key has its answer: the read started last wins. A read that cannot reach the server
+ *   (`ConnectionLostError`, a `RequestTimeoutError`, or the `TypeError` a failed `fetch` rejects
+ *   with) answers from the copy, or throws the connection error when there is none. A `TypeError`
+ *   thrown by your own `read` function counts as unreachable too.
  * - `delete(key)` removes one copy and leaves the rest; it does nothing when there is none.
  *   `createMemoryReadCache()` from `@spy4x/realtime/testing` is an in-memory `ReadCache` for tests
  *   (no IndexedDB); it keeps the same rule that nothing is saved after `clear`. A custom `ReadCache`
@@ -64,7 +72,13 @@
  * app does not write them again:
  *
  * ```ts
- * import { createLocalReads, ReadRefused } from "@spy4x/realtime/read-cache"
+ * import { createLocalReads, type ReadCache, ReadRefused } from "@spy4x/realtime/read-cache"
+ *
+ * interface Group {
+ *   id: string
+ *   name: string
+ * }
+ * declare const currentUserCache: ReadCache | undefined, groups: { value: Group[] }
  *
  * const reads = createLocalReads(() => currentUserCache) // undefined: no local data, nothing kept
  *
@@ -110,6 +124,7 @@ import { RealtimeRequestError } from "./errors.ts"
 
 /** What a read answered, and how old it is. */
 export interface ReadResult<T> {
+  /** The server's answer, or the saved copy of it. */
   value: T
   /** `true` when the server answered just now, `false` when `value` is a saved copy. */
   fresh: boolean
@@ -127,7 +142,16 @@ export interface ReadCacheOptions {
   clock?: Pick<TimerClock, "now">
 }
 
-/** The copies of one user: see the module documentation. */
+/**
+ * The copies of one user: see the module documentation.
+ *
+ * A custom cache must apply `set` and `delete` calls on one key in the order they were made: when
+ * two of them overlap, the one called last is what stays, even if the earlier one finishes later.
+ * {@link cachedRead} and {@link createLocalReads} rely on it to keep the newest answer and a
+ * refusal's delete. `createReadCache` (IndexedDB runs writes to one store in call order) and
+ * `createMemoryReadCache` keep it. Reads are ordered per `ReadCache` object, so two objects over
+ * one store are not ordered with each other: keep one per user.
+ */
 export interface ReadCache {
   /** The copy kept under `key` and when it was taken, or `undefined` when there is none. */
   get<T>(key: string): Promise<{ value: T; savedAt: number } | undefined>
@@ -135,9 +159,9 @@ export interface ReadCache {
   set<T>(key: string, value: T): Promise<number>
   /**
    * Deletes the copy under `key`, for example when the server refused that read and the saved
-   * list must not be shown again. Other keys stay. Does nothing when there is no copy. A
-   * `cachedRead` of the same key that is still in flight saves its answer after this delete, so a
-   * copy can come back when an earlier read answers late.
+   * list must not be shown again. Other keys stay. Does nothing when there is no copy. Called
+   * directly, it does not stop a `cachedRead` of the same key still in flight from saving its
+   * answer afterwards. A refusal through {@link createLocalReads} does stop it: the copy stays gone.
    */
   delete(key: string): Promise<void>
   /**
@@ -202,36 +226,60 @@ export async function readCopy<T>(
   }
 }
 
+/** The reads of one key in flight: how many, the last one started and the last one that saved. */
+interface KeyReads {
+  inFlight: number
+  started: number
+  saved: number
+}
+
+/** Per cache, the reads in flight by key. An entry goes when its last read settles. */
+const readsInFlight = new WeakMap<ReadCache, Map<string, KeyReads>>()
+
 /**
  * Asks the server with `read`, keeps the answer under `key` and returns it as fresh. When the
  * server is unreachable it returns the copy (`fresh: false`), or throws the connection error when
  * there is no copy. Any other error is thrown and the copy is left as it was.
  *
- * A device that cannot save (storage blocked, disk full) does not fail the read: the answer is
- * returned and the copy stays as it was. With no `cache` this only calls `read`.
+ * When reads of one key overlap, the one started last wins: an older read that answers after a
+ * newer one has its answer returns its own answer (fresh, `savedAt` the time it answered) and keeps
+ * nothing. A device that cannot save (storage blocked, disk full) does not fail the read: the
+ * answer is returned and the copy stays as it was. With no `cache` this only calls `read`.
  */
 export async function cachedRead<T>(
   cache: ReadCache | undefined,
   key: string,
   read: () => Promise<T>,
 ): Promise<ReadResult<T>> {
-  let value: T
+  if (!cache) return { value: await read(), fresh: true, savedAt: Date.now() }
+  let byKey = readsInFlight.get(cache)
+  if (!byKey) readsInFlight.set(cache, byKey = new Map())
+  let reads = byKey.get(key)
+  if (!reads) byKey.set(key, reads = { inFlight: 0, started: 0, saved: 0 })
+  const order = ++reads.started
+  reads.inFlight++
   try {
-    value = await read()
-  } catch (error) {
-    if (!cache || !isUnreachable(error)) throw error
-    const copy = await readCopy<T>(cache, key)
-    if (copy) return copy
-    throw error
+    let value: T
+    try {
+      value = await read()
+    } catch (error) {
+      if (!isUnreachable(error)) throw error
+      const copy = await readCopy<T>(cache, key)
+      if (copy) return copy
+      throw error
+    }
+    let savedAt = Date.now()
+    if (reads.saved > order) return { value, fresh: true, savedAt }
+    reads.saved = order
+    try {
+      savedAt = await cache.set(key, value)
+    } catch {
+      // The answer is good; only the copy is lost.
+    }
+    return { value, fresh: true, savedAt }
+  } finally {
+    if (--reads.inFlight === 0) byKey.delete(key)
   }
-  if (!cache) return { value, fresh: true, savedAt: Date.now() }
-  let savedAt = Date.now()
-  try {
-    savedAt = await cache.set(key, value)
-  } catch {
-    // The answer is good; only the copy is lost.
-  }
-  return { value, fresh: true, savedAt }
 }
 
 /**
@@ -248,6 +296,13 @@ export async function cachedRead<T>(
  *   copy stays.
  */
 export class ReadRefused<F> extends Error {
+  /**
+   * Makes the error for one refused read.
+   *
+   * @param failure What the store shows; a string is also the error's message.
+   * @param status The HTTP status of the answer.
+   * @param code The error code of the answer's body, when it carried one.
+   */
   constructor(readonly failure: F, readonly status: number, readonly code?: string | null) {
     super(typeof failure === "string" ? failure : "The server refused the read")
     this.name = "ReadRefused"
@@ -308,8 +363,14 @@ export interface LocalReads {
   copy<T>(key: string): Promise<ReadResult<T> | undefined>
 }
 
-/** Deletes the saved copy of a list the server refused, so it is not shown again offline. */
+/**
+ * Deletes the saved copy of a list the server refused, so it is not shown again offline. Every
+ * read of `key` started before the refusal and still in flight then saves nothing: the refusal
+ * counts as the newest answer, so a late answer cannot bring the copy back.
+ */
 async function dropCopy(cache: ReadCache, key: string): Promise<void> {
+  const reads = readsInFlight.get(cache)?.get(key)
+  if (reads) reads.saved = reads.started
   try {
     await cache.delete(key)
   } catch {

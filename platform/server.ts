@@ -23,7 +23,7 @@
  * Bun alike; `server/runtime-fs` picks `denoFileSystem` on Deno and `nodeFileSystem`
  * (`node:fs/promises`) on Node and Bun. Of `denoFileSystem`'s **15 methods**,
  * five are covered by `server/deno-fs.test.ts` under the read-only grant — `exists`, `readText`,
- * `readDir`, `readBytes` and `readStream` (including the `isNotFound` mapping and the rethrow of any
+ * `readDir`, `readBytes` and `readStream` (including the not-found mapping and the rethrow of any
  * other error, reached via `ENOTDIR`). `denoByteReader` is covered separately (chunk-size
  * independence and a missing-file rethrow). The write side — `writeText`, `appendText`, `writeBytes`,
  * `writeStream`, `rename`, `mkdirp`, `makeTempDir`, `removeTree`, `lock` and the successful branch of

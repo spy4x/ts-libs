@@ -7,6 +7,7 @@
 
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 
 import type { ServerMessage } from "./codec.ts"
 import {
@@ -531,6 +532,13 @@ function commandFrame(id: string, extra: Record<string, unknown> = {}): string {
   return JSON.stringify({ kind: "client.command", id, name: "group.rename", ...extra })
 }
 
+/** Runs `fn` with `console.error` recorded instead of printed, and returns what it logged. */
+async function loggedErrors(fn: () => Promise<unknown>): Promise<unknown[][]> {
+  const logged: unknown[][] = []
+  await withProperties(console, { error: (...args: unknown[]) => logged.push(args) }, fn)
+  return logged
+}
+
 function queryFrame(id: string): string {
   return JSON.stringify({ kind: "client.query", id, name: "group.list", payload: { page: 1 } })
 }
@@ -801,19 +809,22 @@ describe("ConnectionRegistry request frames", () => {
     expect(registry.inFlightRequests("socket-1")).toBe(0)
   })
 
-  it("answers internal when a typed error cannot be encoded", async () => {
+  it("answers internal and logs the fault when a typed error cannot be encoded", async () => {
     const { registry, factory } = createHarness()
     registry.onRequest(() => {
       throw new RealtimeRequestError("conflict", "x".repeat(2_000))
     })
     registry.attach("user-1", factory.open("wss://api.example.test/ws"))
 
-    factory.latest.receive(queryFrame("r1"))
-    await drainMicrotasks()
+    const logged = await loggedErrors(async () => {
+      factory.latest.receive(queryFrame("r1"))
+      await drainMicrotasks()
+    })
 
     expect(factory.latest.frames()).toEqual([
       { kind: "server.error", requestId: "r1", code: "internal", message: "internal error" },
     ])
+    expect(logged.map(([message]) => message)).toEqual(["realtime: cannot encode server.error"])
   })
 
   it("answers a malformed request frame that has a readable id with bad_request", () => {
@@ -888,12 +899,15 @@ describe("ConnectionRegistry request frames", () => {
     registry.onRequest(() => ({ big: 10n }))
     registry.attach("user-1", factory.open("wss://api.example.test/ws"))
 
-    factory.latest.receive(queryFrame("r1"))
-    await drainMicrotasks()
+    const logged = await loggedErrors(async () => {
+      factory.latest.receive(queryFrame("r1"))
+      await drainMicrotasks()
+    })
 
     expect(factory.latest.frames()).toEqual([
       { kind: "server.error", requestId: "r1", code: "internal", message: "internal error" },
     ])
+    expect(logged.map(([message]) => message)).toEqual(["realtime: cannot encode server.result"])
   })
 
   it("reports a result it cannot encode as its own fault, not as a malformed client frame", async () => {

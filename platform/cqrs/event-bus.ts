@@ -32,6 +32,8 @@ interface Subscription {
  *
  * @example
  * ```ts
+ * import type { Event } from "@spy4x/platform/cqrs"
+ *
  * class UserCreated implements Event<{ id: number }> {
  *   constructor(public data: { id: number }) {}
  * }
@@ -49,6 +51,7 @@ export class EventBus {
    */
   private listeners: Map<EventConstructor<Event<unknown>>, Array<Subscription>> = new Map()
 
+  /** Creates a bus; `onListenerError` receives what a listener throws (default `console.error`). */
   constructor(private onListenerError: EventBusErrorHandler = defaultErrorHandler) {}
 
   /**

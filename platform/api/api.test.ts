@@ -308,25 +308,126 @@ describe("apiFetch — other init fields", () => {
     expect(seenCredentials).toBe("omit")
   })
 
-  it("still forwards every other init field (method, body, signal) to fetch", async () => {
+  it("still forwards every other init field (method, body) to fetch", async () => {
     let seenInit: RequestInit | undefined
-    const controller = new AbortController()
     await withFakeFetch(
       (_input, init) => {
         seenInit = init
         return jsonResponse({})
       },
       async () => {
-        await apiFetch("/x", {
-          method: "POST",
-          body: JSON.stringify({ a: 1 }),
-          signal: controller.signal,
-        })
+        await apiFetch("/x", { method: "POST", body: JSON.stringify({ a: 1 }) })
       },
     )
     expect(seenInit?.method).toBe("POST")
     expect(seenInit?.body).toBe(JSON.stringify({ a: 1 }))
-    expect(seenInit?.signal).toBe(controller.signal)
+  })
+})
+
+/** A fake `fetch` answer that never comes: it rejects with the signal's reason once it aborts. */
+function neverAnswers(_input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    const signal = init?.signal
+    if (!signal) return
+    if (signal.aborted) return reject(signal.reason)
+    signal.addEventListener(`abort`, () => reject(signal.reason), { once: true })
+  })
+}
+
+describe("apiFetch — timeout", () => {
+  it("passes fetch a signal by default and still returns the answer", async () => {
+    let seenInit: RequestInit | undefined
+    await withFakeFetch(
+      (_input, init) => {
+        seenInit = init
+        return jsonResponse({ id: 1 })
+      },
+      async () => {
+        expect(await apiFetch("/x")).toEqual({ ok: true, status: 200, data: { id: 1 } })
+      },
+    )
+    expect(seenInit?.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it("rejects with a TimeoutError when fetch never answers within timeoutMs", async () => {
+    await withFakeFetch(neverAnswers, async () => {
+      const error = await apiFetch("/x", { timeoutMs: 20 }).catch((e) => e)
+      expect(error).toBeInstanceOf(DOMException)
+      expect(error.name).toBe(`TimeoutError`)
+    })
+  })
+
+  it("rejects with the caller's reason, not a TimeoutError, when the caller aborts", async () => {
+    const controller = new AbortController()
+    const reason = new Error(`caller stopped`)
+    await withFakeFetch(neverAnswers, async () => {
+      const pending = apiFetch("/x", { timeoutMs: 1000, signal: controller.signal })
+      controller.abort(reason)
+      await expect(pending).rejects.toBe(reason)
+    })
+  })
+
+  it("rejects with the caller's reason when the caller's signal is aborted before the call", async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await withFakeFetch(neverAnswers, async () => {
+      const error = await apiFetch("/x", { signal: controller.signal }).catch((e) => e)
+      expect(error).toBe(controller.signal.reason)
+      expect(error.name).toBe(`AbortError`)
+    })
+  })
+
+  it("passes no signal, or the caller's own signal unchanged, when timeoutMs is 0", async () => {
+    const seen: Array<AbortSignal | null | undefined> = []
+    const controller = new AbortController()
+    await withFakeFetch(
+      (_input, init) => {
+        seen.push(init?.signal)
+        return jsonResponse({})
+      },
+      async () => {
+        await apiFetch("/x", { timeoutMs: 0 })
+        await apiFetch("/x", { timeoutMs: 0, signal: controller.signal })
+      },
+    )
+    expect(seen).toEqual([undefined, controller.signal])
+    expect(seen[1]).toBe(controller.signal)
+  })
+
+  it("rejects with a TimeoutError when the timeout runs out while the body downloads", async () => {
+    // A real `fetch` ties the body stream to the request signal; this fake does the same.
+    await withFakeFetch(
+      (_input, init) => {
+        const signal = init?.signal
+        if (!signal) throw new Error(`apiFetch passed no signal`)
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(`[{"id":1},`))
+            signal.addEventListener(`abort`, () => controller.error(signal.reason), { once: true })
+          },
+        })
+        return new Response(body, { status: 200 })
+      },
+      async () => {
+        const error = await apiFetch("/x", { timeoutMs: 20 }).catch((e) => e)
+        expect(error).toBeInstanceOf(DOMException)
+        expect(error.name).toBe(`TimeoutError`)
+      },
+    )
+  })
+
+  it("never passes timeoutMs on to fetch", async () => {
+    let seenInit: RequestInit | undefined
+    await withFakeFetch(
+      (_input, init) => {
+        seenInit = init
+        return jsonResponse({})
+      },
+      async () => {
+        await apiFetch("/x", { timeoutMs: 500 })
+      },
+    )
+    expect(seenInit && `timeoutMs` in seenInit).toBe(false)
   })
 })
 
@@ -349,7 +450,7 @@ describe("apiFetch — result shape", () => {
         expect(result).toEqual({
           ok: false,
           status: 404,
-          error: { status: 404, message: "not found" },
+          error: { status: 404, message: "not found", body: { error: "not found" } },
         })
       },
     )
@@ -363,8 +464,19 @@ describe("apiFetch — result shape", () => {
         expect(result).toEqual({
           ok: false,
           status: 500,
-          error: { status: 500, message: "Request failed" },
+          error: { status: 500, message: "Request failed", body: { whatever: true } },
         })
+      },
+    )
+  })
+
+  it("keeps the whole parsed error body, so a caller can read a field such as a request id", async () => {
+    await withFakeFetch(
+      () => jsonResponse({ error: "boom", requestId: "r-1" }, 500),
+      async () => {
+        const result = await apiFetch("/x")
+        if (result.ok) throw new Error("expected a failure")
+        expect(result.error.body).toEqual({ error: "boom", requestId: "r-1" })
       },
     )
   })
@@ -392,10 +504,44 @@ describe("apiFetch — result shape", () => {
       },
     )
   })
+
+  it("treats an empty body on a successful response as null data", async () => {
+    await withFakeFetch(
+      () => new Response(null, { status: 204 }),
+      async () => {
+        expect(await apiFetch("/x")).toEqual({ ok: true, status: 204, data: null })
+      },
+    )
+  })
+
+  it("rejects with the stream's error when the body is cut off mid-download", async () => {
+    const dropped = new TypeError(`connection dropped`)
+    for (const status of [200, 500]) {
+      await withFakeFetch(
+        () => new Response(cutOffBody(dropped), { status }),
+        async () => {
+          await expect(apiFetch("/x")).rejects.toBe(dropped)
+        },
+      )
+    }
+  })
 })
 
+/** A body stream that sends the start of a JSON array, then fails with `error`. */
+function cutOffBody(error: Error): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(`[{"id":1},`))
+      controller.error(error)
+    },
+  })
+}
+
 describe("apiFetch — error body shapes", () => {
-  /** Fetch `/x` against a fake that answers `body` with `status`, and return the error. */
+  /**
+   * Fetch `/x` against a fake that answers `body` with `status`, check that the error keeps that
+   * body, and return the error without it.
+   */
   async function errorFor(body: unknown, status = 502) {
     let result: Awaited<ReturnType<typeof apiFetch>> | undefined
     await withFakeFetch(
@@ -405,7 +551,9 @@ describe("apiFetch — error body shapes", () => {
       },
     )
     if (result === undefined || result.ok) throw new Error(`expected a failure, got ${result}`)
-    return result.error
+    const { body: kept, ...error } = result.error
+    expect(kept).toEqual(body)
+    return error
   }
 
   it("reads code and message from a { code, message } body", async () => {
@@ -481,6 +629,15 @@ describe("apiFetch — error body shapes", () => {
     expect(error).toEqual({ status: 502, message: "m", code: "bad_request" })
   })
 
+  it("answers Request failed for an empty error string", async () => {
+    expect(await errorFor({ error: "" }, 500)).toEqual({ status: 500, message: "Request failed" })
+  })
+
+  it("treats an empty reason as missing", async () => {
+    const error = await errorFor({ error: { code: "forbidden", message: "m", reason: "" } }, 403)
+    expect(error).toEqual({ status: 403, message: "m", code: "forbidden" })
+  })
+
   it("prefers the nested code and message over the top-level ones", async () => {
     expect(
       await errorFor({
@@ -520,6 +677,33 @@ describe("apiFetch — error body shapes", () => {
   it("leaves code absent when the body has none", async () => {
     const error = await errorFor({ error: "not found" }, 404)
     expect("code" in error).toBe(false)
+  })
+})
+
+describe("apiFetch — injected fetch", () => {
+  it("calls the injected fetch instead of the global one and does not pass it on", async () => {
+    const calls: [RequestInfo | URL, RequestInit | undefined][] = []
+    const injected = (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push([input, init])
+      return Promise.resolve(jsonResponse({ id: 1 }))
+    }
+    await withFakeFetch(
+      () => {
+        throw new Error("the global fetch was called")
+      },
+      async () => {
+        expect(await apiFetch("/x", { fetch: injected, method: "POST" })).toEqual({
+          ok: true,
+          status: 200,
+          data: { id: 1 },
+        })
+      },
+    )
+
+    expect(calls.length).toBe(1)
+    expect(calls[0][0]).toBe("/x")
+    expect(calls[0][1]?.method).toBe("POST")
+    expect(calls[0][1] !== undefined && "fetch" in calls[0][1]).toBe(false)
   })
 })
 

@@ -102,6 +102,77 @@ Deno.test("refuses a channel name Postgres would cut short or reject, to announc
   assertEquals(db.listened, [longest])
 })
 
+Deno.test("refuses a channel named like an Object.prototype member, which the client cannot keep", async () => {
+  const db = fakeSql()
+  const options = { schema: inboxChange, onMessage: () => {} }
+
+  for (const channel of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    await assertRejects(() => listenJson(db.sql, channel, options), RangeError, "channel name")
+    await assertRejects(() => announceJson(db.sql, channel, 1), RangeError, "channel name")
+  }
+
+  assertEquals(db.listened, [])
+  assertEquals(db.sent, [])
+})
+
+Deno.test("lets nothing escape the client's callback when onError itself throws", async () => {
+  const db = fakeSql()
+  const logged: unknown[][] = []
+  const realError = console.error
+  console.error = (...args: unknown[]) => void logged.push(args)
+  const unhandled: unknown[] = []
+  const onUnhandled = (event: PromiseRejectionEvent) => {
+    event.preventDefault()
+    unhandled.push(event.reason)
+  }
+  globalThis.addEventListener("unhandledrejection", onUnhandled)
+  const reporterFailure = new Error("reporter failed")
+  try {
+    let calls = 0
+    await listenJson(db.sql, "inbox_changed", {
+      schema: inboxChange,
+      onMessage: ({ userId }) => {
+        if (userId === 1) throw new Error("sync")
+        return Promise.reject(new Error("async"))
+      },
+      onListen: () => {
+        if (++calls === 2) throw new Error("resync")
+      },
+      onError: () => {
+        throw reporterFailure
+      },
+    })
+    db.notify(`{"userId":1}`)
+    db.notify(`{"userId":2}`)
+    db.reconnect()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  } finally {
+    globalThis.removeEventListener("unhandledrejection", onUnhandled)
+    console.error = realError
+  }
+
+  assertEquals(unhandled, [])
+  assertEquals(logged.length, 3)
+  for (const args of logged) assertStrictEquals(args.at(-1), reporterFailure)
+})
+
+Deno.test("reports a handler's rejecting thenable that is not a native Promise", async () => {
+  const db = fakeSql()
+  const errors: unknown[] = []
+  const failure = new Error("thenable rejected")
+
+  await listenJson(db.sql, "inbox_changed", {
+    schema: inboxChange,
+    onMessage: () =>
+      ({ then: (_: unknown, reject: (error: unknown) => void) => reject(failure) }) as never,
+    onError: (error) => void errors.push(error),
+  })
+  db.notify(`{"userId":7}`)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  assertEquals(errors, [failure])
+})
+
 Deno.test("hands the handler the schema's output for each payload it accepts", async () => {
   const db = fakeSql()
   const heard: unknown[] = []

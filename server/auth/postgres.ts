@@ -43,6 +43,7 @@ import {
   checkDeleteChallenges,
   checkIssueChallenge,
   checkNewKey,
+  checkReleasable,
   checkSecret,
   isStoreId,
   isStoreText,
@@ -131,7 +132,8 @@ CREATE INDEX auth_sessions_user_id_idx ON auth_sessions (user_id);
 CREATE INDEX auth_sessions_key_id_idx ON auth_sessions (key_id);
 CREATE INDEX auth_sessions_active_expires_at_idx ON auth_sessions (expires_at) WHERE status = 1;
 
--- Guess-counted challenges. Expired rows are harmless and may be deleted at any time:
+-- Guess-counted challenges. An expired row is never read again, but nothing removes it: the app
+-- deletes expired rows from a scheduled job (hourly is plenty), or the table grows for ever:
 -- DELETE FROM auth_challenges WHERE expires_at <= now()
 CREATE TABLE auth_challenges (
   purpose text NOT NULL,
@@ -346,19 +348,20 @@ class PostgresAuthStore implements AuthStore {
   async releaseKeyEmail(userId: number, keyId: number): Promise<boolean> {
     if (!isStoreId(userId) || !isStoreId(keyId)) return false
     return await inTransaction(this.#sql, async (tx) => {
-      // The address the key held proven, read under the row lock the update takes anyway.
-      const [released] = await tx<{ provenEmail: string | null }[]>`
-        WITH old AS (
-          SELECT id, proven_email FROM auth_keys
-          WHERE id = ${keyId} AND user_id = ${userId}
-          FOR UPDATE
-        )
-        UPDATE auth_keys SET email = NULL, proven_at = NULL, updated_at = now()
-        FROM old WHERE auth_keys.id = old.id
-        RETURNING old.proven_email AS "provenEmail"
+      // The key as it is, read under the row lock the update then takes anyway.
+      const [key] = await tx<
+        { subject: string; email: string | null; provenEmail: string | null }[]
+      >`
+        SELECT subject, email, proven_email AS "provenEmail" FROM auth_keys
+        WHERE id = ${keyId} AND user_id = ${userId}
+        FOR UPDATE
       `
-      if (!released) return false
-      if (released.provenEmail !== null) await releaseIfUnproven(tx, userId, released.provenEmail)
+      if (!key) return false
+      checkReleasable(key)
+      await tx`
+        UPDATE auth_keys SET email = NULL, proven_at = NULL, updated_at = now() WHERE id = ${keyId}
+      `
+      if (key.provenEmail !== null) await releaseIfUnproven(tx, userId, key.provenEmail)
       return true
     })
   }

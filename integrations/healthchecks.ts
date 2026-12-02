@@ -7,6 +7,8 @@
  * status, so a caller can tell a delivered ping from a dead endpoint.
  *
  * ```ts
+ * declare const pingUrl: string // the check's ping URL
+ *
  * const client = new HealthchecksClient({ pingUrl })
  * const result = await client.ping({ outcome: HealthchecksOutcome.Fail, body: "3 of 5 failed" })
  * ```
@@ -166,9 +168,9 @@ export interface HealthchecksClientOptions {
   /** Receives every requested delay, in order. */
   onDelay?: (delayMs: number, attempt: number) => void
   /**
-   * Timeout for a single request, via `AbortSignal.timeout()`. Defaults to
-   * `DEFAULT_REQUEST_TIMEOUT_MS`. Never larger than the budget an attempt has
-   * left under `totalBudgetMs` — see `post`.
+   * Timeout for one HTTP attempt, via `AbortSignal.timeout()`. Defaults to 10 seconds. Each
+   * attempt waits at most this long or what is left of `totalBudgetMs`, whichever is shorter, so
+   * the whole ping, retries included, never runs past the budget.
    */
   requestTimeoutMs?: number
   /** Random source for `backoff`'s jitter. Defaults to `Math.random`. */

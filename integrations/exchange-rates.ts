@@ -18,9 +18,10 @@
  *    source sent a finite number above zero. There is no upper limit: a bitcoin priced in dong is
  *    in the billions.
  *  - No error contains a URL or a key. exchangerate-api.com takes its key in the URL path, so a
- *    transport failure is reported by class name only (`describeTransportError`), and an API
+ *    transport failure is reported by a fixed description, prefixed with the error's name only
+ *    when it is a known platform error name (`describeTransportError`), and an API
  *    failure by status and a fixed description. Replies are read under a 256 KiB cap, and every
- *    request is bounded by `AbortSignal.timeout`. Redirects are not followed.
+ *    request, the body read included, ends within one `timeoutMs`. Redirects are not followed.
  *
  * Reply shapes were recorded from the live APIs on 2026-11-04 (Frankfurter v2, CoinGecko's public
  * `/coins/{id}/history`, exchangerate-api.com's error reply) and taken from exchangerate-api.com's
@@ -36,6 +37,8 @@
  *   createFrankfurterRates,
  *   withFallback,
  * } from "@spy4x/integrations/exchange-rates"
+ *
+ * declare const apiKey: string // an ExchangeRate-API key
  *
  * const rates = withFallback(
  *   createFrankfurterRates({ providers: [`ECB`] }), // or baseUrl: a self-hosted Frankfurter
@@ -57,8 +60,10 @@
  *   does not support, or a day it has no data for lists the quotes in `missing`. A bad key, a used-up
  *   quota, a plan limit, a timeout or a server error is an error with the source's id and a `code`.
  * - **No error holds a URL or a key.** exchangerate-api.com takes its key in the URL path, so
- *   transport failures are reported by class name only. Replies are read under a 256 KiB cap, every
- *   request has a timeout (10 s by default), and redirects are not followed.
+ *   transport failures are reported by a fixed description and, at most, a known platform error
+ *   name. Replies are read under a 256 KiB cap, every
+ *   request has one timeout for its headers and body (10 s by default), and redirects are not
+ *   followed.
  * - **CoinGecko** needs a code-to-id map, because a coin's code is ambiguous there;
  *   `COINGECKO_COINS` covers ten common coins. With a coin as the base, one call prices it in every
  *   quote. With a currency as the base, each coin takes a call and its rate comes coin first (`BTC`
@@ -78,6 +83,7 @@
 import { type } from "arktype"
 import { BodyReadTimeoutError, readBoundedJson } from "@spy4x/net/bounded-body"
 import type { ExchangeRate } from "@spy4x/platform/universal/money"
+import { plainDecimal } from "@spy4x/platform/universal/money-core"
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   describeTransportError,
@@ -101,8 +107,11 @@ export type RatesErrorCode =
 
 /** A failed call: which source, and why. `message` never holds a URL or a key. */
 export interface RatesError {
+  /** The source that failed, such as `frankfurter`. */
   source: string
+  /** What kind of failure it was. */
   code: RatesErrorCode
+  /** What went wrong, for a log. */
   message: string
   /** The HTTP status, when the server answered with one. */
   status?: number
@@ -110,6 +119,7 @@ export interface RatesError {
 
 /** What a source found for one day. */
 export interface Rates {
+  /** The rates found, one per quote. */
   rates: ExchangeRate[]
   /** The asked quotes with no rate, in the order asked. */
   missing: string[]
@@ -138,30 +148,16 @@ export interface ExchangeRateSource {
 export interface ExchangeRateClientOptions {
   /** Defaults to `globalThis.fetch`. */
   fetch?: typeof fetch
-  /** Per request; defaults to `DEFAULT_REQUEST_TIMEOUT_MS` (10 s). */
+  /**
+   * Per request, the headers and the body together; defaults to `DEFAULT_REQUEST_TIMEOUT_MS`
+   * (10 s).
+   */
   timeoutMs?: number
 }
 
 const MAX_REPLY_BYTES = 256 * 1024
 const CODE = /^[A-Z][A-Z0-9]{1,9}$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
-
-/**
- * `value` as a plain decimal string, or `undefined` unless it is a finite number above zero.
- * `String` gives the shortest text that reads back as the same number, and uses exponent
- * notation below `1e-6` and from `1e21`; the digits are moved around the point instead.
- */
-const plainDecimal = (value: unknown): string | undefined => {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined
-  const text = String(value)
-  const match = /^(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(text)
-  if (!match) return text
-  const digits = match[1] + (match[2] ?? "")
-  const point = 1 + Number(match[3])
-  if (point <= 0) return `0.${"0".repeat(-point)}${digits}`
-  if (point >= digits.length) return digits + "0".repeat(point - digits.length)
-  return `${digits.slice(0, point)}.${digits.slice(point)}`
-}
 
 /** The calendar date `days` after `date`, both `YYYY-MM-DD`. */
 const addDays = (date: string, days: number): string =>
@@ -241,17 +237,32 @@ const getJson = async (
 ): Promise<{ status: number; body: unknown } | RatesResult> => {
   const { source, timeoutMs } = transport
   const timedOut = () => failure(source, "timeout", `no reply within ${timeoutMs} ms`)
+  // One deadline for the whole call: the body read gets what the fetch left of it.
+  const deadline = Date.now() + timeoutMs
   const signal = AbortSignal.timeout(timeoutMs)
   let response: Response
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    response = await transport.fetch(url, {
+    const reply = transport.fetch(url, {
       headers: { Accept: "application/json", ...transport.headers },
       redirect: "manual",
       signal,
     })
+    // The fetch loses a race against the deadline, so one that ignores `signal` still ends.
+    const expired = new Promise<"expired">((resolve) => {
+      timer = setTimeout(() => resolve("expired"), timeoutMs)
+    })
+    const winner = await Promise.race([reply, expired])
+    if (winner === "expired") {
+      reply.then(releaseResponseBody).catch(() => {})
+      return timedOut()
+    }
+    response = winner
   } catch (cause) {
     if (isRequestTimeout(cause)) return timedOut()
     return failure(source, "network-error", `request failed (${describeTransportError(cause)})`)
+  } finally {
+    clearTimeout(timer)
   }
   if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
     await releaseResponseBody(response).catch(() => {})
@@ -264,7 +275,12 @@ const getJson = async (
   try {
     return {
       status: response.status,
-      body: await readBoundedJson(response, { maxBytes: MAX_REPLY_BYTES, timeoutMs }),
+      // The deadline ends a stalled body too, so no stall budget restarts per chunk.
+      body: await readBoundedJson(response, {
+        maxBytes: MAX_REPLY_BYTES,
+        timeoutMs: 0,
+        deadlineMs: deadline - Date.now(),
+      }),
     }
   } catch (cause) {
     if (isRequestTimeout(cause) || cause instanceof BodyReadTimeoutError || signal.aborted) {
@@ -603,7 +619,9 @@ export const COINGECKO_COINS: Readonly<Record<string, string>> = Object.freeze({
 
 /** Options of {@link createCoinGeckoRates}. */
 export interface CoinGeckoRatesOptions extends ExchangeRateClientOptions {
+  /** The CoinGecko API key. Never logged. */
   apiKey: string
+  /** The key's plan, which picks the host and the header the key goes in. */
   plan: CoinGeckoPlan
   /** Coin code to CoinGecko id; defaults to {@link COINGECKO_COINS}. */
   coins?: Readonly<Record<string, string>>
@@ -619,6 +637,8 @@ const CoinGeckoHistory = type({
 })
 const CoinGeckoErrorCode = type({ "error?": "unknown", "status?": "unknown" })
 const COIN_ID = /^[a-z0-9-]{1,100}$/
+/** Coins one call with a currency `base` may ask: each takes its own request. */
+const MAX_COINS_PER_CALL = 25
 const HEADER_VALUE = /^[\x21-\x7E]+$/
 
 /** CoinGecko's `error_code`, which sits under `status` or under `error.status`. */
@@ -636,7 +656,8 @@ const coinGeckoErrorCode = (body: unknown): unknown => {
  * With a coin as `base`, one call gives its price in every quote CoinGecko lists. With a currency
  * as `base`, each coin among `quotes` takes a call, and its rate comes the other way round: `BTC`
  * buys `rate` `USD`. A quote that is not a coin, or a coin CoinGecko has no price for that day, is
- * listed as missing.
+ * listed as missing. Such a call asks at most 25 coins, so it cannot spend the plan's quota
+ * unbounded; more fail with `invalid-request` before any request is sent.
  *
  * CoinGecko's terms ask for "Data provided by CoinGecko" next to its data on a paid plan, and for
  * stored prices to be refreshed within 24 hours and deleted when access ends.
@@ -711,6 +732,9 @@ export const createCoinGeckoRates = (options: CoinGeckoRatesOptions): ExchangeRa
           if (rate) rates.push({ base, quote, rate, date, source: id })
         }
         return found(rates, asked, base)
+      }
+      if (asked.filter((quote) => coinOf(quote) !== undefined).length > MAX_COINS_PER_CALL) {
+        return failure(id, "invalid-request", `ask at most ${MAX_COINS_PER_CALL} coins per call`)
       }
       for (const quote of asked) {
         const coin = coinOf(quote)

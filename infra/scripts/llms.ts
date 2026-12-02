@@ -13,8 +13,8 @@
 // regenerate `llms.txt`. Instead the file ends with a fingerprint of the entry points' export
 // surface (`surfaceFingerprint`), which the test recomputes with read access alone.
 
-import { dirname, join } from "@std/path"
-import { denoDoc, type Entry, loadEntries, resolveEntry } from "./contract.ts"
+import { join, toFileUrl } from "@std/path"
+import { denoDoc, type Entry, loadEntries, reexportedFiles, resolveEntry } from "./contract.ts"
 
 /** One exported name, as `llms.txt` lists it. */
 export interface ExportedName {
@@ -26,11 +26,23 @@ export interface ExportedName {
    * `Deprecated: ` and the first sentence of its `@deprecated` text.
    */
   summary: string
+  /** True when its own JSDoc or its module's carries `@deprecated`; `homeEntries` ranks by it. */
+  deprecated?: boolean
+  /**
+   * Where the export is declared, as `file:line:col`, with the file relative to the repository
+   * root. Two entry points that list the same place under the same name list one export, which
+   * gets one line (`exportKey`); a re-export under another name keeps its own line.
+   */
+  declaredAt?: string
 }
 
 /** One entry point with everything it exports. */
 export interface EntryExports {
   entry: Entry
+  /** The entry point's own file, relative to the repository root, as `resolveEntry` gives it. */
+  file?: string
+  /** The first sentence of the entry point's module doc: the summary of its `module` line. */
+  summary: string
   exports: ExportedName[]
 }
 
@@ -65,12 +77,27 @@ interface DocTag {
 interface DocJson {
   nodes: Record<string, {
     /** The module's own JSDoc; a `@deprecated` tag here covers every export of the module. */
-    module_doc?: { tags?: DocTag[] }
+    module_doc?: { doc?: string; tags?: DocTag[] }
     symbols: {
       name: string
-      declarations: { kind: string; jsDoc?: { doc?: string; tags?: DocTag[] } }[]
+      declarations: {
+        kind: string
+        location?: { filename: string; line: number; col: number }
+        jsDoc?: { doc?: string; tags?: DocTag[] }
+      }[]
     }[]
   }>
+}
+
+/**
+ * The first sentence of the module doc of the entry point `deno doc --json` was given. `fileUrl` is
+ * that entry point's file as a `file:` URL: the node of a re-exported file may come first. A
+ * deprecated module's starts as `deprecatedSummary` writes it. Empty when no node has that URL,
+ * which `renderLlms` refuses.
+ */
+export function moduleSummary(json: DocJson, fileUrl: string): string {
+  const doc = json.nodes[fileUrl]?.module_doc
+  return doc === undefined ? `` : deprecatedSummary(firstSentence(doc.doc), doc.tags)
 }
 
 /**
@@ -86,8 +113,11 @@ export function deprecatedSummary(summary: string, tags: DocTag[] | undefined): 
   return `${reason === `` ? `Deprecated.` : `Deprecated: ${reason}${stop}`} ${summary}`.trim()
 }
 
-/** The exports in `deno doc --json` output, sorted by name (code-unit order, locale-free). */
-export function exportsFromDocJson(json: DocJson): ExportedName[] {
+/**
+ * The exports in `deno doc --json` output, sorted by name (code-unit order, locale-free).
+ * `rootUrl` is the repository root as a `file:` URL ending in `/`; `declaredAt` drops it.
+ */
+export function exportsFromDocJson(json: DocJson, rootUrl = ``): ExportedName[] {
   const found: ExportedName[] = []
   for (const node of Object.values(json.nodes)) {
     for (const symbol of node.symbols) {
@@ -98,13 +128,16 @@ export function exportsFromDocJson(json: DocJson): ExportedName[] {
       const own = symbol.declarations.find((declaration) =>
         declaration.jsDoc?.tags?.some((tag) => tag.kind === `deprecated`)
       )
+      const at = first.location
+      const tags = own?.jsDoc?.tags ?? node.module_doc?.tags
       found.push({
         name: symbol.name,
         kind: KINDS[first.kind] ?? first.kind,
-        summary: deprecatedSummary(
-          firstSentence(documented?.jsDoc?.doc),
-          own?.jsDoc?.tags ?? node.module_doc?.tags,
-        ),
+        summary: deprecatedSummary(firstSentence(documented?.jsDoc?.doc), tags),
+        ...(tags?.some((tag) => tag.kind === `deprecated`) && { deprecated: true }),
+        ...(at && {
+          declaredAt: `${at.filename.replace(rootUrl, ``)}:${at.line}:${at.col}`,
+        }),
       })
     }
   }
@@ -146,37 +179,108 @@ export function exportLine(item: ExportedName, specifier: string): string {
     .map((field) => field.replace(/\s+/g, ` `).trim()).join(`\t`)
 }
 
-/** The first lines of `llms.txt`. Each starts with `#`, as every line that is not an export does. */
-export const HEADER = [
-  `# ts-libs: the exports of the @spy4x/* packages on JSR, one per line.`,
-  `# Columns, separated by one tab: name, kind, import specifier, summary.`,
-  `# Search: git grep -n -i '<word>' origin/main -- llms.txt`,
-  `# Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".`,
-  `# Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus ${
-    PARAMETER_SUFFIXES.join(`, `)
-  }. Its signature: https://jsr.io/<package>/doc`,
-  `# Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>`,
-]
+/**
+ * The first lines of `llms.txt`, for the packages at `version`. Each starts with `#`, as every
+ * line that is not an export does.
+ */
+export function header(version: string): string[] {
+  return [
+    `# ts-libs ${version}: the exports of the @spy4x/* packages on JSR, one per line.`,
+    `# Columns, separated by one tab: name, kind, import specifier, summary.`,
+    `# Each entry point has a line of kind module, named by its import specifier, saying what it is for.`,
+    `# Search: git grep -n -i '<word>' origin/main -- llms.txt`,
+    `# Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".`,
+    `# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @${version} after the package>, e.g. jsr:@spy4x/net@${version}/ip`,
+    `# Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus ${
+      PARAMETER_SUFFIXES.join(`, `)
+    }. Its signature: https://jsr.io/<package>/doc`,
+    `# Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>`,
+  ]
+}
 
 /** Prefix of the last line of `llms.txt`, which carries the surface fingerprint. */
 export const FINGERPRINT_PREFIX = `# export surface: sha256 `
 
-/** The text of `llms.txt`. Deterministic: no dates, sorted entries and names. */
-export function renderLlms(entries: EntryExports[], fingerprint: string): string {
-  const lines = [...HEADER]
-  for (const { entry, exports } of entries) {
-    const dropped = describesParameters(exports)
+/** True when a summary says nothing: empty, or the name again (case, backticks and stop aside). */
+export function isBlankSummary(summary: string, name: string): boolean {
+  const bare = (text: string) => text.replace(/[`.]/g, ``).trim().toLowerCase()
+  return bare(summary) === `` || bare(summary) === bare(name)
+}
+
+/** What makes two lines one export: the declaration place and the name it is exported under. */
+export function exportKey(item: ExportedName): string | undefined {
+  return item.declaredAt === undefined ? undefined : `${item.declaredAt} ${item.name}`
+}
+
+/**
+ * The entry point whose line names each export that several entry points list, keyed by
+ * `exportKey`. In order: one where it carries no `@deprecated` tag (a module kept only until 2.0
+ * loses to its new home), one whose own file declares it, the one with the fewest exports, and on a tie
+ * the first by specifier.
+ */
+export function homeEntries(entries: EntryExports[]): Map<string, string> {
+  const homes = new Map<string, { specifier: string; rank: number[] }>()
+  for (const { entry, file, exports } of entries) {
     for (const item of exports) {
-      if (!dropped.has(item.name)) lines.push(exportLine(item, entry.specifier))
+      const key = exportKey(item)
+      if (key === undefined) continue
+      const rank = [
+        item.deprecated ? 1 : 0,
+        file !== undefined && item.declaredAt?.startsWith(`${file}:`) ? 0 : 1,
+        exports.length,
+      ]
+      const home = homes.get(key)
+      const differs = home ? rank.findIndex((value, index) => value !== home.rank[index]) : -1
+      if (home === undefined || (differs !== -1 && rank[differs] < home.rank[differs])) {
+        homes.set(key, { specifier: entry.specifier, rank })
+      }
     }
+  }
+  return new Map([...homes].map(([key, home]) => [key, home.specifier]))
+}
+
+/**
+ * The text of `llms.txt`. Deterministic: no dates, sorted entries and names. Each entry point gets
+ * a `module` line, then one line per export it is the home of (`homeEntries`). A parameter type
+ * left out in one entry point (`describesParameters`) is left out in every one. Throws on an
+ * export or an entry point whose summary is blank (`isBlankSummary`), naming its file.
+ */
+export function renderLlms(entries: EntryExports[], fingerprint: string, version: string): string {
+  const homes = homeEntries(entries)
+  const droppedAt = new Set<string>()
+  const dropped = entries.map(({ exports }) => {
+    const names = describesParameters(exports)
+    for (const item of exports) {
+      const key = exportKey(item)
+      if (names.has(item.name) && key) droppedAt.add(key)
+    }
+    return names
+  })
+  const blank: string[] = []
+  const lines = header(version)
+  entries.forEach(({ entry, summary, exports }, index) => {
+    if (isBlankSummary(summary, ``)) blank.push(`${entry.specifier} (its module doc)`)
+    lines.push(exportLine({ name: entry.specifier, kind: `module`, summary }, entry.specifier))
+    for (const item of exports) {
+      if (dropped[index].has(item.name)) continue
+      const key = exportKey(item)
+      if (key && droppedAt.has(key)) continue
+      if (key && homes.get(key) !== entry.specifier) continue
+      if (isBlankSummary(item.summary, item.name)) {
+        blank.push(`${item.name} (${item.declaredAt ?? entry.specifier})`)
+      }
+      lines.push(exportLine(item, entry.specifier))
+    }
+  })
+  if (blank.length > 0) {
+    throw new Error(`llms.txt: write a one-sentence JSDoc summary for: ${blank.join(`, `)}`)
   }
   lines.push(`${FINGERPRINT_PREFIX}${fingerprint}`, ``)
   return lines.join("\n")
 }
 
-const REEXPORT = /^export\b[^"]*?from\s+"(\.{1,2}\/[^"]+)"/gms
 const EXPORT_LINE =
-  /(?:\/\*\*(?:(?!\*\/)[\s\S])*\*\/\s*)?^(?:export\b(?:\s+type)?\s*\{[^}]*\}[^\n]*|export\b[^\n]*)|\/\*\*(?:(?!\*\/)[\s\S])*@deprecated(?:(?!\*\/)[\s\S])*\*\//gm
+  /(?:\/\*\*(?:(?!\*\/)[\s\S])*\*\/\s*)?^(?:export\b(?:\s+type)?\s*\{[^}]*\}[^\n]*|export\b[^\n]*)|\/\*\*(?:(?!\*\/)[\s\S])*@(?:deprecated|module)(?:(?!\*\/)[\s\S])*\*\//gm
 
 /**
  * The text that defines a file's export surface: every `export` statement (a braced list in full,
@@ -202,7 +306,7 @@ export async function surfaceFingerprint(root: string, entries: Entry[]): Promis
     seen.add(file)
     const source = await Deno.readTextFile(join(root, file))
     parts.push(`== ${file}\n${exportSurface(source)}`)
-    for (const match of source.matchAll(REEXPORT)) await visit(join(dirname(file), match[1]))
+    for (const reexported of reexportedFiles(source, file)) await visit(reexported)
   }
   for (const entry of entries) {
     parts.push(`# ${entry.specifier}`)
@@ -212,21 +316,34 @@ export async function surfaceFingerprint(root: string, entries: Entry[]): Promis
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
+/** The version every package carries, read from the first entry point's `deno.json`. */
+export async function packageVersion(root: string, entries: Entry[]): Promise<string> {
+  const pkg = entries[0]?.pkg
+  if (pkg === undefined) throw new Error(`no entry points to read a version from`)
+  const { version } = JSON.parse(await Deno.readTextFile(join(root, pkg, `deno.json`)))
+  if (typeof version !== `string`) throw new Error(`${pkg}/deno.json has no version`)
+  return version
+}
+
 async function main() {
   const entries = await loadEntries()
+  const rootUrl = `${toFileUrl(Deno.cwd()).href}/`
   const withExports: EntryExports[] = []
   for (const entry of entries) {
-    const json = JSON.parse(await denoDoc(["--json", await resolveEntry(entry.specifier)]))
-    withExports.push({ entry, exports: exportsFromDocJson(json) })
+    const file = await resolveEntry(entry.specifier)
+    const json = JSON.parse(await denoDoc(["--json", file]))
+    withExports.push({
+      entry,
+      file,
+      summary: moduleSummary(json, toFileUrl(join(Deno.cwd(), file)).href),
+      exports: exportsFromDocJson(json, rootUrl),
+    })
   }
   const fingerprint = await surfaceFingerprint(".", entries)
-  await Deno.writeTextFile("llms.txt", renderLlms(withExports, fingerprint))
-  const count = withExports.reduce((sum, item) => sum + item.exports.length, 0)
-  const left = withExports.reduce((sum, item) => sum + describesParameters(item.exports).size, 0)
-  console.log(
-    `wrote llms.txt (${entries.length} entry points, ${count - left} of ${count} exports, ` +
-      `${left} parameter types left out)`,
-  )
+  const text = renderLlms(withExports, fingerprint, await packageVersion(".", entries))
+  await Deno.writeTextFile("llms.txt", text)
+  const lines = text.split("\n").filter((line) => line !== `` && !line.startsWith(`#`)).length
+  console.log(`wrote llms.txt (${entries.length} entry points, ${lines - entries.length} exports)`)
 }
 
 if (import.meta.main) await main()

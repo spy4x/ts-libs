@@ -12,15 +12,19 @@ export type HistoryAccountKind = "asset" | "expense" | "revenue" | "liability" |
 
 /** One account the file names. */
 export interface HistoryAccount {
+  /** The account's name as the file writes it; entries and transfers refer to it by this name. */
   name: string
+  /** What the account is for. */
   kind: HistoryAccountKind
   /** The ISO 4217 code, when every row on this asset or liability account uses one currency. */
   currency?: string
+  /** The account's IBAN, when the file has one. */
   iban?: string
 }
 
 /** One category the file names. */
 export interface HistoryCategory {
+  /** The category's name as the file writes it. */
   name: string
   /** The group the app files the category under, when it has groups. */
   group?: string
@@ -32,9 +36,13 @@ export interface HistoryItem {
   line: number
   /** The booking date, `YYYY-MM-DD`, as the file writes it. */
   date: string
+  /** The row's description or memo text. */
   description: string
+  /** The name of the row's category, when it has one. */
   category?: string
+  /** The row's tags; empty when it has none. */
   tags: string[]
+  /** The row's free-text notes, when it has any. */
   notes?: string
   /** The app's own id for this row. */
   sourceId?: string
@@ -52,6 +60,7 @@ export interface HistoryEntry extends HistoryItem {
   currency: string
   /** The amount in the currency it was spent in, with the sign of `amount`. */
   foreignAmount?: number
+  /** The ISO 4217 code of `foreignAmount`. */
   foreignCurrency?: string
   /** The other side: who was paid, or who paid. */
   payee?: string
@@ -59,21 +68,29 @@ export interface HistoryEntry extends HistoryItem {
 
 /** Money moved between two of the household's accounts. Amounts are positive minor units. */
 export interface HistoryTransfer extends HistoryItem {
+  /** The name of the account the money left. */
   from: string
+  /** The name of the account the money reached. */
   to: string
   /** What left `from`, in `currency`. */
   amount: number
+  /** The ISO 4217 code of `amount`. */
   currency: string
   /** What reached `to`, when it is another currency. */
   foreignAmount?: number
+  /** The ISO 4217 code of `foreignAmount`. */
   foreignCurrency?: string
 }
 
 /** What a reader got from one export file. */
 export interface ParsedHistory {
+  /** Every account the file names. */
   accounts: HistoryAccount[]
+  /** Every category the file names. */
   categories: HistoryCategory[]
+  /** Money in or out of one account, in file order. */
   entries: HistoryEntry[]
+  /** Money moved between two accounts, in file order. */
   transfers: HistoryTransfer[]
   /** Rows that could not be read, each with its line and why. */
   rowErrors: RowError[]

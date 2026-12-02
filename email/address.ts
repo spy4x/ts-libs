@@ -134,22 +134,24 @@ const QUOTING_TRIGGER_PATTERN = /[()<>@,;:\\"[\]]/
 export function assertNoControlCharacters(value: string, what: string): void {
   if (CONTROL_CHARACTER_PATTERN.test(value)) {
     throw new TypeError(
-      `${what} contains a control character, which would inject a header: ${quoteForError(value)}`,
+      `${what} contains a control character (${
+        locate(value, CONTROL_CHARACTER_PATTERN)
+      }), which would inject a header`,
     )
   }
 }
 
 /**
- * `JSON.stringify` with every C1 character and U+2028/U+2029 escaped as `\uXXXX`.
+ * Where `pattern` first matches `value`, as `U+000D at index 4`.
  *
- * `JSON.stringify` escapes the C0 range but leaves those raw, so an error message
- * quoting a refused value would carry the very line break it refused.
+ * Errors end up in logs, so they name the refused character and its place, never
+ * the value: a mailbox is personal data, and a quoted value would also carry the
+ * very line break it refused.
  */
-function quoteForError(value: string): string {
-  return JSON.stringify(value).replace(
-    /[\u007f-\u009f\u2028\u2029]/g,
-    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  )
+function locate(value: string, pattern: RegExp): string {
+  const at = value.search(pattern)
+  const code = value.charCodeAt(at).toString(16).toUpperCase().padStart(4, "0")
+  return `U+${code} at index ${at}`
 }
 
 /**
@@ -169,13 +171,18 @@ function quoteForError(value: string): string {
  */
 export function parseAddress(value: string): EmailAddress {
   if (typeof value !== "string" || value.trim() === "") {
-    throw new TypeError(`Expected a non-empty mailbox, got ${JSON.stringify(value)}`)
+    throw new TypeError(
+      `Expected a non-empty mailbox, got ${
+        typeof value === "string" ? "a blank string" : typeof value
+      }`,
+    )
   }
   assertNoControlCharacters(value, "Mailbox")
   if (MAILBOX_LINE_BREAK_PATTERN.test(value)) {
     throw new TypeError(
-      `Mailbox contains a C1 control character or a line separator, which no address or ` +
-        `display name carries: ${quoteForError(value)}`,
+      `Mailbox contains a C1 control character or a line separator (${
+        locate(value, MAILBOX_LINE_BREAK_PATTERN)
+      }), which no address or display name carries`,
     )
   }
 
@@ -185,24 +192,25 @@ export function parseAddress(value: string): EmailAddress {
   const close = trimmed.lastIndexOf(">")
 
   if (open === -1 && close === -1) {
-    return { address: assertAddrSpec(trimmed, value) }
+    return { address: assertAddrSpec(trimmed) }
   }
 
   if (open === -1 || close === -1 || close < open || close !== trimmed.length - 1) {
     throw new TypeError(
-      `Malformed mailbox, expected "Name <addr>" or a bare addr-spec: ${JSON.stringify(value)}`,
+      `Malformed mailbox, expected "Name <addr>" or a bare addr-spec: unbalanced "<" or ">", ` +
+        `or text after ">"`,
     )
   }
 
   const rawName = trimmed.slice(0, open).trim()
-  const address = assertAddrSpec(trimmed.slice(open + 1, close).trim(), value)
+  const address = assertAddrSpec(trimmed.slice(open + 1, close).trim())
 
   if (rawName === "") return { address }
   if (!rawName.startsWith('"') && rawName.includes("<")) {
-    throw new TypeError(`Malformed display name in ${JSON.stringify(value)}`)
+    throw new TypeError(`Malformed display name: an unquoted name holds "<"`)
   }
 
-  const name = unquoteDisplayName(rawName, value)
+  const name = unquoteDisplayName(rawName)
   return name === "" ? { address } : { address, name }
 }
 
@@ -308,20 +316,22 @@ export function parseBareAddress(value: unknown): string | null {
 }
 
 /**
- * Validate an addr-spec, naming the offending input on failure.
+ * Validate an addr-spec.
  *
- * The message repeats the input because a mailbox is rarely the only one in a
- * config, and "invalid address" without the value leaves the caller guessing
- * which of five entries it was.
+ * The message names the rule, never the input: errors end up in logs, and an
+ * address is personal data. A caller with several mailboxes names the field
+ * (`to:`, `replyTo:`) around it.
  */
-function assertAddrSpec(address: string, original: string): string {
+function assertAddrSpec(address: string): string {
   if (address.length > MAX_ADDR_SPEC_LENGTH) {
     throw new TypeError(
       `Email address is ${address.length} characters, over the ${MAX_ADDR_SPEC_LENGTH} limit`,
     )
   }
   if (!isAddress(address)) {
-    throw new TypeError(`Invalid email address in ${JSON.stringify(original)}: ${address}`)
+    throw new TypeError(
+      "Invalid email address: expected a dot-atom local part at a dotted domain",
+    )
   }
   return address
 }
@@ -348,19 +358,19 @@ function quotedPrefixEnd(value: string): number {
   return 0
 }
 
-function unquoteDisplayName(rawName: string, original: string): string {
+function unquoteDisplayName(rawName: string): string {
   const startsQuoted = rawName.startsWith('"')
   const endsQuoted = rawName.endsWith('"')
 
   if (!startsQuoted && !endsQuoted) {
     if (rawName.includes('"')) {
-      throw new TypeError(`Unbalanced quote in display name: ${JSON.stringify(original)}`)
+      throw new TypeError("Unbalanced quote in display name: a quote must wrap the whole name")
     }
     return rawName
   }
 
   if (!(startsQuoted && endsQuoted) || rawName.length < 2) {
-    throw new TypeError(`Unbalanced quote in display name: ${JSON.stringify(original)}`)
+    throw new TypeError("Unbalanced quote in display name: a quote must wrap the whole name")
   }
 
   const inner = rawName.slice(1, -1)
@@ -375,7 +385,7 @@ function unquoteDisplayName(rawName: string, original: string): string {
       continue
     }
     if (character === '"') {
-      throw new TypeError(`Unescaped quote in display name: ${JSON.stringify(original)}`)
+      throw new TypeError('Unescaped quote in display name: escape it as \\"')
     }
   }
 

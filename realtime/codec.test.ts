@@ -462,7 +462,7 @@ describe("request and response frames", () => {
     }
   })
 
-  it("round-trips an error with a reason and fields, and refuses fields of another shape", () => {
+  it("round-trips an error with a reason and fields", () => {
     const frame: WireMessage = {
       kind: "server.error",
       requestId: "req-4",
@@ -472,8 +472,40 @@ describe("request and response frames", () => {
       fields: { title: { code: "maxLength", values: { rule: 120 } } },
     }
     expect(codec.decode(codec.encode(frame))).toEqual({ ok: true, message: frame })
-    const bad = JSON.stringify({ ...frame, fields: { title: "maxLength" } })
-    expect(codec.decode(bad).ok).toBe(false)
+  })
+
+  it("keeps an error whose reason or fields are malformed, and drops only that field", () => {
+    const frame = { kind: "server.error", requestId: "req-5", code: "conflict", message: "taken" }
+    const extras = [
+      { reason: 7 },
+      { reason: "" },
+      { reason: "r".repeat(129) },
+      { fields: { title: "maxLength" } },
+    ]
+    for (const extra of extras) {
+      expect(codec.decode(JSON.stringify({ ...frame, ...extra }))).toEqual({
+        ok: true,
+        message: frame,
+      })
+    }
+  })
+
+  it("cuts a reason longer than 128 characters on send instead of refusing the frame", () => {
+    const long = createError("req-6", "forbidden", "no", undefined, { reason: "r".repeat(200) })
+    const decoded = codec.decode(codec.encode(long))
+    expect(decoded.ok && decoded.message.kind === "server.error" && decoded.message.reason)
+      .toBe("r".repeat(128))
+  })
+
+  it("never cuts a surrogate pair in half when it shortens a reason", () => {
+    const reason = `${"a".repeat(127)}\u{1F600}b`
+    const frame = createError("req-7", "forbidden", "no", undefined, { reason })
+    expect(frame.reason).toBe("a".repeat(127))
+  })
+
+  it("sends an empty reason as no reason", () => {
+    const frame = createError("req-8", "forbidden", "no", undefined, { reason: "" })
+    expect("reason" in frame).toBe(false)
   })
 
   it("refuses a request frame without an id", () => {

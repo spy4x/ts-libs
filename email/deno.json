@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/email",
-  "version": "1.133.0",
+  "version": "1.137.0",
   "exports": {
     ".": "./mod.ts",
     "./address": "./address.ts",
@@ -12,6 +12,6 @@
     "./dkim-verify": "./dkim-verify.ts"
   },
   "imports": {
-    "nodemailer": "npm:nodemailer@10.0.10"
+    "nodemailer": "npm:nodemailer@10.6.1"
   }
 }

@@ -151,6 +151,25 @@ describe("nodeTcpConnect", () => {
     expect(socket.destroyed).toBe(true)
   })
 
+  it("keeps the connection open when the signal aborts after the connect succeeded", async () => {
+    const { sockets, connect } = fakeNet()
+    const controller = new AbortController()
+    const opening = connect({ hostname: "db.example", port: 6379, signal: controller.signal })
+    ;(await connecting(sockets)).emit("connect")
+    await opening
+    controller.abort(new Error("too late"))
+    expect(sockets[0].destroyed).toBe(false)
+  })
+
+  it("destroys the socket when the reader cancels", async () => {
+    const { sockets, connect } = fakeNet()
+    const opening = connect({ hostname: "db.example", port: 6379 })
+    ;(await connecting(sockets)).emit("connect")
+    const connection = await opening
+    await connection.readable.cancel()
+    expect(sockets[0].destroyed).toBe(true)
+  })
+
   it("opens no socket for a signal that is already aborted", async () => {
     const { sockets, connect } = fakeNet()
     const signal = AbortSignal.abort(new Error("gave up"))

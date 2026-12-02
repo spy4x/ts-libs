@@ -57,6 +57,8 @@ const host = () => globalThis as unknown as DnsHost
 // The specifier is not a literal, so `deno check` does not pull `@types/node` into every program
 // that imports this module: that retypes `setTimeout` as returning a `Timeout` and breaks code that
 // stores its handle as a `number` (`server/db/testing/node-sqlite-driver.ts` measured the same).
+// `deno publish` warns that it cannot analyze this import; that is expected and harmless, since a
+// `node:` specifier needs no rewriting, and Deno has no comment that silences the warning.
 const loadNodeDns = () => import(["node", "dns/promises"].join(":")) as Promise<NodeDns>
 const lookupAddress = dnsResolverOver(host, loadNodeDns)
 const lookupTxt = txtResolverOver(host, loadNodeDns)

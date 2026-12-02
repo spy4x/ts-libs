@@ -6,9 +6,8 @@
  */
 
 import { decodeTextFile, parseCsv } from "@spy4x/platform/universal/csv"
-import { currencyDecimals, isCurrencyCode, parseAmount } from "@spy4x/platform/universal/money-core"
-import { err, ok, type Result } from "@spy4x/platform/universal/result"
-import { parseDateWithPattern } from "@spy4x/time/date"
+import { isCurrencyCode } from "@spy4x/platform/universal/money-core"
+import { type DateOrder, detectDateOrder, readDate, readMoney } from "./app-csv.ts"
 import type {
   HistoryAccount,
   HistoryEntry,
@@ -27,8 +26,7 @@ import {
 } from "./statement.ts"
 import { isZip, listZipEntries, readZipEntry } from "./zip.ts"
 
-/** The order of day, month and year in a date: `30.12.2026` is `"dmy"`, `12/30/2026` `"mdy"`. */
-export type DateOrder = "dmy" | "mdy" | "ymd"
+export type { DateOrder }
 
 /** Options for {@link parseYnab}. */
 export interface ParseYnabOptions extends StatementLimits {
@@ -219,15 +217,22 @@ function readRegister(text: string, options: ParseYnabOptions): ParsedHistory {
     }
 
     noteAccount(row.target)
-    const partner = waiting.get(`${item.date}\n${row.target}\n${row.account}\n${-row.amount}`)
+    // JSON keeps the parts apart whatever an account name holds, line breaks included.
+    const partner = waiting.get(JSON.stringify([item.date, row.target, row.account, -row.amount]))
     if (partner && partner.next < partner.rows.length) {
       const other = partner.rows[partner.next++]
       const [out, into] = other.row.amount <= row.amount ? [other.row, row] : [row, other.row]
-      history.transfers[other.index] = transferOf(out, out.account, into.account, options.currency)
+      const transfer = transferOf(out, out.account, into.account, options.currency)
+      // Only the receiving row is a split part: the pair joins its group, with its memo.
+      if (!transfer.groupId && into.item.groupId) {
+        transfer.groupId = into.item.groupId
+        if (into.item.notes) transfer.notes = into.item.notes
+      }
+      history.transfers[other.index] = transfer
       continue
     }
     const [from, to] = row.amount < 0 ? [row.account, row.target] : [row.target, row.account]
-    const key = `${item.date}\n${row.account}\n${row.target}\n${row.amount}`
+    const key = JSON.stringify([item.date, row.account, row.target, row.amount])
     const own = waiting.get(key) ?? { rows: [], next: 0 }
     own.rows.push({ row, index: history.transfers.length })
     waiting.set(key, own)
@@ -276,7 +281,11 @@ function readRow(
   if (category && !category.toLowerCase().startsWith("inflow:")) item.category = category
   if (notes) item.notes = notes
 
-  const row: RegisterRow = { item, account, amount: inflow.value - outflow.value }
+  const amount = inflow.value - outflow.value
+  if (!Number.isSafeInteger(amount)) {
+    return fail("inflow minus outflow is outside the safe amount range")
+  }
+  const row: RegisterRow = { item, account, amount }
   if (split) row.split = { part: split.part, parts: split.parts }
   const target = payee.startsWith(TRANSFER_PREFIX) ? payee.slice(TRANSFER_PREFIX.length).trim() : ""
   if (target) row.target = target
@@ -294,92 +303,4 @@ function splitPart(memo: string): { part: number; parts: number; memo: string } 
   const [part, parts] = numbers.map(Number)
   if (part < 1 || part > parts) return null
   return { part, parts, memo: memo.slice(close + 1).trim() }
-}
-
-/** The three digit groups of a date such as `30.12.2026` or `2026-12-30`, or `null`. */
-function dateParts(text: string): string[] | null {
-  const parts = text.split(/[./-]/)
-  return parts.length === 3 && parts.every((part) => /^\d{1,4}$/.test(part)) ? parts : null
-}
-
-/** `text` as `YYYY-MM-DD`, its parts in `order`, or `null` when it is no calendar date. */
-function readDate(text: string, order: DateOrder): string | null {
-  const parts = dateParts(text)
-  if (!parts) return null
-  const [year, month, day] = order === "ymd"
-    ? parts
-    : order === "dmy"
-    ? [parts[2], parts[1], parts[0]]
-    : [parts[2], parts[0], parts[1]]
-  if (year.length !== 4 || month.length > 2 || day.length > 2) return null
-  return parseDateWithPattern(
-    `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`,
-    "YYYY-MM-DD",
-  )
-}
-
-/** The date order every date in `texts` fits, or a `malformed` error when none or two do. */
-function detectDateOrder(texts: string[]): DateOrder {
-  let dayFirst = false
-  let monthFirst = false
-  let short = false
-  for (const text of texts) {
-    const parts = dateParts(text)
-    if (!parts || parts[0].length === 4) continue
-    short = true
-    if (Number(parts[0]) > 12) dayFirst = true
-    else if (Number(parts[1]) > 12) monthFirst = true
-  }
-  if (!short) return "ymd"
-  if (dayFirst && monthFirst) {
-    throw new StatementError("malformed", "dates are day-first and month-first; pass dateOrder")
-  }
-  if (dayFirst) return "dmy"
-  if (monthFirst) return "mdy"
-  throw new StatementError(
-    "malformed",
-    "no date tells day-first from month-first; pass dateOrder",
-  )
-}
-
-/**
- * An amount written in the budget's currency format (`$1,234.56`, `1.234,56 €`, `kr. 5,00`,
- * `-$5.00`) as minor units of `currency`; an empty cell is 0. Symbols, letters and spaces are
- * dropped. The last `.` or `,` is the decimal mark when the digits after it are no more than the
- * currency has (two for EUR, none for JPY); otherwise it groups thousands.
- */
-function readMoney(text: string, currency: string): Result<number, string> {
-  let kept = ""
-  for (const char of text) if ("0123456789.,-()".includes(char)) kept += char
-  // A mark is kept only between digits, so the dot of `kr.` or `Fr.` goes with its symbol.
-  let number = ""
-  for (let at = 0; at < kept.length; at++) {
-    const char = kept[at]
-    if (
-      (char === "." || char === ",") &&
-      !(isDigit(kept[at - 1]) && isDigit(kept[at + 1]))
-    ) continue
-    number += char
-  }
-  if (number === "") return text === "" ? ok(0) : err(`${quote(text)} is not an amount`)
-
-  const last = Math.max(number.lastIndexOf("."), number.lastIndexOf(","))
-  let decimal: "." | "," = "."
-  let group: "." | "," = ","
-  if (last !== -1) {
-    let digits = 0
-    while (isDigit(number[last + 1 + digits])) digits++
-    const mark = number[last] as "." | ","
-    const other = mark === "." ? "," : "."
-    if (digits <= currencyDecimals(currency)) [decimal, group] = [mark, other]
-    else [decimal, group] = [other, mark]
-  }
-  const read = parseAmount(number, currency, { decimal, group }, {
-    negatives: ["minus", "parentheses", "trailing-minus"],
-  })
-  return read.ok ? read : err(`${quote(text)} is not an amount`)
-}
-
-function isDigit(char: string | undefined): boolean {
-  return char !== undefined && char >= "0" && char <= "9"
 }

@@ -44,12 +44,19 @@
  *
  * The default fetcher is the platform `fetch`, which honours `HTTP_PROXY` and `NO_PROXY`. With a proxy
  * set in the container's environment, the probe's request goes to the proxy rather than to loopback,
- * and its answer decides the result. An operator who sets a proxy must list `127.0.0.1`, `localhost`
- * and `::1` in `NO_PROXY`. The TCP probe opens its socket directly and is not affected.
+ * and its answer decides the result. An operator who sets a proxy must list `127.0.0.1` and `::1` in
+ * `NO_PROXY`. The TCP probe opens its socket directly and is not affected.
  *
- * `hostname` must be a `LOOPBACK_HOSTS` entry, so a probe cannot be aimed at a public bind; `timeoutMs`
- * must be a non-negative integer; `path` must start with `/`; `expectedStatus` must be an integer in
- * 100-599; and `HEALTHCHECK_PORT`/`PORT` must be bare decimal digits
+ * One deadline covers the HTTP answer's headers and the cancel of its body: a body whose cancel
+ * never settles cannot hold the probe past `timeoutMs`, and the status, once in, decides the
+ * result.
+ *
+ * `hostname` must be a `LOOPBACK_HOSTS` entry, so a probe cannot be aimed at a public bind. Neither
+ * probe sends `localhost` or `0.0.0.0` through the resolver: `localhost` tries `127.0.0.1`, then
+ * `::1`, within the one deadline, healthy when either answers, and `0.0.0.0` connects to
+ * `127.0.0.1`. A probe reaches only `127.0.0.1` or `::1`, whatever `/etc/hosts` says. `timeoutMs`
+ * must be a non-negative integer; `path` must start with `/`; `expectedStatus` must be an integer
+ * in 100-599; and `HEALTHCHECK_PORT`/`PORT` must be bare decimal digits
  * (`0x1f90`, `1e3`, `+8080` are refused rather than parsed), the same rule this package applies to
  * `content-length`.
  *
@@ -82,7 +89,9 @@ export interface ProbeFetcher {
 
 /** Timer used for deadlines. Injected so a test never waits on the wall clock. */
 export interface ProbeTimer {
+  /** Calls `handler` once after `ms` milliseconds and returns a handle for `clearTimer`. */
   setTimer: (handler: () => void, ms: number) => ReturnType<typeof setTimeout>
+  /** Cancels a timer `setTimer` started. */
   clearTimer: (handle: ReturnType<typeof setTimeout>) => void
 }
 
@@ -92,7 +101,12 @@ export const DEFAULT_TIMEOUT_MS = 2000
 /** Default service port when neither `PORT` nor `HEALTHCHECK_PORT` is set. */
 export const DEFAULT_PORT = 3000
 
-/** The only hosts a probe may target. A healthcheck has no business leaving the box. */
+/**
+ * The only hosts a probe accepts. A healthcheck has no business leaving the box. `localhost` and
+ * `0.0.0.0` are accepted as input but never go through the resolver: `localhost` tries
+ * `127.0.0.1`, then `::1`, within one deadline, and `0.0.0.0` connects to `127.0.0.1`, so a probe
+ * only ever reaches `127.0.0.1` or `::1`.
+ */
 export const LOOPBACK_HOSTS: readonly string[] = [
   "127.0.0.1",
   "::1",
@@ -146,8 +160,8 @@ export interface HealthcheckOptions {
    */
   fetcher?: ProbeFetcher
   /**
-   * Deadline for the connect, or for the HTTP answer's headers, in milliseconds. Defaults to
-   * {@link DEFAULT_TIMEOUT_MS}. `0` disables it; a negative or non-finite value
+   * Deadline for the connect, or for the HTTP answer's headers and body cancel, in milliseconds.
+   * Defaults to {@link DEFAULT_TIMEOUT_MS}. `0` disables it; a negative or non-finite value
    * is rejected, because a negative deadline silently disables the probe's only
    * bound and `NaN` would fire immediately.
    */
@@ -158,6 +172,7 @@ export interface HealthcheckOptions {
 
 /** Deadline exceeded. A distinct class so the probe can tell it from a real network error. */
 export class HealthcheckTimeoutError extends Error {
+  /** An error naming the deadline, `timeoutMs`, that a step exceeded. */
   constructor(timeoutMs: number) {
     super(`healthcheck step exceeded ${timeoutMs}ms`)
     this.name = "HealthcheckTimeoutError"
@@ -175,7 +190,8 @@ const platformTimer: ProbeTimer = {
  * The losing promise is **not** awaited: a `Deno.connect` to a black-holed
  * address can stay pending past the deadline, and awaiting it would hang the very
  * process that exists to report the hang. A timeout rejects with
- * {@link HealthcheckTimeoutError}; `onTimeout` closes whatever the step holds.
+ * {@link HealthcheckTimeoutError}. `onTimeout` runs when the deadline fires, so the
+ * caller can abort the step or mark it lost; a step marked lost closes what it opens late.
  *
  * @throws {HealthcheckTimeoutError} When the deadline fires first.
  */
@@ -239,11 +255,23 @@ export async function probeLoopback(options: HealthcheckOptions): Promise<ProbeR
   }
 
   let connection: ProbeConnection
+  let timedOut = false
   try {
     connection = await withDeadline(
-      connector.connect({ hostname, port }),
+      firstAnswer(
+        loopbackAddresses(hostname),
+        // A socket that opens after the deadline fired has lost the race: nobody else closes it.
+        (address) =>
+          connector.connect({ hostname: address, port }).then((connection) => {
+            if (timedOut) connection.close()
+            return connection
+          }),
+        () => timedOut,
+      ),
       timeoutMs,
-      () => {},
+      () => {
+        timedOut = true
+      },
       timer,
     )
   } catch {
@@ -263,8 +291,9 @@ export async function probeLoopback(options: HealthcheckOptions): Promise<ProbeR
  * resolved against it, so a path like `//example.com/` stays a path on the
  * loopback host, and redirects are not followed. The default fetcher is the
  * platform `fetch`, which honours `HTTP_PROXY` and `NO_PROXY`: with a proxy set,
- * the request goes to the proxy unless `NO_PROXY` lists `127.0.0.1`, `localhost`
- * and `::1`. The body is cancelled unread, so the socket is released.
+ * the request goes to the proxy unless `NO_PROXY` lists `127.0.0.1` and `::1`.
+ * The body is cancelled unread, so the socket is released, within the same
+ * deadline as the headers.
  */
 async function probeHttp(
   options: HealthcheckOptions & {
@@ -287,24 +316,72 @@ async function probeHttp(
     )
   }
 
-  const host = hostname.includes(":") ? `[${hostname}]` : hostname
-  const url = `http://${host}:${port}${path}`
+  const urlFor = (address: string) =>
+    `http://${address.includes(":") ? `[${address}]` : address}:${port}${path}`
   const controller = new AbortController()
-  let response: Response
+  // One deadline covers the headers and the body's cancel, so a cancel that never settles cannot
+  // hold the probe past `timeoutMs`. Once the status is in, it decides the result.
+  let status: number | undefined
   try {
-    response = await withDeadline(
-      fetcher.fetch(url, { method: "GET", redirect: "manual", signal: controller.signal }),
+    await withDeadline(
+      (async () => {
+        const response = await firstAnswer(
+          loopbackAddresses(hostname),
+          (address) =>
+            fetcher.fetch(urlFor(address), {
+              method: "GET",
+              redirect: "manual",
+              signal: controller.signal,
+            }),
+          () => controller.signal.aborted,
+        )
+        status = response.status
+        await response.body?.cancel().catch(() => {})
+      })(),
       timeoutMs,
       () => controller.abort(),
       timer,
     )
   } catch {
-    return { healthy: false, reason: "request_failed" }
+    // A deadline that fires during the cancel leaves the status already decided.
   }
 
-  await response.body?.cancel().catch(() => {})
-  if (response.status !== expectedStatus) return { healthy: false, reason: "unexpected_status" }
+  if (status === undefined) return { healthy: false, reason: "request_failed" }
+  if (status !== expectedStatus) return { healthy: false, reason: "unexpected_status" }
   return { healthy: true }
+}
+
+/**
+ * The addresses a probe tries, in order, for an accepted `hostname`. `localhost` resolves through
+ * `/etc/hosts`, which can point anywhere, so it is tried as `127.0.0.1`, then `::1`: a server that
+ * listens on `localhost` binds one of the two, depending on which the resolver lists first.
+ * `0.0.0.0` as a destination means whatever the OS makes of it, so it is `127.0.0.1`.
+ */
+function loopbackAddresses(hostname: string): string[] {
+  if (hostname === "localhost") return ["127.0.0.1", "::1"]
+  if (hostname === "0.0.0.0") return ["127.0.0.1"]
+  return [hostname]
+}
+
+/**
+ * Run `attempt` on each address in turn and return the first that resolves; rethrow the last
+ * rejection when none does. `stopped` ends the loop early, once the deadline has fired.
+ */
+async function firstAnswer<T>(
+  addresses: string[],
+  attempt: (address: string) => Promise<T>,
+  stopped: () => boolean,
+): Promise<T> {
+  let lastError: unknown = new Error("no loopback address to try")
+  for (const address of addresses) {
+    if (stopped()) break
+    try {
+      return await attempt(address)
+    } catch (error) {
+      lastError = error
+    }
+  }
+  throw lastError
 }
 
 const platformFetcher: ProbeFetcher = { fetch: (url, init) => fetch(url, init) }

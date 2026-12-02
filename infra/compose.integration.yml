@@ -7,13 +7,16 @@
 #
 # Three rules this file exists to hold:
 #
-# 1. **A fixed project name.** `name:` below pins it, so these containers can never
-#    be confused with — or removed together with — anything else on the machine.
-#    Every compose command must carry `-f infra/compose.integration.yml`, which the
-#    `services:*` tasks do.
-# 2. **Loopback only.** Every published port is bound to `127.0.0.1`, and the host
-#    ports are deliberately unusual (the 5xxxx range) so they cannot collide with a
-#    Postgres, MinIO, mail or Redis server already running on the developer's machine.
+# 1. **One project per checkout (#1055).** The file sets no `name:`: the `services:*`
+#    tasks (`infra/scripts/services.ts`) pass `-p ts-libs-it-<folder>-<hash>`, or
+#    `TS_LIBS_IT_PROJECT` when it is set, so two worktrees run two stacks and
+#    `services:down` in one never stops the other's. Run compose through those tasks,
+#    not by hand.
+# 2. **Loopback only, random host ports.** Every published port is bound to `127.0.0.1`
+#    on a port Docker picks, so two stacks never clash and neither clashes with a
+#    Postgres, MinIO, mail or Redis server already running on the machine.
+#    `deno task test:integration` reads the ports back with `docker compose ps` and
+#    passes them to the tests through the `TS_LIBS_IT_*` variables.
 # 3. **Obviously fake credentials.** `integration-test-only` is the user, the
 #    password and the database name everywhere a service takes one (`redis` takes
 #    none: no `requirepass`, same as every other service here on a loopback-only
@@ -26,8 +29,6 @@
 # import map pins every dependency: a silent upgrade turns a green suite red with no
 # commit to blame.
 
-name: ts-libs-it
-
 services:
   postgres:
     image: postgres:18.6-alpine
@@ -36,7 +37,7 @@ services:
       POSTGRES_PASSWORD: integration-test-only
       POSTGRES_DB: integration-test-only
     ports:
-      - "127.0.0.1:55432:5432"
+      - "127.0.0.1::5432"
     # From 18 on the image keeps its data in `/var/lib/postgresql/<major>/docker`, so the
     # volume mounts one level higher than it did for 17. The volume carries the major
     # version in its name because the image refuses to start on a volume that an older
@@ -61,7 +62,7 @@ services:
       MINIO_ROOT_USER: integration-test-only
       MINIO_ROOT_PASSWORD: integration-test-only
     ports:
-      - "127.0.0.1:59000:9000"
+      - "127.0.0.1::9000"
     volumes:
       - minio-data:/data
     healthcheck:
@@ -83,8 +84,8 @@ services:
       MP_SMTP_AUTH_ALLOW_INSECURE: "true"
       MP_DISABLE_VERSION_CHECK: "true"
     ports:
-      - "127.0.0.1:51025:1025"
-      - "127.0.0.1:58025:8025"
+      - "127.0.0.1::1025"
+      - "127.0.0.1::8025"
     healthcheck:
       test: ["CMD", "/mailpit", "readyz"]
       interval: 2s
@@ -98,7 +99,7 @@ services:
   redis:
     image: redis:8.10.2-alpine
     ports:
-      - "127.0.0.1:56379:6379"
+      - "127.0.0.1::6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
@@ -115,7 +116,7 @@ services:
     image: redis:8.10.2-alpine
     command: ["redis-server", "--requirepass", "integration-test-only"]
     ports:
-      - "127.0.0.1:56380:6379"
+      - "127.0.0.1::6379"
     healthcheck:
       test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "integration-test-only", "ping"]
       interval: 2s
@@ -130,7 +131,7 @@ services:
   radicale:
     image: tomsquest/docker-radicale:3.8.3.0
     ports:
-      - "127.0.0.1:55232:5232"
+      - "127.0.0.1::5232"
     pids_limit: 500
     mem_limit: 2g
     healthcheck:
@@ -167,7 +168,7 @@ services:
       STALWART_RECOVERY_ADMIN: admin:integration-test-only
       HTTPS_PROXY: http://127.0.0.1:9
     ports:
-      - "127.0.0.1:58080:8080"
+      - "127.0.0.1::8080"
     pids_limit: 500
     mem_limit: 2g
     healthcheck:
@@ -197,7 +198,7 @@ services:
       GARAGE_DEFAULT_SECRET_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
       GARAGE_DEFAULT_BUCKET: ts-libs-integration
     ports:
-      - "127.0.0.1:53900:3900"
+      - "127.0.0.1::3900"
     pids_limit: 500
     mem_limit: 2g
     healthcheck:

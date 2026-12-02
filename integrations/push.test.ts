@@ -1,6 +1,7 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { decodeBase64Url, encodeBase64Url } from "@std/encoding"
+import { withProperties } from "@integration-testing"
 import type { DnsResolver } from "@spy4x/net/url-policy"
 import type { PushSubscriptionJson } from "@spy4x/platform/model"
 import {
@@ -177,13 +178,21 @@ describe("web push sender", () => {
     expect(result.output).toBe("0 sent, 0 removed, 0 failed of 0")
   })
 
-  for (const status of [400, 401, 413, 429, 500, 503]) {
-    it(`keeps the subscription when the push service answers ${status}`, async () => {
-      const { sender, calls } = await build([await subscription("a")], answering(status))
+  for (const status of [400, 401, 403, 413, 429, 500, 503]) {
+    it(`keeps the subscription when the push service answers ${status}, and reports it`, async () => {
+      const { sender, calls } = await build(
+        [await subscription("a")],
+        () => new Response("push service says: bad key k-123", { status }),
+      )
       const result = await sender.send(USER, MESSAGE)
       expect(calls.filter((c) => c.op === "delete")).toEqual([])
       expect(result.success).toBe(false)
       expect(result.error).toBe(`HTTP ${status}`)
+      expect(JSON.stringify(result)).not.toContain("k-123")
+      // The status alone tells a dead phone (404, 410) from the server's own bad keys (401, 403);
+      // the push service's body never reaches the result.
+      expect(result.deliveries[0]).toMatchObject({ status: "failed", httpStatus: status })
+      expect(result.deliveries[0].error).toBe(`HTTP ${status}`)
     })
   }
 
@@ -294,6 +303,24 @@ describe("web push sender", () => {
     expect(calls.filter((c) => c.op === "delete")).toEqual([])
   })
 
+  it("says the request timed out, not that the caller cancelled, when the timeout passes under a live caller signal", async () => {
+    const caller = new AbortController()
+    const { sender, calls } = await build(
+      [await subscription("a")],
+      (request) => {
+        const signal = request.init.signal
+        return new Promise<Response>((_, reject) =>
+          signal?.addEventListener("abort", () => reject(new DOMException("x", "AbortError")))
+        ) as unknown as Response
+      },
+      { requestTimeoutMs: 20 },
+    )
+    const result = await within(sender.send(USER, MESSAGE, { signal: caller.signal }), 2_000)
+    expect(caller.signal.aborted).toBe(false)
+    expect(result.error).toBe("request timed out after 20 ms")
+    expect(calls.filter((c) => c.op === "delete")).toEqual([])
+  })
+
   it("gives up on a stalled DNS lookup within the timeout without sending", async () => {
     const stalled: DnsResolver = { resolve: () => new Promise(() => {}) }
     const { sender, requests } = await build([await subscription("a")], answering(201), {
@@ -303,6 +330,50 @@ describe("web push sender", () => {
     const result = await within(sender.send(USER, MESSAGE), 2_000)
     expect(result.error).toBe("request timed out after 20 ms")
     expect(requests).toEqual([])
+  })
+
+  it("ends the send at once when the caller's signal aborts and keeps the subscription", async () => {
+    const caller = new AbortController()
+    const { sender, calls } = await build([await subscription("a")], (request) => {
+      const signal = request.init.signal
+      setTimeout(() => caller.abort(), 0)
+      return new Promise<Response>((_, reject) =>
+        signal?.addEventListener("abort", () => reject(new DOMException("x", "AbortError")))
+      ) as unknown as Response
+    })
+    const result = await within(sender.send(USER, MESSAGE, { signal: caller.signal }), 2_000)
+    expect(result.deliveries[0]).toMatchObject({ status: "failed", deleted: false })
+    expect(result.error).toBe("request cancelled by the caller")
+    expect(calls.filter((c) => c.op === "delete")).toEqual([])
+  })
+
+  it("ends a stalled DNS lookup when the caller's signal aborts, without sending", async () => {
+    const caller = new AbortController()
+    const stalled: DnsResolver = {
+      resolve: () => {
+        setTimeout(() => caller.abort(), 0)
+        return new Promise(() => {})
+      },
+    }
+    const { sender, requests } = await build([await subscription("a")], answering(201), {
+      resolver: stalled,
+    })
+    const result = await within(sender.send(USER, MESSAGE, { signal: caller.signal }), 2_000)
+    expect(result.error).toBe("request cancelled by the caller")
+    expect(requests).toEqual([])
+  })
+
+  it("sends nothing when the caller's signal is already aborted", async () => {
+    const { sender, requests, calls } = await build([await subscription("a")], answering(201))
+    const signal = AbortSignal.abort()
+    const sent = await sender.send(USER, MESSAGE, { signal })
+    const sentTo = await sender.sendTo(await subscription("b"), MESSAGE, { signal })
+    expect(requests).toEqual([])
+    expect([sent.error, sentTo.error]).toEqual([
+      "request cancelled by the caller",
+      "request cancelled by the caller",
+    ])
+    expect(calls.filter((c) => c.op === "delete")).toEqual([])
   })
 
   it("closes the response body so the connection is released", async () => {
@@ -336,6 +407,14 @@ describe("web push sender", () => {
     expect(requests).toEqual([])
   })
 
+  it("keeps a message for an offline device for four weeks unless told otherwise", async () => {
+    const { sender, requests } = await build([await subscription("a")], answering(201))
+    await sender.send(USER, MESSAGE)
+    await sender.sendTo(await subscription("b"), MESSAGE)
+    const ttls = requests.map((r) => (r.init.headers as Record<string, string>)["TTL"])
+    expect(ttls).toEqual([String(28 * 24 * 60 * 60), String(28 * 24 * 60 * 60)])
+  })
+
   it("sends a TTL header of whole, non-negative seconds", async () => {
     const { sender, requests } = await build([await subscription("a")], answering(201))
     await sender.send(USER, MESSAGE, { ttl: 59.7 })
@@ -349,6 +428,43 @@ describe("web push sender", () => {
     const result = await sender.send(USER, { title: "t", body: "b", url: "界".repeat(2048) })
     expect(result.success).toBe(false)
     expect(result.error).toContain("the limit is 3993")
+    expect(requests).toEqual([])
+  })
+
+  it("refuses a plain HTTP endpoint on a public host and never contacts it", async () => {
+    const plain = { ...(await subscription("a")), endpoint: "http://push.example.com/send/a" }
+    const { sender, requests } = await build([plain], answering(201))
+    const result = await sender.send(USER, MESSAGE)
+    expect(result.error).toBe("endpoint is not a public HTTPS address")
+    expect(requests).toEqual([])
+  })
+
+  it("reports a timeout that is not a positive number as such, sets no timer and sends nothing", async () => {
+    for (const requestTimeoutMs of [0, -1, NaN]) {
+      const { sender, requests } = await build([await subscription("a")], answering(201), {
+        requestTimeoutMs,
+      })
+      const delays: unknown[] = []
+      const original = globalThis.setTimeout
+      const setTimeout = (fn: () => void, delay?: number) => {
+        delays.push(delay)
+        return original(fn, delay)
+      }
+      const result = await withProperties(
+        globalThis,
+        { setTimeout },
+        () => sender.send(USER, MESSAGE),
+      )
+      expect(result.error).toBe("requestTimeoutMs must be a positive number of milliseconds")
+      expect(requests).toEqual([])
+      expect(delays).toEqual([])
+    }
+  })
+
+  it("reports a topic with a line break as a bad header value and sends nothing", async () => {
+    const { sender, requests } = await build([await subscription("a")], answering(201))
+    const result = await sender.send(USER, MESSAGE, { topic: "a\nb" })
+    expect(result.error).toBe("urgency or topic is not a valid header value")
     expect(requests).toEqual([])
   })
 

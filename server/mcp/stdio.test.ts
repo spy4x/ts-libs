@@ -1,7 +1,7 @@
 // Tests for the stdio loop: a call runs while the next line is read, answers are whole lines, and
 // the loop ends only after every call in flight has answered.
 
-import { assertEquals } from "@std/assert"
+import { assertEquals, assertRejects } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 import {
   createMcpServer,
@@ -132,6 +132,28 @@ describe("serveMcpStdio", () => {
     input.close()
     await done
     assertEquals(out.lines.map((l) => l.error?.code ?? l.id), [-32700, 3])
+  })
+
+  it("releases its writer and rejects with the write error when a write fails mid-run", async () => {
+    const { server } = demoServer()
+    let failed!: () => void
+    const writeFailed = new Promise<void>((resolve) => failed = resolve)
+    const writable = new WritableStream<Uint8Array>({
+      write() {
+        failed()
+        throw new Error("EPIPE")
+      },
+    })
+    const input = feeder()
+    const done = serveMcpStdio(server, { readable: input.readable, writable })
+    input.send(call(1, "echo"))
+    await writeFailed
+    // The failed write settles while the input is still open, so nothing awaits it yet.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    input.send(call(2, "echo"))
+    input.close()
+    await assertRejects(() => done, Error, "EPIPE")
+    assertEquals(writable.locked, false)
   })
 
   it("reads a last line that has no newline", async () => {

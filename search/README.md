@@ -48,3 +48,8 @@ loaded.search("темная", { limit: 10 }).hits[0].labelParts
   read in the other keyboard layout (ЙЦУКЕН and QWERTY); one typo in words of four letters or
   more. `correction` says which pass answered.
 - Equal scores keep the order the entries were passed in.
+- A hit names an alias only when the alias matched a query word the label does not hold.
+- Words keep their combining marks, so Hindi and Thai labels are marked word by word.
+- `loadIndex` refuses an index whose entries and documents differ in number, or an entry with no
+  label, so a stale file fails at load rather than on the first search. A `limit` that is not a
+  whole number of zero or more throws a `RangeError`.

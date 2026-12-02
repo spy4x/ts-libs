@@ -35,6 +35,22 @@
  * ```ts
  * import { createMemoryOutboxStore, createOutbox, createWebLock } from "@spy4x/realtime/outbox"
  *
+ * interface Note {
+ *   id: string
+ *   version: number
+ *   title: string
+ * }
+ * interface NotePayload {
+ *   title: string
+ * }
+ * declare const userId: string, id: string, payload: NotePayload
+ * declare function socketIsOpen(): boolean
+ * declare function pageUserIs(userId: string): boolean
+ * declare function callOverSocket(command: OutboxCommand<NotePayload>, key: string): Promise<Note>
+ * declare function readEntity(id: string): Promise<Note | null>
+ * declare function saveToLocalCache(note: Note): Promise<void>
+ * declare function removeFromLocalCache(id: string): Promise<void>
+ *
  * const outbox = createOutbox<NotePayload, Note>({
  *   store: createMemoryOutboxStore(), // tests; browsers use createIndexedDbOutboxStore, one per user
  *   lock: createWebLock(navigator.locks, `outbox:${userId}`),
@@ -63,6 +79,9 @@
  *   meantime stays queued.
  * - **One writer at a time.** Every step runs under the lock: `createPromiseLock()` for one tab,
  *   `createWebLock(navigator.locks, name)` for every tab of one browser. Name the lock for the user.
+ * - **Every tab sees the queue.** With a `channel` (a `BroadcastChannel` the app opens per user and
+ *   closes on sign-out), a write in one tab makes the others reload, so a conflict settled in one
+ *   tab leaves every tab's screen. Without one, a tab hears only its own writes.
  * - **Never as someone else.** `canSend()` is checked before every entry; a queue is not sent while
  *   the page is signed in as another user.
  * - **Conflicts wait for a person.** A stale, gone or refused write is marked, never applied over
@@ -85,8 +104,9 @@
  * other command has the field. `send` runs under the lock, so it must settle or time out.
  *
  * `submit` answers how the change ended: `sent` (with the server's entity), `queued` (it goes out
- * later), `dropped` (created and deleted before any send, or deleted after the server refused the
- * create), `failed` or `conflict`. A refusal of a
+ * later), `dropped` (created and deleted before any send, deleted after the server refused the
+ * create, or withdrawn before any send), `failed` or `conflict`. When a create and its delete cancel out, both submits answer
+ * `dropped`, also when the create's submit was still waiting. A refusal of a
  * change that stands alone answers `failed` and queues nothing, because the person is looking at the
  * screen and the app shows the refusal itself. A change that joined a write still queued from earlier
  * (an edit made offline, then another made right after the connection came back) is never dropped
@@ -104,7 +124,8 @@
  * forgotten step whose send was started still counts as possibly on the server). Otherwise the entry
  * is removed and never sent. It answers `false`, changing nothing, when there is nothing to take back or
  * it cannot be: the entry's send was already started (the server may have it, so only an online
- * restore is safe) or it is a conflict (use `keepMine` or `useTheirs`). A withdraw asked during a send
+ * restore is safe) or it is a conflict (use `keepMine` or `useTheirs`). A submit of a removed entry
+ * still waiting (made without awaiting) answers `dropped`. A withdraw asked during a send
  * waits for it. A create that was deleted before any send leaves nothing queued, so there is nothing
  * to withdraw: submit the create again.
  *
@@ -127,10 +148,15 @@ export type ConflictReason = "version" | "gone" | "rejected"
 
 /** The parts of an {@link OutboxEntry} that an edit merged into it changes. */
 export interface OutboxEntrySnapshot<P> {
+  /** The entry's idempotency key at this step. */
   key: string
+  /** The entry's kind at this step. */
   kind: OutboxKind
+  /** The entry's content at this step. */
   payload: P
+  /** The version the write was based on at this step. */
   baseVersion: number
+  /** Whether a send was started at this step. */
   attempted: boolean
   /** The snapshot's own step back, so `withdraw` walks back one merged edit at a time. */
   before?: OutboxEntrySnapshot<P>
@@ -189,7 +215,9 @@ export interface OutboxEntry<P, S> {
   seq?: number
   /** The idempotency key the write is sent with, so a send that is repeated runs once. */
   key: string
+  /** The id of the entity the write is about. */
   entityId: string
+  /** Whether the write creates, updates or deletes the entity. */
   kind: OutboxKind
   /** The entity's content as this person wrote it; for a delete, what it had when deleted. */
   payload: P
@@ -197,6 +225,7 @@ export interface OutboxEntry<P, S> {
   baseVersion: number
   /** Whether a send was started: its outcome may be unknown, so the key must not be reused. */
   attempted: boolean
+  /** `pending` while the write waits to be sent; `conflict` once the server refused it. */
   status: "pending" | "conflict"
   /**
    * What the entry was just before the latest edit was merged into it, so `withdraw` can take that
@@ -211,7 +240,9 @@ export interface OutboxEntry<P, S> {
    * create, so the edit goes out as the create when the server does not have the entity.
    */
   ownCreate?: boolean
+  /** Present on a conflict: why, the server's message, and the server's copy if it still has one. */
   conflict?: { reason: ConflictReason; message: string; server: S | null }
+  /** When the write was queued, as an ISO string. */
   queuedAt: string
 }
 
@@ -224,6 +255,7 @@ export interface OutboxStore<P, S> {
   readOutbox(): Promise<OutboxEntry<P, S>[]>
   /** Saves an entry; one without `seq` goes to the end of the queue. Resolves the saved entry. */
   putEntry(entry: OutboxEntry<P, S>): Promise<OutboxEntry<P, S>>
+  /** Removes the entry with that `seq`; a missing one is ignored. */
   removeEntry(seq: number): Promise<void>
 }
 
@@ -232,6 +264,7 @@ export type OutboxLock = <T>(work: () => Promise<T>) => Promise<T>
 
 /** The part of a browser's `LockManager` the outbox uses. `navigator.locks` fits it. */
 export interface LockManagerLike {
+  /** Runs `callback` while holding the lock named `name`. */
   request<T>(name: string, callback: () => Promise<T>): Promise<T>
 }
 
@@ -254,13 +287,17 @@ export type SendFailure =
 export interface ConflictRef {
   /** Saved entries have one; an entry without it matches nothing. */
   seq?: number
+  /** The entry's idempotency key when the conflict was shown. */
   key: string
 }
 
 /** The command the app sends for one entry. */
 export interface OutboxCommand<P> {
+  /** Whether the command creates, updates or deletes the entity. */
   kind: OutboxKind
+  /** The id of the entity the command is about. */
   entityId: string
+  /** The content to write. */
   payload: P
   /** The version the write is based on; `0` for a create. */
   baseVersion: number
@@ -286,8 +323,8 @@ export type Outcome<S> =
   /** It is saved on this device and goes out when the connection is back. */
   | { kind: "queued" }
   /**
-   * It never reached the server: created and deleted before any send, or deleted after the server
-   * refused the create.
+   * It never reached the server: created and deleted before any send, deleted after the server
+   * refused the create, or taken back with `withdraw` while its submit was still waiting.
    */
   | { kind: "dropped" }
   /** The server refused it. Nothing is queued; `error` is what the send threw. */
@@ -301,6 +338,7 @@ export type Outcome<S> =
 
 /** What the outbox needs from the outside. Injected so tests need no network or IndexedDB. */
 export interface OutboxPorts<P, S extends { version: number }> {
+  /** Where the queue is kept. */
   store: OutboxStore<P, S>
   /**
    * Sends one command over the connection with the idempotency key. One try; the outbox retries.
@@ -352,11 +390,42 @@ export interface OutboxPorts<P, S extends { version: number }> {
    */
   onAbandoned?(entry: OutboxEntry<P, S>, reason: AbandonReason): void | Promise<void>
   /**
+   * Told when `onAbandoned` throws or rejects, with the create it was told about. The caller's
+   * own change still resolves: the queue is consistent, but what refers to the create may not
+   * have been removed. Defaults to `console.error`. When `onError` itself throws or rejects, that
+   * is logged with `console.error` and the change still resolves.
+   */
+  onError?(
+    error: unknown,
+    abandoned: { entry: OutboxEntry<P, S>; reason: AbandonReason },
+  ): void
+  /**
    * What `submit` and `keepMine` run to send after queuing. Defaults to this outbox's `flush`. A
    * group of outboxes sets it to flush the whole group in order, so a write made online goes
    * through the same flush as the queue.
    */
   flushQueues?(): Promise<void>
+  /** Tells the other tabs that share the store about every change: see {@link OutboxChannel}. */
+  channel?: OutboxChannel
+}
+
+/**
+ * Tells the other tabs of a browser that the outbox queue they share changed: the part of a
+ * `BroadcastChannel` the outbox uses, so a real one fits as it is,
+ * `new BroadcastChannel("outbox:" + userId)`. After every write to the store the outbox posts one
+ * message; any message from another tab makes it run `reload`, which waits for the lock the
+ * writing tab holds, reads the settled queue and tells the subscribers. A reload never posts, so
+ * two tabs cannot ping-pong. The message's content is ignored: whatever arrives costs one read of
+ * the store and nothing else. A reload that fails is logged with `console.error`.
+ *
+ * The app owns the channel: it opens one per queue (per user and collection) and closes it on
+ * sign-out. Without it, each tab's subscribers hear only that tab's writes.
+ */
+export interface OutboxChannel {
+  /** Called with no meaningful content after every write to the store. */
+  postMessage(message: unknown): void
+  /** The outbox registers one `message` listener when it is created. */
+  addEventListener(type: "message", listener: () => void): void
 }
 
 /**
@@ -364,9 +433,9 @@ export interface OutboxPorts<P, S extends { version: number }> {
  * - `withdrawn`: the person took it back (`withdraw`);
  * - `dropped`: the entity was deleted before any send, so the two cancelled out;
  * - `discarded`: the server refused it and the person chose the server's side (`useTheirs`) or
- *   deleted the entity while the server holds no such entity, or a change that stood alone was refused (`submit` answered
- *   `failed`). When the refusal carried the server's entity (the id is taken), the entity exists
- *   and nothing is reported.
+ *   deleted the entity while the server holds no such entity, or a change that stood alone was
+ *   refused (`submit` answered `failed`). When the refusal carried the server's entity (the id is
+ *   taken), the entity exists and nothing is reported.
  */
 export type AbandonReason = "withdrawn" | "dropped" | "discarded"
 
@@ -439,7 +508,8 @@ export interface Outbox<P, S extends { version: number }> {
    * Takes back the latest change and resolves `true`. When that change was merged into an earlier
    * waiting write (an edit, then a delete), only the delete is taken back and the edit stays
    * queued, as it was, key included. Each call takes back one more merged change. Otherwise the
-   * entry is removed and will never be sent.
+   * entry is removed and will never be sent, and a `submit` of it still waiting (made without
+   * awaiting) resolves `dropped`.
    * Resolves `false`, changing nothing, when there is nothing to take back or it cannot be: the
    * entry's send was started (its outcome may be unknown, so the server may have it) or it is a
    * conflict (settle it with `keepMine` or `useTheirs`). A create that was deleted before any send
@@ -468,6 +538,8 @@ export function createOutbox<P, S extends { version: number }>(
   const now = ports.now ?? (() => new Date().toISOString())
   const messages = { ...DEFAULT_MESSAGES, ...ports.messages }
   const locked = ports.lock
+  const reportError = ports.onError ??
+    ((error: unknown) => console.error(`realtime: an outbox onAbandoned listener threw`, error))
   type Entry = OutboxEntry<P, S>
   let current: readonly Entry[] = []
   const listeners = new Set<(entries: readonly Entry[]) => void>()
@@ -490,8 +562,8 @@ export function createOutbox<P, S extends { version: number }>(
         // The caller's own change is done: a failing listener must not turn it into a rejection.
         try {
           await ports.onAbandoned?.(next.entry, next.reason)
-        } catch (_listenerFailed) {
-          // The listener owns its recovery; the queue itself is consistent.
+        } catch (error) {
+          callListener(`the outbox onError`, reportError, error, next)
         }
       }
     }
@@ -526,14 +598,24 @@ export function createOutbox<P, S extends { version: number }>(
     return all
   }
 
+  // Another tab wrote to the shared store. The message itself is ignored (any one costs one read),
+  // and this reload never posts, so tabs cannot answer each other forever.
+  ports.channel?.addEventListener("message", () => {
+    stepped(reload).catch((error) =>
+      console.error("realtime: an outbox reload after another tab's change failed", error)
+    )
+  })
+
   async function save(entry: Entry): Promise<Entry> {
     const saved = await store.putEntry(entry)
+    ports.channel?.postMessage("changed")
     await reload()
     return saved
   }
 
   async function drop(seq: number): Promise<void> {
     await store.removeEntry(seq)
+    ports.channel?.postMessage("changed")
     await reload()
   }
 
@@ -604,6 +686,8 @@ export function createOutbox<P, S extends { version: number }>(
       if (!mayHaveReachedServer(existing)) {
         await drop(existing.seq!)
         abandoned.push({ entry: existing, reason: "dropped" })
+        // A submit of the create still waiting (made without awaiting) is told it was dropped too.
+        settle(existing.seq!, { kind: "dropped" })
         return null
       }
       // The create may have reached the server, so the entity may exist there: delete version 1.
@@ -847,6 +931,8 @@ export function createOutbox<P, S extends { version: number }>(
         if (entry.truncated) return false
         await drop(entry.seq!)
         if (entry.kind === "create") abandoned.push({ entry, reason: "withdrawn" })
+        // A submit of this change still waiting (made without awaiting) is told it was dropped.
+        settle(entry.seq!, { kind: "dropped" })
         return true
       }
       // An edit was merged into the entry: take back that edit only, and keep the write before it

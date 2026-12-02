@@ -204,6 +204,22 @@ Deno.test("crypto: fromHexKey accepts exactly 64 hex characters and round-trips"
   assertEquals(await fromUpperHex.decrypt(await fromHex.encrypt(payload)), payload)
 })
 
+Deno.test("crypto: fromHexKey reads what AES-256-GCM sealed with the decoded key bytes", async () => {
+  // The key bytes are decoded here by hand, so a fromHexKey that decodes, orders or derives its
+  // key in any other way cannot read this ciphertext.
+  const raw = Uint8Array.from(HEX_KEY.match(/../g)!, (pair) => parseInt(pair, 16))
+  const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt"])
+  const iv = new Uint8Array(IV_LENGTH).fill(7)
+  const sealed = new Uint8Array(
+    await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode("pinned")),
+  )
+  const blob = new Uint8Array(iv.length + sealed.length)
+  blob.set(iv)
+  blob.set(sealed, iv.length)
+
+  assertEquals(await CryptoService.fromHexKey(HEX_KEY).decrypt(encodeBase64(blob)), "pinned")
+})
+
 Deno.test("crypto: fromHexKey rejects a 32-hex-character AES-128 key", () => {
   const aes128 = "0123456789abcdef0123456789abcdef"
   const error = assertThrows(() => CryptoService.fromHexKey(aes128), CryptoError)

@@ -21,9 +21,10 @@
  * `applyChanges` each run in one transaction.
  *
  * ```ts
- * import { createCalDavSync } from "@spy4x/caldav/sync"
+ * import { type CalDavSyncTransport, createCalDavSync } from "@spy4x/caldav/sync"
  * import { createIndexedDbCalDavCache } from "@spy4x/caldav/indexeddb"
  *
+ * declare const userId: string, transport: CalDavSyncTransport // a CalDAV client, or a relay
  * const cache = createIndexedDbCalDavCache({ name: `caldav:${userId}` })
  * const sync = createCalDavSync(transport, cache)
  * ```
@@ -89,7 +90,9 @@ export interface IndexedDbCalDavCacheCustomOptions<T extends CachedObject>
 
 /** Thrown when the cache cannot be opened: IndexedDB missing, blocked or refused (private window). */
 export class IndexedDbUnavailableError extends Error {
+  /** Always `"IndexedDbUnavailableError"`, so a caught error can be told apart by name. */
   override name = `IndexedDbUnavailableError`
+  /** Makes the error; pass the browser's own error as `options.cause`. */
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
   }

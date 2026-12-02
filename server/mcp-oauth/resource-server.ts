@@ -18,6 +18,9 @@ export const PROTECTED_RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-re
 /** Longest access token the verifier will look up. Ours are 43 characters. */
 const MAX_TOKEN_LENGTH = 512
 
+/** The content type Hono's `c.text` sets, so the guard's response stays as it was. */
+const TEXT_PLAIN = "text/plain; charset=UTF-8"
+
 /**
  * The canonical form of a resource URL (RFC 8707, as the MCP spec uses it): parsed by `URL`, so
  * scheme and host are lower case and a default port is dropped, and without the trailing `/` of a
@@ -106,14 +109,19 @@ export interface ResourceServerOptions {
 
 /** The protected resource metadata document (RFC 9728). */
 export interface ProtectedResourceMetadata {
+  /** The canonical resource URL. */
   resource: string
+  /** The issuer URLs of the authorization servers whose tokens it accepts. */
   authorization_servers: string[]
+  /** `["header"]`: the token goes in the `Authorization` header. */
   bearer_methods_supported: string[]
+  /** The scopes the resource understands, when it names them. */
   scopes_supported?: string[]
 }
 
 /** Hono variables the guard sets. */
 export interface ResourceGuardEnv {
+  /** The variables `c.get` reads. */
   Variables: {
     /** The grant behind the request's access token. */
     oauth: VerifiedAccessToken
@@ -132,6 +140,26 @@ export interface ResourceServer {
   metadata: ProtectedResourceMetadata
   /** Serves the document as JSON. */
   metadataHandler: Handler
+  /**
+   * The guard's check for a server that is not Hono: takes a standard `Request` and returns the
+   * grant behind its token, or the `401` response to send, with the same status, challenge and
+   * body as {@link ResourceServer.guard}. The guard is built on it, so both share one rule. It
+   * rejects when the token verifier throws, so the caller answers that as a server error.
+   *
+   * ```ts
+   * declare const rs: ResourceServer // from createResourceServer
+   * // The app's MCP handler, given the grant.
+   * declare function handleMcp(request: Request, token: VerifiedAccessToken): Promise<Response>
+   *
+   * const handler = async (request: Request) => {
+   *   if (new URL(request.url).pathname === rs.metadataPath) return Response.json(rs.metadata)
+   *   const result = await rs.authenticate(request)
+   *   if ("response" in result) return result.response
+   *   return handleMcp(request, result.token)
+   * }
+   * ```
+   */
+  authenticate(request: Request): Promise<{ token: VerifiedAccessToken } | { response: Response }>
   /** Refuses a request without a valid token for this resource; sets `c.var.oauth` otherwise. */
   guard: MiddlewareHandler<ResourceGuardEnv>
 }
@@ -141,14 +169,23 @@ export interface ResourceServer {
  * `metadataPath` and the guard in front of the MCP endpoint:
  *
  * ```ts
+ * import { Hono } from "hono"
+ *
+ * // The issuer's URL, and `verifier` from its authorization server (or createAccessTokenVerifier).
+ * declare const issuer: string, verifier: AccessTokenVerifier
+ *
+ * // Typed with ResourceGuardEnv, so handlers behind the guard read the grant as `c.var.oauth`.
+ * const app = new Hono<ResourceGuardEnv>()
  * const rs = createResourceServer({ resource: "https://mcp.example.com/mcp", issuer, verifier })
  * app.get(rs.metadataPath, rs.metadataHandler)
  * app.use("/mcp", rs.guard)
+ * app.post("/mcp", (c) => c.json({ client: c.var.oauth.clientId }))
  * ```
  *
  * A request with no token gets `401` and `WWW-Authenticate: Bearer resource_metadata="…"`; one
  * with an unknown, expired or other-resource token gets the same plus `error="invalid_token"`.
- * The token is read from the `Authorization` header only, never from the query string.
+ * The token is read from the `Authorization` header only, never from the query string. A server
+ * that is not Hono makes the same check with {@link ResourceServer.authenticate}.
  *
  * @throws {TypeError} When `resource` or `issuer` is not a valid resource URL.
  */
@@ -173,19 +210,29 @@ export function createResourceServer(options: ResourceServerOptions): ResourceSe
     "Bearer " + (error ? `error="${error}", ` : "") + `resource_metadata="${metadataUrl}"` +
     scopeParam
 
-  const guard: MiddlewareHandler<ResourceGuardEnv> = async (c, next) => {
-    const token = bearerTokenFromHeaders(c.req.raw.headers)
+  const authenticate = async (
+    request: Request,
+  ): Promise<{ token: VerifiedAccessToken } | { response: Response }> => {
+    const token = bearerTokenFromHeaders(request.headers)
     if (token === undefined) {
-      c.header("WWW-Authenticate", challenge())
       // RFC 6750 section 3.1: a request that carries no credentials gets no error code.
-      return c.text("Authentication required", 401)
+      const headers = { "WWW-Authenticate": challenge(), "Content-Type": TEXT_PLAIN }
+      return { response: new Response("Authentication required", { status: 401, headers }) }
     }
     const verified = await options.verifier.verify(token)
     if (verified === undefined || verified.resource !== resource) {
-      c.header("WWW-Authenticate", challenge("invalid_token"))
-      return c.json({ error: "invalid_token", error_description: "Token invalid or expired" }, 401)
+      const body = { error: "invalid_token", error_description: "Token invalid or expired" }
+      const headers = { "WWW-Authenticate": challenge("invalid_token") }
+      return { response: Response.json(body, { status: 401, headers }) }
     }
-    c.set("oauth", verified)
+    return { token: verified }
+  }
+
+  const guard: MiddlewareHandler<ResourceGuardEnv> = async (c, next) => {
+    const result = await authenticate(c.req.raw)
+    // Through `newResponse`, so headers earlier middleware set with `c.header` still apply.
+    if ("response" in result) return c.newResponse(result.response.body, result.response)
+    c.set("oauth", result.token)
     await next()
   }
 
@@ -195,6 +242,7 @@ export function createResourceServer(options: ResourceServerOptions): ResourceSe
     metadataUrl,
     metadata,
     metadataHandler: (c) => c.json(metadata),
+    authenticate,
     guard,
   }
 }

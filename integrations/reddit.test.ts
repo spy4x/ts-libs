@@ -95,6 +95,36 @@ Deno.test("refuses an address that is not a Reddit post without a request", asyn
   assertEquals(calls.length, 0)
 })
 
+Deno.test("reads a post whose id is given in upper case", async () => {
+  for (const id of ["1ABC2D", "T3_1ABC2D", "t3_1Abc2d"]) {
+    const { calls, fetcher } = stub(() => json(listing(post("1abc2d"))))
+    const result = await readRedditPostResults({ id, userAgent: AGENT, fetch: fetcher })
+    assertEquals(result.output?.score, 41, id)
+    assertEquals(calls[0].url, "https://www.reddit.com/by_id/t3_1abc2d.json", id)
+  }
+})
+
+Deno.test("refuses an id that is not base 36 or is too long, without a request", async () => {
+  const { calls, fetcher } = stub(() => json(listing(post("1abc2d"))))
+  for (const id of ["", "t3_", "1abc/2d", "1abc2d.json?x", "a".repeat(17), "t1_1abc2d"]) {
+    const result = await readRedditPostResults({ id, userAgent: AGENT, fetch: fetcher })
+    assertStringIncludes(result.error, "id must be a base-36 Reddit post id", id)
+  }
+  assertEquals(calls.length, 0)
+})
+
+Deno.test("fails on a post whose permalink is not a subreddit path", async () => {
+  for (const permalink of ["//evil.example/r/x", "https://evil.example/", "/user/x/"]) {
+    const { fetcher } = stub(() => json(listing(post("1abc2d", { permalink }))))
+    const result = await findRedditPostsByUrl({
+      url: "https://a.example/",
+      userAgent: AGENT,
+      fetch: fetcher,
+    })
+    assertEquals(result.success, false, permalink)
+  }
+})
+
 Deno.test("answers null when Reddit lists no such post", async () => {
   const { fetcher } = stub(() => json(listing()))
   const result = await readRedditPostResults({ id: "1abc2d", userAgent: AGENT, fetch: fetcher })
@@ -122,6 +152,16 @@ Deno.test("reports a 403 plainly and does not retry it", async () => {
   assertEquals(result.success, false)
   assertStringIncludes(result.error, "reddit answered HTTP 403: Reddit refuses unauthenticated")
   assertEquals(calls.length, 1)
+})
+
+Deno.test("keeps the text of an error reply out of the message", async () => {
+  const marker = "PROVIDER-TEXT-7f3a"
+  const { fetcher } = stub(() => json({ error: marker, message: marker }, 403))
+  const result = await readRedditPostResults({ id: "1abc2d", userAgent: AGENT, fetch: fetcher })
+  assertEquals(
+    result.error,
+    "reddit answered HTTP 403: Reddit refuses unauthenticated reads from this host or user agent",
+  )
 })
 
 Deno.test("retries a 429 after Retry-After and stops after three attempts", async () => {

@@ -359,6 +359,77 @@ describe("MemoryLockoutStore full store", () => {
   })
 })
 
+/**
+ * A full store reuses the oldest counter with a zero count and no lock. Each test fills the store,
+ * then shows through the subject a new one replaces which counters it may reuse.
+ */
+describe("MemoryLockoutStore reused counters", () => {
+  it("reuses a newly tracked counter first, before any that counts a failure", async () => {
+    const { store } = open({ maxEntries: 2 })
+    store.track("fresh")
+    await store.update("counting", () => ({ failures: 1, lockedUntil: null, lastFailureAt: T0 }))
+    store.track("new")
+    expect(store.get("fresh")).toBeUndefined()
+    expect(store.get("counting")?.failures).toBe(1)
+    expect(store.get("new")?.failures).toBe(0)
+    expect(store.size).toBe(2)
+  })
+
+  it("never reuses a counter once it gains a failure or a lock", async () => {
+    const { store } = open({ maxEntries: 3 })
+    store.track("counting")
+    store.track("locked")
+    store.track("idle")
+    await store.update("counting", () => ({ failures: 1, lockedUntil: null, lastFailureAt: T0 }))
+    await store.update("locked", () => ({
+      failures: 3,
+      lockedUntil: T0 + 30_000,
+      lastFailureAt: T0,
+    }))
+    store.track("new")
+    expect(store.get("idle")).toBeUndefined()
+    expect(store.get("counting")?.failures).toBe(1)
+    expect(store.get("locked")?.lockedUntil).toBe(T0 + 30_000)
+    expect(store.size).toBe(3)
+  })
+
+  it("reuses a counter refunded back to zero after the ones idle before it", async () => {
+    const { store, lockout } = open({ maxEntries: 2 })
+    store.track("a")
+    store.track("b")
+    // The check counts "a" up; the correct secret refunds it back to zero.
+    expect(await lockout.begin("a")).toBe(0)
+    expect(store.get("a")?.failures).toBe(1)
+    await lockout.refund("a")
+    expect(store.get("a")?.failures).toBe(0)
+    store.track("c")
+    expect(store.get("b")).toBeUndefined()
+    expect(store.get("a")?.failures).toBe(0)
+    store.track("d")
+    expect(store.get("a")).toBeUndefined()
+    expect(store.get("c")?.failures).toBe(0)
+    expect(store.size).toBe(2)
+  })
+
+  it("never reuses a counter that the sweep or an earlier new subject already dropped", () => {
+    const { clock, store } = open({ maxEntries: 2 })
+    store.track("swept")
+    clock.at += QUIET_MS
+    expect(store.sweep()).toBe(1)
+    store.track("a")
+    store.track("b")
+    // The swept counter is gone, so making room for "c" must drop a held one.
+    store.track("c")
+    expect(store.get("a")).toBeUndefined()
+    expect(store.size).toBe(2)
+    // "a" is gone too, so "d" takes the slot of "b".
+    store.track("d")
+    expect(store.get("b")).toBeUndefined()
+    expect(store.get("c")?.failures).toBe(0)
+    expect(store.size).toBe(2)
+  })
+})
+
 describe("MemoryLockoutStore options", () => {
   it("refuses a sweep with createMissing: false, where a dropped subject is not counted", () => {
     expect(() => new MemoryLockoutStore({ createMissing: false, quietResetMs: 1000 })).toThrow(

@@ -205,19 +205,29 @@ export interface AuthorizationServerOptions {
 
 /** The authorization server metadata document (RFC 8414). */
 export interface AuthorizationServerMetadata {
+  /** The server's issuer URL. */
   issuer: string
+  /** Where the client sends the browser to authorize. */
   authorization_endpoint: string
+  /** Where the client exchanges a code or refresh token for tokens. */
   token_endpoint: string
   /** The RFC 7009 revocation endpoint, {@link REVOKE_PATH}. */
   revocation_endpoint: string
   /** `["none"]`: only public clients revoke, with no client authentication. */
   revocation_endpoint_auth_methods_supported: string[]
+  /** `["code"]`. */
   response_types_supported: string[]
+  /** `authorization_code` and `refresh_token`. */
   grant_types_supported: string[]
+  /** `["S256"]`: PKCE with SHA-256 only. */
   code_challenge_methods_supported: string[]
+  /** `["none"]`: public clients, with no client authentication. */
   token_endpoint_auth_methods_supported: string[]
+  /** `true`: a client id may be the URL of its metadata document. */
   client_id_metadata_document_supported: boolean
+  /** `true`: the authorization response carries `iss` (RFC 9207). */
   authorization_response_iss_parameter_supported: boolean
+  /** The scopes a client may ask for, when the server names them. */
   scopes_supported?: string[]
 }
 

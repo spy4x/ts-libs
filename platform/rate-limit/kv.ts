@@ -75,6 +75,7 @@ export class RateLimitStoreOverKv implements RateLimitStore {
   private readonly keyPrefix: string
   private readonly clock: NowFn
 
+  /** Creates a store over the key-value backend `options.backend`. */
   constructor(options: KvStoreOptions) {
     this.backend = options.backend
     this.keyPrefix = options.keyPrefix ?? "ratelimit"

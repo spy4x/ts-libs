@@ -120,10 +120,10 @@ export function contentTypeFor(path: string): string {
 function isSafeSegment(segment: string): boolean {
   if (segment === "" || segment === "." || segment === "..") return false
   if (segment.includes("\\")) return false
-  // Control characters, including NUL, never appear in a real filename and are
-  // how a truncated path string is smuggled past a later check.
+  // Control characters, C0 with NUL, DEL and C1, never appear in a real filename
+  // and are how a truncated path string is smuggled past a later check.
   // deno-lint-ignore no-control-regex
-  return !/[\u0000-\u001f\u007f]/.test(segment)
+  return !/[\u0000-\u001f\u007f-\u009f]/.test(segment)
 }
 
 /**
@@ -156,7 +156,7 @@ export function resolveStaticPath(requestPath: string, root: string): StaticPath
 
   if (decoded.includes("\\")) return { ok: false, reason: "backslash" }
   // deno-lint-ignore no-control-regex
-  if (/[\u0000-\u001f\u007f]/.test(decoded)) {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(decoded)) {
     return { ok: false, reason: "control_character" }
   }
 
@@ -193,6 +193,7 @@ export function isPathInsideRoot(candidate: string, root: string): boolean {
 
 /** Statistics the adapter needs from a filesystem entry. */
 export interface StaticFileInfo {
+  /** Whether the entry is a regular file: a directory or anything else is not served. */
   isFile: boolean
 }
 
@@ -481,6 +482,8 @@ let nodeFsModule: Promise<NodeFs> | undefined
 /**
  * Load `node:fs/promises` on the first call, with a specifier the type checker does not resolve,
  * as `@spy4x/platform/server/runtime-fs` does, so a Deno program never pulls in Node's types.
+ * `deno publish` warns that it cannot analyze this import; that is expected and harmless, since a
+ * `node:` specifier needs no rewriting, and Deno has no comment that silences the warning.
  */
 const nodeFs = (): Promise<NodeFs> =>
   nodeFsModule ??= import(["node", "fs/promises"].join(":")) as Promise<NodeFs>
@@ -668,7 +671,8 @@ function windowStream(
  *   play a video; a range past the end is `416` with a `Content-Range` that names the size. A malformed
  *   header, or one asking for several ranges, gets the whole file. An `If-Range` other than the
  *   current `Last-Modified` also gets the whole file: the `ETag` is weak, which `If-Range` never
- *   matches.
+ *   matches. A file replaced between the two opens a range needs gets the whole new file. `HEAD`
+ *   ignores `Range` and `If-Range`, as RFC 9110 defines ranges for `GET` only.
  * - **Validators.** With a modification time from the `StaticFs`, the response carries a weak
  *   `ETag` (size and time) and `Last-Modified`; a matching `If-None-Match`, or without one an
  *   `If-Modified-Since` no older than the file, is answered `304` with no body.
@@ -683,6 +687,10 @@ function windowStream(
  *
  * @example
  * ```ts
+ * import { Hono } from "hono"
+ * import { serveFile } from "@spy4x/server/static"
+ *
+ * const app = new Hono()
  * app.get("/video/:file", async (c) =>
  *   await serveFile(c.req.raw, `./video/${c.req.param("file")}`) ?? c.notFound())
  * ```
@@ -719,11 +727,13 @@ export async function serveFile(
     return new Response(null, { status: 304, headers })
   }
 
-  const ifRange = request.headers.get("If-Range")
-  // If-Range compares strongly (RFC 9110 13.1.5), so the weak ETag never matches it.
-  const rangeAllowed = ifRange === null || (mtime !== null && ifRange === mtime.toUTCString())
-  const range = rangeAllowed ? parseRange(request.headers.get("Range"), size) : undefined
   const isHead = request.method === "HEAD"
+  const ifRange = request.headers.get("If-Range")
+  // Range applies to GET only (RFC 9110 14.2), so HEAD gets the whole file's headers.
+  // If-Range compares strongly (RFC 9110 13.1.5), so the weak ETag never matches it.
+  const rangeAllowed = !isHead &&
+    (ifRange === null || (mtime !== null && ifRange === mtime.toUTCString()))
+  const range = rangeAllowed ? parseRange(request.headers.get("Range"), size) : undefined
 
   if (range === "unsatisfiable") {
     handle.close()
@@ -743,16 +753,24 @@ export async function serveFile(
   const length = range.end - range.start + 1
   headers.set("Content-Length", String(length))
   headers.set("Content-Range", `bytes ${range.start}-${range.end}/${size}`)
-  if (isHead) {
-    handle.close()
-    return new Response(null, { status: 206, headers })
-  }
   let source = handle
   let skip = range.start
   if (range.start > 0 && fs.openAt) {
     handle.close()
     const moved = await fs.openAt(path, range.start).catch(() => null)
-    if (!moved) return undefined
+    if (
+      !moved || moved.size !== size ||
+      (moved.mtime?.getTime() ?? null) !== (mtime?.getTime() ?? null)
+    ) {
+      // Replaced since the first open: the range and headers describe the old file, so answer
+      // with the whole new one instead of a body shorter than its Content-Length. A failed
+      // `openAt` (the new file is shorter than `start`) does the same; a file that is gone by
+      // now is `undefined` from that whole-file open, for the caller's 404.
+      moved?.close()
+      const whole = new Headers(request.headers)
+      whole.delete("Range")
+      return await serveFile(new Request(request, { headers: whole }), path, options)
+    }
     source = moved
     skip = 0
   }

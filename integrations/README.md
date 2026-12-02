@@ -9,13 +9,15 @@ client is a thin `fetch` wrapper with an injectable transport.
 deno add jsr:@spy4x/integrations
 ```
 
-Runs on: server (Deno).
+Runs on: server.
 
 ## Modules
 
 Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 
 - [`@spy4x/integrations`](mod.ts): Outbound integration clients and inbound webhook verification.
+  It leaves out the Web Push modules (`push`, `push-file-store`, `push-reminders`), which load
+  `@negrel/webpush` and a file store, and `telegram`: import those by their own path.
 - [`@spy4x/integrations/webhooks`](webhooks.ts): Inbound webhook verification.
 - [`@spy4x/integrations/ntfy`](ntfy.ts): Ntfy push client — failure-only, retrying, header-safe.
 - [`@spy4x/integrations/healthchecks`](healthchecks.ts): Healthchecks.io dead-man's-switch client.
@@ -29,7 +31,7 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/integrations/share-results`](share-results.ts): The numbers a channel reports for one shared copy of a post, in one shape for every channel.
 - [`@spy4x/integrations/reddit`](reddit.ts): Reddit: read how a submitted post did, and find the posts that link to an address.
 - [`@spy4x/integrations/hackernews`](hackernews.ts): Hacker News: read how a story did, and find the stories that link to an address.
-- [`@spy4x/integrations/umami`](umami.ts): A small client for a self-hosted Umami (v3).
+- [`@spy4x/integrations/umami`](umami.ts): A small client for a self-hosted Umami (v3): short links, a website's numbers, and its goals and funnels kept as code.
 - [`@spy4x/integrations/push`](push.ts): Web Push sender.
 - [`@spy4x/integrations/push-file-store`](push-file-store.ts): A push subscription store for an app with no database.
 - [`@spy4x/integrations/push-reminders`](push-reminders.ts): The glue between a reminder runner and a Web Push sender.

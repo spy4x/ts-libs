@@ -4,8 +4,12 @@
  * Intents, Charges, Refunds, webhook events) do not justify a large npm dependency.
  *
  * - **API version.** Every request sends {@link STRIPE_API_VERSION}. A webhook payload follows the
- *   version of the webhook endpoint, not of the request, so set the endpoint in Stripe's dashboard
- *   to the same version.
+ *   version of the webhook endpoint, not of the request, so the endpoint must be on the same major
+ *   release (any `….endive` version). A monthly version of that release has no breaking change and
+ *   is accepted. Stripe's dashboard offers only the account's default or the latest version; for
+ *   an older exact one, create the endpoint through Stripe's API with `api_version` set. A
+ *   subscription or payment event on another major release, or with no version, is refused as
+ *   `malformed_payload`, naming both.
  * - **Webhooks.** `Stripe-Signature` is checked by `verifyWebhookRequest` from
  *   `@spy4x/integrations/webhooks`, constant-time, with a five-minute window. The body is parsed
  *   only after the signature passes. A delivery that arrives twice inside the window passes twice:
@@ -59,8 +63,11 @@ export const STRIPE_SIGNATURE_HEADER: CombinedSignatureHeader = {
 export interface StripeBillingOptions {
   /** Secret API key (`sk_…` or a restricted `rk_…`). Required. */
   secretKey: string
-  /** The webhook endpoint's signing secret (`whsec_…`). Required. */
-  webhookSecret: string
+  /**
+   * The webhook endpoint's signing secret (`whsec_…`). A process that never calls `parseEvent`, such
+   * as a worker, may leave it out; `parseEvent` then answers `invalid_secret`.
+   */
+  webhookSecret?: string
   /**
    * The app's plans and their Stripe price IDs. At least one; no price twice, and a plan twice only
    * with a different {@link PlanRef.period} on each listing.
@@ -143,6 +150,7 @@ const checkoutRequestSchema = type({
   "quantity?": "number.integer > 0",
   "trialDays?": "number.integer > 0",
   "trialWithoutPaymentMethod?": "boolean",
+  "allowPromotionCodes?": "boolean",
   "idempotencyKey?": "0 < string <= 255",
 })
 
@@ -161,7 +169,8 @@ const IDEMPOTENCY_KEY = "0 < string <= 255"
 /** A payment intent or a charge: the two things Stripe's Refunds endpoint refunds. */
 const PAYMENT_ID = /^(pi|ch)_[A-Za-z0-9_]+$/
 
-const lastPaymentRequestSchema = type({ subscriptionId: STRIPE_ID })
+/** A request that names one subscription: `readSubscription`'s and `readLastPayment`'s. */
+const subscriptionIdSchema = type({ subscriptionId: STRIPE_ID })
 
 const refundRequestSchema = type({
   paymentId: PAYMENT_ID,
@@ -198,6 +207,7 @@ const eventSchema = type({
   id: "string > 0",
   type: "string > 0",
   created: "number.integer >= 0",
+  "api_version?": "string | null",
   data: { object: "object" },
 })
 
@@ -206,6 +216,7 @@ const stripeSubscriptionSchema = type({
   customer: "string > 0",
   status: "string",
   cancel_at_period_end: "boolean",
+  "cancel_at?": "number.integer | null",
   trial_end: "number.integer | null",
   "metadata?": "Record<string, string> | null",
   items: {
@@ -322,6 +333,12 @@ const PAYMENT_EVENTS = new Map<string, BillingEventType>(Object.entries({
   "invoice.payment_failed": BillingEventType.PaymentFailed,
 }))
 
+/**
+ * The major release name of a Stripe API version, the part after the dot (`endive` in
+ * `2026-09-30.endive`), or `""` for a version from before release names (`2024-06-20`).
+ */
+const majorRelease = (version: string): string => version.split(".")[1] ?? ""
+
 const fromSeconds = (seconds: number | null | undefined): Date | null =>
   seconds === null || seconds === undefined ? null : new Date(seconds * 1000)
 
@@ -392,13 +409,15 @@ const checkoutForm = (request: CheckoutRequest, priceId: string): URLSearchParam
     form.set("payment_method_collection", "if_required")
     form.set("subscription_data[trial_settings][end_behavior][missing_payment_method]", "cancel")
   }
+  if (request.allowPromotionCodes === true) form.set("allow_promotion_codes", "true")
   return form
 }
 
 /**
  * A Stripe {@link BillingProvider}.
  *
- * Throws when `secretKey` or `webhookSecret` is missing or blank, or when `plans` is empty, lacks
+ * Throws when `secretKey` is missing or blank, when `webhookSecret` is given but blank or not a
+ * string (left out is allowed), or when `plans` is empty, lacks
  * an ID, has an unknown period, maps a price twice, or lists a plan twice without a different period
  * on each listing: each is a configuration error to catch at start-up, not on a customer's checkout.
  * Every other failure is a returned result. It has every optional member of {@link BillingProvider},
@@ -406,7 +425,9 @@ const checkoutForm = (request: CheckoutRequest, priceId: string): URLSearchParam
  */
 export function createStripeBilling(options: StripeBillingOptions): Required<BillingProvider> {
   const secretKey = requireSecret(options?.secretKey, "secretKey")
-  const webhookSecret = requireSecret(options.webhookSecret, "webhookSecret")
+  const webhookSecret = options.webhookSecret === undefined
+    ? undefined
+    : requireSecret(options.webhookSecret, "webhookSecret")
   const plans = checkedPlans(options.plans)
   const doFetch = options.fetch ?? globalThis.fetch
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
@@ -526,6 +547,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         ...(plan?.period === undefined ? {} : { period: plan.period }),
         currentPeriodEnd: fromSeconds(item?.current_period_end),
         cancelAtPeriodEnd: stripe.cancel_at_period_end,
+        cancelAt: fromSeconds(stripe.cancel_at),
         trialEnd: fromSeconds(stripe.trial_end),
         quantity: item?.quantity ?? null,
         reference: typeof reference === "string" && reference !== "" ? reference : null,
@@ -697,8 +719,23 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       return after
     },
 
+    async readSubscription(request) {
+      const checked = subscriptionIdSchema(request)
+      if (checked instanceof type.errors) {
+        return failure("invalid_request", `subscription request: ${checked.summary}`)
+      }
+      const path = `/subscriptions/${checked.subscriptionId}`
+      const answer = await send("GET", path, undefined, undefined)
+      if (!answer.ok) return answer
+      const subscription = toSubscription(answer.value)
+      if (!subscription.ok) {
+        return failure("malformed_response", `Stripe's subscription: ${subscription.error}`)
+      }
+      return subscription
+    },
+
     async readLastPayment(request) {
-      const checked = lastPaymentRequestSchema(request)
+      const checked = subscriptionIdSchema(request)
       if (checked instanceof type.errors) {
         return failure("invalid_request", `last payment request: ${checked.summary}`)
       }
@@ -840,6 +877,13 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     },
 
     async parseEvent(rawBody, headers): Promise<ParseEventResult> {
+      if (webhookSecret === undefined) {
+        return {
+          ok: false,
+          reason: "invalid_secret",
+          message: "this provider was created without a webhook secret",
+        }
+      }
       // Nothing reads the body before this line: an unverified payload is never parsed.
       const verified = await verifyWebhookRequest(rawBody, headers, {
         secret: webhookSecret,
@@ -865,6 +909,23 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       const occurredAt = new Date(event.created * 1000)
 
       const subscriptionType = SUBSCRIPTION_EVENTS.get(event.type)
+      const paymentType = PAYMENT_EVENTS.get(event.type)
+      // Another major release moves fields this adapter reads as optional, so the event would
+      // pass with them silently null. A monthly version of the same release has no breaking
+      // change. Only handled events are checked: the rest parse to `null`.
+      const version = event.api_version ?? null
+      if (
+        (subscriptionType !== undefined || paymentType !== undefined) &&
+        (version === null || majorRelease(version) !== majorRelease(STRIPE_API_VERSION))
+      ) {
+        return malformed(
+          `${event.type}: API version ${JSON.stringify(version)}, expected a ` +
+            `".${
+              majorRelease(STRIPE_API_VERSION)
+            }" version: put the webhook endpoint on that release`,
+        )
+      }
+
       if (subscriptionType !== undefined) {
         const subscription = toSubscription(event.data.object)
         if (!subscription.ok) return malformed(`${event.type}: ${subscription.error}`)
@@ -880,7 +941,6 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         return { ok: true, event: parsed }
       }
 
-      const paymentType = PAYMENT_EVENTS.get(event.type)
       if (paymentType !== undefined) {
         const payment = toPayment(paymentType, event.data.object)
         if (!payment.ok) return malformed(`${event.type}: ${payment.error}`)

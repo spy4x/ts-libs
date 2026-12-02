@@ -917,12 +917,25 @@ describe("createAuthorizationServer", () => {
           expect((await fromAddress(t, id, OWNER_PASSWORD, "203.0.113.9")).status).toBe(302)
         })
 
-        it("answers 500 when the store fails for any reason other than giving up", async () => {
-          for (const method of ["takeAttempt", "releaseAttempt"] as const) {
-            const t = failingStore({ method, error: new Error("disk I/O error") })
-            const id = await newConsent(t)
-            expect((await fromAddress(t, id, OWNER_PASSWORD, "203.0.113.9")).status).toBe(500)
+        it("answers 500 and logs the error when the store fails for any reason other than giving up", async () => {
+          // Hono's default error handler logs the error; the stub keeps that expected stack
+          // trace out of a passing run and proves the error is still reported.
+          const logged: unknown[] = []
+          const consoleError = console.error
+          console.error = (first: unknown) => logged.push(first)
+          try {
+            for (const method of ["takeAttempt", "releaseAttempt"] as const) {
+              const t = failingStore({ method, error: new Error("disk I/O error") })
+              const id = await newConsent(t)
+              expect((await fromAddress(t, id, OWNER_PASSWORD, "203.0.113.9")).status).toBe(500)
+            }
+          } finally {
+            console.error = consoleError
           }
+          expect(logged.map(String)).toEqual([
+            "Error: disk I/O error",
+            "Error: disk I/O error",
+          ])
         })
 
         describe("on Deno KV", () => {

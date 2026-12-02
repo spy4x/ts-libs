@@ -11,9 +11,8 @@
  * `deno.lock` before and after, and a run that changed it fails.
  *
  * The cache lives under `.volumes/denodir/`, which is gitignored, excluded from formatting and
- * linting by the root `exclude`, skipped by `type-check.ts`, and ignored by the `test` task's own
- * `--ignore` list (that flag replaces `exclude` rather than adding to it, so it names `.volumes`
- * itself). The write grant therefore stays as narrow as the integration tier's. The cache is
+ * linting by the root `exclude`, skipped by `type-check.ts`, and kept out of every test run by the
+ * root `test.exclude`. The write grant therefore stays as narrow as the integration tier's. The cache is
  * removed in a `finally`, whether the tasks pass or fail; a run killed by a signal leaves it
  * behind, inside the gitignored folder.
  *
@@ -22,43 +21,64 @@
  *
  * Usage: `deno task check:cold` runs `check`; `deno task check:cold check:all`, or any list of
  * task names, runs each in order against the same empty cache and stops at the first failure.
+ *
+ * `install:frozen` is the one task retried, up to three attempts (`install-retry.ts`, #392): it
+ * only downloads, and a dropped connection fails it. The others are not retried, since a retry
+ * would hide a real failure.
  */
 
-const tasks = Deno.args.length > 0 ? Deno.args : ["check"]
+import { type RetryOptions, runDenoTask, withRetry } from "./install-retry.ts"
 
-const lockfile = "deno.lock"
-const lockfileBefore = await Deno.readTextFile(lockfile)
+/** The task `runTasks` retries: a download, which a network blip can fail. */
+export const retriedTask = "install:frozen"
 
-const cacheRoot = ".volumes/denodir"
-await Deno.mkdir(cacheRoot, { recursive: true })
-const cacheDirectory = await Deno.makeTempDir({ dir: cacheRoot, prefix: "cold." })
-// An absolute path, because `deno task` may change directory for a workspace member.
-const denoDir = await Deno.realPath(cacheDirectory)
-
-let exitCode = 0
-try {
+/**
+ * Runs `tasks` in order through `runTask`, stops at the first failure and returns its exit code,
+ * or 0. Only `retriedTask` goes through `withRetry`.
+ */
+export async function runTasks(
+  tasks: string[],
+  runTask: (task: string) => Promise<number>,
+  retry: RetryOptions = {},
+): Promise<number> {
   for (const task of tasks) {
-    const command = new Deno.Command("deno", {
-      args: ["task", task],
-      env: { CI: "true", DENO_DIR: denoDir },
-      stdin: "null",
-      stdout: "inherit",
-      stderr: "inherit",
-    })
-    const status = await command.spawn().status
-    console.log(`cold ${task}: exit=${status.code}`)
-    if (!status.success) {
-      exitCode = status.code === 0 ? 1 : status.code
-      break
-    }
+    const code = task === retriedTask
+      ? await withRetry(`cold ${task}`, () => runTask(task), retry)
+      : await runTask(task)
+    console.log(`cold ${task}: exit=${code}`)
+    if (code !== 0) return code
   }
-} finally {
-  await Deno.remove(denoDir, { recursive: true })
+  return 0
 }
 
-if (exitCode === 0 && await Deno.readTextFile(lockfile) !== lockfileBefore) {
-  console.error(`cold: ${lockfile} was rewritten by the run. Commit the update or fix the import.`)
-  exitCode = 1
-}
+if (import.meta.main) {
+  const tasks = Deno.args.length > 0 ? Deno.args : ["check"]
 
-Deno.exit(exitCode)
+  const lockfile = "deno.lock"
+  const lockfileBefore = await Deno.readTextFile(lockfile)
+
+  const cacheRoot = ".volumes/denodir"
+  await Deno.mkdir(cacheRoot, { recursive: true })
+  const cacheDirectory = await Deno.makeTempDir({ dir: cacheRoot, prefix: "cold." })
+  // An absolute path, because `deno task` may change directory for a workspace member.
+  const denoDir = await Deno.realPath(cacheDirectory)
+
+  let exitCode = 0
+  try {
+    exitCode = await runTasks(
+      tasks,
+      (task) => runDenoTask(task, { CI: "true", DENO_DIR: denoDir }),
+    )
+  } finally {
+    await Deno.remove(denoDir, { recursive: true })
+  }
+
+  if (exitCode === 0 && await Deno.readTextFile(lockfile) !== lockfileBefore) {
+    console.error(
+      `cold: ${lockfile} was rewritten by the run. Commit the update or fix the import.`,
+    )
+    exitCode = 1
+  }
+
+  Deno.exit(exitCode)
+}

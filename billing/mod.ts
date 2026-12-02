@@ -1,13 +1,16 @@
 /**
  * `@spy4x/billing` — one provider-neutral interface for taking payments: start a checkout, change
  * how many seats a subscription bills, open the customer portal, turn a verified webhook into a
- * {@link BillingEvent}, and the operator actions: read and refund the last payment, give time at
- * no charge, and cancel now or at the period's end. Stripe is the first adapter (`./stripe`).
+ * {@link BillingEvent}, read a subscription as the provider holds it, and the operator actions:
+ * read and refund the last payment, give time at no charge, and cancel now or at the period's end. Stripe is the first adapter (`./stripe`).
  *
  * ```ts
  * import { BillingEventType, createStripeBilling } from "@spy4x/billing"
  * import { readBoundedBody } from "@spy4x/net/bounded-body"
  * import { formatMoney } from "@spy4x/platform/universal/money"
+ *
+ * declare const secretKey: string, webhookSecret: string, account: { id: string }
+ * declare const subscriptionId: string, idempotencyKey: string
  *
  * const billing = createStripeBilling({
  *   secretKey, // read from your own config; the library never reads the environment
@@ -25,22 +28,24 @@
  *
  * // Webhook: pass the raw bytes, never a parsed body. Stripe's events are small; cap the read.
  * // (`readBoundedBody` throws PayloadTooLargeError past the cap: answer it with a 413.)
- * const raw = await readBoundedBody(request, { maxBytes: 512 * 1024 })
- * const parsed = await billing.parseEvent(raw, request.headers)
- * if (!parsed.ok && parsed.reason !== "malformed_payload") {
- *   return new Response(null, { status: 400 }) // not signed by Stripe with this secret: refuse it
- * }
- * if (!parsed.ok) {
- *   // Signed by Stripe, but in a shape this package cannot read, most often because the webhook
- *   // endpoint uses another API version. Log it and answer 2xx: a 4xx makes Stripe retry for days.
- *   console.error(parsed.message)
+ * async function handleWebhook(request: Request): Promise<Response> {
+ *   const raw = await readBoundedBody(request, { maxBytes: 512 * 1024 })
+ *   const parsed = await billing.parseEvent(raw, request.headers)
+ *   if (!parsed.ok && parsed.reason !== "malformed_payload") {
+ *     return new Response(null, { status: 400 }) // not signed by Stripe with this secret: refuse it
+ *   }
+ *   if (!parsed.ok) {
+ *     // Signed by Stripe, but in a shape this package cannot read, most often because the webhook
+ *     // endpoint uses another API version. Log it and answer 2xx: a 4xx makes Stripe retry for days.
+ *     console.error(parsed.message)
+ *     return new Response(null, { status: 200 })
+ *   }
+ *   if (parsed.event?.type === BillingEventType.PaymentSucceeded) {
+ *     const { amount, currency, decimals } = parsed.event.payment
+ *     formatMoney(amount, currency, "en", { decimals })
+ *   }
  *   return new Response(null, { status: 200 })
  * }
- * if (parsed.event?.type === BillingEventType.PaymentSucceeded) {
- *   const { amount, currency, decimals } = parsed.event.payment
- *   formatMoney(amount, currency, "en", { decimals })
- * }
- * return new Response(null, { status: 200 })
  *
  * // Operator actions. Make one idempotency key per intended action, such as when the dialog opens
  * // (`uuidV7()` from `@spy4x/platform/universal/uuid`), so a double click or a retry within Stripe's
@@ -57,7 +62,8 @@
  * ## Contracts
  *
  * - **One interface.** `BillingProvider` has `createCheckout`, `updateQuantity`,
- *   `createPortalSession` and `parseEvent`, and the optional operator actions below, which
+ *   `createPortalSession` and `parseEvent`, and the optional `readSubscription` and operator
+ *   actions below, which
  *   `createStripeBilling` always has (its return type is `Required<BillingProvider>`). The app names plans by its own IDs; `PlanRef` maps each
  *   to the provider's price. A price in no `PlanRef` comes back as `planId: null`.
  * - **Monthly and yearly.** A plan sold for several periods is listed once per period, each listing
@@ -104,12 +110,14 @@
  *     `invoice_now=false&prorate=false`: no refund and no final invoice. Stripe ignores an
  *     idempotency key on this `DELETE` and refuses to cancel twice, so when Stripe refuses with a 4xx
  *     the adapter reads the subscription back and answers success if it has ended.
- * - **Results, not throws.** `createCheckout`, `updateQuantity`, `createPortalSession` and the
- *   operator actions return
+ * - **Results, not throws.** `createCheckout`, `updateQuantity`, `createPortalSession`,
+ *   `readSubscription` and the operator actions return
  *   `{ ok: true, value }` or `{ ok: false, error: { code, message, status } }`. `code` is
  *   `unknown_plan`, `invalid_request` (nothing was changed), `provider_error`, `network_error` or
  *   `malformed_response`. The secret key is cut out of every message. Only `createStripeBilling`
- *   throws, on a missing secret or a broken plan list, so a misconfiguration fails at start-up.
+ *   throws, on a missing secret key, a blank webhook secret or a broken plan list, so a
+ *   misconfiguration fails at start-up. A process that never receives webhooks, such as a worker,
+ *   may leave `webhookSecret` out; its `parseEvent` then answers `invalid_secret`.
  * - **Webhooks.** `parseEvent` checks `Stripe-Signature` with `verifyWebhookRequest` from
  *   `@spy4x/integrations/webhooks` (constant-time, five-minute window) before it reads the body. A
  *   tampered, expired, replayed-after-the-window or unsigned delivery is refused with the verifier's
@@ -118,6 +126,11 @@
  *   a type not listed below is `{ ok: true, event: null }`: answer it with a 2xx.
  * - **Duplicates.** A delivery Stripe sends twice inside the window passes twice. Record `event.id`
  *   and skip an ID you have seen, as Stripe's documentation advises.
+ * - **Re-read on webhook.** Stripe delivers events out of order, `occurredAt` is per second and no
+ *   ordering, and a delivery can be lost. For a subscription event, record what
+ *   `readSubscription({ subscriptionId: event.subscription.id })` answers, not
+ *   `event.subscription`: it is the subscription as Stripe holds it now, in the same shape. One
+ *   `GET /v1/subscriptions/{id}`.
  * - **Money.** `Payment.amount` is the integer Stripe sent, and `Payment.decimals` says how many
  *   decimals it carries. Format it with `formatMoney(amount, currency, locale, { decimals })`, never
  *   with `currency` alone: Stripe writes RSD, AFN and a few others with two decimals where `Intl`
@@ -127,8 +140,13 @@
  *   `PaymentSucceeded` with `amount: 0`. With `trialWithoutPaymentMethod`, checkout asks for no card
  *   (`payment_method_collection=if_required`), and a trial that ends without one is cancelled, so it
  *   arrives as `SubscriptionCanceled`.
+ * - **Promotion codes.** With `allowPromotionCodes`, checkout shows a code field
+ *   (`allow_promotion_codes=true`). The codes and their limits are created in Stripe's dashboard.
  * - **API version.** Requests send `STRIPE_API_VERSION` (`2026-09-30.endive`). A webhook payload
- *   follows the webhook endpoint's version, so set the endpoint to the same version in Stripe.
+ *   follows the webhook endpoint's version, so the endpoint must be on the same major release (any
+ *   `….endive` version). The dashboard offers only the default or the latest version; for an older
+ *   exact one, create the endpoint through Stripe's API with `api_version` set. A subscription or
+ *   payment event on another major release, or with no version, parses to `malformed_payload`.
  *
  * | Stripe event                    | `BillingEventType`     |
  * | ------------------------------- | ---------------------- |
@@ -155,7 +173,7 @@
  *
  * ## Out of scope
  *
- * - **Storage.** The app owns its database and records what an event says.
+ * - **Storage.** The app owns its database and records what an event or `readSubscription` says.
  * - **Tax and invoices.** The provider calculates tax and its portal shows invoices.
  *
  * @module
@@ -185,6 +203,7 @@ export type {
   RefundRequest,
   Subscription,
   SubscriptionEvent,
+  SubscriptionRequest,
   TrialEndRequest,
 } from "./provider.ts"
 export { createStripeBilling, STRIPE_API_VERSION, STRIPE_SIGNATURE_HEADER } from "./stripe.ts"

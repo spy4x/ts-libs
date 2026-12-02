@@ -202,6 +202,27 @@ describe("readBoundedText", () => {
     assertEquals(cancelled, true)
   })
 
+  it("rejects without waiting for a body whose cancel never settles", async () => {
+    // The guard is a zero-delay timer armed inside `cancel()`. Once the cancel has
+    // started, only microtasks stand between it and the rejection, so the
+    // rejection must arrive before that timer fires.
+    const guard = Promise.withResolvers<string>()
+    const source = response(
+      new ReadableStream<Uint8Array>({
+        cancel() {
+          setTimeout(() => guard.resolve("cancel awaited"), 0)
+          return new Promise<void>(() => {})
+        },
+      }),
+    )
+    const read = readBoundedText(source, { maxBytes: 1024, timeoutMs: 5 }).then(
+      () => "resolved",
+      (error) => error instanceof BodyReadTimeoutError ? "rejected" : String(error),
+    )
+    assertEquals(await Promise.race([read, guard.promise]), "rejected")
+    await guard.promise // Let the guard timer fire, so the test leaves none pending.
+  })
+
   it("does not time out while chunks keep arriving", async () => {
     // A slow-but-live transfer must survive: the budget guards the gap between
     // chunks, not the total duration.
@@ -547,8 +568,9 @@ describe("total deadline", () => {
     assertEquals(error.timeoutMs, 60)
     assertEquals(error.message, "Body read exceeded its 60ms deadline")
     assertEquals(cancelled, 1, "the dripping body must be cancelled")
-    // Generous for a loaded machine; the deadline is 60ms.
-    assertEquals(elapsed < 1_000, true, `took ${elapsed}ms`)
+    // Five seconds of slack for a loaded machine. The deadline is 60ms; without it the drip ends
+    // after 2 seconds and the read succeeds, which the error kind above already catches.
+    assertEquals(elapsed < 5_000, true, `took ${elapsed}ms`)
   })
 
   it("reports a stall when the stall budget runs out first", async () => {

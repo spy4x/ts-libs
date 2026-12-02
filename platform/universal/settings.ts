@@ -16,8 +16,13 @@
  *   { defaults: { theme: "system", timeZone: null } },
  * )
  *
- * const result = await saveSettings(preferences, store, userId, await request.json())
- * if (!result.ok && result.reason === "conflict") return Response.json(result.current, { status: 409 })
+ * async function save(store: SettingsStore, userId: string, request: Request): Promise<Response> {
+ *   const result = await saveSettings(preferences, store, userId, await request.json())
+ *   if (!result.ok && result.reason === "conflict") {
+ *     return Response.json(result.current, { status: 409 })
+ *   }
+ *   return Response.json(result)
+ * }
  * ```
  *
  * @module
@@ -138,7 +143,10 @@ export function defineSettings<T extends object>(
       if (stored === null || stored === undefined) return structuredClone(initial)
       const merged = isRecord(stored.value) ? { ...initial.value, ...stored.value } : stored.value
       const result = parse(merged)
-      return { version: stored.version, value: result.ok ? result.value : initial.value }
+      return {
+        version: stored.version,
+        value: result.ok ? result.value : structuredClone(initial.value),
+      }
     },
     save(current, request) {
       const shape = validate(saveRequest, request)
@@ -197,7 +205,9 @@ const PROTOTYPE_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype))
  * A copy of a JSON value with every key named after an `Object.prototype` member removed, at every
  * depth: `__proto__`, `constructor`, `toString` and the rest. arktype's undeclared-key deletion
  * keeps those names, and `JSON.parse` makes them own keys, so they would otherwise reach storage.
- * A settings schema therefore cannot declare a key with one of these names.
+ * A settings schema therefore cannot declare a key with one of these names. A non-plain object
+ * such as a `Date` is kept as it is here; the schema's undeclared-key deletion copies it, so a
+ * resolved value still never shares one with the defaults.
  */
 function withoutPrototypeNames(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutPrototypeNames)

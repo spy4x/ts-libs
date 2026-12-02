@@ -53,6 +53,19 @@ Deno.test("header predicate rejects C0 code point 31 and DEL 127, accepts the 32
   assert(hasHeaderControlCharacters(String.fromCodePoint(DEL_CODE_POINT)))
 })
 
+Deno.test("header predicate rejects every C1 control and the Unicode line and paragraph separators", () => {
+  for (let codePoint = 0x80; codePoint <= 0x9f; codePoint++) {
+    assert(
+      hasHeaderControlCharacters(`a${String.fromCodePoint(codePoint)}b`),
+      `code point ${codePoint} must be rejected in a header value`,
+    )
+  }
+  assert(hasHeaderControlCharacters("a b"))
+  assert(hasHeaderControlCharacters("a b"))
+  assertFalse(hasHeaderControlCharacters(" é‧"))
+  assertInstanceOf(headerSafeString("Visitor\u0085Injected"), type.errors)
+})
+
 Deno.test("header predicate rejects NUL, TAB, LF and CR — a header admits no control character at all", () => {
   for (const codePoint of [0, 9, 10, 13]) {
     assert(
