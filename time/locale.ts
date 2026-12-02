@@ -12,6 +12,7 @@
  */
 
 import { parseIsoDate, startOfMonth } from "./date.ts"
+import { checkFirstWeekday } from "./first-weekday.ts"
 
 const DEFAULT_LOCALE = "en-GB"
 
@@ -98,22 +99,29 @@ export interface WeekdayLabel {
 }
 
 /**
- * Seven localised weekday labels, starting on the locale's own first day.
+ * Seven localised weekday labels, starting on the locale's own first day or on a chosen one.
  *
  * Both forms are returned because a header needs both, and neither can be had by cutting the other
  * down: `short` is what `Intl` itself abbreviates to, and cutting *that* to two characters leaves
  * every Arabic weekday reading `ال` and six of seven Vietnamese ones reading `Th`.
  *
- * @param locale A BCP 47 tag; it decides the language *and* the column order.
+ * @param locale A BCP 47 tag; it decides the language, and the column order unless
+ *   `firstWeekday` is given.
+ * @param firstWeekday The first column, `1` = Monday … `7` = Sunday, such as a person's chosen
+ *   first day of the week. Defaults to {@link localeFirstWeekday}.
+ * @throws {RangeError} When `firstWeekday` is not a whole number from 1 to 7.
  */
-export function weekdayLabels(locale: string = DEFAULT_LOCALE): WeekdayLabel[] {
+export function weekdayLabels(
+  locale: string = DEFAULT_LOCALE,
+  firstWeekday: number = localeFirstWeekday(locale),
+): WeekdayLabel[] {
+  checkFirstWeekday(firstWeekday)
   const monday = parseIsoDate("2024-01-01") // a Monday
-  const first = localeFirstWeekday(locale)
   const short = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" })
   const long = new Intl.DateTimeFormat(locale, { weekday: "long", timeZone: "UTC" })
 
   return Array.from({ length: 7 }, (_, index) => {
-    const day = new Date(monday + ((first - 1 + index) % 7) * 86_400_000)
+    const day = new Date(monday + ((firstWeekday - 1 + index) % 7) * 86_400_000)
     return { short: short.format(day), long: long.format(day) }
   })
 }
