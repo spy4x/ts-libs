@@ -1,6 +1,12 @@
 /**
  * The public-host check of a client that talks to an operator-entered origin, such as a Mastodon
- * instance: a mistyped or hostile origin must not reach a private network.
+ * instance: a mistyped origin, or one that names a private host, must not reach a private network.
+ *
+ * It does not stop DNS rebinding. The check resolves the host, and the request that follows
+ * resolves it again inside `fetch`, which cannot be pinned to the checked address. A host whose
+ * DNS answers a public address first and a private one second passes. Every client that uses it
+ * says so in its module doc and points at `denyNetFlag()` from `@spy4x/net/url-policy` or an
+ * egress proxy.
  *
  * @module
  */

@@ -20,8 +20,19 @@
  * - **Answers are checked.** Bodies are read under a byte cap and validated with arktype.
  *   `instanceUrl` must be a bare `https` origin, and a status `url` that is not `https` is refused.
  * - **The instance must be public.** Without a caller's `fetch`, both functions first check that
- *   the instance's host resolves only to public addresses, so a mistyped or hostile
- *   `instanceUrl` cannot reach a private network. A caller that passes `fetch` owns that check.
+ *   the instance's host resolves only to public addresses, so a mistyped `instanceUrl` or one
+ *   that names a private host cannot reach a private network. A caller that passes `fetch` owns
+ *   that check.
+ * - **The check does not stop DNS rebinding.** The request that follows hands the host name to
+ *   `fetch`, which looks it up again, and the platform `fetch` cannot be pinned to the address
+ *   that was checked. A host whose DNS answers a public address first and a private one second
+ *   passes the check, and the connection goes to the private address and port. The TLS
+ *   certificate check then refuses it, so no request or token is sent, unless the private host
+ *   shows a certificate valid for the name or certificate checks are off. The connection alone
+ *   still lets someone probe which internal ports are open. An app that takes `instanceUrl` from
+ *   its users runs with Deno's `--deny-net` list (`denyNetFlag()` from `@spy4x/net/url-policy`,
+ *   which leaves `0.0.0.0` open; "The second lookup, and how to close it" in
+ *   `@spy4x/net/safe-fetch`) or sends these requests through an egress proxy.
  * - `429` is waited out with `Retry-After`, up to 30 s; three attempts at most. Both functions
  *   answer `{ success, output, error }` and never throw.
  *
@@ -162,7 +173,8 @@ const prepare = (options: MastodonClientOptions, token: unknown, required: boole
 /**
  * Without a caller's `fetch`, refuses an instance whose host is not a public address, so an
  * operator-entered `instanceUrl` cannot reach a private network. The DNS lookup gets the request
- * timeout. A caller that passes `fetch` owns this check. Returns why it failed, or `undefined`.
+ * timeout. A caller that passes `fetch` owns this check. It does not stop DNS rebinding: see the
+ * module doc. Returns why it failed, or `undefined`.
  */
 const checkPublicHost = (
   origin: string,
