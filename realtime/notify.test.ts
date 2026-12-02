@@ -1,7 +1,7 @@
 /**
  * Fail-closed fan-out, and the hint-only payload.
  *
- * The first case in this suite is the one the source got wrong: `financy`'s `getUsersForModel`
+ * The first case in this suite is the one the source got wrong: `pursekin`'s `getUsersForModel`
  * ended in a `default:` clause returning `Array.from(userBySocket.values())`, so an unknown model
  * broadcast a change to every connected user. A notifier that cannot fail closed is a data leak
  * waiting for a renamed aggregate.
