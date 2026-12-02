@@ -221,7 +221,9 @@ function killGroupOnAbort(
     send("SIGTERM")
     late = setTimeout(() => send("SIGKILL"), KILL_GRACE_MS)
   }
-  signal?.addEventListener("abort", onAbort, { once: true })
+  // On Node and Bun the abort can come while the modules load, before this point.
+  if (signal?.aborted) onAbort()
+  else signal?.addEventListener("abort", onAbort, { once: true })
   return () => {
     signal?.removeEventListener("abort", onAbort)
     clearTimeout(late)
@@ -289,46 +291,31 @@ export function nodeSpawner(load = loadNodeChildProcess): CommandSpawner {
   })
 }
 
-/** The subset of `Deno.Command` and `Deno.kill` that {@link denoGroupSpawner} uses. */
-export interface DenoProcesses {
-  /** `new Deno.Command(program, options).spawn()`. */
-  spawn(
-    program: string,
-    options: Omit<SpawnOptions, "signal" | "killGroup"> & { detached: true },
-  ): {
-    pid: number
-    output(): Promise<RunCommandOutput>
-    /** The child's own kill, which needs no run permission; used when the group kill is refused. */
-    kill(signal: OsSignal): void
-  }
-  /** `Deno.kill`; a negative pid signals a process group. */
-  kill(pid: number, signal: OsSignal): void
-}
-
 /**
  * The {@link CommandSpawner} `runCommand` uses on Deno with `killGroup`: it starts the child with
  * `detached: true`, which makes it lead a new session and process group, and kills that group on
  * abort. Deno allows the group kill only with the whole `--allow-run`; under a scoped one, the abort
  * kills only the child, as without `killGroup`.
  */
-export function denoGroupSpawner(
-  deno: DenoProcesses = {
-    spawn: (program, options) => new Deno.Command(program, options).spawn(),
-    kill: (pid, signal) => Deno.kill(pid, signal as Deno.Signal),
+const denoGroupSpawner: CommandSpawner = (
+  command,
+  { signal, killGroup: _, ...options },
+) => ({
+  async output() {
+    const child = new Deno.Command(command, { ...options, detached: true }).spawn()
+    const done = killGroupOnAbort(
+      child.pid,
+      signal,
+      (pid, name) => Deno.kill(pid, name as Deno.Signal),
+      (name) => child.kill(name as Deno.Signal),
+    )
+    try {
+      return await child.output()
+    } finally {
+      done()
+    }
   },
-): CommandSpawner {
-  return (command, { signal, killGroup: _, ...options }) => ({
-    async output() {
-      const child = deno.spawn(command, { ...options, detached: true })
-      const done = killGroupOnAbort(child.pid, signal, deno.kill, (name) => child.kill(name))
-      try {
-        return await child.output()
-      } finally {
-        done()
-      }
-    },
-  })
-}
+})
 
 function concat(chunks: Uint8Array[]): Uint8Array {
   const all = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0))
@@ -344,7 +331,7 @@ const defaultSpawner: CommandSpawner = (command, options) =>
   !("Deno" in globalThis)
     ? nodeSpawner()(command, options)
     : options.killGroup
-    ? denoGroupSpawner()(command, options)
+    ? denoGroupSpawner(command, options)
     : new Deno.Command(command, options)
 
 /**
