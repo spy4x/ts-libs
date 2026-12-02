@@ -140,8 +140,9 @@
     // Fails when a workspace member does not exist on JSR yet, with the link to create it (#914).
     // CI runs it on every PR and tag, so a new package fails its own PR, not the tag build.
     "jsr:exists": "deno run --allow-read --allow-net=jsr.io infra/scripts/jsr-packages.ts exists",
-    // `release:bump <X.Y.Z>`: sets that version in every member's `deno.json`, or changes nothing
-    // and fails. The background lead runs it from `.ringmaster/release.json`.
+    // `release:bump <X.Y.Z>`: sets that version in every member's `deno.json` and the `llms.txt`
+    // header, or changes nothing and fails. The background lead runs it from
+    // `.ringmaster/release.json`.
     "release:bump": "deno run --allow-read --allow-write infra/scripts/release-bump.ts",
     // `jsr:published <version>`: after a tag build's `publish` step, polls JSR for up to five
     // minutes and fails, notifying ntfy, when a member does not list `<version>` (#914). Plain
