@@ -17,9 +17,11 @@ import { createIndexedDbOutboxStore } from "./outbox-indexeddb.ts"
 import {
   createMemoryOutboxStore,
   createPromiseLock,
+  type Outbox,
   type OutboxEntry,
   type OutboxLock,
 } from "./outbox.ts"
+import { channelPair, type FakeChannel } from "./testing.ts"
 
 // Two fake aggregates. A "tag" is the parent; a "note" is the child and names tags by id.
 
@@ -1260,5 +1262,103 @@ describe(`classifyByCode`, () => {
       kind: `rejected`,
       message: `sign in`,
     })
+  })
+})
+
+describe("collections in two tabs with a channel per collection", () => {
+  /** Two offline layers over the same stores and one lock, a channel pair per collection. */
+  function twoTabs() {
+    const server = fakeServer()
+    server.state.offline = true
+    const stores = {
+      tags: createMemoryOutboxStore<TagPayload, Tag>(),
+      notes: createMemoryOutboxStore<NotePayload, Note>(),
+    }
+    const tags = tagDefinition({ store: stores.tags })
+    const notes = noteDefinition({ store: stores.notes })
+    const lock = createPromiseLock()
+    const pairs = new Map<string, [FakeChannel, FakeChannel]>()
+    const pair = (name: string) => {
+      if (!pairs.has(name)) pairs.set(name, channelPair())
+      return pairs.get(name)!
+    }
+    const layer = (end: 0 | 1) =>
+      createCollections({
+        collections: [tags, notes],
+        calls: server.port,
+        canSend: () => false,
+        lock,
+        channel: (name) => pair(name)[end],
+      })
+    const a = layer(0)
+    const b = layer(1)
+    return {
+      a,
+      b,
+      tags,
+      notes,
+      pairs,
+      close: () => pairs.forEach((ends) => ends.forEach((end) => end.close())),
+    }
+  }
+
+  /** Resolves with the entries `outbox` tells its subscribers next that satisfy `done`. */
+  function next<P, S extends { version: number }>(
+    outbox: Outbox<P, S>,
+    done: (entries: readonly OutboxEntry<P, S>[]) => boolean,
+  ) {
+    return new Promise<readonly OutboxEntry<P, S>[]>((resolve) => {
+      const stop = outbox.subscribe((entries) => {
+        if (!done(entries)) return
+        stop()
+        resolve(entries)
+      })
+    })
+  }
+
+  it("shows a write from one tab in the other tab's same collection, and reloads no other", async () => {
+    const t = twoTabs()
+    try {
+      let tagsTold = 0
+      t.b.get(t.tags).outbox.subscribe(() => tagsTold++)
+      const seen = next(t.b.get(t.notes).outbox, (entries) => entries.length > 0)
+      await t.a.get(t.notes).outbox.submit({
+        kind: "create",
+        entityId: "n1",
+        payload: note("From A"),
+      })
+      expect((await seen).map((e) => e.entityId)).toEqual(["n1"])
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(tagsTold).toBe(0)
+      expect(t.pairs.get("tags")?.map((end) => end.posted)).toEqual([0, 0])
+    } finally {
+      t.close()
+    }
+  })
+
+  it("shows the other tab a note whose withdrawn tag was removed from it", async () => {
+    const t = twoTabs()
+    try {
+      await t.a.get(t.tags).outbox.submit({
+        kind: "create",
+        entityId: "t1",
+        payload: { name: "Tag" },
+      })
+      const queued = next(t.b.get(t.notes).outbox, (entries) => entries.length > 0)
+      await t.a.get(t.notes).outbox.submit({
+        kind: "create",
+        entityId: "n1",
+        payload: note("From A", ["t1"]),
+      })
+      await queued
+      const stripped = next(
+        t.b.get(t.notes).outbox,
+        (entries) => entries[0]?.payload.tagIds.length === 0,
+      )
+      expect(await t.a.get(t.tags).outbox.withdraw("t1")).toBe(true)
+      expect((await stripped).map((e) => e.payload.tagIds)).toEqual([[]])
+    } finally {
+      t.close()
+    }
   })
 })

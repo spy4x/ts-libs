@@ -46,6 +46,7 @@ import type { TimerClock, TimerHandle } from "./clock.ts"
 import type { ServerMessage } from "./codec.ts"
 import type { ReadCache } from "./read-cache.ts"
 import type { UserFanout } from "./notify.ts"
+import type { OutboxChannel } from "./outbox.ts"
 import {
   type ManagedSocket,
   type SocketCloseInfo,
@@ -371,6 +372,50 @@ export class RecordingFanout implements UserFanout {
     }
     return delivered
   }
+}
+
+/**
+ * One end of a fake `BroadcastChannel` (an `OutboxChannel`). A message reaches the other end's
+ * listeners, never its own, in a later microtask, as a real channel delivers it later. `posted`
+ * counts what this end sent; `close` stops delivery both ways. Make a connected pair with
+ * {@link channelPair}.
+ */
+export class FakeChannel implements OutboxChannel {
+  /** How many messages this end posted. */
+  posted = 0
+  /** The other end. */
+  peer?: FakeChannel
+  /** Whether `close` was called: nothing reaches or leaves this end. */
+  closed = false
+  readonly #listeners: (() => void)[] = []
+  /** Counts the message and delivers it to the other end's listeners in a later microtask. */
+  postMessage(_message: unknown): void {
+    this.posted++
+    const peer = this.peer
+    if (this.closed || !peer) return
+    queueMicrotask(() => peer.#deliver())
+  }
+  /** Adds a listener for messages from the other end. */
+  addEventListener(_type: "message", listener: () => void): void {
+    this.#listeners.push(listener)
+  }
+  /** Stops delivery both ways, as a test's `finally` does. */
+  close(): void {
+    this.closed = true
+  }
+  #deliver(): void {
+    if (this.closed) return
+    for (const listener of this.#listeners) listener()
+  }
+}
+
+/** Two connected ends of a fake channel, as two tabs opening one `BroadcastChannel` name. */
+export function channelPair(): [FakeChannel, FakeChannel] {
+  const a = new FakeChannel()
+  const b = new FakeChannel()
+  a.peer = b
+  b.peer = a
+  return [a, b]
 }
 
 /** Let queued microtasks run, so an awaited chain settles inside a test's own tick. */
