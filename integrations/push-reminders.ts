@@ -23,15 +23,29 @@
  *
  * The message is always one the sender accepts: {@link reminderPushMessage} cuts a long title and
  * derives a tag of fixed length, and a URL that cannot be sent beside the longest title is
- * refused when the notify function is built, not an hour of failed ticks later.
+ * refused when the notify function is built, not an hour of failed ticks later. A URL built per
+ * reminder is checked as each message is built: one that cannot be sent drops only that reminder.
  *
  * Web standards only: nothing here touches `Deno.*`.
  *
  * @example
  * ```ts
+ * import { createReminderRunner } from "@spy4x/platform/server/reminder-runner"
+ * import type { DueReminder } from "@spy4x/time/ical-tasks-reminders"
+ * import type { WebPushSender } from "@spy4x/integrations/push"
+ * import type { FilePushSubscriptionStore } from "@spy4x/integrations/push-file-store"
+ *
+ * declare const sender: WebPushSender, store: FilePushSubscriptionStore
+ * declare function listTasks(signal: AbortSignal): Promise<string[]> // iCalendar texts
+ *
  * const runner = createReminderRunner({
  *   listTasks,
- *   notify: createReminderNotify({ sender, userId: "owner", url: "/" }),
+ *   notify: createReminderNotify({
+ *     sender,
+ *     userId: "owner",
+ *     // Or a fixed `url: "/"` for every reminder.
+ *     url: (reminder: DueReminder) => `/tasks/${encodeURIComponent(reminder.uid)}`,
+ *   }),
  *   state: store.state("reminders"),
  *   zone: "Europe/Berlin",
  *   onError: (error, step) => console.error(`reminders: ${step} failed`, error),
@@ -169,8 +183,32 @@ function failedDevices(deliveries: readonly PushDelivery[]): string | undefined 
   return `${failed} of ${deliveries.length} devices did not get a reminder: ${statuses}`
 }
 
+/** A stand-in origin: a URL that keeps it after resolving against it is a path on any origin. */
+const OWN_ORIGIN = "https://origin.invalid"
+
+/**
+ * Throws unless `url` is null or a path on the app's own origin. `//host`, `/\host`, a scheme or a
+ * relative path would let a reminder's data lead a click to another site.
+ */
+function checkPath(url: string | null): void {
+  if (url === null) return
+  if (!url.startsWith("/") || new URL(url, OWN_ORIGIN).origin !== OWN_ORIGIN) {
+    throw new RangeError("the url must be a path on the app's own origin")
+  }
+}
+
 /** Options of {@link createReminderNotify}. */
-export interface ReminderNotifyOptions extends ReminderPushMessageOptions {
+export interface ReminderNotifyOptions<R extends ReminderForPush = ReminderForPush>
+  extends Omit<ReminderPushMessageOptions, "url"> {
+  /**
+   * Where a click on the notification leads; `null` (the default) leaves it to the worker. A
+   * string is the same for every reminder and is checked once, when the notify function is built.
+   * A function builds it per reminder, such as `/tasks/<uid>`; what it returns must be a path on
+   * the app's own origin (`/…`, not `//host`) or `null`, and is checked for each message. A
+   * reminder whose URL fails that check, takes too many bytes, or whose function throws, is
+   * dropped and told to `onDeviceFailure`; the other reminders are still sent.
+   */
+  url?: string | null | ((reminder: R) => string | null)
   /** The sender, from `createWebPushSender`. */
   sender: Pick<WebPushSender, "send">
   /** Whose devices get the reminders. */
@@ -182,9 +220,21 @@ export interface ReminderNotifyOptions extends ReminderPushMessageOptions {
    * it, or every device was refused for good and the reminder is dropped. The error's text gives
    * how many devices and which HTTP status, such as
    * `1 of 2 devices did not get a reminder: HTTP 403 (1)`. It never holds an endpoint, a key or a
-   * push service's answer. What the callback throws is ignored.
+   * push service's answer. Also told, with a `RangeError`, when a URL built per reminder cannot
+   * be sent, or with what the `url` function threw (a `TypeError` when it returned neither a
+   * string nor null), and the reminder is dropped before any device is tried. What the callback throws is
+   * ignored.
    */
   onDeviceFailure?: (error: Error) => void
+}
+
+/** Calls `handler` with `error`, ignoring what it throws. */
+function tell(handler: ((error: Error) => void) | undefined, error: Error): void {
+  try {
+    handler?.(error)
+  } catch {
+    // A failing handler must not turn a reminder that was pushed into one to push again.
+  }
 }
 
 /**
@@ -192,30 +242,41 @@ export interface ReminderNotifyOptions extends ReminderPushMessageOptions {
  * It resolves with `"delivered"` or `"drop"`, or rejects when the reminder should be tried again;
  * see the module documentation for which is which.
  *
- * @throws {RangeError} when `url` or `untitled` cannot be part of a message, or `url` takes too
- * many bytes to be pushed beside the longest title.
+ * @throws {RangeError} when `untitled`, or a fixed `url`, cannot be part of a message, or a fixed
+ * `url` takes too many bytes to be pushed beside the longest title.
  */
-export function createReminderNotify(
-  options: ReminderNotifyOptions,
-): (reminder: ReminderForPush) => Promise<"delivered" | "drop"> {
-  const { sender, userId, push, onDeviceFailure, ...message } = options
+export function createReminderNotify<R extends ReminderForPush = ReminderForPush>(
+  options: ReminderNotifyOptions<R>,
+): (reminder: R) => Promise<"delivered" | "drop"> {
+  const { sender, userId, push, onDeviceFailure, url, ...message } = options
+  const fixed = typeof url === "function" ? null : url ?? null
   // Checked once, here: a URL the sender refuses would otherwise fail on every tick.
-  checked({ title: titleOf("", message), url: message.url ?? null })
-  checkSize(message.url ?? null)
+  checked({ title: titleOf("", message), url: fixed })
+  checkSize(fixed)
   return async (reminder) => {
-    const result = await sender.send(userId, await reminderPushMessage(reminder, message), push)
+    let own = fixed
+    if (typeof url === "function") {
+      try {
+        own = url(reminder)
+        if (own !== null && typeof own !== "string") {
+          throw new TypeError("the url function must return a string or null")
+        }
+        checkPath(own)
+        checkSize(own)
+      } catch (error) {
+        // Only this reminder can never be sent: drop it rather than fail it on every tick.
+        tell(onDeviceFailure, error instanceof Error ? error : new Error(String(error)))
+        return "drop"
+      }
+    }
+    const pushed = await reminderPushMessage(reminder, { ...message, url: own })
+    const result = await sender.send(userId, pushed, push)
     const outcome = reminderDeliveryOutcome(result)
     if (outcome === "retry") {
       throw new Error(`no device got the reminder: ${result.error || "the sender failed"}`)
     }
     const failed = failedDevices(result.deliveries)
-    if (failed !== undefined) {
-      try {
-        onDeviceFailure?.(new Error(failed))
-      } catch {
-        // A failing handler must not turn a reminder that was pushed into one to push again.
-      }
-    }
+    if (failed !== undefined) tell(onDeviceFailure, new Error(failed))
     return outcome
   }
 }

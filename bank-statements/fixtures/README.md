@@ -17,6 +17,7 @@ anonymised.
 | `camt053.xml`      | CAMT.053, with one pending entry                    | `parseCamt053`                                                  |
 | `mt940.sta`        | MT940 in a SWIFT envelope                           | `parseMt940`                                                    |
 | `statement.pdf`    | PDF with a text layer, two pages, running balances  | `extractPdfLines`, then `parsePdfStatement` with a `pdf` layout |
+| `wrapped.pdf`      | PDF with wrapped descriptions and stated balances   | `parsePdfStatement` with `wrappedDescriptions` and labels       |
 | `scanned.pdf`      | PDF whose one page is an image and holds no text    | `extractPdfLines` refuses it: `"no-text-layer"`                 |
 | `encrypted.pdf`    | PDF behind the user password `secret`               | `extractPdfLines` refuses it: `"encrypted"`                     |
 

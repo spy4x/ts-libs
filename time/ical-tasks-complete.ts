@@ -54,19 +54,14 @@ import {
   removeProperty,
   resolveInstant,
 } from "./ical.ts"
-import {
-  findMaster,
-  patchTodo,
-  readTodo,
-  RepeatFrom,
-  type Todo,
-  type TodoPatch,
-  TodoStatus,
-} from "./ical-tasks-todo.ts"
+import { RepeatFrom, type Todo, type TodoPatch, TodoStatus } from "./ical-tasks-todo.ts"
+import { findMaster, readTodo } from "./ical-tasks-read.ts"
+import { patchTodo } from "./ical-tasks-patch.ts"
 import { formatIsoDate, parseIsoDate } from "./date.ts"
 import { formatIcsUtc } from "./ics-core.ts"
 import { nextOccurrence, parseRrule, type Rrule, RruleFreq } from "./rrule.ts"
 import { hhmmInTz, isoDateInTz, isValidTimeZone } from "./tz.ts"
+import { WINDOWS_ZONES } from "./windows-zones.ts"
 
 /** What {@link completeTodo} did. */
 export enum CompleteTodoKind {
@@ -96,7 +91,9 @@ export enum CompleteTodoErrorCode {
 
 /** The error half of {@link CompleteTodoResult}. */
 export interface CompleteTodoError {
+  /** What kind of failure this is. */
   code: CompleteTodoErrorCode
+  /** One sentence for a log or a developer, in English. */
   message: string
   /** The rule part at fault, upper-case, for {@link CompleteTodoErrorCode.UnsupportedRule}. */
   part?: string
@@ -109,6 +106,7 @@ export type CompleteTodoResult<T> =
 
 /** What a successful {@link completeTodo} reports. */
 export interface CompleteTodoOutput {
+  /** Whether the task was completed or, for a repeating one, moved to its next occurrence. */
   kind: CompleteTodoKind
   /** The task as it now reads. */
   todo: Todo
@@ -146,13 +144,13 @@ function rejected(result: IcalResult<unknown>) {
   )
 }
 
-/** The wall-clock zone of a value, or `undefined` when it has none we can read. */
+/**
+ * The IANA wall-clock zone of a value, or `undefined` when it has none we can read. A Windows
+ * name such as `W. Europe Standard Time` gives its IANA zone, as `resolveInstant` reads it.
+ */
 function zoneOf(value: IcalDateValue): string | undefined {
-  const zone = value.kind === IcalDateKind.Utc
-    ? `UTC`
-    : value.kind === IcalDateKind.Zoned
-    ? value.tzid
-    : `UTC`
+  const named = value.kind === IcalDateKind.Zoned ? value.tzid : `UTC`
+  const zone = named && Object.hasOwn(WINDOWS_ZONES, named) ? WINDOWS_ZONES[named] : named
   return zone && isValidTimeZone(zone) ? zone : undefined
 }
 
@@ -165,7 +163,7 @@ function addToDate(date: string, ms: number): string | undefined {
   }
 }
 
-const OUT_OF_RANGE = `the date would move past the year 9999`
+const OUT_OF_RANGE = "the date would move outside the years 0000 to 9999"
 
 /**
  * `value` moved by the offset between two due values, the way Tasks.org adds the due offset to
@@ -209,6 +207,9 @@ function moveReminders(todo: IcalComponent, deltaMs: number) {
       const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(trigger.value)
       if (!m) continue
       const at = new Date(Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!, +m[6]!) + deltaMs)
+      // A reminder moved past 9999 has no `YYYY` to write: it keeps its old time.
+      const year = at.getUTCFullYear()
+      if (year < 0 || year > 9999) continue
       trigger.value = formatIcsUtc(at)
     }
   }

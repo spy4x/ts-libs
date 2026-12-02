@@ -11,6 +11,8 @@
  * `VALUE_FLAGS`. Any other flag that takes a value has to be written `--flag=value`.
  */
 
+import { ADDRESS_VARS, addressEnv, composeArgs, currentProject, unsetOnly } from "./services.ts"
+
 /** The child `deno test` grants, and the reasons for them, are in the comment on the task. */
 const BASE_ARGS = [
   `test`,
@@ -35,9 +37,31 @@ export function integrationTestArgs(args: string[]): string[] {
   return [...BASE_ARGS, ...args, ...(hasPath ? [] : [TIER_GLOB])]
 }
 
+/**
+ * The addresses of this checkout's services, read from `docker compose ps`, for every address
+ * variable not set already. CI sets all of them, so it never calls `docker`. When `docker` fails,
+ * the tests run on the harness defaults: they fail with its "start the services" message, unless a
+ * stack started before #1055 still holds those fixed ports.
+ */
+async function serviceEnv(): Promise<Record<string, string>> {
+  if (ADDRESS_VARS.every((name) => Deno.env.get(name)?.trim())) return {}
+  try {
+    const { success, stdout, stderr } = await new Deno.Command(`docker`, {
+      args: composeArgs(await currentProject(), [`ps`, `--format`, `json`]),
+      stdin: `null`,
+    }).output()
+    if (!success) throw new Error(new TextDecoder().decode(stderr).trim())
+    return unsetOnly(addressEnv(new TextDecoder().decode(stdout)), (name) => Deno.env.get(name))
+  } catch (error) {
+    console.error(`Could not read the integration services' ports from docker compose: ${error}`)
+    return {}
+  }
+}
+
 if (import.meta.main) {
   const command = new Deno.Command(`deno`, {
     args: integrationTestArgs(Deno.args),
+    env: await serviceEnv(),
     stdin: `inherit`,
     stdout: `inherit`,
     stderr: `inherit`,

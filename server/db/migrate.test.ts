@@ -15,7 +15,7 @@
  * runs every test in this file. That is not only a permission convenience: the port is
  * also what lets a consumer keep migrations in a bundled asset or a database.
  *
- * `denoMigrationReader`, the default reader, is exercised against a directory of real
+ * `fileMigrationReader`, the default reader, is exercised against a directory of real
  * `*.sql` files read from this repo — `server/db/testing/migrations/` — so the
  * filesystem path is covered without a write.
  */
@@ -28,6 +28,8 @@ import {
   assertStrictEquals,
 } from "@std/assert"
 import { fromFileUrl } from "@std/path"
+import { withProperties } from "@integration-testing"
+import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import {
   type AppliedMigration,
   checksumOf,
@@ -43,6 +45,7 @@ import {
   parseMigrationName,
   runMigrations,
 } from "./migrate.ts"
+import { fileMigrationReader as barrelFileMigrationReader } from "./index.ts"
 import { SqliteDb, SqliteMigrationDriver } from "./sqlite.ts"
 import { migrationRace } from "./testing/migration-race.ts"
 import { createNodeSqliteDriver } from "./testing/node-sqlite-driver.ts"
@@ -110,7 +113,7 @@ function memoryReader(files: Record<string, string>): MigrationReader {
   }
 }
 
-/** The on-disk fixtures read by the `denoMigrationReader` test. */
+/** The on-disk fixtures read by the `fileMigrationReader` test. */
 const FIXTURE_FOLDER = fromFileUrl(new URL("./testing/migrations", import.meta.url))
 
 /** The recorded names of a driver's history, for the assertions that only need those. */
@@ -249,20 +252,24 @@ Deno.test("discoverMigrations filters by extension and sorts by name", async () 
   ])
 })
 
-Deno.test("denoMigrationReader reads a real migrations directory", async () => {
+Deno.test("fileMigrationReader reads a real migrations directory", async () => {
   assertEquals(await discoverMigrations({ folder: FIXTURE_FOLDER }), [
     "0001_fixture.sql",
     "0002_fixture.no_transaction.sql",
   ])
   assertEquals(
-    await denoMigrationReader.readText(FIXTURE_FOLDER, "0001_fixture.sql"),
+    await fileMigrationReader.readText(FIXTURE_FOLDER, "0001_fixture.sql"),
     "CREATE TABLE IF NOT EXISTS fixture (id INTEGER PRIMARY KEY) STRICT;\n",
   )
 })
 
-Deno.test("denoMigrationReader skips a directory entry", async () => {
-  const entries = await denoMigrationReader.list(FIXTURE_FOLDER)
+Deno.test("fileMigrationReader skips a directory entry", async () => {
+  const entries = await fileMigrationReader.list(FIXTURE_FOLDER)
   assertEquals(entries.includes("nested"), false)
+})
+
+Deno.test("denoMigrationReader, deprecated, is the same reader", () => {
+  assertStrictEquals(denoMigrationReader, fileMigrationReader)
 })
 
 Deno.test("fileMigrationReader throws for a missing folder instead of listing nothing", async () => {
@@ -271,6 +278,28 @@ Deno.test("fileMigrationReader throws for a missing folder instead of listing no
     Error,
     "Migrations folder not found",
   )
+})
+
+Deno.test("@spy4x/server/db exports the same fileMigrationReader as its /migrate subpath", () => {
+  assertStrictEquals(barrelFileMigrationReader, fileMigrationReader)
+})
+
+Deno.test("fileMigrationReader throws when the folder disappears while it is being listed", async () => {
+  // The folder exists until it is listed: the listing finds nothing because it is gone.
+  let listed = false
+  const fakes = {
+    exists: () => Promise.resolve(!listed),
+    readDir: () => {
+      listed = true
+      return Promise.resolve([])
+    },
+  }
+  await withProperties(runtimeFileSystem, fakes, () =>
+    assertRejects(
+      () => fileMigrationReader.list("/srv/app/migrations"),
+      Error,
+      "Migrations folder not found",
+    ))
 })
 
 Deno.test("fileMigrationReader throws for a missing migration file", async () => {
@@ -361,6 +390,15 @@ Deno.test("the lock is released when a migration fails", async () => {
 
   assertStrictEquals(highWater, 1)
   assertStrictEquals(held, 0)
+})
+
+Deno.test("checksumOf is the lower-case hex SHA-256 of the body as read", async () => {
+  // Pinned to `printf 'CREATE TABLE t (id int);\n' | sha256sum`: a checksum that changes its
+  // hash or its encoding would mark every migration already applied as edited.
+  assertStrictEquals(
+    await checksumOf("CREATE TABLE t (id int);\n"),
+    "12c83f983b0c94b9c7010dcc92149589d5fb01a3d32af8f6d699545d95db9040",
+  )
 })
 
 Deno.test("a migration recorded with a checksum is skipped when the file is unchanged", async () => {

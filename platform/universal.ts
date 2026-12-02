@@ -35,6 +35,15 @@
  * | `CommandEnvelope<T>`          | a CLI command or job crossing a process boundary             | `string`                  |
  *
  * ```ts
+ * import { err, ok, type Result } from "@spy4x/platform"
+ *
+ * declare const raw: string // a config file the app wrote itself
+ * declare const text: string // what a person typed
+ * function tryParse(text: string): Result<number> {
+ *   const value = Number(text)
+ *   return Number.isFinite(value) ? ok(value) : err(`not a number`)
+ * }
+ *
  * const parsed = JSON.parse(raw) // throws: malformed input is a programming error
  * const result: Result<number> = tryParse(text) // returns: malformed input is expected
  * ```

@@ -2,12 +2,14 @@
  * The attributes of a responsive `<img>` or `<picture>`, from the widths an image is stored at
  * , such as the AVIF and WebP variants `processImage` of `@spy4x/server/images` makes.
  *
- * ```tsx
+ * ```tsx ignore
  * const image = responsiveImage(variants, "(min-width: 60rem) 50vw, 100vw")
- * <picture>
- *   {image.sources.map((source) => <source type={source.type} srcset={source.srcset} sizes={image.sizes} />)}
- *   <img src={image.src} srcset={image.srcset} sizes={image.sizes} width={image.width} height={image.height} alt="" />
- * </picture>
+ * const picture = (
+ *   <picture>
+ *     {image.sources.map((source) => <source type={source.type} srcset={source.srcset} sizes={image.sizes} />)}
+ *     <img src={image.src} srcset={image.srcset} sizes={image.sizes} width={image.width} height={image.height} alt="" />
+ *   </picture>
+ * )
  * ```
  *
  * @module
@@ -15,15 +17,21 @@
 
 /** One stored width of an image: where it is, its size in pixels and its `Content-Type`. */
 export interface ResponsiveImageVariant {
+  /** Where the file is served. */
   url: string
+  /** Its width in pixels. */
   width: number
+  /** Its height in pixels. */
   height: number
+  /** Its `Content-Type`, such as `"image/avif"`. */
   type: string
 }
 
 /** One `<source>` of a `<picture>`: a type and its `srcset`. */
 export interface ResponsiveImageSource {
+  /** The `Content-Type` of every variant in `srcset`. */
   type: string
+  /** The variants of that type, narrowest first. */
   srcset: string
 }
 
@@ -35,9 +43,11 @@ export interface ResponsiveImage {
   src: string
   /** Every variant of the last type, narrowest first. */
   srcset: string
+  /** The `sizes` the caller passed (`100vw` by default), for the `<img>` and every `<source>`. */
   sizes: string
   /** The widest variant's size, so the page keeps the image's place before it loads. */
   width: number
+  /** The widest variant's height, for the same reason. */
   height: number
 }
 

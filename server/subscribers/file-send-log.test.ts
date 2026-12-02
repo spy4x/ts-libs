@@ -173,6 +173,22 @@ describe("createFileSendLog", () => {
     expect((await log.find("second-post"))?.recipients).toEqual(["a1", "b2", "c3"])
   })
 
+  it("starts a retried mark on a line of its own after an append that wrote half its line", async () => {
+    const fs = fakeFs({ [PATH]: SITE_LOG })
+    const log = createFileSendLog({ path: PATH, fs })
+    await log.record("second-post", "b2")
+    const append = fs.appendText
+    fs.appendText = (path, content) => {
+      fs.appendText = append
+      // A full disk: half of the line lands, then the write fails.
+      return append(path, content.slice(0, 10)).then(() => Promise.reject(new Error("disk full")))
+    }
+    await expect(log.record("second-post", "c3")).rejects.toThrow("disk full")
+
+    await log.record("second-post", "c3")
+    expect((await log.find("second-post"))?.recipients).toEqual(["a1", "b2", "c3"])
+  })
+
   it("locks through <path>.lock, so a second log object on the same file is refused", async () => {
     const fs = fakeFs({ "/data/.keep": "" })
     const one = createFileSendLog({ path: PATH, fs })

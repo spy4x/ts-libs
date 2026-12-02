@@ -39,6 +39,9 @@
  *
  * @example
  * ```ts
+ * declare const accessToken: string, canonical: string, title: string
+ * declare function recordAttempt(): Promise<void>
+ *
  * const member = await readLinkedinMember({ accessToken })
  * if (member.success) {
  *   await recordAttempt() // the app's own record, so a crash never posts twice
@@ -80,13 +83,14 @@ export const LINKEDIN_VERSION = "202610"
 /** The scopes that sign a member in and let the app post as them. */
 export const LINKEDIN_DEFAULT_SCOPES: readonly string[] = ["openid", "profile", "w_member_social"]
 
-/** The longest `commentary` LinkedIn accepts, in characters. */
+/** The longest `commentary` LinkedIn accepts, in characters, counted after escaping. */
 export const LINKEDIN_MAX_COMMENTARY = 3000
 
 const MAX_BYTES = 64 * 1024
 
 /** Options for {@link linkedinAuthorizeUrl}. */
 export interface LinkedinAuthorizeUrlOptions {
+  /** The app's client id, from the LinkedIn developer portal. */
   clientId: string
   /** One of the app's registered redirect URLs, `http` or `https`. */
   redirectUri: string
@@ -98,6 +102,7 @@ export interface LinkedinAuthorizeUrlOptions {
 
 /** Options for {@link exchangeLinkedinCode}. */
 export interface ExchangeLinkedinCodeOptions extends JsonClientOptions {
+  /** The app's client id, from the LinkedIn developer portal. */
   clientId: string
   /** Never logged. */
   clientSecret: string
@@ -111,10 +116,13 @@ export interface ExchangeLinkedinCodeOptions extends JsonClientOptions {
 
 /** A member's tokens. Times are ISO 8601. */
 export interface LinkedinTokens {
+  /** The token the member's calls send. Never logged. */
   accessToken: string
+  /** When the access token stops working. */
   expiresAt: string
   /** Only for apps LinkedIn approved for programmatic refresh. */
   refreshToken?: string
+  /** When the refresh token stops working; present with `refreshToken`. */
   refreshTokenExpiresAt?: string
 }
 
@@ -136,7 +144,9 @@ export interface LinkedinMember {
 export interface LinkedinShareLink {
   /** `http` or `https`. */
   url: string
+  /** The article's title, shown on the card. */
   title: string
+  /** The article's summary, shown on the card. */
   description?: string
 }
 
@@ -144,8 +154,12 @@ export interface LinkedinShareLink {
 export interface PostLinkedinShareOptions extends LinkedinMemberOptions {
   /** `urn:li:person:<sub>`, from {@link readLinkedinMember}. */
   authorUrn: string
-  /** Plain text, at most {@link LINKEDIN_MAX_COMMENTARY} characters. */
+  /**
+   * Plain text, at most {@link LINKEDIN_MAX_COMMENTARY} characters after escaping: each reserved
+   * character, such as `(` or `@`, counts twice.
+   */
   commentary: string
+  /** The article the share links to. */
   link: LinkedinShareLink
   /** `YYYYMM`; {@link LINKEDIN_VERSION} by default. */
   linkedinVersion?: string
@@ -153,7 +167,9 @@ export interface PostLinkedinShareOptions extends LinkedinMemberOptions {
 
 /** A LinkedIn post: its URN and public address. */
 export interface LinkedinPostRef {
+  /** The post's URN, such as `urn:li:share:…`. */
   id: string
+  /** The post's public address. */
   url: string
 }
 
@@ -379,6 +395,13 @@ export const postLinkedinShare = async (
   if (webUrl(share.link.url) === undefined) {
     return failure("invalid share: link.url must be an http or https URL")
   }
+  // LinkedIn counts the escaped text, so a text near the limit can pass above and still be over.
+  const commentary = escapeCommentary(share.commentary)
+  if (commentary.length > LINKEDIN_MAX_COMMENTARY) {
+    return failure(
+      `invalid share: commentary is over ${LINKEDIN_MAX_COMMENTARY} characters once escaped`,
+    )
+  }
   const transport = createJsonTransport(options)
   if (typeof transport === "string") return failure(transport)
 
@@ -394,7 +417,7 @@ export const postLinkedinShare = async (
     }),
     body: JSON.stringify({
       author: options.authorUrn,
-      commentary: escapeCommentary(share.commentary),
+      commentary,
       visibility: "PUBLIC",
       distribution: {
         feedDistribution: "MAIN_FEED",

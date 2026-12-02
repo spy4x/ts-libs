@@ -2,6 +2,7 @@
 
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
+import { withProperties } from "@integration-testing"
 
 import {
   type CommandSpawner,
@@ -258,5 +259,36 @@ describe("nodeSpawner", () => {
       code: -1,
       error: "spawn tool ENOENT",
     })
+  })
+
+  it("hands the abort signal to node's spawn", async () => {
+    const { calls, spawn } = fakeNode((child) => child.emit("close", 0, null))
+    const signal = new AbortController().signal
+    await runCommand(["tool"], { spawn, signal })
+    expect(calls[0].options.signal).toBe(signal)
+  })
+})
+
+describe("runCommand without an injected spawner", () => {
+  // Only the Deno side is tested: the Node side loads the real `node:child_process`, and
+  // `run-command.ts` has no seam to fake that loader for the default spawner.
+  it("runs the command through Deno.Command on Deno", async () => {
+    const built: { command: string; args: string[] }[] = []
+    class FakeCommand {
+      constructor(command: string, options: SpawnOptions) {
+        built.push({ command, args: options.args })
+      }
+      output() {
+        return Promise.resolve({ success: true, code: 0, ...bytes("from deno", "") })
+      }
+    }
+    // The fake stays in place until the run settles, not only until `runCommand` returns.
+    const result = await withProperties(
+      Deno,
+      { Command: FakeCommand },
+      () => runCommand(["tool", "a"]),
+    )
+    expect(result).toMatchObject({ success: true, stdout: "from deno" })
+    expect(built).toEqual([{ command: "tool", args: ["a"] }])
   })
 })

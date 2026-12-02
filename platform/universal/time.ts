@@ -135,7 +135,7 @@ export type NowFn = () => number
  * The host clock, function-shaped. `platform/rate-limit/memory.ts`'s `systemClock` now delegates
  * to this constant.
  */
-export const systemNow: NowFn = () => Date.now()
+export const systemNow: NowFn = (): number => Date.now()
 
 /** Locale and zone applied by {@link formatTime} and {@link timeAgo}. */
 export interface TimeFormatOptions {
@@ -162,6 +162,7 @@ export class TimeFormatter {
   readonly #timeZone?: string
   readonly #locale: string
 
+  /** Creates a formatter; `clock` gives "now" for relative times, the real clock by default. */
   constructor(options: { clock?: Clock } & TimeFormatOptions = {}) {
     this.#clock = options.clock ?? systemClock
     this.#timeZone = options.timeZone

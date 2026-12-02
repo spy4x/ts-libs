@@ -8,6 +8,7 @@
  * @module
  */
 
+import { removeUnsafeTextCharacters } from "@spy4x/platform/universal/text"
 import type { OAuthProfile } from "./oauth.ts"
 
 /** Longest {@link OAuthProfile.name} kept, in UTF-16 code units; a longer name is cut. */
@@ -15,25 +16,18 @@ export const MAX_OAUTH_NAME_LENGTH = 200
 /** Longest {@link OAuthProfile.avatarUrl} kept, in characters; a longer URL is dropped. */
 export const MAX_OAUTH_AVATAR_URL_LENGTH = 2048
 
-/** A lone surrogate: half of a surrogate pair without its other half. */
-const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
-
-/** `value` without the characters no database text column stores: NUL and lone surrogates. */
-function dropUnstorable(value: string): string {
-  return value.replaceAll("\u0000", "").replace(LONE_SURROGATE, "")
-}
-
 /**
- * The provider's name for the person, ready to show and store: NUL and lone surrogates dropped,
- * trimmed, and cut to {@link MAX_OAUTH_NAME_LENGTH} without splitting a surrogate pair. Undefined
- * when `value` is not a string or nothing is left.
+ * The provider's name for the person, ready to show and store: control, text-direction and
+ * invisible characters and lone surrogates dropped (`removeUnsafeTextCharacters` from
+ * `@spy4x/platform`), trimmed, and cut to {@link MAX_OAUTH_NAME_LENGTH} without splitting a
+ * surrogate pair. Undefined when `value` is not a string or nothing is left.
  */
 export function cleanOAuthName(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined
-  let name = dropUnstorable(value).trim()
+  let name = removeUnsafeTextCharacters(value).trim()
   if (name.length > MAX_OAUTH_NAME_LENGTH) {
-    // Cutting can leave the high half of a pair at the end; dropping it again removes that half.
-    name = dropUnstorable(name.slice(0, MAX_OAUTH_NAME_LENGTH)).trimEnd()
+    // Cutting can leave the high half of a pair at the end; cleaning again removes that half.
+    name = removeUnsafeTextCharacters(name.slice(0, MAX_OAUTH_NAME_LENGTH)).trimEnd()
   }
   return name === "" ? undefined : name
 }
@@ -66,6 +60,10 @@ export type UncleanOAuthProfile = Omit<OAuthProfile, "name" | "avatarUrl"> & {
  * `profile` with `name` and `avatarUrl` cleaned by {@link cleanOAuthName} and
  * {@link cleanOAuthAvatarUrl}. A field that does not survive is left out, not set to undefined.
  * Every other field is kept as it was.
+ *
+ * A clean `avatarUrl` is still a URL the provider account chose. Escape it as an attribute value
+ * when a page shows it (`<img src>`), and never fetch it on the server: that would let anyone
+ * make the server request an address of their choosing.
  */
 export function cleanOAuthProfile(profile: UncleanOAuthProfile): OAuthProfile {
   const { name, avatarUrl, ...rest } = profile

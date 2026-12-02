@@ -51,8 +51,11 @@ export interface ExportInput<TUser = unknown> {
 
 /** The envelope written to the download. */
 export interface ExportEnvelope<TUser = unknown> {
+  /** When the envelope was built, as an ISO 8601 string. */
   exportedAt: string
+  /** The format version: {@link EXPORT_VERSION} unless the input overrode it. */
   version: string
+  /** The user record the input passed. */
   user: TUser
   /** One property per {@link ExportCollection}, keyed by `name`. */
   [collection: string]: unknown

@@ -137,6 +137,16 @@ export function fsErrorOver(host: RuntimeHost, kind: FsErrorKind, message: strin
   return error
 }
 
+/**
+ * The body of `isFsError`, here so `deno-fs.ts` can use it without importing `runtime-fs.ts`,
+ * which imports `deno-fs.ts`.
+ */
+export function matchesFsError(error: unknown, kind: FsErrorKind): boolean {
+  if (!(error instanceof Error)) return false
+  const code = FS_ERROR_CODES[kind]
+  return error.name === kind || (code !== undefined && (error as { code?: unknown }).code === code)
+}
+
 /** The process id from `host`, or `undefined` on a runtime that has none (a browser, a worker). */
 export function processIdOf(host: RuntimeHost): number | undefined {
   return host.Deno?.pid ?? host.process?.pid
@@ -329,6 +339,7 @@ export function fileSystemOver(
     makeTempDir: (parent) => pick().makeTempDir!(parent),
     removeTree: (path) => pick().removeTree!(path),
     stat: (path) => pick().stat!(path),
+    sync: (path) => pick().sync!(path),
   }
 }
 

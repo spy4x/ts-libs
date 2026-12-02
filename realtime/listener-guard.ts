@@ -9,19 +9,22 @@
  */
 
 /**
- * Call `listener` with `args`. A throw is logged with `console.error` and swallowed.
+ * Call `listener` with `args`. A throw, or a rejection of the promise an async listener returns,
+ * is logged with `console.error` and swallowed, so it never becomes an unhandled rejection.
  *
  * The failure is not reported through any `onError` listener, because that listener may be the one
  * that threw. `name` says which listener it was, for the log line.
  */
 export function callListener<Arguments extends unknown[]>(
   name: string,
-  listener: (...args: Arguments) => void,
+  listener: (...args: Arguments) => unknown,
   ...args: Arguments
 ): void {
+  const log = (error: unknown) => console.error(`realtime: ${name} listener threw`, error)
   try {
-    listener(...args)
+    const result = listener(...args)
+    if (result instanceof Promise) result.catch(log)
   } catch (error) {
-    console.error(`realtime: ${name} listener threw`, error)
+    log(error)
   }
 }

@@ -1,6 +1,6 @@
 import { denoFileSystem } from "@spy4x/platform/server/deno-fs"
 import type { FileSystemPort } from "@spy4x/platform/server/ports"
-import { fsError, runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
+import { fsError, isFsError, runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import { uuidV7 } from "@spy4x/platform/universal/uuid"
 import {
   ensureDirectoryWith,
@@ -76,7 +76,12 @@ async function replaceFile(
  *
  * A write goes to a temporary file in the same directory and is renamed into
  * place, so a write that fails midway (a download whose connection drops)
- * leaves the old object as it was. Reading a missing object rejects with the
+ * leaves the old object as it was. A crashed process cannot remove its
+ * temporary file, so a crash mid-write leaves one hidden `.<uuid-v7>.part` file
+ * beside the object; nothing sweeps them, because finding them costs a listing
+ * of the directory on every write. The name carries its creation time, so a
+ * periodic `find <root> -name '.*.part' -mmin +60 -delete` clears them safely.
+ * Reading a missing object rejects with the
  * platform's `NotFound` error (`fsError` of `@spy4x/platform/server/runtime-fs`):
  * `Deno.errors.NotFound` on Deno, an `Error` named `NotFound` with code `ENOENT`
  * on Node and Bun, as every `ObjectFs` does.
@@ -190,7 +195,9 @@ async function writeFully(file: WritableFileHandle, data: Uint8Array): Promise<v
 
 /** Minimal file handle `writeToFile` needs. A `Deno.FsFile` satisfies it. */
 export interface WritableFileHandle {
+  /** Writes some of `data` and resolves with how many bytes it wrote. */
   write(data: Uint8Array): Promise<number>
+  /** Closes the handle. */
   close(): void
 }
 
@@ -224,9 +231,13 @@ function closeQuietly(file: WritableFileHandle): void {
  * file (`.<uuid>.part` beside the target) behind: give a host both or neither.
  */
 export interface DenoFsHost {
+  /** Reads a whole file. */
   readFile(path: string): Promise<Uint8Array>
+  /** Resolves when the file exists and rejects when it does not. */
   stat(path: string): Promise<unknown>
+  /** Writes a whole file, replacing it. */
   writeFile(path: string, data: Uint8Array): Promise<void>
+  /** Opens a file for writing. */
   open(path: string): Promise<WritableFileHandle>
   /** Creates a directory and its parents. Without it, the running runtime's `mkdirp` is used. */
   mkdir?(path: string): Promise<void>
@@ -277,7 +288,7 @@ export function createDenoObjectFs(host?: DenoFsHost): ObjectFs {
         await host.stat(path)
         return true
       } catch (error) {
-        if (error instanceof Deno.errors.NotFound) return false
+        if (isFsError(error, "NotFound")) return false
         // A denied or otherwise-failed stat is not "missing": rethrowing lets
         // `doesExist` tell the two apart instead of reading a permission error
         // as an absent object.

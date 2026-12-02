@@ -24,11 +24,14 @@ export interface BoundedIntegerOptions {
  *
  * @example
  * ```ts
- * const limit = parseBoundedInteger(url.searchParams.get(`limit`) ?? undefined, {
- *   fallback: 20,
- *   max: 50,
- * })
- * if (limit === null) return new Response(`Invalid limit`, { status: 400 })
+ * function listNotes(url: URL): Response {
+ *   const limit = parseBoundedInteger(url.searchParams.get(`limit`) ?? undefined, {
+ *     fallback: 20,
+ *     max: 50,
+ *   })
+ *   if (limit === null) return new Response(`Invalid limit`, { status: 400 })
+ *   return Response.json({ limit })
+ * }
  * ```
  *
  * @throws {RangeError} When the options are inconsistent: `fallback`, `min` or `max` is not a safe

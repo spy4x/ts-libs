@@ -6,6 +6,7 @@ import {
   createFilePushSubscriptionStore,
   DEFAULT_MAX_PUSH_SUBSCRIPTIONS_PER_USER,
   type FilePushSubscriptionStoreOptions,
+  type PushFileStoreDroppedEntry,
   PushFileStoreError,
 } from "./push-file-store.ts"
 
@@ -205,12 +206,8 @@ describe("file push store: a file it cannot read", () => {
     ["JSON of another shape", `{"subscriptions": []}`],
     ["another version", `{"version": 2, "users": {}, "state": {}}`],
     [
-      "a subscription with a missing key",
-      JSON.stringify({
-        version: 1,
-        users: { owner: [{ endpoint: "https://push.example.com/send/x", keys: { auth: "a" } }] },
-        state: {},
-      }),
+      "a user whose subscriptions are not a list",
+      `{"version": 1, "users": {"owner": {}}, "state": {}}`,
     ],
   ]
 
@@ -236,15 +233,127 @@ describe("file push store: a file it cannot read", () => {
   it("says nothing of the file's content in the error", async () => {
     const content = JSON.stringify({
       version: 1,
-      users: { owner: [{ ...subscription("capability-path"), extra: "unexpected" }] },
-      state: {},
+      users: { owner: [subscription("capability-path")] },
+      state: { "unexpected": 1 },
+      extra: "unexpected",
     })
     const { store } = setup({}, fakeFs({ [PATH]: content }))
     const error = await failure(() => store.listByUser(USER))
     expect(error.message).not.toContain("capability-path")
     expect(error.message).not.toContain("auth-secret")
     expect(error.message).not.toContain("unexpected")
+    expect(error.message).not.toContain("extra")
     expect(error.name).toBe("PushFileStoreError")
+  })
+})
+
+describe("file push store: a stored entry the schema refuses", () => {
+  // Saved before 1.77.0 tightened the schema (an empty auth key, an http endpoint), one with a
+  // missing key, and an entry with a field the schema does not know, whose name must not reach a
+  // report either.
+  const oldEntries = [
+    { ...subscription("capability-path"), keys: { auth: "", p256dh: "p256dh-secret" } },
+    { ...subscription("x"), endpoint: "http://push.example.com/send/capability-path" },
+    { endpoint: "https://push.example.com/send/capability-path", keys: { auth: "a" } },
+  ]
+  const fileWithOldEntries = JSON.stringify({
+    version: 1,
+    users: {
+      owner: [subscription("phone"), ...oldEntries, subscription("laptop")],
+      "someone-else": [{ ...subscription("y"), "capability-path": "p256dh-secret" }],
+    },
+    state: { runner: 1 },
+  })
+
+  it("still serves the valid entries and reports each dropped one", async () => {
+    const dropped: PushFileStoreDroppedEntry[] = []
+    const { store } = setup(
+      { onInvalidEntry: (entry) => dropped.push(entry) },
+      fakeFs({ [PATH]: fileWithOldEntries }),
+    )
+    expect(names(await store.listByUser(USER))).toEqual(["phone", "laptop"])
+    expect(await store.listByUser("someone-else")).toEqual([])
+    expect(await store.state("runner").load()).toBe(1)
+    expect(dropped).toEqual([
+      { userId: "owner", reason: "keys.auth" },
+      { userId: "owner", reason: "endpoint" },
+      { userId: "owner", reason: "keys.p256dh" },
+      { userId: "someone-else", reason: "an unknown field" },
+    ])
+  })
+
+  it("reports each dropped entry once, however often the file is read", async () => {
+    const dropped: PushFileStoreDroppedEntry[] = []
+    const { store } = setup(
+      { onInvalidEntry: (entry) => dropped.push(entry) },
+      fakeFs({ [PATH]: fileWithOldEntries }),
+    )
+    await store.listByUser(USER)
+    await store.listByUser(USER)
+    await store.state("runner").load()
+    expect(dropped.length).toBe(4)
+  })
+
+  it("reports the user and the failing fields, never an endpoint, a key or a field's name", async () => {
+    const dropped: PushFileStoreDroppedEntry[] = []
+    const { store } = setup(
+      { onInvalidEntry: (entry) => dropped.push(entry) },
+      fakeFs({ [PATH]: fileWithOldEntries }),
+    )
+    await store.listByUser(USER)
+    expect(dropped.length).toBe(4)
+    for (const entry of dropped) {
+      expect(Object.keys(entry).sort()).toEqual(["reason", "userId"])
+      const text = JSON.stringify(entry)
+      expect(text).not.toContain("capability-path")
+      expect(text).not.toContain("push.example.com")
+      expect(text).not.toContain("p256dh-secret")
+      expect(text).not.toContain("auth-secret")
+      expect(entry.reason).not.toBe("")
+    }
+  })
+
+  it("warns on the console when no callback is given", async () => {
+    const original = console.warn
+    const warnings: unknown[][] = []
+    console.warn = (...args: unknown[]) => warnings.push(args)
+    try {
+      const { store } = setup({}, fakeFs({ [PATH]: fileWithOldEntries }))
+      expect(names(await store.listByUser(USER))).toEqual(["phone", "laptop"])
+      expect(warnings.length).toBe(4)
+      const text = JSON.stringify(warnings)
+      expect(text).toContain("owner")
+      expect(text).not.toContain("capability-path")
+      expect(text).not.toContain("p256dh-secret")
+    } finally {
+      console.warn = original
+    }
+  })
+
+  it("still serves the valid entries when the callback throws", async () => {
+    const { store } = setup(
+      {
+        onInvalidEntry: () => {
+          throw new Error("logger down")
+        },
+      },
+      fakeFs({ [PATH]: fileWithOldEntries }),
+    )
+    expect(names(await store.listByUser(USER))).toEqual(["phone", "laptop"])
+  })
+
+  it("leaves the file as it is on reads, and writes it back without the dropped entries", async () => {
+    const { fs, store } = setup(
+      { onInvalidEntry: () => {} },
+      fakeFs({ [PATH]: fileWithOldEntries }),
+    )
+    await store.listByUser(USER)
+    expect(fs.files.get(PATH)).toBe(fileWithOldEntries)
+    await store.save(USER, subscription("tablet"))
+    const written = JSON.parse(fs.files.get(PATH) ?? "")
+    expect(names(written.users.owner)).toEqual(["phone", "laptop", "tablet"])
+    expect("someone-else" in written.users).toBe(false)
+    expect(written.state).toEqual({ runner: 1 })
   })
 })
 
@@ -260,6 +369,27 @@ describe("file push store: what save refuses", () => {
     ["a subscription with no keys", { endpoint: subscription("x").endpoint }],
     ["a subscription with an extra field", { ...subscription("x"), userId: "owner" }],
     ["a value that is not an object", "capability-path"],
+    ["a loopback endpoint", { ...subscription("x"), endpoint: "https://127.0.0.1/send/x" }],
+    ["a private-network endpoint", { ...subscription("x"), endpoint: "https://10.1.2.3/send/x" }],
+    ["a link-local endpoint", { ...subscription("x"), endpoint: "https://169.254.169.254/x" }],
+    ["an IPv6 loopback endpoint", { ...subscription("x"), endpoint: "https://[::1]/send/x" }],
+    ["an IPv6 unique-local endpoint", { ...subscription("x"), endpoint: "https://[fd00::1]/x" }],
+    ["a localhost endpoint", { ...subscription("x"), endpoint: "https://localhost/send/x" }],
+    ["a .local endpoint", { ...subscription("x"), endpoint: "https://printer.local/send/x" }],
+    ["a single-label endpoint", { ...subscription("x"), endpoint: "https://router/send/x" }],
+    ["an endpoint whose name ends in a dot", {
+      ...subscription("x"),
+      endpoint: "https://push.example.com./send/x",
+    }],
+    ["an .internal endpoint", { ...subscription("x"), endpoint: "https://push.corp.internal/x" }],
+    ["an .internal endpoint in capitals", {
+      ...subscription("x"),
+      endpoint: "https://PUSH.INTERNAL/send/x",
+    }],
+    ["a loopback endpoint written in hex", {
+      ...subscription("x"),
+      endpoint: "https://0x7f000001/send/x",
+    }],
   ]
 
   for (const [label, value] of refused) {
@@ -274,6 +404,13 @@ describe("file push store: what save refuses", () => {
       expect(fs.files.size).toBe(0)
     })
   }
+
+  it("saves an endpoint whose host is a public address", async () => {
+    const { store } = setup()
+    const literal = { ...subscription("x"), endpoint: "https://93.184.216.34/send/x" }
+    await store.save(USER, literal)
+    expect(await store.listByUser(USER)).toEqual([literal])
+  })
 
   it("saves and lists an endpoint as long as Edge on Windows issues", async () => {
     const { store } = setup()

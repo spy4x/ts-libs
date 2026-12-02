@@ -314,6 +314,15 @@ describe("bearerTokenFromEnv", () => {
     }
     assert(thrown instanceof Error)
   })
+
+  it("refuses a token shorter than 16 characters without echoing it", () => {
+    const short = "a".repeat(15)
+    const env = { get: () => short }
+    const error = assertThrows(() => bearerTokenFromEnv("MCP_BEARER_TOKEN", env), Error)
+    assert(error.message.includes("MCP_BEARER_TOKEN"))
+    assert(!error.message.includes(short))
+    assertEquals(bearerTokenFromEnv("MCP_BEARER_TOKEN", { get: () => "a".repeat(16) }).length, 16)
+  })
 })
 
 describe("redactor", () => {
@@ -335,11 +344,29 @@ describe("redactor", () => {
     assertEquals(redact("plain text"), "plain text")
   })
 
+  it("skips a secret of 1 to 3 characters, so the line stays readable", () => {
+    assertEquals(redactor(["p"])("caldav-mcp stopped"), "caldav-mcp stopped")
+    assertEquals(redactor(["123"])("pin 123"), "pin 123")
+  })
+
+  it("replaces a secret of 4 characters or more everywhere it appears", () => {
+    assertEquals(
+      redactor(["1234"])("a 1234 b 1234"),
+      `a ${REDACTED_TOKEN} b ${REDACTED_TOKEN}`,
+    )
+    assertEquals(redactor(["hunter2"])("password hunter2"), `password ${REDACTED_TOKEN}`)
+  })
+
   it("redacts several secrets in one line", () => {
     const redact = redactor([FAKE_TOKEN, FAKE_TOKEN_WRONG])
     const line = redact(`${FAKE_TOKEN} and ${FAKE_TOKEN_WRONG}`)
     assertNotMatch(line, new RegExp(FAKE_TOKEN))
     assertNotMatch(line, new RegExp(FAKE_TOKEN_WRONG))
+  })
+
+  it("redacts a longer secret whole when a shorter one inside it comes first", () => {
+    const line = redactor(["abcd", "xxabcdyy"])("token xxabcdyy end")
+    assertEquals(line, `token ${REDACTED_TOKEN} end`)
   })
 })
 

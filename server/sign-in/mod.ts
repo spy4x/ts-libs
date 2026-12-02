@@ -89,6 +89,12 @@
  * caller's validated session and touches no other user's rows:
  *
  * ```ts
+ * import type { AuthSessionRecord } from "@spy4x/server/auth"
+ * import type { SessionManager } from "@spy4x/server/sign-in"
+ *
+ * declare const sessions: SessionManager<AuthSessionRecord>
+ * declare const cookieValue: string, idFromTheRequest: number
+ *
  * const { session } = (await sessions.validate(cookieValue))!
  * void sessions.touch(session.userId, session.id) // at most one write per 5 minutes
  * const devices = await sessions.listForUser(session.userId) // most recently used first

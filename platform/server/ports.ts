@@ -30,7 +30,9 @@ import { type Clock, systemClock } from "../universal/time.ts"
 export interface WalkEntry {
   /** Base name, not a path. */
   name: string
+  /** Whether the entry is a directory. */
   isDirectory: boolean
+  /** Whether the entry is a regular file. */
   isFile: boolean
   /** Size in bytes; required only for files. */
   size?: number
@@ -53,7 +55,9 @@ export const systemClockPort: ClockPort = systemClock
 
 /** What {@link FileSystemPort.stat} reports about a path, following symbolic links. */
 export interface FileStat {
+  /** Whether the path is a directory. */
   isDirectory: boolean
+  /** Whether the path is a regular file. */
   isFile: boolean
   /** Size in bytes. */
   size: number
@@ -157,10 +161,17 @@ export interface FileSystemPort {
    * {@link FileSystemPort.readBytes} is.
    */
   stat?(path: string): Promise<FileStat | null>
+  /**
+   * Flush the content of the file at `path` to the storage device (fsync), so a crash after this
+   * call cannot leave it empty or half written. A missing file rejects with `NotFound`. Optional,
+   * as {@link FileSystemPort.readBytes} is.
+   */
+  sync?(path: string): Promise<void>
 }
 
 /** A held file lock. Releasing twice is a no-op. */
 export interface LockHandle {
+  /** Frees the lock. */
   release(): Promise<void>
 }
 

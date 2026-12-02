@@ -1,11 +1,12 @@
 /**
- * The JSON request the social and publishing clients (`mastodon.ts`, `bluesky.ts`, `hashnode.ts`,
- * `linkedin.ts`) share: one place for the redirect refusal, the byte caps, the secret redaction,
+ * The JSON request every social, publishing and public-read client (`mastodon.ts`, `bluesky.ts`,
+ * `hashnode.ts`, `linkedin.ts`, `devto.ts`, `reddit.ts`, `hackernews.ts`) shares: one place for the redirect refusal, the byte caps, the secret redaction,
  * the `429` and `Retry-After` handling and the rule that a request which is not idempotent is
  * never sent again after a `5xx` or a lost answer. Each client keeps only what differs: its URL,
  * its headers and how it reads the answer.
  *
- * Not an entry point: nothing here is exported from the package.
+ * Not an entry point: only the type `JsonClientOptions`, which every client's options extend, is
+ * exported from the package, through `mod.ts`.
  *
  * @module
  */
@@ -38,7 +39,7 @@ const POLICY: RetryPolicy = {
   jitterRatio: 0.2,
 }
 
-/** The transport settings every client of this kind takes. */
+/** The transport settings every social, publishing and public-read client here takes. */
 export interface JsonClientOptions {
   /** Defaults to `globalThis.fetch`. */
   fetch?: typeof fetch
@@ -65,12 +66,24 @@ export interface JsonRequest {
   readBody?: boolean
   /** Values that must never appear in an error: the token, a client secret, a code. */
   secrets: readonly string[]
+  /** What replaces each secret in an error; {@link REDACTED} by default. */
+  redactAs?: string
   /**
    * Picks the provider's own message out of an error body; `undefined` when it has none. By
-   * default, `error` and `message` joined with ": " (Mastodon's and Bluesky's shape).
+   * default, `error` and `message` joined with ": " (Mastodon's and Bluesky's shape). `null`: the
+   * error body is released unread, so no provider text reaches the message.
    */
-  detail?: (body: unknown) => string | undefined
+  detail?: ((body: unknown) => string | undefined) | null
+  /** Added to the message of an HTTP failure with this status when the body gives no detail. */
+  hints?: Readonly<Record<number, string>>
 }
+
+/**
+ * The fields of a public read (`reddit.ts`, `hackernews.ts`): a `GET` that changes nothing, so a
+ * `5xx`, a timeout and a lost answer are retried; no secret; and an error body is released
+ * unread, so a message carries only the status and the caller's hint, never provider text.
+ */
+export const PUBLIC_READ = { method: "GET", idempotent: true, secrets: [], detail: null } as const
 
 /** Reads `{ error?, message? }`; anything else reads as no detail. */
 const errorAndMessage = (body: unknown): string | undefined => {
@@ -92,10 +105,33 @@ export type JsonOutcome =
     retryAfterMs?: number
   }
 
-/** Removes control characters and every secret from provider text, then caps it. */
-export const cleanText = (text: string, secrets: readonly string[]): string => {
+/**
+ * Replaces `secret` in `text` with `marker`: as it is, URL-encoded and form-encoded (`+` for a
+ * space, `%7E` for `~`), with upper- or lower-case escapes, since a provider that echoes a query
+ * string or a form body echoes an encoded form.
+ */
+export const redactSecret = (text: string, secret: string, marker: string = REDACTED): string => {
+  if (secret === "") return text
+  const encoded = [
+    encodeURIComponent(secret),
+    new URLSearchParams({ s: secret }).toString().slice(2),
+  ]
+  const lower = encoded.map((form) =>
+    form.replace(/%[0-9A-F]{2}/g, (escape) => escape.toLowerCase())
+  )
+  // Longest first, so a form that holds a shorter one is replaced whole.
+  const forms = [...new Set([secret, ...encoded, ...lower])].sort((a, b) => b.length - a.length)
+  return forms.reduce((clean, form) => clean.split(form).join(marker), text)
+}
+
+/** Removes control characters from provider text, replaces every secret with `marker`, caps it. */
+export const cleanText = (
+  text: string,
+  secrets: readonly string[],
+  marker: string = REDACTED,
+): string => {
   let clean = text.replace(/\p{Cc}+/gu, " ")
-  for (const secret of secrets) if (secret !== "") clean = clean.split(secret).join(REDACTED)
+  for (const secret of secrets) clean = redactSecret(clean, secret, marker)
   clean = clean.trim()
   return clean.length > MAX_MESSAGE_CHARS ? `${clean.slice(0, MAX_MESSAGE_CHARS)}...` : clean
 }
@@ -138,6 +174,10 @@ export const createJsonTransport = (
   if (!Number.isFinite(timeout) || timeout <= 0) {
     return "invalid options: requestTimeoutMs must be a positive number"
   }
+  // Checked here: a clock that is no function would throw from `sendJson`, which never throws.
+  if (options.clock !== undefined && typeof options.clock !== "function") {
+    return "invalid options: clock must be a function"
+  }
   const transport = createPostTransport(POLICY, {
     fetcher: options.fetch ?? ((input, init) => globalThis.fetch(input, init)),
     sleep: options.sleep,
@@ -158,13 +198,18 @@ const isRedirect = (response: Response): boolean =>
 
 const describeHttpFailure = async (response: Response, request: JsonRequest) => {
   let detail = ""
-  try {
-    const body = await readBoundedJson(response, { maxBytes: MAX_ERROR_BYTES, timeoutMs: 5_000 })
-    const text = (request.detail ?? errorAndMessage)(body)
-    if (text !== undefined) detail = cleanText(text, request.secrets)
-  } catch {
-    // `readBoundedJson` cancels the body on every failure it throws for.
+  if (request.detail === null) {
+    await releaseResponseBody(response).catch(() => undefined)
+  } else {
+    try {
+      const body = await readBoundedJson(response, { maxBytes: MAX_ERROR_BYTES, timeoutMs: 5_000 })
+      const text = (request.detail ?? errorAndMessage)(body)
+      if (text !== undefined) detail = cleanText(text, request.secrets, request.redactAs)
+    } catch {
+      // `readBoundedJson` cancels the body on every failure it throws for.
+    }
   }
+  if (detail === "") detail = request.hints?.[response.status] ?? ""
   return `${request.service} answered HTTP ${response.status}${detail === "" ? "" : `: ${detail}`}`
 }
 

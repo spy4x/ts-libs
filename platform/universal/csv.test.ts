@@ -1,5 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { assertLinearGrowth } from "@integration-testing"
 import {
   CSV_BYTE_ORDER_MARK,
   type CsvCellValue,
@@ -359,31 +360,24 @@ describe("csvField performance", () => {
   // of the cell from every position that followed a separator, and a tab, carriage return or line
   // feed is both a separator and whitespace — so a cell made of nothing else was quadratic in its
   // length. 200,000 characters finished in about 7ms before the bug was introduced and about
-  // 5.3s with it; 1 second is a bound loose enough not to flake under load but tight enough that
-  // quadratic behavior at this size still fails it by several seconds.
-  const TIME_BUDGET_MS = 1000
+  // 5.3s with it. The checks compare growth rather than time, so a loaded machine cannot fail them.
+  const sizes = { small: 4_000, large: 40_000 }
 
-  it("guards and quotes 200,000 line feeds well under a generous time budget", () => {
+  it("guards and quotes line feeds in linear time", async () => {
     const field = "\n".repeat(200_000)
-    const start = performance.now()
-    const result = csvField(field)
-    expect(performance.now() - start).toBeLessThan(TIME_BUDGET_MS)
-    expect(result).toBe(`"'${field}"`)
+    expect(csvField(field)).toBe(`"'${field}"`)
+    await assertLinearGrowth((size) => csvField("\n".repeat(size)), sizes)
   })
 
-  it("guards 200,000 tabs well under a generous time budget", () => {
+  it("guards tabs in linear time", async () => {
     const field = "\t".repeat(200_000)
-    const start = performance.now()
-    const result = csvField(field)
-    expect(performance.now() - start).toBeLessThan(TIME_BUDGET_MS)
-    expect(result).toBe(`'${field}`)
+    expect(csvField(field)).toBe(`'${field}`)
+    await assertLinearGrowth((size) => csvField("\t".repeat(size)), sizes)
   })
 
-  it("guards and quotes 100,000 CRLF pairs well under a generous time budget", () => {
+  it("guards and quotes CRLF pairs in linear time", async () => {
     const field = "\r\n".repeat(100_000)
-    const start = performance.now()
-    const result = csvField(field)
-    expect(performance.now() - start).toBeLessThan(TIME_BUDGET_MS)
-    expect(result).toBe(`"'${field}"`)
+    expect(csvField(field)).toBe(`"'${field}"`)
+    await assertLinearGrowth((size) => csvField("\r\n".repeat(size / 2)), sizes)
   })
 })

@@ -30,7 +30,7 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/realtime/outbox-indexeddb`](outbox-indexeddb.ts): The durable `OutboxStore`.
 - [`@spy4x/realtime/collections`](collections.ts): Offline-writable collections.
 - [`@spy4x/realtime/read-cache`](read-cache.ts): A read cache in front of any list read.
-- [`@spy4x/realtime/changes`](changes.ts): The cursor pull of ADR 002.
+- [`@spy4x/realtime/changes`](changes.ts): The cursor pull.
 - [`@spy4x/realtime/sync-runner`](sync-runner.ts): Drives a flush of the offline outbox (or any async sync step) at the moments a browser gives a page.
 - [`@spy4x/realtime/protocol`](codec.ts): Wire protocol for a hint-only socket.
 - [`@spy4x/realtime/web-socket`](web-socket-adapter.ts): Adapter from the platform `WebSocket` to this package's `ManagedSocket` port.

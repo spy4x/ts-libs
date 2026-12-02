@@ -51,8 +51,9 @@
  *   over the socket.
  * - Success: every 2xx carries `{ "result": <value> }`; `null` for an operation that returns nothing.
  * - Failure: a non-2xx with `{ "error": { "code", "message", "details"?, "reason"?, "fields"? } }`;
- *   `code` is the same string the socket uses. A `reason` or `fields` of the wrong shape is dropped,
- *   and the code and message still arrive.
+ *   `code` is the same string the socket uses. A `reason` or `fields` of the wrong shape, or a
+ *   `reason` that is empty or over 128 characters, is dropped, as the socket drops it, and the code
+ *   and message still arrive.
  * - `ConnectionLostError`: `fetch` failed, no answer within `timeoutMs` (default 15 s), a 5xx with no
  *   readable error body, a bare 404 or 429 (a proxy answers them while a container is replaced; a
  *   real not-found or rate limit of ours carries the error body), or a 2xx that is not `{ result }`.
@@ -63,6 +64,9 @@
  *
  * ```ts
  * import { createHttpCallPort, sendCommand, sendQuery } from "@spy4x/realtime/calls"
+ *
+ * declare const session: { userId: string }
+ * declare function signOut(): void
  *
  * const calls = createHttpCallPort({
  *   baseUrl: "/api/call",
@@ -81,8 +85,12 @@
  *   createComposedCallPort,
  *   createHttpCallPort,
  *   createSocketCallPort,
+ *   type SocketCallTransport,
  *   withUnauthorizedHook,
  * } from "@spy4x/realtime/calls"
+ *
+ * declare const session: { userId: string }, transport: SocketCallTransport
+ * declare function signOut(): void
  *
  * const http = createHttpCallPort({ baseUrl: "/api/call", userId: session.userId })
  * const calls = withUnauthorizedHook(
@@ -108,6 +116,11 @@
  * socket is about to be there. The option `firstOpenWait` makes them wait for it:
  *
  * ```ts
+ * import type { TimerClock } from "@spy4x/realtime"
+ *
+ * declare const socket: AvailableCallPort, http: CallPort
+ * declare const firstOpen: Promise<void> | null, clock: TimerClock
+ *
  * createComposedCallPort({
  *   socket,
  *   http,
@@ -156,6 +169,7 @@ import {
 import { createSystemClock, type TimerClock } from "./clock.ts"
 import {
   isRealtimeErrorCode,
+  isReceivableReason,
   type RealtimeErrorCode,
   RealtimeRequestError,
   type RealtimeRequestErrorOptions,
@@ -226,8 +240,11 @@ function raceAbort<T>(
 
 /** The part of {@link ClientTransport} the socket port needs. */
 export interface SocketCallTransport {
+  /** Whether the socket is open, connecting or stopped. */
   readonly status: TransportStatus
+  /** Sends a command over the socket and resolves with the server's answer. */
   command(name: string, payload?: unknown, options?: CommandOptions): Promise<unknown>
+  /** Sends a query over the socket and resolves with the server's answer. */
   query(name: string, payload?: unknown, options?: CallOptions): Promise<unknown>
 }
 
@@ -267,6 +284,8 @@ export interface HttpCallPortOptions {
   fetch?: typeof fetch
   /** `fetch`'s `credentials`. Default `same-origin`: the session cookie goes to the same site. */
   credentials?: RequestCredentials
+  /** Schedules `timeoutMs`. Defaults to the platform timers; a test passes a `FakeClock`. */
+  clock?: TimerClock
 }
 
 const DEFAULT_HTTP_TIMEOUT_MS = 15_000
@@ -288,7 +307,10 @@ const DEFAULT_HTTP_TIMEOUT_MS = 15_000
  *
  * @example
  * ```ts
- * if (!response.ok && isForeignAnswer(response.status, body?.error?.code)) return savedCopy
+ * function readOrKeep(response: Response, body: { error?: { code?: string } }, savedCopy: unknown) {
+ *   if (!response.ok && isForeignAnswer(response.status, body.error?.code)) return savedCopy
+ *   return body
+ * }
  * ```
  */
 export function isForeignAnswer(status: number, code?: string | null): boolean {
@@ -316,15 +338,16 @@ function codeForStatus(status: number): RealtimeErrorCode | undefined {
 
 /**
  * Reads the nested `{ error: { code, message, details?, reason?, fields? } }` body. `null` when it
- * is not one. A `reason` that is not a string, or `fields` of another shape, is left out rather
- * than failing the read, so the code and message still reach the caller.
+ * is not one. A `reason` that is not a string, is empty or is over 128 characters, or `fields` of
+ * another shape, is left out rather than failing the read, so the code and message still reach the
+ * caller.
  */
 function readErrorBody(body: unknown): RealtimeRequestError | null {
   if (!isRecord(body) || !isRecord(body.error)) return null
   const { code, message, details, reason, fields } = body.error
   if (!isRealtimeErrorCode(code)) return null
   const extras: RealtimeRequestErrorOptions = {}
-  if (typeof reason === "string") extras.reason = reason
+  if (isReceivableReason(reason)) extras.reason = reason
   if (fields !== undefined && !(fieldErrorsSchema(fields) instanceof type.errors)) {
     extras.fields = fields as FieldErrors
   }
@@ -360,6 +383,7 @@ async function readJson(response: Response): Promise<unknown> {
 export function createHttpCallPort(options: HttpCallPortOptions): CallPort {
   const baseUrl = options.baseUrl.replace(/\/+$/, "")
   const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
+  const clock = options.clock ?? createSystemClock()
 
   async function send(
     name: string,
@@ -370,7 +394,7 @@ export function createHttpCallPort(options: HttpCallPortOptions): CallPort {
     if (signal?.aborted) throw signal.reason
     const controller = new AbortController()
     let timedOut = false
-    const timer = setTimeout(() => {
+    const timer = clock.setTimeout(() => {
       timedOut = true
       controller.abort()
     }, timeoutMs)
@@ -423,7 +447,7 @@ export function createHttpCallPort(options: HttpCallPortOptions): CallPort {
       }
       throw new RealtimeRequestError(code, `${name} failed with status ${response.status}`)
     } finally {
-      clearTimeout(timer)
+      clock.clearTimeout(timer)
       signal?.removeEventListener("abort", onAbort)
     }
   }

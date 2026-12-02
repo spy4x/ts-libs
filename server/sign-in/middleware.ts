@@ -29,18 +29,23 @@ export const NOT_AUTHORIZED = "Not authorized"
 
 /** What `parseAuth` stores under `c.get("auth")` for a valid session. */
 export interface AuthState<S extends SessionRecord, U> {
+  /** The valid session from the cookie. */
   session: S
+  /** The user the session belongs to. */
   user: U
 }
 
 /** The Hono environment the middleware reads and writes. Intersect it with the app's own. */
 export interface AuthEnv<S extends SessionRecord, U> {
+  /** `auth`: the signed-in person, or null when the request has no valid session. */
   Variables: { auth: AuthState<S, U> | null }
 }
 
 /** Options for {@link createAuth}. */
 export interface AuthOptions<S extends SessionRecord, U> {
+  /** Validates and extends the session the cookie names. */
   sessions: SessionManager<S>
+  /** Reads and writes the session cookie. */
   cookie: SessionCookie
   /**
    * The user a session belongs to, or `null` when the user no longer exists or may not sign in.

@@ -263,6 +263,24 @@ Deno.test("escapes little-format characters in the commentary but keeps hashtags
   )
 })
 
+Deno.test("counts the 3000-character limit after escaping, without sending a text over it", async () => {
+  const { calls, fetcher } = stub(created)
+  const over = await postLinkedinShare({
+    ...SHARE,
+    commentary: `${"x".repeat(2998)}()`,
+    fetch: fetcher,
+  })
+  assertEquals(over.error, "invalid share: commentary is over 3000 characters once escaped")
+  assertEquals(calls.length, 0)
+  const at = await postLinkedinShare({
+    ...SHARE,
+    commentary: `${"x".repeat(2996)}()`,
+    fetch: fetcher,
+  })
+  assertEquals(at.success, true)
+  assertEquals(JSON.parse(calls[0].body ?? "").commentary.length, 3000)
+})
+
 Deno.test("retries a 429 after the Retry-After delay, then posts", async () => {
   const { calls, fetcher } = stub((n) =>
     n === 1 ? json({}, 429, { "Retry-After": "4" }) : created()

@@ -39,8 +39,10 @@ export const DEFAULT_MCP_MAX_BODY_BYTES = 1024 * 1024
 /**
  * Serve an MCP endpoint over Streamable HTTP: POST only, one JSON answer per request, no sessions.
  * A 2026-07-28 request must carry `MCP-Protocol-Version` equal to its `_meta` revision, `Mcp-Method`
- * equal to its method, and on `tools/call` `Mcp-Name` equal to the tool name. An older client
- * without the header is served as 2025-03-26, so its batches work. Authentication stays outside:
+ * equal to its method, and on `tools/call` `Mcp-Name` equal to the tool name. An older request may
+ * leave `Mcp-Method` and `Mcp-Name` out, but one that sends them must match the body, every item of
+ * a batch included. An older client without the version header is served as 2025-03-26, so its
+ * batches work. Authentication stays outside:
  * wrap the returned function with `bearer-auth` or `mcp-oauth`.
  */
 export function createMcpHttpHandler<C>(
@@ -112,6 +114,9 @@ export function createMcpHttpHandler<C>(
         }),
       )
     }
+    const items = Array.isArray(message) ? message : [message]
+    const naming = items.map((item) => namingHeaderProblem(req.headers, item, false)).find(Boolean)
+    if (naming) return reply(400, rpcError(id, McpErrorCode.HeaderMismatch, naming))
     // A legacy client without the header is served as 2025-03-26, as the 2025 revisions allow.
     const session: McpSession = { protocolVersion: header ?? "2025-03-26" }
     const answer = await server.handle(message, { context, session })
@@ -126,10 +131,27 @@ function modernHeaderProblem(headers: Headers, message: Record<string, unknown>)
   if (headers.get("mcp-protocol-version") !== meta[META_PROTOCOL_VERSION]) {
     return "MCP-Protocol-Version header does not match _meta"
   }
-  if (headers.get("mcp-method") !== message.method) {
+  return namingHeaderProblem(headers, message, true)
+}
+
+/**
+ * What is wrong with `Mcp-Method` and, on `tools/call`, `Mcp-Name` against one message, or
+ * `undefined` when they match. A 2026-07-28 request must send both (`required`); on an older
+ * request each is checked only when present, so a gateway that authorises by these headers cannot
+ * be shown one tool while the body calls another.
+ */
+function namingHeaderProblem(headers: Headers, message: unknown, required: boolean) {
+  if (!isObject(message) || message.method === undefined) return
+  const method = headers.get("mcp-method")
+  if ((required || method !== null) && method !== message.method) {
     return "Mcp-Method header does not match the method"
   }
-  if (message.method === "tools/call" && decodeName(headers.get("mcp-name")) !== params.name) {
+  const name = headers.get("mcp-name")
+  const params = isObject(message.params) ? message.params : {}
+  if (
+    message.method === "tools/call" && (required || name !== null) &&
+    decodeName(name) !== params.name
+  ) {
     return "Mcp-Name header does not match the tool name"
   }
 }

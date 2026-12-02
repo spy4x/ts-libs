@@ -90,9 +90,11 @@ export function tempPathFor(path: string, options: TempPathOptions): string {
  * Serialise `value` and replace `path` with it atomically.
  *
  * Write-temp-then-rename, with the temp removed if either step throws so a failed write does not
- * leave litter next to the real document. With `write.mode`, the document ends up with those
- * permission bits on every write, because each write creates a new temporary file and the rename
- * carries its permissions over: pass `{ mode: 0o600 }` for a document only its owner may read.
+ * leave litter next to the real document. Where the port has `sync`, the temp file is flushed to
+ * disk before the rename, so a crash cannot leave an empty document under the real name. With
+ * `write.mode`, the document ends up with those permission bits on every write, because each write
+ * creates a new temporary file and the rename carries its permissions over: pass `{ mode: 0o600 }`
+ * for a document only its owner may read.
  *
  * @returns the temp path that was renamed away.
  */
@@ -110,6 +112,8 @@ export async function atomicWriteJson(
   try {
     await fs.mkdirp(dirname(path))
     await fs.writeText(temp, JSON.stringify(value, null, space), write)
+    // Without it, a crash soon after the rename can leave an empty file under the real name.
+    await fs.sync?.(temp)
     await fs.rename(temp, path)
   } catch (error) {
     await fs.remove(temp).catch(() => {})

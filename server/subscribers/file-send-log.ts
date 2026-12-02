@@ -55,8 +55,9 @@ function fromStored(row: StoredEntry): SendLogEntry {
  *   `<path>.journal` instead of rewriting the file, so a send to n people costs n small appends,
  *   not n rewrites of a file that grows with every one. Every read folds the journal in, and the
  *   next rewrite stores it in the file and removes it. A crash or a full disk can tear only the
- *   journal's last line. Reads ignore it, and before a log object first appends for an issue it
- *   rewrites the journal without it, so the next mark never joins the torn text. At most the mail
+ *   journal's last line. Reads ignore it, and before a log object first appends for an issue, or
+ *   appends again after a failed append, it rewrites the journal without it, so the next mark never
+ *   joins the torn text. At most the mail
  *   in flight is sent again.
  * - Changes made by one log object queue behind each other. Take {@link SendLog.lock} before
  *   sending: two processes that change the file without it can lose a recipient.
@@ -210,7 +211,14 @@ export function createFileSendLog(options: FileSendLogOptions): SendLog {
           if (row.recipients?.includes(mark)) return
         }
         // A mark appended twice is stored once when the journal is folded in.
-        await fs.appendText(journal, `${JSON.stringify({ slug: issue, mark })}\n`)
+        try {
+          await fs.appendText(journal, `${JSON.stringify({ slug: issue, mark })}\n`)
+        } catch (error) {
+          // The append may have written part of its line. Forgetting the issue makes the next
+          // `record` drop that torn tail first, so a retry starts on a line of its own.
+          started.delete(issue)
+          throw error
+        }
       })
       queue = run.catch(() => {})
       return run

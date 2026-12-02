@@ -295,11 +295,27 @@ Deno.test("readDate tells the four date kinds apart", async () => {
   })
 })
 
+Deno.test("readDate reads a trailing Z as UTC even when a TZID is present", () => {
+  const root = parse("BEGIN:VTODO\r\nDUE;TZID=Europe/Berlin:20261012T090000Z\r\nEND:VTODO\r\n")
+  assertEquals(readDate(getProperty(root, "DUE")!), {
+    kind: IcalDateKind.Utc,
+    date: "2026-10-12",
+    time: "09:00:00",
+  })
+})
+
 Deno.test("readDate rejects an impossible date or time", () => {
   for (const line of ["DUE:20260230", "DUE:20261301T000000Z", "DUE:20260101T240000", "DUE:2026"]) {
     const root = parse(`BEGIN:VTODO\r\n${line}\r\nEND:VTODO\r\n`)
     assertEquals(readDate(getProperty(root, "DUE")!), undefined, line)
   }
+})
+
+Deno.test("readDate rejects a year below 0100 and reads year 0100", () => {
+  const due = (value: string) =>
+    readDate(getProperty(parse(`BEGIN:VTODO\r\nDUE:${value}\r\nEND:VTODO\r\n`), "DUE")!)
+  assertEquals(due("00500101"), undefined)
+  assertEquals(due("01000101"), { kind: IcalDateKind.Date, date: "0100-01-01" })
 })
 
 Deno.test("a date-only DUE stays date-only through an edit", async () => {
@@ -782,9 +798,10 @@ Deno.test("parseIcal names a continuation line that has no line to continue", ()
 })
 
 Deno.test("time/ical and time/ical-tasks and their local imports use web-platform APIs only", async () => {
-  // ical-tasks.ts adds itself, ical-tasks-todo.ts, ical-tasks-complete.ts, ical-duration.ts,
-  // rrule.ts, and rrule's locale.ts and rrule-words/en.ts to the files ical.ts reaches.
-  for (const [entry, count] of [["./ical.ts", 7], ["./ical-tasks.ts", 14]] as const) {
+  // ical-tasks.ts adds itself, ical-tasks-todo.ts, ical-tasks-read.ts, ical-tasks-write.ts,
+  // ical-tasks-patch.ts, ical-tasks-complete.ts, ical-duration.ts, rrule.ts, and rrule's locale.ts
+  // and rrule-words/en.ts to the files ical.ts reaches.
+  for (const [entry, count] of [["./ical.ts", 7], ["./ical-tasks.ts", 17]] as const) {
     const seen = new Set<string>()
     const queue = [new URL(entry, import.meta.url)]
     while (queue.length > 0) {

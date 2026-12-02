@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/platform",
-  "version": "1.134.0",
+  "version": "1.137.0",
   "exports": {
     ".": "./universal.ts",
     "./api": "./api/mod.ts",
@@ -47,6 +47,7 @@
     "./server/runtime-fs": "./server/runtime-fs.ts",
     "./server/shutdown-signal": "./server/shutdown-signal.ts",
     "./server/tcp": "./server/tcp.ts",
+    "./server/testing": "./server/testing.ts",
     "./server/throttled-saver": "./server/throttled-saver.ts",
     "./signed-payload": "./signed-payload.ts",
     "./tokens": "./tokens.ts",

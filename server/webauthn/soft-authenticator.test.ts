@@ -30,10 +30,11 @@ export interface Bend {
 }
 
 /**
- * A COSE algorithm id, `"-7/P-384"` for a key that claims ES256 on the wrong curve, or
- * `"-257/1024"` for an RS256 key with a 1024-bit modulus.
+ * A COSE algorithm id, `"-7/P-384"` for a key that claims ES256 on the wrong curve,
+ * `"-7/off-curve"` for a P-256 key whose point was moved off the curve, or `"-257/1024"` for an
+ * RS256 key with a 1024-bit modulus.
  */
-type Algorithm = -7 | -257 | -8 | "-7/P-384" | "-257/1024"
+type Algorithm = -7 | -257 | -8 | "-7/P-384" | "-7/off-curve" | "-257/1024"
 
 export class SoftAuthenticator {
   readonly credentialId: Uint8Array
@@ -52,6 +53,10 @@ export class SoftAuthenticator {
 
   get #rsa(): boolean {
     return this.alg === -257 || this.alg === "-257/1024"
+  }
+
+  get #p256(): boolean {
+    return this.alg === -7 || this.alg === "-7/off-curve"
   }
 
   get id(): string {
@@ -151,7 +156,7 @@ export class SoftAuthenticator {
 
   async #keyPair(): Promise<CryptoKeyPair> {
     if (this.#keys) return this.#keys
-    const params = this.alg === -7 ? { name: "ECDSA", namedCurve: "P-256" } : this.#rsa
+    const params = this.#p256 ? { name: "ECDSA", namedCurve: "P-256" } : this.#rsa
       ? {
         name: "RSASSA-PKCS1-v1_5",
         modulusLength: this.alg === -257 ? 2048 : 1024,
@@ -168,8 +173,10 @@ export class SoftAuthenticator {
   async #coseKey(): Promise<Uint8Array> {
     const jwk = await crypto.subtle.exportKey("jwk", (await this.#keyPair()).publicKey)
     const b = (value?: string) => decodeBase64Url(value!)
-    const entries: [number, number | Uint8Array][] = this.alg === -7
-      ? [[1, 2], [3, -7], [-1, 1], [-2, b(jwk.x)], [-3, b(jwk.y)]]
+    const y = b(jwk.y)
+    if (this.alg === "-7/off-curve") y[31] ^= 1
+    const entries: [number, number | Uint8Array][] = this.#p256
+      ? [[1, 2], [3, -7], [-1, 1], [-2, b(jwk.x)], [-3, y]]
       : this.#rsa
       ? [[1, 3], [3, -257], [-1, b(jwk.n)], [-2, b(jwk.e)]]
       : this.alg === "-7/P-384"

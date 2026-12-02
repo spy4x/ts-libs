@@ -131,11 +131,23 @@ function defaultResolveTxt(name: string): Promise<string[][]> {
   return resolveTxt(name)
 }
 
+/**
+ * Decodes a DKIM base64 value (`b=`, `p=`), whitespace removed.
+ *
+ * `decodeBase64` from `@std/encoding` also accepts a single `=` pad, so a
+ * padded value must have a length that is a multiple of four. RFC 6376's
+ * base64string makes the padding optional, so a value without any `=` is
+ * accepted.
+ *
+ * @throws {DkimParseError} When the value is not valid base64.
+ */
 export function base64Decode(input: string): Uint8Array {
   // Strip WSP: a folded b=/bh= and a TXT record split across quoted strings
   // both leave whitespace inside the base64.
+  const compact = input.replace(/\s+/g, "")
   try {
-    return decodeBase64(input.replace(/\s+/g, ""))
+    if (compact.includes("=") && compact.length % 4 !== 0) throw new Error("incomplete pad")
+    return decodeBase64(compact)
   } catch {
     throw new DkimParseError("value is not valid base64")
   }

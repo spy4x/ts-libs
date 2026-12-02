@@ -147,7 +147,15 @@ export function createClientMetadataFetcher(
       await response.body?.cancel()
       return undefined
     }
-    const raw = await readBeforeDeadline(response, deadline - Date.now())
+    // `safeFetch`'s timer stops once the headers arrive, and `timeoutMs` alone bounds only the
+    // wait for each chunk, so the deadline keeps a body that drips one byte at a time inside the
+    // budget. The reader cancels the body when it fires.
+    const remainingMs = deadline - Date.now()
+    const raw = await readBoundedJson(response, {
+      maxBytes: options.maxBytes ?? DEFAULT_MAX_BYTES,
+      timeoutMs: Math.max(remainingMs, 1),
+      deadlineMs: remainingMs,
+    })
     const document = metadataDocument(raw)
     if (document instanceof type.errors) return undefined
     if (document.client_id !== clientId) return undefined
@@ -157,30 +165,6 @@ export function createClientMetadataFetcher(
       clientId,
       clientName: displayName(document.client_name) || new URL(clientId).host,
       redirectUris: document.redirect_uris,
-    }
-  }
-
-  /**
-   * Read the JSON body within what is left of the budget. `safeFetch`'s timer stops once the
-   * headers arrive, and the body reader's own timer only bounds the wait for each chunk, so a body
-   * that drips one byte at a time would otherwise outlast the budget. On expiry the response body
-   * is cancelled and the read rejects.
-   */
-  async function readBeforeDeadline(response: Response, remainingMs: number): Promise<unknown> {
-    if (remainingMs <= 0 || response.body === null) {
-      await response.body?.cancel()
-      throw new Error("client metadata fetch timed out")
-    }
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), remainingMs)
-    try {
-      const body = response.body.pipeThrough(new TransformStream(), { signal: controller.signal })
-      return await readBoundedJson({ headers: response.headers, body }, {
-        maxBytes: options.maxBytes ?? DEFAULT_MAX_BYTES,
-        timeoutMs: remainingMs,
-      })
-    } finally {
-      clearTimeout(timer)
     }
   }
 

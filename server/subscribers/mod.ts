@@ -28,6 +28,14 @@
  * } from "@spy4x/server/subscribers"
  * import { createMemorySubscriberStore } from "@spy4x/server/subscribers/memory"
  * import { createMemoryRateLimiter } from "@spy4x/platform/rate-limit/memory"
+ * import type { EmailMessage } from "@spy4x/email/message"
+ * import type { EmailSender } from "@spy4x/email/sender"
+ * import type { SubscriberMail, UnsubscribeOutcome } from "@spy4x/server/subscribers"
+ *
+ * declare const baseUrl: string, sender: EmailSender
+ * declare function requiredEnv(name: string): string
+ * declare function buildMail(mail: SubscriberMail): EmailMessage
+ * declare function render(result: UnsubscribeOutcome, init: ResponseInit): Response
  *
  * const deps: FlowDeps = {
  *   crypto: createSubscriptionCrypto({ secret: requiredEnv("SUBSCRIBERS_SECRET") }),
@@ -44,13 +52,19 @@
  * }
  *
  * // POST /api/subscribe
- * const outcome = await requestSubscription(body.email, deps, { clientKey })
- * return new Response(null, { status: outcome.status })
+ * export async function subscribeRoute(body: { email: unknown }, clientKey: string) {
+ *   const outcome = await requestSubscription(body.email, deps, { clientKey })
+ *   return new Response(null, { status: outcome.status })
+ * }
  *
  * // POST /unsubscribe: the on-page form and a mail client's one-click POST alike
- * const token = await unsubscribeTokenFrom(request)
- * const result = token ? await unsubscribe(token, deps, { clientKey }) : { state: "not-recognised" }
- * return render(result, { headers: TOKEN_PAGE_HEADERS })
+ * export async function unsubscribeRoute(request: Request, clientKey: string) {
+ *   const token = await unsubscribeTokenFrom(request)
+ *   const result: UnsubscribeOutcome = token
+ *     ? await unsubscribe(token, deps, { clientKey })
+ *     : { state: "not-recognised" }
+ *   return render(result, { headers: TOKEN_PAGE_HEADERS })
+ * }
  * ```
  *
  * **An outbox.** An app that sends mail from an outbox calls `queueSubscription(field, deps,
@@ -173,6 +187,12 @@
  * ```ts
  * import { sendIssue } from "@spy4x/server/subscribers"
  * import { createFileSendLog } from "@spy4x/server/subscribers/file"
+ * import type { FlowDeps } from "@spy4x/server/subscribers"
+ * import type { Letter } from "@spy4x/email/letter"
+ * import type { EmailSender } from "@spy4x/email/sender"
+ *
+ * declare const post: { slug: string; title: string }, letter: Letter, sender: EmailSender
+ * declare const deps: FlowDeps // as in the first example
  *
  * const result = await sendIssue({
  *   issue: post.slug, // the id the log remembers, part of every sent mark

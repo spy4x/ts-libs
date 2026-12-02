@@ -178,11 +178,12 @@ describe("writeStderrOver", () => {
 
 /**
  * A paused Node stdin that emits `chunks`, one per `data` event, while it flows, or `fail` as an
- * `error` event once it is asked to flow. Like Node, it emits `end` on a later tick once the last
- * chunk is out, whether it flows then or not.
+ * `error` event once it is asked to flow. An `Error` among the chunks is emitted as an `error` event
+ * in its place, and the stream flows on with the next chunk once it is resumed. Like Node, it emits
+ * `end` on a later tick once the last chunk is out, whether it flows then or not.
  */
 function fakeNodeStdin(
-  chunks: (string | Uint8Array)[],
+  chunks: (string | Uint8Array | Error)[],
   { isTTY = false, fail }: { isTTY?: boolean; fail?: Error } = {},
 ) {
   const listeners = {
@@ -212,6 +213,10 @@ function fakeNodeStdin(
       }
       while (flowing && chunks.length > 0) {
         const chunk = chunks.shift()!
+        if (chunk instanceof Error) {
+          for (const listener of [...listeners.error]) listener(chunk)
+          return
+        }
         for (const listener of [...listeners.data]) listener(chunk)
       }
       if (chunks.length === 0) scheduleEnd()
@@ -311,6 +316,21 @@ describe("standardInputOver on Node and Bun", () => {
     const stdin = fakeNodeStdin([], { fail: new Error("EIO") })
     await expect(standardInputOver(() => ({ process: { stdin } })).read(new Uint8Array(1)))
       .rejects.toThrow("EIO")
+  })
+
+  it("rejects only the read the stream failed during, and serves the reads queued after it", async () => {
+    const stdin = fakeNodeStdin(["ab", new Error("EIO"), "cd"])
+    const input = standardInputOver(() => ({ process: { stdin } }))
+    const buffer = () => new Uint8Array(2)
+    const [first, failed, after] = await Promise.allSettled([
+      input.read(buffer()),
+      input.read(buffer()),
+      input.read(buffer()),
+    ])
+    expect(first).toEqual({ status: "fulfilled", value: 2 })
+    expect(failed.status === "rejected" && failed.reason.message).toBe("EIO")
+    expect(after).toEqual({ status: "fulfilled", value: 2 })
+    expect(await input.read(buffer())).toBeNull()
   })
 })
 

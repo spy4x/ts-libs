@@ -7,7 +7,11 @@
  *
  * @example
  * ```ts
- * const runner = createReminderRunner({ listTasks, notify, state, zone: "Europe/Berlin" })
+ * import { createReminderRunner, type ReminderRunnerOptions } from "@spy4x/tasks/reminder-runner"
+ *
+ * declare const { listTasks, notify, state, onError }: ReminderRunnerOptions
+ *
+ * const runner = createReminderRunner({ listTasks, notify, state, onError, zone: "Europe/Berlin" })
  * runner.start()
  * ```
  *
@@ -25,7 +29,13 @@
  *
  * ```ts
  * import { createReminderRunner } from "@spy4x/tasks/reminder-runner"
+ * import type { ReminderStatePort } from "@spy4x/tasks/reminder-runner"
  * import { createReminderNotify } from "@spy4x/integrations/push-reminders"
+ * import type { WebPushSender } from "@spy4x/integrations/push"
+ *
+ * declare function fetchTaskIcsTexts(): Promise<string[]>
+ * declare const sender: WebPushSender
+ * declare const store: { state(name: string): ReminderStatePort }
  *
  * const runner = createReminderRunner({
  *   listTasks: () => fetchTaskIcsTexts(),

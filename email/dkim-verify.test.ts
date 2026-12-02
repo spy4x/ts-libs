@@ -45,6 +45,7 @@ import {
   verifyDkim,
   verifyDkimSignatures,
 } from "./dkim-verify.ts"
+import { base64Decode } from "./dkim-key.ts"
 
 const FIXTURE_DIR = new URL("./fixtures/", import.meta.url)
 
@@ -1209,8 +1210,11 @@ describe("a message carrying several signatures (§6.1)", () => {
       2,
     )
 
+    // On failure, `verifyDkim` returns the first (broken) signature's result; the reason worth
+    // reading is the second one's.
     const result = await verifyDkim(attacked, publicKey)
-    assert(result.valid, `reason=${result.reason}`)
+    const second = (await verifyDkimSignatures(attacked, publicKey))[1]
+    assert(result.valid, `second signature: reason=${second.reason}`)
   })
 
   it("returns one result per signature, in the order they appear", async () => {
@@ -2137,6 +2141,20 @@ describe("parseDkimPublicKey", () => {
       DkimParseError,
       "not valid base64",
     )
+  })
+
+  it("rejects a p= value whose padding does not complete the last group", () => {
+    // `AAECAw==` is the padded form; a single `=` leaves the last group incomplete.
+    assertThrows(
+      () => parseDkimPublicKey("v=DKIM1; k=rsa; p=AAECAw="),
+      DkimParseError,
+      "not valid base64",
+    )
+  })
+
+  it("accepts a base64 value published without its padding", () => {
+    // RFC 6376's base64string makes the trailing `=` optional, so a key record without it is valid.
+    assertEquals(base64Decode("AAECAw"), base64Decode("AAECAw=="))
   })
 })
 
@@ -3413,6 +3431,7 @@ describe("trace fields a relay adds after signing (§5.4.2)", () => {
     "return-path": "Return-Path",
     "delivered-to": "Delivered-To",
     "authentication-results": "Authentication-Results",
+    "dkim-signature": "DKIM-Signature",
     "resent-*": "Resent-From",
     "arc-*": "ARC-Seal",
   }

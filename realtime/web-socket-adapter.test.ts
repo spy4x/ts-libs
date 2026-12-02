@@ -146,6 +146,27 @@ describe("adaptWebSocket", () => {
     expect(binary).toEqual([new Uint8Array([1, 2, 3])])
   })
 
+  it("warns once per socket by default however many binary frames arrive", () => {
+    const warnings: unknown[][] = []
+    const original = console.warn
+    console.warn = (...args: unknown[]) => warnings.push(args)
+    try {
+      const first = new FakeNativeSocket()
+      adaptWebSocket(first).onMessage(() => {})
+      const second = new FakeNativeSocket()
+      adaptWebSocket(second).onMessage(() => {})
+
+      for (let i = 0; i < 5; i++) {
+        first.emit("message", { data: new Uint8Array([i]) } as unknown as MessageEvent)
+      }
+      second.emit("message", { data: new Uint8Array([9]) } as unknown as MessageEvent)
+
+      expect(warnings.length).toBe(2)
+    } finally {
+      console.warn = original
+    }
+  })
+
   it("reports close info with the abnormal flag derived from wasClean", () => {
     const native = new FakeNativeSocket()
     const socket = adaptWebSocket(native)

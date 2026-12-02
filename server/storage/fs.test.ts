@@ -1,13 +1,16 @@
 import { assertEquals, assertRejects, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import type { FileSystemPort } from "@spy4x/platform/server/ports"
 import {
   createDenoObjectFs,
   createObjectFs,
   type DenoFsHost,
+  ensureFileDirectory,
   type WritableFileHandle,
   writeToFile,
 } from "./fs.ts"
+import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import { ensureDirectoryWith } from "./_directory.ts"
 import { LocalStorage } from "./local.ts"
 import { S3Storage } from "./s3.ts"
@@ -177,6 +180,21 @@ describe("ensureDirectoryWith, behind ensureFileDirectory", () => {
       Promise.reject(Object.assign(new Error("EEXIST: file already exists"), { code: "EEXIST" }))
 
     await ensureDirectoryWith("a/b/file.bin", nodeExists)
+  })
+})
+
+describe("ensureFileDirectory", () => {
+  it("makes the file's parent directory through the runtime's file system", async () => {
+    const made: string[] = []
+    const mkdirp = (path: string) => {
+      made.push(path)
+      return Promise.resolve()
+    }
+    await withProperties(runtimeFileSystem, { mkdirp }, async () => {
+      await ensureFileDirectory("a/b/file.bin")
+      await ensureFileDirectory("file.bin")
+    })
+    assertEquals(made, ["a/b"])
   })
 })
 

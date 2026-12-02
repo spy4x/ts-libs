@@ -24,7 +24,9 @@ import { errorBodyFields } from "../universal/error-body.ts"
  * server's machine-readable `code` when the error body carried one.
  */
 export interface ApiError {
+  /** The response's HTTP status. */
   status: number
+  /** The error body's message, or `"Request failed"` when it carried none. */
   message: string
   /** The error body's string `code` field (e.g. `caldav_unreachable`), for a caller to branch on. */
   code?: string
@@ -37,13 +39,24 @@ export interface ApiError {
    * `unknown`, so the caller validates its shape before reading it.
    */
   details?: unknown
+  /**
+   * The whole parsed JSON body of the failed response, absent when it was not JSON or was `null`.
+   * It holds the fields the ones above leave out, such as a request id. Typed `unknown`, so the
+   * caller validates its shape before reading it.
+   */
+  body?: unknown
 }
 
 /** How long {@link apiFetch} waits for an answer by default, in milliseconds: 30 seconds. */
 export const DEFAULT_TIMEOUT_MS = 30_000
 
-/** The options {@link apiFetch} takes: every `fetch` option plus a timeout. */
+/** The options {@link apiFetch} takes: every `fetch` option, a timeout and the `fetch` to call. */
 export interface ApiFetchInit extends RequestInit {
+  /**
+   * The `fetch` to call in place of `globalThis.fetch`, which is looked up at call time when this
+   * is absent. Inject a fake in a test, or a wrapped `fetch`. Never reaches `fetch` itself.
+   */
+  fetch?: typeof fetch
   /**
    * Milliseconds to wait before the request is aborted with a `TimeoutError` `DOMException`.
    * Defaults to {@link DEFAULT_TIMEOUT_MS}; `0` means no timeout. The timer covers reading the
@@ -78,7 +91,8 @@ export type ApiResult<T> =
  * `"Request failed"`; `error.code` is the non-empty string `code` of an `error` object, else the
  * body's `code`, and is absent otherwise. `error.reason` and `error.fields` are the `reason` and
  * `fields` of an `error` object, when they have the right shape, and `error.details` is its
- * `details`, of any type, when present. So a server answering `{ error }`, `{ code, message }`,
+ * `details`, of any type, when present; `error.body` is the whole parsed body unless it is `null`
+ * (not JSON, or JSON `null`). So a server answering `{ error }`, `{ code, message }`,
  * `{ error: { code, message } }` or `{ detail }` needs no wrapper of its own; non-string nested
  * fields are ignored. `responseError` from `@spy4x/platform/universal/errors` reads a body by the
  * same rule.
@@ -92,16 +106,24 @@ export type ApiResult<T> =
  *
  * @example
  * ```ts
+ * interface User {
+ *   name: string
+ * }
  * const result = await apiFetch<User>("/api/me")
- * if (!result.ok) return result.error.message
- * return result.data
+ * const greeting = result.ok ? `Hi, ${result.data.name}` : result.error.message
  * ```
  */
 export async function apiFetch<T>(
   path: string,
   init: ApiFetchInit = {},
 ): Promise<ApiResult<T>> {
-  const { headers: callerHeaders, body, timeoutMs = DEFAULT_TIMEOUT_MS, ...rest } = init
+  const {
+    headers: callerHeaders,
+    body,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    fetch: send = globalThis.fetch,
+    ...rest
+  } = init
   if (timeoutMs > 0) {
     const timeout = AbortSignal.timeout(timeoutMs)
     rest.signal = rest.signal ? AbortSignal.any([rest.signal, timeout]) : timeout
@@ -116,7 +138,7 @@ export async function apiFetch<T>(
     }
   }
 
-  const response = await fetch(path, {
+  const response = await send(path, {
     credentials: "include",
     ...rest,
     body,
@@ -139,6 +161,7 @@ export async function apiFetch<T>(
     if (reason !== undefined) error.reason = reason
     if (fields !== undefined) error.fields = fields
     if (details !== undefined) error.details = details
+    if (data !== null) error.body = data
     return { ok: false, status: response.status, error }
   }
   return { ok: true, status: response.status, data: data as T }

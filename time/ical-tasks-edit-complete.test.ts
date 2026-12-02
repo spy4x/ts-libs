@@ -93,7 +93,7 @@ Deno.test(`a due date in a vendor time zone is refused as outside what can be re
     `UID:vendor`,
     `SUMMARY:Vendor zone`,
     `RRULE:FREQ=DAILY`,
-    `DUE;TZID=W. Europe Standard Time:20261008T090000`,
+    `DUE;TZID=Vendor Standard Time:20261008T090000`,
   ])
   const result = completeTask(fixtureTask(ics), COMPLETE_NOW)
   expect(result.error?.code).toBe(CompleteTodoErrorCode.UnusableDate)

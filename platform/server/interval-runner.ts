@@ -10,7 +10,10 @@ import { systemTimerPort, type TimerPort } from "./throttled-saver.ts"
 export interface IntervalRunnerOptions {
   /** The work of one tick. A rejection or a throw is reported, and the next tick still runs. */
   task: () => unknown
-  /** Milliseconds between the end of one tick and the start of the next. Positive and finite. */
+  /**
+   * Milliseconds between the end of one tick and the start of the next. Positive and at most
+   * 2 147 483 647 (about 24.8 days), the longest delay a timer takes.
+   */
   intervalMs: number
   /**
    * Called with the error of every failed tick. It must not throw; if it does, the error is
@@ -49,6 +52,7 @@ export interface IntervalRunnerOptions {
  *
  * @example
  * ```ts
+ * declare function removeExpiredRows(): Promise<void>
  * const stop = startIntervalRunner({
  *   task: () => removeExpiredRows(),
  *   intervalMs: 3_600_000,
@@ -82,13 +86,19 @@ export function startIntervalRunner(options: IntervalRunnerOptions): () => void 
     const work = new Promise((resolve) => resolve(task()))
     if (tickTimeoutMs === undefined) return work
     return new Promise((resolve, reject) => {
-      timeoutHandle = timers.set(() => {
-        timeoutHandle = undefined
+      // Each tick owns its timeout: an abandoned tick that settles late must not clear the next
+      // tick's. `timeoutHandle` only tracks the newest one, for `stop`.
+      let own: number | undefined = timers.set(() => {
+        if (timeoutHandle === own) timeoutHandle = undefined
+        own = undefined
         reject(new Error(`interval task did not settle within ${tickTimeoutMs} ms`))
       }, tickTimeoutMs)
+      timeoutHandle = own
       const settle = () => {
-        if (timeoutHandle !== undefined) timers.clear(timeoutHandle)
-        timeoutHandle = undefined
+        if (own === undefined) return
+        timers.clear(own)
+        if (timeoutHandle === own) timeoutHandle = undefined
+        own = undefined
       }
       work.then((value) => {
         settle()

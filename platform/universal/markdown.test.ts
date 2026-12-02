@@ -1,10 +1,10 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
-import { renderMarkdown, renderMarkdownSegments } from "./markdown.ts"
+import { type MarkdownOptions, renderMarkdown, renderMarkdownSegments } from "./markdown.ts"
 
 /** The rendered HTML of `markdown`. */
-const html = (markdown: string) => renderMarkdown(markdown).html
+const html = (markdown: string, options?: MarkdownOptions) => renderMarkdown(markdown, options).html
 
 describe("renderMarkdown: raw HTML", () => {
   it("shows a script block as text instead of running it", () => {
@@ -85,9 +85,52 @@ describe("renderMarkdown: links", () => {
     expect(html("[a](/about)")).not.toContain("rel=")
   })
 
+  it("adds rel noopener noreferrer to a backslash start a browser reads as another host", () => {
+    for (const href of ["/\\\\example.com", "\\\\\\\\example.com"]) {
+      expect(html(`[a](${href})`)).toContain(`rel="noopener noreferrer"`)
+    }
+  })
+
   it("escapes a title that tries to open a second attribute", () => {
     const out = html(`[a](/x "t\\" onmouseover=\\"alert(1)")`)
     expect(out).toContain(`title="t&quot; onmouseover=&quot;alert(1)"`)
+  })
+})
+
+describe("renderMarkdown: httpsOnly", () => {
+  const httpsOnly = { httpsOnly: true }
+
+  for (
+    const href of [
+      "http://example.com",
+      "HTTP://example.com",
+      "<\u0001 http://example.com>",
+      "<ht\ttp://example.com>",
+      "//example.com",
+      "<\t//example.com>",
+      // A browser reads `\` as `/` in an http(s) address, so `/\host` is protocol-relative too.
+      "/\\\\example.com",
+    ]
+  ) {
+    it(`drops the address ${JSON.stringify(href)} and keeps the link text`, () => {
+      expect(html(`[click](${href})`, httpsOnly)).toBe("<p>click</p>\n")
+    })
+  }
+
+  it("turns an http image into its alt text", () => {
+    expect(html("![a cat](http://example.com/cat.png)", httpsOnly)).toBe("<p>a cat</p>\n")
+  })
+
+  it("drops a bare www autolink, which marked links over http", () => {
+    expect(html("www.example.com", httpsOnly)).toBe("<p>www.example.com</p>\n")
+  })
+
+  it("keeps https, mailto, relative and fragment links", () => {
+    expect(html("[a](https://example.com) [b](mailto:hi@example.com) [c](/x) [d](#y)", httpsOnly))
+      .toBe(
+        `<p><a href="https://example.com" rel="noopener noreferrer">a</a> ` +
+          `<a href="mailto:hi@example.com">b</a> <a href="/x">c</a> <a href="#y">d</a></p>\n`,
+      )
   })
 })
 
@@ -103,6 +146,10 @@ describe("renderMarkdown: images", () => {
     const out = html(`![a](https://example.com/a.png "t\\" onload=\\"alert(1)")`)
     expect(out).toContain(`title="t&quot; onload=&quot;alert(1)"`)
     expect(out).not.toContain(`" onload="`)
+  })
+
+  it("keeps an entity in a code span or after a backslash literal in the alt text", () => {
+    expect(html("![`&eacute;` \\&amp;](/a.png)")).toContain(`alt="&amp;eacute; &amp;amp;"`)
   })
 
   it("turns a data: or javascript: image into its alt text", () => {
@@ -142,6 +189,43 @@ describe("renderMarkdown: headings", () => {
 
   it("decodes entities in the returned heading text", () => {
     expect(renderMarkdown("## Fish &amp; chips").headings[0].text).toBe("Fish & chips")
+  })
+
+  it("decodes named entities in the heading text and slugs the decoded text", () => {
+    const { html: out, headings } = renderMarkdown("## Caf&eacute; &copy; 2026")
+    expect(headings[0]).toEqual({ depth: 2, id: "cafe-2026", text: "Café © 2026" })
+    expect(out).toBe(`<h2 id="cafe-2026">Caf&eacute; &copy; 2026</h2>\n`)
+  })
+
+  it("decodes an escaped ampersand only once, so the author's literal entity stays text", () => {
+    const { html: out, headings } = renderMarkdown("## &amp;eacute; &amp;#60;b>")
+    expect(headings[0].text).toBe("&eacute; &#60;b>")
+    expect(out).toContain("&amp;eacute; &amp;#60;b&gt;</h2>")
+  })
+
+  it("reads a reference to no character as U+FFFD in the heading text, never NUL or a half pair", () => {
+    const { headings } = renderMarkdown("## *a&#0;b&#xD800;c&#57343;d&#x110000;e*")
+    expect(headings[0].text).toBe("a�b�c�d�e")
+  })
+
+  it("keeps entities in a code span or after a backslash as written in the heading text", () => {
+    const { html: out, headings } = renderMarkdown("## `&eacute;` and \\&copy;")
+    expect(headings[0].text).toBe("&eacute; and &copy;")
+    expect(out).toContain("<code>&amp;eacute;</code> and &amp;copy;</h2>")
+  })
+
+  it("prefixes every heading id with idPrefix, in the HTML and in headings", () => {
+    const { html: out, headings } = renderMarkdown("# location\n\n## location", {
+      idPrefix: "h-",
+    })
+    expect(out).toContain(`<h1 id="h-location">location</h1>`)
+    expect(out).toContain(`<h2 id="h-location-2">location</h2>`)
+    expect(headings.map((h) => h.id)).toEqual(["h-location", "h-location-2"])
+  })
+
+  it("escapes an idPrefix that tries to open a second attribute", () => {
+    const out = html("## a", { idPrefix: `x" onclick="alert(1)` })
+    expect(out).toBe(`<h2 id="x&quot; onclick=&quot;alert(1)a">a</h2>\n`)
   })
 
   it("starts ids over on every call", () => {
@@ -186,6 +270,19 @@ describe("renderMarkdownSegments: component tags", () => {
     expect(segments).toEqual([{ kind: "html", html: renderMarkdown(md).html }])
     expect(headings).toEqual(renderMarkdown(md).headings)
     expect(problems).toEqual([])
+  })
+
+  it("applies idPrefix and httpsOnly like renderMarkdown", () => {
+    const { segments, headings } = renderMarkdownSegments(
+      "## location\n\n<Chart />\n\n[a](http://example.com)",
+      { idPrefix: "h-", httpsOnly: true },
+    )
+    expect(headings.map((h) => h.id)).toEqual(["h-location"])
+    expect(segments).toEqual([
+      { kind: "html", html: `<h2 id="h-location">location</h2>\n` },
+      { kind: "component", tag: "Chart", props: {}, line: 3 },
+      { kind: "html", html: "<p>a</p>\n" },
+    ])
   })
 
   it("keeps heading ids unique across the chunks around a tag", () => {
@@ -283,5 +380,27 @@ describe("renderMarkdownSegments: problems", () => {
     )
     expect(problems.map((p) => [p.line, p.code])).toEqual([[1, "syntax"], [5, "syntax"]])
     expect(segments).toEqual([{ kind: "component", tag: "Good", props: {}, line: 3 }])
+  })
+})
+
+describe("renderMarkdown: task lists", () => {
+  it("names each box by its state, so a screen reader says more than checkbox", () => {
+    expect(html("- [x] Ship it\n- [ ] Write the post\n")).toBe(
+      `<ul>\n` +
+        `<li><input checked="" aria-label="Done" disabled="" type="checkbox"> Ship it</li>\n` +
+        `<li><input aria-label="Not done" disabled="" type="checkbox"> Write the post</li>\n` +
+        `</ul>\n`,
+    )
+  })
+
+  it("names each box by its state in renderMarkdownSegments too", () => {
+    const { segments } = renderMarkdownSegments("- [x] Ship it\n- [ ] Write the post\n")
+    expect(segments).toEqual([{
+      kind: "html",
+      html: `<ul>\n` +
+        `<li><input checked="" aria-label="Done" disabled="" type="checkbox"> Ship it</li>\n` +
+        `<li><input aria-label="Not done" disabled="" type="checkbox"> Write the post</li>\n` +
+        `</ul>\n`,
+    }])
   })
 })

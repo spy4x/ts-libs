@@ -4,8 +4,9 @@
  * - {@link CacheService} — `get`/`set`/`delete`/`wrap`/`reset` over one `ICacheStorage`.
  * - {@link buildMethods} — a namespaced, optionally schema-validated view for one record type.
  * - {@link ICacheStorage} — the storage contract `server/kv` implements over Redis.
- * - {@link failOpen} — wraps a storage so an outage never fails a request and a stale row is never
- *   served after one.
+ * - {@link failOpen} — wraps a storage so an outage never fails a request, and clears the cache
+ *   before trusting it again, so a row cached before the outage is not served after it. A read
+ *   that overlaps the return of trust can still store one stale row until its TTL; see `failOpen`.
  * - {@link reviveIsoDatesEndingInAt} — opt-in `JSON.parse` reviver; see `cache.ts` for why it is
  *   opt-in rather than the default.
  *

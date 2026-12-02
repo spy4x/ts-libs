@@ -79,6 +79,9 @@ export interface BaseMiddlewareOptions {
  *
  * @example
  * ```ts
+ * import { Hono } from "hono"
+ * import { applyBaseMiddleware } from "@spy4x/server/request-log/base-middleware"
+ *
  * const app = new Hono().basePath("/api")
  * applyBaseMiddleware(app, { write: console.log, skipLogPaths: ["/api/health"] })
  * ```

@@ -13,7 +13,8 @@
  *    refuses, no request leaves the host. Every reply that carries token counts is reported to it,
  *    the ones that then fail the schema included, because the provider billed them.
  *  - **Nothing secret in an error.** No error carries the key, the URL, any message text or any
- *    part of the reply: transport failures are reported by class name (`describeTransportError`),
+ *    part of the reply: transport failures are reported by a fixed description, prefixed with the
+ *    error's name only when it is a known platform error name (`describeTransportError`),
  *    HTTP failures by status alone (a provider's error text can echo the request), and schema
  *    failures by a fixed sentence. A redirect is refused, so the key never travels to another host.
  *  - The request is bounded by `AbortSignal.timeout`, and the reply is read under a byte cap
@@ -27,6 +28,8 @@
  * ```ts
  * import { chatJson, createChatClient, LLM_PRESETS } from "@spy4x/integrations/llm"
  * import { type } from "arktype"
+ *
+ * declare const apiKey: string, guard: SpendGuard
  *
  * const client = createChatClient({ baseUrl: LLM_PRESETS.deepseek, apiKey, model: `deepseek-flash` })
  * const result = await chatJson(client, {
@@ -189,12 +192,15 @@ export interface ChatClient {
 
 /** One message of a conversation. */
 export interface ChatMessage {
+  /** Who speaks: the instructions, the person, or the model's earlier reply. */
   role: "system" | "user" | "assistant"
+  /** The message's text. */
   content: string
 }
 
 /** What a {@link SpendGuard} is asked to allow before a request is sent. */
 export interface SpendRequest {
+  /** The model the request goes to. */
   model: string
   /** The cap on the reply's tokens. */
   maxTokens: number
@@ -204,7 +210,9 @@ export interface SpendRequest {
 
 /** Token counts of one reply, as the provider billed them. */
 export interface LlmUsage {
+  /** Tokens of the prompt. */
   promptTokens: number
+  /** Tokens of the reply. */
   completionTokens: number
   /** Prompt tokens served from the provider's cache; 0 when the provider does not say. */
   cacheHitTokens: number
@@ -219,7 +227,9 @@ export interface LlmUsage {
  * reservation stays, because the provider may have billed it.
  */
 export interface SpendGuard {
+  /** Answers whether `request` may be sent, and reserves its cost when it may. */
   reserve(request: SpendRequest): Promise<boolean>
+  /** Receives what a reply cost. */
   record(usage: LlmUsage): Promise<void>
 }
 
@@ -256,7 +266,9 @@ export type LlmErrorCode =
 
 /** A failed call. `message` never holds the key, the URL, the prompt or the reply. */
 export interface LlmError {
+  /** What kind of failure it was. */
   code: LlmErrorCode
+  /** What went wrong, for a log. */
   message: string
   /** The HTTP status, when the server answered with one. */
   status?: number
@@ -421,6 +433,10 @@ const toUsage = (usage: typeof ReplyShape.infer.usage): LlmUsage => {
  *
  * @example
  * ```ts
+ * import { type } from "arktype"
+ *
+ * declare const client: ChatClient
+ *
  * const result = await chatJson(client, {
  *   messages: [{ role: "user", content: `Answer in json: {"ok": true}` }],
  *   schema: type({ ok: "boolean" }),

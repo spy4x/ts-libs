@@ -256,3 +256,50 @@ Deno.test("refuses a status id that could change the path", async () => {
   assertStringIncludes(result.error, "statusId")
   assertEquals(calls.length, 0)
 })
+
+/** Runs `body` with `globalThis.fetch` replaced by `fetcher`, then puts the original back. */
+const withGlobalFetch = async (fetcher: typeof fetch, body: () => Promise<void>) => {
+  const original = globalThis.fetch
+  globalThis.fetch = fetcher
+  try {
+    await body()
+  } finally {
+    globalThis.fetch = original
+  }
+}
+
+Deno.test("refuses a private instance host without a caller's fetch, and sends nothing", async () => {
+  const { calls, fetcher } = stub(created)
+  await withGlobalFetch(fetcher, async () => {
+    for (const instanceUrl of ["https://127.0.0.1", "https://10.0.0.7", "https://[::1]"]) {
+      const read = await readMastodonStatusResults({ instanceUrl, statusId: "109" })
+      assertStringIncludes(read.error, "instanceUrl must be a public address", instanceUrl)
+      const post = await postMastodonStatus({ ...POST, instanceUrl })
+      assertStringIncludes(post.error, "instanceUrl must be a public address", instanceUrl)
+    }
+  })
+  assertEquals(calls.length, 0)
+})
+
+Deno.test("reports an invalid status before it checks the instance host", async () => {
+  const { calls, fetcher } = stub(created)
+  await withGlobalFetch(fetcher, async () => {
+    const post = await postMastodonStatus({ ...POST, instanceUrl: "https://127.0.0.1", status: "" })
+    assertStringIncludes(post.error, "invalid status")
+  })
+  assertEquals(calls.length, 0)
+})
+
+Deno.test("reads from a public instance host through the global fetch by default", async () => {
+  const { calls, fetcher } = stub(() =>
+    json({ favourites_count: 4, reblogs_count: 0, replies_count: 1 })
+  )
+  await withGlobalFetch(fetcher, async () => {
+    const result = await readMastodonStatusResults({
+      instanceUrl: "https://1.1.1.1",
+      statusId: "109",
+    })
+    assertEquals(result.output?.reactions, 4)
+  })
+  assertEquals(calls.map((call) => call.url), ["https://1.1.1.1/api/v1/statuses/109"])
+})

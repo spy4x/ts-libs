@@ -6,11 +6,13 @@ import type { FileStorage, ObjectFs, PresignOptions, UploadBody } from "./ports.
 /** Default base directory, relative to the process working directory. */
 export const DEFAULT_LOCAL_BASE_PATH = "./file-storage"
 
+/** Configuration of {@link LocalStorage}: where the files go and which filesystem writes them. */
 export interface LocalStorageConfig {
   /** Base directory holding `<base>/<bucket>/<object>`. */
   basePath?: string
   /**
-   * Filesystem adapter. Defaults to the running runtime's files: Deno, Node or Bun. On Deno it needs `--allow-read` and `--allow-write`.
+   * Filesystem adapter. Defaults to the running runtime's files: Deno, Node or Bun. On Deno it
+   * needs `--allow-read` and `--allow-write`.
    */
   fs?: ObjectFs
 }
@@ -24,14 +26,17 @@ export interface LocalStorageConfig {
  * this provider never decodes a body to text.
  */
 export class LocalStorage implements FileStorage {
+  /** Base directory holding `<base>/<bucket>/<object>`. */
   readonly basePath: string
   private readonly fs: ObjectFs
 
+  /** A provider under `config.basePath`, by default {@link DEFAULT_LOCAL_BASE_PATH}. */
   constructor(config: LocalStorageConfig = {}) {
     this.basePath = config.basePath ?? DEFAULT_LOCAL_BASE_PATH
     this.fs = config.fs ?? createObjectFs()
   }
 
+  /** Writes `body` to the object's file, a string as UTF-8, bytes as they are. */
   async upload(bucket: string, path: string, body: UploadBody): Promise<void> {
     const target = this.fullPath(bucket, path)
     const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body
@@ -53,6 +58,7 @@ export class LocalStorage implements FileStorage {
     return await this.fs.writeObject(destination, source)
   }
 
+  /** Whether the object's file exists. */
   async doesExist(bucket: string, path: string): Promise<boolean> {
     return await this.fs.existsObject(this.fullPath(bucket, path))
   }
@@ -74,6 +80,7 @@ export class LocalStorage implements FileStorage {
     return resolveStoragePath(this.basePath, bucket, path)
   }
 
+  /** The object's absolute `file:` URL. */
   private fileUrl(bucket: string, path: string): string {
     const absolute = this.fullPath(bucket, path)
     const rooted = absolute.startsWith("/") ? absolute : `${workingDirectory()}/${absolute}`

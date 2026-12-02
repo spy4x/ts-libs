@@ -3,8 +3,9 @@
  * arguments, exit, standard error and standard input.
  *
  * The one place in this package that reads `Deno.env`, `process.env`, a process id, the working
- * directory, the arguments or the standard streams. A module that needs one takes it as an option and defaults to what this
- * module exports, so it runs unchanged on every runtime and its test injects a fixed value instead.
+ * directory, the arguments or the standard streams. A module that needs one takes it as an option
+ * and defaults to what this module exports, so it runs unchanged on every runtime and its test
+ * injects a fixed value instead.
  *
  * @example
  * ```ts

@@ -66,8 +66,10 @@ export enum TokenErrorCode {
  * echo secret material or a hash preimage into a log or a stack trace.
  */
 export class TokenError extends Error {
+  /** What went wrong, for a caller to branch on. */
   readonly code: TokenErrorCode
 
+  /** Builds the error; `message` is a constant that holds no secret. */
   constructor(code: TokenErrorCode, message: string, options?: { cause?: unknown }) {
     super(message, options)
     this.name = "TokenError"

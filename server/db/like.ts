@@ -13,7 +13,11 @@
  * Postgres uses `\` as the default `LIKE` escape, so the pattern works as it is:
  *
  * ```ts
- * sql`SELECT id FROM users WHERE email ILIKE ${likeContains(search)}`
+ * import { likeContains, type Sql } from "@spy4x/server/db"
+ *
+ * declare const sql: Sql, search: string
+ *
+ * await sql`SELECT id FROM users WHERE email ILIKE ${likeContains(search)}`
  * ```
  *
  * SQLite has no default escape character, so a query there must name it:

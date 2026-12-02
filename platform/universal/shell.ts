@@ -14,11 +14,16 @@
  * expansion, globbing or word splitting. The value goes inside single quotes, and each single quote
  * in it is closed, escaped and reopened (`'\''`). The empty string becomes `''`, an empty word.
  *
+ * The shell that reads the result must be POSIX: on `ssh`, the remote account's login shell, so
+ * not `fish`, `csh` or PowerShell. Put the result in the command as a word of its own, never inside
+ * other quotes (`"${shellQuote(x)}"`), where its own quotes become plain characters.
+ *
  * @throws {TypeError} When `value` holds a NUL character, which no shell word or process argument
  *   can carry: a shell or `exec` would cut the value there.
  *
  * @example
  * ```ts
+ * declare const path: string
  * const remote = `cd ${shellQuote(path)} && ls`
  * // path `it's here` → cd 'it'\''s here' && ls
  * ```

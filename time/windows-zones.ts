@@ -1,6 +1,7 @@
 /**
- * Windows time zone names and the IANA zone each one stands for, used by `./ical.ts` to resolve a
- * `TZID` such as Outlook's `W. Europe Standard Time`.
+ * Windows time zone names and the IANA zone each one stands for, used by `./ical.ts`,
+ * `./rrule.ts` and `./ical-tasks-complete.ts` to resolve a `TZID` such as Outlook's
+ * `W. Europe Standard Time`.
  *
  * The rows are the default mappings (`territory="001"`) of Unicode CLDR release 47,
  * `common/supplemental/windowsZones.xml`, in that file's order.

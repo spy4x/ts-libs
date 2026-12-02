@@ -7,12 +7,24 @@
  * - **Link and image addresses are allowed only for `http`, `https`, `mailto` and relative
  *   paths.** Anything else (`javascript:`, `data:`, `vbscript:`) is dropped: a link keeps its text
  *   without the link, an image becomes its alt text. The scheme is read the way a browser reads it,
- *   after removing the tabs, line breaks and outer control characters a browser ignores.
+ *   after removing the tabs, line breaks and outer control characters a browser ignores. With
+ *   the `httpsOnly` option, `http` and protocol-relative `//host` addresses are dropped the same
+ *   way.
  * - **Every attribute value is escaped** for the double-quoted attribute it goes into.
  * - **An external link** (`http`, `https` or protocol-relative `//host`) gets
- *   `rel="noopener noreferrer"`, and every image `loading="lazy" decoding="async"`.
+ *   `rel="noopener noreferrer"`, and every image `loading="lazy" decoding="async"`. A link that
+ *   starts `/\host` or `\\host` gets it too, as a safety net: the printed address encodes `\` as
+ *   `%5C`, so it stays on the site, and `httpsOnly` drops it all the same.
  * - **Every heading gets a stable `id`** from its text ({@link slugify}); a repeat gets `-2`,
- *   `-3`. The headings come back in page order for an "On this page" list.
+ *   `-3`. The headings come back in page order for an "On this page" list, their text with every
+ *   entity decoded (`&eacute;` reads `é`), except inside a code span or after a backslash, where
+ *   the author asked for the characters as written. A reference to no character (`&#0;`, a lone
+ *   surrogate, past U+10FFFF) reads `�`, as a browser shows it. Image alt text follows the same
+ *   rules. The `idPrefix` option puts a prefix such as `h-`
+ *   before every id, so a heading named `location` cannot share its id with a browser global.
+ *
+ * Both functions take the same optional {@link MarkdownOptions}; with none, the output is as
+ * described above.
  *
  * {@link renderMarkdownSegments} renders the same HTML and also splits it around component tags,
  * lines such as `<Chart year={2026} />`, so a page can put an interactive component between the
@@ -20,7 +32,8 @@
  *
  * Parsing is `marked` with GitHub-flavoured Markdown (tables, task lists, strikethrough, bare
  * `www.` and e-mail autolinks). Kept out of the `@spy4x/platform` root export so that importing
- * the package does not load `marked`.
+ * the package does not load `marked`. A task-list box is disabled and named by its state, in
+ * English: "Done" when checked, "Not done" otherwise.
  *
  * `renderMarkdownSegments` renders like `renderMarkdown` and splits the HTML around component tags: a
  * self-closing tag alone on a top-level line, its name starting with a capital, its props JSON in
@@ -31,7 +44,7 @@
  * `message` and a `code` an editor can translate: `nested` for a tag in a list or a quote, `syntax`
  * for a line that does not read:
  *
- * ```ts
+ * ```tsx ignore
  * import { renderMarkdownSegments } from "@spy4x/platform/universal/markdown"
  *
  * const { segments, problems } = renderMarkdownSegments(post.body)
@@ -51,8 +64,29 @@
  * @module
  */
 
-import { Marked, type Token, type Tokens } from "marked"
+import { Marked, TextRenderer, type Token, type Tokens } from "marked"
+import { unescape } from "@std/html/entities"
+import entityList from "@std/html/named-entity-list.json" with { type: "json" }
 import { slugify } from "./text.ts"
+
+/** `unescape`'s options with the HTML spec's full named entity list. */
+const entities = { entityList }
+
+/** How {@link renderMarkdown} and {@link renderMarkdownSegments} render. Every field is optional. */
+export interface MarkdownOptions {
+  /**
+   * Put before every heading id, in the HTML and in `headings`, such as `"h-"`: a heading named
+   * `location` then gets `h-location`, which no page script can mistake for the browser global
+   * `window.location`. A repeat still gets `-2`, `-3` after the prefixed id. Default: none.
+   */
+  idPrefix?: string
+  /**
+   * Drop plain `http:` and protocol-relative `//host` addresses like a disallowed scheme: the
+   * link keeps its text, the image becomes its alt text. A bare `www.` autolink, which `marked`
+   * links over `http`, stays text too. Default: `false`, so `http` links render.
+   */
+  httpsOnly?: boolean
+}
 
 /** One heading of a rendered document, for its table of contents. */
 export interface MarkdownHeading {
@@ -106,19 +140,49 @@ function escapeText(value: string): string {
   )
 }
 
-/** Turns the few entities `marked`'s plain-text renderer leaves back into characters. */
+/** A character reference with its `;`: named, decimal or hexadecimal. */
+const ENTITY_REFERENCE = /&(?:[A-Za-z][A-Za-z0-9]{1,31}|#\d{1,7}|#[Xx][0-9A-Fa-f]{1,6});/g
+
+/**
+ * Turns the entity references `marked`'s plain-text renderer leaves (`&amp;`, `&eacute;`,
+ * `&#233;`) into characters, in one pass: `&amp;eacute;` becomes the text `&eacute;`, never `é`.
+ * An unknown name stays as written. The result is plain text, never HTML.
+ */
 function decodeText(value: string): string {
-  return value.replace(
-    /&(lt|gt|quot|#39|amp);/g,
-    (_, name: string) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", amp: "&" })[name]!,
-  )
+  return value.replace(ENTITY_REFERENCE, (ref) => {
+    if (ref[1] !== "#") return unescape(ref, entities)
+    const hex = ref[2] === "x" || ref[2] === "X"
+    const code = parseInt(ref.slice(hex ? 3 : 2, -1), hex ? 16 : 10)
+    // NUL, a lone surrogate half or a code past Unicode is no character: the HTML spec reads it
+    // as U+FFFD, and a raw NUL or half pair must not reach the heading text a caller stores.
+    if (code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return "�"
+    return String.fromCodePoint(code)
+  })
 }
+
+/**
+ * `marked`'s plain-text renderer, except that a code span and a backslash escape come out with
+ * `&` as `&amp;`, so {@link decodeText} gives back the characters the author wrote there:
+ * `` `&eacute;` `` and `\&eacute;` read `&eacute;`, never `é`.
+ */
+class PlainTextRenderer extends TextRenderer {
+  override codespan({ text }: Tokens.Codespan): string {
+    return text.replaceAll("&", "&amp;")
+  }
+  override text(token: Tokens.Text | Tokens.Escape | Tokens.Tag): string {
+    return token.type === "escape" ? token.text.replaceAll("&", "&amp;") : token.text
+  }
+}
+const plainText = new PlainTextRenderer()
 
 /** A link or image address that passed the scheme check, ready for an attribute. */
 interface SafeUrl {
   /** Escaped for a double-quoted attribute. */
   attribute: string
-  /** Points to another site: `http`, `https` or protocol-relative. */
+  /**
+   * Gets `rel`: `http`, `https` or protocol-relative (`//`). A `/\` or `\\` start counts too, as a
+   * safety net, though its printed `%5C` keeps it on the site.
+   */
   external: boolean
 }
 
@@ -127,12 +191,15 @@ interface SafeUrl {
  *
  * The check runs on the address a browser would see — tabs and line breaks removed, control
  * characters and spaces trimmed — and that same address is what gets printed, fully escaped, so
- * no entity in the source can turn into a scheme after the check.
+ * no entity in the source can turn into a scheme after the check. With `httpsOnly`, `http` and a
+ * protocol-relative start (two slashes, a browser counting `\` as `/`) are refused too.
  */
-function safeUrl(href: string): SafeUrl | null {
+function safeUrl(href: string, httpsOnly: boolean): SafeUrl | null {
   const cleaned = href.replace(URL_REMOVED, "").replace(URL_TRIMMED, "")
   const scheme = SCHEME.exec(cleaned)?.[1].toLowerCase()
   if (scheme !== undefined && !ALLOWED_SCHEMES.has(scheme)) return null
+  const protocolRelative = /^[/\\]{2}/.test(cleaned)
+  if (httpsOnly && (scheme === "http" || protocolRelative)) return null
   let encoded: string
   try {
     // Percent-encodes spaces and non-ASCII like `marked` does, keeping existing `%XX` escapes.
@@ -142,7 +209,7 @@ function safeUrl(href: string): SafeUrl | null {
   }
   return {
     attribute: escapeAll(encoded),
-    external: scheme === "http" || scheme === "https" || cleaned.startsWith("//"),
+    external: scheme === "http" || scheme === "https" || protocolRelative,
   }
 }
 
@@ -150,7 +217,8 @@ function safeUrl(href: string): SafeUrl | null {
  * A `Marked` instance with the safe renderer, which pushes each heading it renders onto
  * `headings`. Heading ids are unique within one instance, so each render makes its own.
  */
-function safeMarked(headings: MarkdownHeading[]): Marked {
+function safeMarked(headings: MarkdownHeading[], options: MarkdownOptions): Marked {
+  const { idPrefix = "", httpsOnly = false } = options
   const usedIds = new Set<string>()
 
   /** `base`, or the first of `base-2`, `base-3`, … no earlier heading took. */
@@ -176,7 +244,7 @@ function safeMarked(headings: MarkdownHeading[]): Marked {
       },
       link({ href, title, tokens }: Tokens.Link) {
         const inner = this.parser.parseInline(tokens)
-        const url = safeUrl(href)
+        const url = safeUrl(href, httpsOnly)
         if (url === null) return inner
         const titleAttr = title ? ` title="${escapeText(title)}"` : ""
         const rel = url.external ? ` rel="noopener noreferrer"` : ""
@@ -184,19 +252,26 @@ function safeMarked(headings: MarkdownHeading[]): Marked {
       },
       image({ href, title, text, tokens }: Tokens.Image) {
         const alt = escapeText(
-          tokens ? this.parser.parseInline(tokens, this.parser.textRenderer) : text,
+          tokens ? this.parser.parseInline(tokens, plainText) : text,
         )
-        const url = safeUrl(href)
+        const url = safeUrl(href, httpsOnly)
         if (url === null) return alt
         const titleAttr = title ? ` title="${escapeText(title)}"` : ""
         return `<img src="${url.attribute}" alt="${alt}"${titleAttr} loading="lazy" decoding="async">`
       },
+      checkbox({ checked }: Tokens.Checkbox) {
+        // `marked` writes the task-list box with no name, so a screen reader says only
+        // "checkbox" and axe flags it. The box is disabled, so its name says the item's state.
+        const state = checked ? `checked="" aria-label="Done"` : `aria-label="Not done"`
+        return `<input ${state} disabled="" type="checkbox"> `
+      },
       heading({ tokens, depth }: Tokens.Heading) {
-        const text = decodeText(this.parser.parseInline(tokens, this.parser.textRenderer))
+        const text = decodeText(this.parser.parseInline(tokens, plainText))
           .replace(/\s+/g, " ").trim()
-        const id = uniqueId(slugify(text) || "section")
+        const id = uniqueId(idPrefix + (slugify(text) || "section"))
         headings.push({ depth, id, text })
-        return `<h${depth} id="${id}">${this.parser.parseInline(tokens)}</h${depth}>\n`
+        const body = this.parser.parseInline(tokens)
+        return `<h${depth} id="${escapeAll(id)}">${body}</h${depth}>\n`
       },
     },
   })
@@ -213,11 +288,17 @@ function safeMarked(headings: MarkdownHeading[]): Marked {
  * const { html, headings } = renderMarkdown("## Setup\n\nRun it.")
  * // html: '<h2 id="setup">Setup</h2>\n<p>Run it.</p>\n'
  * // headings: [{ depth: 2, id: "setup", text: "Setup" }]
+ *
+ * renderMarkdown("## location", { idPrefix: "h-" }).headings[0].id // "h-location"
+ * renderMarkdown("[a](http://example.com)", { httpsOnly: true }).html // "<p>a</p>\n"
  * ```
  */
-export function renderMarkdown(markdown: string): RenderedMarkdown {
+export function renderMarkdown(
+  markdown: string,
+  options: MarkdownOptions = {},
+): RenderedMarkdown {
   const headings: MarkdownHeading[] = []
-  const html = safeMarked(headings).parse(markdown, { async: false })
+  const html = safeMarked(headings, options).parse(markdown, { async: false })
   return { html, headings }
 }
 
@@ -373,9 +454,12 @@ function closingBrace(text: string, start: number): number {
  * // problems: []
  * ```
  */
-export function renderMarkdownSegments(markdown: string): RenderedMarkdownSegments {
+export function renderMarkdownSegments(
+  markdown: string,
+  options: MarkdownOptions = {},
+): RenderedMarkdownSegments {
   const headings: MarkdownHeading[] = []
-  const marked = safeMarked(headings)
+  const marked = safeMarked(headings, options)
   // `marked` reads the source with its line breaks normalized; offsets below index this string.
   const source = markdown.replace(/\r\n|\r/g, "\n")
   /** Where the top-level block being read starts, for a tag found inside it. */

@@ -7,7 +7,9 @@
 
 /** What {@link connectTcp} opens. */
 export interface TcpConnectOptions {
+  /** The host to connect to: a name or an IP address. */
   hostname: string
+  /** The TCP port. */
   port: number
   /** Aborts a connect that is still pending; the promise rejects with the signal's reason. */
   signal?: AbortSignal
@@ -28,25 +30,38 @@ export type TcpConnect = (options: TcpConnectOptions) => Promise<TcpConnection>
 
 /** One `node:net` socket, as far as {@link nodeTcpConnect} uses it. */
 export interface NodeSocket {
+  /** Receives each chunk of bytes from the peer. */
   on(event: "data", listener: (chunk: Uint8Array) => void): unknown
+  /** Learns that the peer ended the stream or the socket closed. */
   on(event: "end" | "close", listener: () => void): unknown
+  /** Receives a socket error. */
   on(event: "error", listener: (error: Error) => void): unknown
+  /** Learns, once, that the connection is open. */
   once(event: "connect", listener: () => void): unknown
+  /** Removes a `connect` listener. */
   off(event: "connect", listener: () => void): unknown
+  /** Sends `chunk`; `callback` gets the error when the write failed. */
   write(chunk: Uint8Array, callback: (error?: Error | null) => void): unknown
+  /** Ends the outgoing half once pending writes are flushed. */
   end(callback: () => void): unknown
+  /** Stops `data` events until `resume`. */
   pause(): unknown
+  /** Starts `data` events again. */
   resume(): unknown
+  /** Closes the socket at once. */
   destroy(): unknown
 }
 
 /** `node:net`, as far as {@link nodeTcpConnect} uses it. */
 export interface NodeNet {
+  /** Opens a connection to `host` on `port`. */
   createConnection(options: { host: string; port: number }): NodeSocket
 }
 
 async function loadNodeNet(): Promise<NodeNet> {
-  // A computed specifier keeps `deno check` from pulling in `@types/node`.
+  // A computed specifier keeps `deno check` from pulling in `@types/node`. `deno publish` warns that
+  // it cannot analyze this import; that is expected and harmless, since a `node:` specifier needs
+  // no rewriting, and Deno has no comment that silences the warning.
   return await import(["node", "net"].join(":")) as NodeNet
 }
 
@@ -128,11 +143,16 @@ export function nodeTcpConnect(load: () => Promise<NodeNet> = loadNodeNet): TcpC
  * Opens a TCP connection to `hostname:port`: `Deno.connect` on Deno, {@link nodeTcpConnect} on
  * Node and Bun. The runtime is checked on each call, not at import.
  *
+ * Closing `writable` differs by runtime. On Deno it ends the whole connection, so the peer's
+ * reply after that is lost. On Node and Bun it closes only the writable half (a TCP half-close),
+ * and `readable` keeps delivering until the peer closes. Call `close()` to release the socket the
+ * same way everywhere.
+ *
  * @example
  * ```ts
  * const connection = await connectTcp({ hostname: "127.0.0.1", port: 6379 })
  * connection.close()
  * ```
  */
-export const connectTcp: TcpConnect = (options) =>
+export const connectTcp: TcpConnect = (options): Promise<TcpConnection> =>
   "Deno" in globalThis ? Deno.connect(options) : nodeTcpConnect()(options)

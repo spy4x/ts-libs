@@ -17,18 +17,23 @@
 
 /** The `PublicKeyCredential` statics this module calls. The global constructor satisfies it. */
 export interface PasskeyStatics {
+  /** Turns the server's JSON registration options into the ones `credentials.create` takes. */
   parseCreationOptionsFromJSON(
     options: PublicKeyCredentialCreationOptionsJSON,
   ): PublicKeyCredentialCreationOptions
+  /** Turns the server's JSON sign-in options into the ones `credentials.get` takes. */
   parseRequestOptionsFromJSON(
     options: PublicKeyCredentialRequestOptionsJSON,
   ): PublicKeyCredentialRequestOptions
+  /** Whether the browser offers passkeys in a field's autofill; missing in older browsers. */
   isConditionalMediationAvailable?(): Promise<boolean>
+  /** Tells the passkey provider the server no longer knows `credentialId`; missing in most browsers. */
   signalUnknownCredential?(options: { rpId: string; credentialId: string }): Promise<void>
 }
 
 /** A credential `navigator.credentials` returns: only its `toJSON` is used. */
 export interface PasskeyCredential {
+  /** The credential as JSON, binary fields in base64url. */
   toJSON(): unknown
 }
 
@@ -38,17 +43,24 @@ export interface PasskeyBrowser {
   PublicKeyCredential?: PasskeyStatics
   /** Defaults to `navigator.credentials`. */
   credentials?: {
+    /** Asks the browser to make a new passkey. */
     create(options: CredentialCreationOptions): Promise<PasskeyCredential | Credential | null>
+    /** Asks the browser to sign in with an existing passkey. */
     get(options: CredentialRequestOptions): Promise<PasskeyCredential | Credential | null>
   }
 }
 
 /** A passkey as JSON, ready to send to the server. */
 export interface PasskeyJSON {
+  /** The credential id, base64url. */
   id: string
+  /** The same id, base64url, as WebAuthn's JSON form repeats it. */
   rawId: string
+  /** Always `"public-key"` for a passkey. */
   type: string
+  /** The authenticator's answer: attestation on creation, assertion on sign-in. */
   response: Record<string, unknown>
+  /** Any other field the browser adds, such as `authenticatorAttachment`. */
   [key: string]: unknown
 }
 
@@ -56,6 +68,7 @@ export interface PasskeyJSON {
 export interface PasskeyCallOptions {
   /** Cancels the browser's dialog, or a pending autofill request. */
   signal?: AbortSignal
+  /** Where to find the passkey API; a test passes a fake. Defaults to the browser's globals. */
   browser?: PasskeyBrowser
 }
 

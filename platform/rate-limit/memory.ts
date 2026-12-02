@@ -117,7 +117,7 @@ export type Clock = () => number
  * @deprecated Delegates to, and should be replaced by, `systemNow` from
  * `@spy4x/platform/universal/time`.
  */
-export const systemClock: Clock = () => systemNow()
+export const systemClock: Clock = (): number => systemNow()
 
 /** How long a bucket survives after it stops being active. */
 export const DEFAULT_IDLE_MS = 10 * 60_000
@@ -254,6 +254,7 @@ export class MemoryRateLimiter {
   private lastSweepAt: number
   private checksSinceSweep = 0
 
+  /** Creates a limiter that keeps its buckets in this process. */
   constructor(options: MemoryRateLimiterOptions) {
     if (!(options.windowMs > 0)) throw new Error("windowMs must be > 0")
     if (!(options.limit >= 1)) throw new Error("limit must be >= 1")
@@ -498,6 +499,7 @@ export class StoreRateLimiter {
   private readonly limit: number
   private readonly clock: NowFn
 
+  /** Creates a limiter that keeps its buckets in `store`. */
   constructor(store: RateLimitStore, options: RateLimitOptions) {
     if (!(options.windowMs > 0)) throw new Error("windowMs must be > 0")
     if (!(options.limit >= 1)) throw new Error("limit must be >= 1")
@@ -586,7 +588,9 @@ export class StoreRateLimiter {
 
 /** Limiter shape the middleware accepts, sync or async. */
 export interface RateLimiter {
+  /** Counts one request for `key` and says whether it is allowed. */
   check(key: string, now?: number): RateLimitDecision | Promise<RateLimitDecision>
+  /** Forgets every request counted for `key`. */
   reset(key: string, now?: number): void | Promise<void>
   /**
    * Give back the slot an allowed `check` for `key` took: `at` is that decision's `at`. Optional;

@@ -23,7 +23,9 @@
  * `<xhtml:link rel="alternate" hreflang="…" href="…"/>` per version and declares the `xhtml`
  * namespace only when some entry has one, so a sitemap without alternates is unchanged. `lang` is a
  * BCP 47 tag, written in its canonical form (`en-us` becomes `en-US`, and a deprecated code such as
- * `iw` becomes `he`), or `x-default` for the version shown to everyone else; any other value throws.
+ * `iw` becomes `he`), or `x-default` for the version shown to everyone else; any other value
+ * throws, and so does each of the 26 grandfathered tags (`i-klingon`, `en-GB-oed`, `zh-guoyu`),
+ * which runtimes canonicalise differently.
  *
  * ```ts
  * import { sitemapXml } from "@spy4x/platform/universal/seo"
@@ -74,6 +76,12 @@ export type {
   ProductVariant,
 } from "./seo-product.ts"
 export { rssXml, sitemapXml } from "./seo-xml.ts"
-export type { RssChannel, RssItem, SitemapAlternate, SitemapEntry } from "./seo-xml.ts"
+export type {
+  RssChannel,
+  RssItem,
+  SitemapAlternate,
+  SitemapEntry,
+  SitemapVideo,
+} from "./seo-xml.ts"
 export { llmsTxt } from "./seo-llms-txt.ts"
 export type { LlmsTxtDocument, LlmsTxtLink, LlmsTxtSection } from "./seo-llms-txt.ts"

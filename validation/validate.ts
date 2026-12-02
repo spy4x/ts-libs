@@ -13,10 +13,10 @@
  *
  * ## One outcome shape
  *
- * ```ts
+ * ```ts ignore
  * type ValidationResult<T extends Type> =
  *   | { error: ValidationError; data: null }
- *   | { error: null; data: T["infer"] }
+ *   | { error: null; data: SchemaOutput<T> }
  *
  * interface ValidationError {
  *   type: ErrType.Validation // so a union of store errors narrows on `type`
@@ -138,9 +138,17 @@ export type ValidationResult<T extends Type> =
  *
  * @example
  * ```ts
- * const { error, data } = validate(userSchema, input)
- * if (error) return error.description
- * await save(data)
+ * import { type } from "arktype"
+ *
+ * const userSchema = type({ name: "string", joinedAt: "string.date.iso.parse" })
+ * declare function save(user: typeof userSchema.infer): Promise<void>
+ *
+ * async function register(input: unknown): Promise<string | null> {
+ *   const { error, data } = validate(userSchema, input)
+ *   if (error) return error.description
+ *   await save(data)
+ *   return null
+ * }
  * ```
  */
 export function validate<T extends Type>(schema: T, value: unknown): ValidationResult<T> {
@@ -157,9 +165,10 @@ export function validate<T extends Type>(schema: T, value: unknown): ValidationR
  * `instanceof ArkErrors` only matches an instance built by the exact same loaded copy of arktype.
  * If the host application and this package resolve two different copies — a version mismatch
  * across packages is enough — an error built by one copy fails `instanceof` against the other's
- * class, and gets read as a successful value instead of a rejection. This checks the same public
- * shape every arktype build exposes on a rejection instead: an array of issues with a `summary`
- * string and a `throw` method.
+ * class, and gets read as a successful value instead of a rejection. This checks the public shape
+ * of a rejection instead: an array of issues with a `summary` string and a `throw` method.
+ * {@link toValidationError} also reads the rejection's `flatByPath`, which arktype has from 2.1.10
+ * on, so the copy that built the rejection must be arktype 2.1.10 or later.
  */
 export function isArkErrors(value: unknown): value is ArkErrors {
   return (

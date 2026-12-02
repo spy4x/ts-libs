@@ -40,7 +40,11 @@ let csvDecimalText: (cell: unknown) => string | undefined
 export class CsvDecimal {
   readonly #text: string
 
-  /** @throws {RangeError} When `text` is not a plain decimal; see {@link csvDecimal}. */
+  /**
+   * Wraps the decimal `text`, such as `"12.50"`, for a cell.
+   *
+   * @throws {RangeError} When `text` is not a plain decimal; see {@link csvDecimal}.
+   */
   constructor(text: string) {
     if (typeof text !== "string" || !CSV_DECIMAL_PATTERN.test(text)) {
       throw new RangeError(

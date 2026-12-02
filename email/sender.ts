@@ -1,5 +1,5 @@
 /**
- * The `EmailSender` port and the dev adapter that satisfies it.
+ * The `EmailSender` port an app calls to send email, and the dev adapter that satisfies it.
  *
  * The port is the reason the nodemailer choice stays reversible: it mentions
  * nothing from nodemailer, so a Deno-native SMTP client, an SES adapter or a
@@ -19,7 +19,7 @@
  * - Constructing a sender throws on a bad configuration, because that is a
  *   deploy-time bug, not a per-message outcome.
  *
- * ```ts
+ * ```ts ignore
  * interface EmailSender {
  *   send(message: EmailMessage): Promise<SendResult>
  * }
@@ -76,6 +76,7 @@ import { assertSendableMessage, type EmailMessage } from "./message.ts"
 
 /** Every recipient the transport saw was accepted by the server. */
 export interface SendSuccess {
+  /** Always `true`: tells a success from a {@link SendFailure}. */
   ok: true
   /** Recipients the server accepted, as the transport reported them. */
   accepted: string[]
@@ -87,6 +88,7 @@ export interface SendSuccess {
 
 /** No mail was sent, or some recipient was refused. Never carries a credential. */
 export interface SendFailure {
+  /** Always `false`: tells a failure from a {@link SendSuccess}. */
   ok: false
   /**
    * Human-readable cause. Credential-redacted by the SMTP transport: a password,

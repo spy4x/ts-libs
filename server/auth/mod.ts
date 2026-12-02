@@ -58,6 +58,12 @@
  * auth user, its key, its session and the app's profile row commit or roll back together:
  *
  * ```ts
+ * import type { NewAuthKey } from "@spy4x/server/auth"
+ * import { createPostgresAuthStore } from "@spy4x/server/auth/postgres"
+ * import type { Sql } from "@spy4x/server/db"
+ *
+ * declare const sql: Sql, newKey: NewAuthKey, name: string
+ *
  * await sql.begin(async (tx) => {
  *   const { user, key } = await createPostgresAuthStore(tx).createUserWithKey(newKey)
  *   await tx`INSERT INTO profiles (user_id, name) VALUES (${user.id}, ${name})`
@@ -90,7 +96,10 @@
  * address. `releaseKeyEmail` does the same without deleting the key: it takes the address off the key
  * (both `email` and `provenAt` become null), so a provider identity linked before an address change
  * keeps signing in, by its `subject`, while the old address stops naming the account. An unproven
- * address is dropped too, since the next person to prove it would otherwise delete the key.
+ * address is dropped too, since the next person to prove it would otherwise delete the key. A key
+ * named by its address (a password or e-mail-code key, whose `subject` is its `email`) is refused
+ * with a `TypeError`: without the address it would still answer to it, and an unproven one would
+ * block the sign-up of the person who proves the address. Delete such a key instead.
  *
  * **Addresses are compared in one form.** `normalizeEmail` is `parseBareAddress` of `@spy4x/email`:
  * it trims, checks the shape (a local part of at most 64 characters, no look-alike such as the Kelvin
@@ -124,6 +133,9 @@
  *
  * ```ts
  * import { AUTH_POSTGRES_SESSION_DEVICES_UPGRADE } from "@spy4x/server/auth/postgres"
+ * import type { Sql } from "@spy4x/server/db"
+ *
+ * declare const sql: Sql
  *
  * await sql.unsafe(AUTH_POSTGRES_SESSION_DEVICES_UPGRADE)
  * ```

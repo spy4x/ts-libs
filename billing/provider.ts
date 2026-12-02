@@ -78,6 +78,7 @@ export interface Subscription {
   id: string
   /** The provider's customer ID. */
   customerId: string
+  /** Where the subscription stands now. */
   status: SubscriptionStatus
   /** The app's plan ID, or `null` when the subscription's price is in no {@link PlanRef}. */
   planId: string | null
@@ -93,6 +94,13 @@ export interface Subscription {
   currentPeriodEnd: Date | null
   /** `true` when the subscription ends at {@link currentPeriodEnd} instead of renewing. */
   cancelAtPeriodEnd: boolean
+  /**
+   * The date the subscription is scheduled to end on, or `null` when none is set. Set even while
+   * {@link cancelAtPeriodEnd} is `false`, as when an operator picks a custom end date. Optional
+   * so that an app's existing doubles of this type still compile; the Stripe adapter always sets
+   * it.
+   */
+  cancelAt?: Date | null
   /** End of the trial, or `null` when there is none. */
   trialEnd: Date | null
   /**
@@ -129,12 +137,14 @@ export interface Payment {
 export interface SubscriptionEvent {
   /** The provider's event ID. Record it to skip a delivery that arrives twice. */
   id: string
+  /** What happened to the subscription. */
   type:
     | BillingEventType.SubscriptionCreated
     | BillingEventType.SubscriptionUpdated
     | BillingEventType.SubscriptionCanceled
   /** When the provider created the event. Not an ordering: several events share a second. */
   occurredAt: Date
+  /** The subscription as the event carries it; re-read it with `readSubscription` before storing. */
   subscription: Subscription
 }
 
@@ -142,9 +152,11 @@ export interface SubscriptionEvent {
 export interface PaymentEvent {
   /** The provider's event ID. Record it to skip a delivery that arrives twice. */
   id: string
+  /** Whether the payment went through or failed. */
   type: BillingEventType.PaymentSucceeded | BillingEventType.PaymentFailed
   /** When the provider created the event. Not an ordering: several events share a second. */
   occurredAt: Date
+  /** The payment the event is about. */
   payment: Payment
 }
 
@@ -196,6 +208,11 @@ export interface CheckoutRequest {
    * `false`: the customer enters a card before the trial starts.
    */
   trialWithoutPaymentMethod?: boolean
+  /**
+   * Lets the customer type a promotion code on the checkout page. The codes, and their limits, are
+   * kept in the provider's dashboard. Default `false`: checkout shows no code field.
+   */
+  allowPromotionCodes?: boolean
   /**
    * Makes a retried call safe: the provider returns the first call's session instead of creating
    * a second one, as long as the retry comes within the provider's key window (24 hours on
@@ -290,6 +307,7 @@ export interface Refund {
   currency: string
   /** How many decimals {@link amount} carries; see {@link Payment.decimals}. */
   decimals: number
+  /** Whether the money is on its way, went back, or did not. */
   status: RefundStatus
 }
 
@@ -366,7 +384,9 @@ export type BillingErrorCode =
 
 /** A failed request, safe to log: it never carries the secret key. */
 export interface BillingError {
+  /** What kind of failure it was. */
   code: BillingErrorCode
+  /** What went wrong, for the log. */
   message: string
   /** The provider's HTTP status, or `null` when there was no answer. */
   status: number | null

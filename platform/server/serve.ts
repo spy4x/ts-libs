@@ -10,6 +10,20 @@
  * `Deno.serve` passes it, so `serveRemoteAddr` from `@spy4x/platform/rate-limit/hono` reads the
  * peer's IP from the connection itself, never from a header.
  *
+ * Rare differences between the runtimes:
+ *
+ * - A handler that upgrades and then answers with a 4xx or 5xx status refuses the upgrade on Deno
+ *   and Node. Node sends the handler's response; Deno sends the client nothing. On Bun the upgrade
+ *   has already gone through by then, and the response is dropped.
+ * - On Node, the response to any request with an `Upgrade` header, such as `Upgrade: h2c`, is
+ *   buffered in full before it is written, and the connection closes after it. Only a WebSocket
+ *   handshake can be upgraded.
+ * - On Node, `shutdown()` gives its open sockets 2 seconds to finish closing, then drops the
+ *   connections still open, so a client that never answers the closing handshake holds it no
+ *   longer than that. A large message still on its way to a slow client can lose its tail then.
+ *   A socket still in its handshake is not closed by `shutdown()`; it ends when its connection
+ *   does.
+ *
  * @example
  * ```ts
  * import { Hono } from "hono"
@@ -86,21 +100,25 @@ export interface ServerWebSocket extends EventTarget {
   send(data: string | ArrayBuffer | Uint8Array): void
   /** Starts the closing handshake. */
   close(code?: number, reason?: string): void
+  /** Listens for `open`, `message`, `close` or `error`, typed by the event name. */
   addEventListener<K extends keyof WebSocketEventMap>(
     type: K,
     listener: (event: WebSocketEventMap[K]) => void,
     options?: boolean | AddEventListenerOptions,
   ): void
+  /** Listens for any event by name. */
   addEventListener(
     type: string,
     listener: EventListenerOrEventListenerObject | null,
     options?: boolean | AddEventListenerOptions,
   ): void
+  /** Removes a listener added for `open`, `message`, `close` or `error`. */
   removeEventListener<K extends keyof WebSocketEventMap>(
     type: K,
     listener: (event: WebSocketEventMap[K]) => void,
     options?: boolean | EventListenerOptions,
   ): void
+  /** Removes a listener added for any event by name. */
   removeEventListener(
     type: string,
     listener: EventListenerOrEventListenerObject | null,
@@ -110,7 +128,9 @@ export interface ServerWebSocket extends EventTarget {
 
 /** What {@link upgradeWebSocket} returns: the socket, and the response the handler must return. */
 export interface WebSocketUpgrade {
+  /** The socket, connecting until the handler returns `response`. */
   socket: ServerWebSocket
+  /** The `101 Switching Protocols` response the handler must return. */
   response: Response
 }
 

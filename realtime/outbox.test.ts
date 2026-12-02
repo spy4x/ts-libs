@@ -9,12 +9,16 @@ import {
   createPromiseLock,
   createWebLock,
   type LockManagerLike,
+  type Outbox,
+  type OutboxChannel,
   type OutboxCommand,
+  type OutboxEntry,
   type OutboxLock,
   type OutboxStore,
   type SendFailure,
 } from "./outbox.ts"
 import { describeOutboxStoreContract } from "./outbox-store-contract.test.ts"
+import { channelPair, drainMicrotasks } from "./testing.ts"
 
 interface Text {
   title: string
@@ -906,6 +910,35 @@ describe("outbox conflicts found after a reconnect", () => {
     expect([...cache.items.values()].map((i) => i.title)).toEqual(["Theirs"])
   })
 
+  it("drops a create refused as gone when the entity is deleted, sending nothing", async () => {
+    const h = harness()
+    await h.cache.port.put(item("n", 1, "Mine"))
+    h.offline()
+    await h.outbox.submit({ kind: "create", entityId: "n", payload: text("Mine") })
+    h.state.server = ({ command }) => {
+      if (command.kind === "create") throw refused("NOTE_NOT_FOUND")
+      throw new Error(`nothing but the create may be sent, got ${command.kind}`)
+    }
+    h.state.current = null
+    h.state.online = true
+    await h.outbox.flush()
+    expect(h.outbox.entries()[0]).toMatchObject({ kind: "create", status: "conflict" })
+    expect(h.outbox.entries()[0].conflict?.reason).toBe("gone")
+    h.sent.length = 0
+
+    const outcome = await h.outbox.submit({
+      kind: "delete",
+      entityId: "n",
+      payload: text("Mine"),
+      version: 1,
+    })
+
+    expect(outcome).toEqual({ kind: "dropped" })
+    expect(h.sent).toEqual([])
+    expect(h.outbox.entries()).toEqual([])
+    expect(h.cache.items.has("n")).toBe(false)
+  })
+
   it("keeps an edit of an entity deleted on the server as a conflict with no server entity", async () => {
     const h = harness()
     h.offline()
@@ -1570,6 +1603,50 @@ describe("outbox withdraw", () => {
     ])
   })
 
+  it("answers dropped to a create's submit still waiting when the create is withdrawn", async () => {
+    const h = harness()
+    h.offline()
+    const created = h.outbox.submit({ kind: "create", entityId: "n", payload: text("T") })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+    expect(await created).toEqual({ kind: "dropped" })
+    expect(h.outbox.entries()).toEqual([])
+  })
+
+  it("answers dropped to an edit's submit still waiting when the edit is withdrawn", async () => {
+    const h = harness()
+    h.offline()
+    const edited = h.outbox.submit({
+      kind: "update",
+      entityId: "n",
+      payload: text("T"),
+      version: 3,
+    })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+    expect(await edited).toEqual({ kind: "dropped" })
+    expect(h.outbox.entries()).toEqual([])
+  })
+
+  it("answers queued to an edit's submit still waiting when the edit merged into a create is withdrawn", async () => {
+    const h = harness()
+    h.offline()
+    await h.outbox.submit({ kind: "create", entityId: "n", payload: text("First") })
+    const edited = h.outbox.submit({
+      kind: "update",
+      entityId: "n",
+      payload: text("Second"),
+      version: 1,
+    })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+    // The create it joined stays queued under the same entry, so the waiting submit's answer stands.
+    expect(await edited).toEqual({ kind: "queued" })
+    expect(h.outbox.entries().map((e) => [e.kind, e.payload.title])).toEqual([
+      ["create", "First"],
+    ])
+  })
+
   async function lostSend(kind: "update" | "create") {
     const h = harness()
     h.state.server = () => {
@@ -1782,6 +1859,7 @@ describe("outbox ports for a group of outboxes", () => {
   function grouped(ports: {
     ready?: (entry: { entityId: string }) => boolean
     onAbandoned?: Parameters<typeof createOutbox<Text, Item>>[0]["onAbandoned"]
+    onError?: Parameters<typeof createOutbox<Text, Item>>[0]["onError"]
     flushQueues?: () => Promise<void>
     server?: (command: OutboxCommand<Text>) => Item | undefined
     fetched?: Item | null
@@ -1814,6 +1892,7 @@ describe("outbox ports for a group of outboxes", () => {
       fetchServer: () => Promise.resolve(ports.fetched ?? null),
       ready: ports.ready,
       onAbandoned: ports.onAbandoned,
+      onError: ports.onError,
       flushQueues: ports.flushQueues,
     })
     return { outbox, sent, isHeld: () => held }
@@ -2108,10 +2187,89 @@ describe("outbox ports for a group of outboxes", () => {
     expect(told).toEqual([])
   })
 
+  it("reports a throwing abandon listener to onError and still resolves the submit", async () => {
+    const failure = new Error("disk full")
+    const reported: [unknown, string, string][] = []
+    const { outbox } = grouped({
+      ready: () => false,
+      onAbandoned: () => Promise.reject(failure),
+      onError: (error, { entry, reason }) => {
+        reported.push([error, entry.entityId, reason])
+      },
+    })
+    await outbox.submit(create("a"))
+
+    const outcome = await outbox.submit({
+      kind: "delete",
+      entityId: "a",
+      payload: text("a"),
+      version: 1,
+    })
+
+    expect(outcome.kind).toBe("dropped")
+    expect(reported).toEqual([[failure, "a", "dropped"]])
+  })
+
+  it("logs a throwing abandon listener with console.error when no onError is given", async () => {
+    const failure = new Error("disk full")
+    const { outbox } = grouped({
+      ready: () => false,
+      onAbandoned: () => {
+        throw failure
+      },
+    })
+    await outbox.submit(create("a"))
+
+    const logged = await withConsoleErrors(async () => {
+      expect(await outbox.withdraw("a")).toBe(true)
+    })
+
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain(failure)
+  })
+
+  it("logs an onError that throws and still answers withdraw", async () => {
+    const failure = new Error("logger down")
+    const { outbox } = grouped({
+      ready: () => false,
+      onAbandoned: () => Promise.reject(new Error("disk full")),
+      onError: () => {
+        throw failure
+      },
+    })
+    await outbox.submit(create("a"))
+
+    const logged = await withConsoleErrors(async () => {
+      expect(await outbox.withdraw("a")).toBe(true)
+    })
+
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain(failure)
+  })
+
+  it("logs an async onError that rejects instead of leaving the rejection unhandled", async () => {
+    const failure = new Error("logger down")
+    const { outbox } = grouped({
+      ready: () => false,
+      onAbandoned: () => Promise.reject(new Error("disk full")),
+      onError: () => Promise.reject(failure),
+    })
+    await outbox.submit(create("a"))
+
+    const logged = await withConsoleErrors(async () => {
+      expect(await outbox.withdraw("a")).toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain(failure)
+  })
+
   it("still answers withdraw when the listener that is told about it throws", async () => {
     const { outbox } = grouped({
       ready: () => false,
       onAbandoned: () => Promise.reject(new Error("disk full")),
+      onError: () => {},
     })
     await outbox.submit(create("a"))
 
@@ -2124,6 +2282,7 @@ describe("outbox ports for a group of outboxes", () => {
     const { outbox } = grouped({
       ready: () => !held,
       onAbandoned: () => Promise.reject(new Error("disk full")),
+      onError: () => {},
       server: () => {
         throw refused("ROLE_INSUFFICIENT")
       },
@@ -2135,6 +2294,195 @@ describe("outbox ports for a group of outboxes", () => {
     await outbox.useTheirs(outbox.entries()[0])
 
     expect(outbox.entries()).toEqual([])
+  })
+})
+
+/** Run `action` with `console.error` captured, so a logged throw stays out of the run. */
+async function withConsoleErrors(action: () => void | Promise<void>): Promise<unknown[][]> {
+  const original = console.error
+  const logged: unknown[][] = []
+  console.error = (...args: unknown[]) => logged.push(args)
+  try {
+    await action()
+  } finally {
+    console.error = original
+  }
+  return logged
+}
+
+/** The entries `outbox` tells its subscribers next that satisfy `done`. */
+function nextEntries<P, S extends { version: number }>(
+  outbox: Outbox<P, S>,
+  done: (entries: readonly OutboxEntry<P, S>[]) => boolean = () => true,
+): Promise<readonly OutboxEntry<P, S>[]> {
+  return new Promise((resolve) => {
+    const stop = outbox.subscribe((entries) => {
+      if (!done(entries)) return
+      stop()
+      resolve(entries)
+    })
+  })
+}
+
+describe("outbox tabs told of each other's changes", () => {
+  /** Two offline tabs over one store and one Web Lock, each with its end of a channel. */
+  function broadcastTabs(storeOf: (store: Store) => Store = (store) => store) {
+    const store: Store = createMemoryOutboxStore()
+    const locks = fakeLockManager()
+    const [channelA, channelB] = channelPair()
+    let keys = 0
+    const tab = (channel: OutboxChannel | undefined, tabStore: Store) =>
+      createOutbox<Text, Item>({
+        store: tabStore,
+        lock: createWebLock(locks, "outbox:1"),
+        canSend: () => false,
+        newKey: () => `key-${++keys}`,
+        classify,
+        send: () => Promise.resolve(undefined),
+        fetchServer: () => Promise.resolve(null),
+        channel,
+      })
+    return {
+      store,
+      channelA,
+      channelB,
+      a: tab(channelA, store),
+      b: tab(channelB, storeOf(store)),
+      close: () => {
+        channelA.close()
+        channelB.close()
+      },
+    }
+  }
+  const edit = (title: string) =>
+    ({ kind: "update", entityId: "n", payload: text(title), version: 1 }) as const
+
+  it("shows another tab's offline write to this tab's subscribers without a reload", async () => {
+    const t = broadcastTabs()
+    try {
+      const seen = nextEntries(t.b, (entries) => entries.length > 0)
+      await t.a.submit(edit("Offline in A"))
+      expect((await seen).map((e) => e.payload.title)).toEqual(["Offline in A"])
+      expect(t.b.entries().map((e) => e.payload.title)).toEqual(["Offline in A"])
+    } finally {
+      t.close()
+    }
+  })
+
+  it("removes a conflict from another tab's screen once one tab chose the server's version", async () => {
+    const t = broadcastTabs()
+    try {
+      await t.store.putEntry({
+        key: "k-conflict",
+        entityId: "n",
+        kind: "update",
+        payload: text("Mine"),
+        baseVersion: 1,
+        attempted: true,
+        status: "conflict",
+        conflict: { reason: "version", message: "m", server: item("n", 2, "Theirs") },
+        queuedAt: "",
+      })
+      await t.a.reload()
+      await t.b.reload()
+      expect(t.b.entries()).toHaveLength(1)
+      const gone = nextEntries(t.b, (entries) => entries.length === 0)
+      await t.a.useTheirs(t.a.entries()[0])
+      expect(await gone).toEqual([])
+    } finally {
+      t.close()
+    }
+  })
+
+  it("removes a withdrawn write from another tab's screen", async () => {
+    const t = broadcastTabs()
+    try {
+      const queued = nextEntries(t.b, (entries) => entries.length === 1)
+      await t.a.submit(edit("Offline in A"))
+      await queued
+      const gone = nextEntries(t.b, (entries) => entries.length === 0)
+      expect(await t.a.withdraw("n")).toBe(true)
+      expect(await gone).toEqual([])
+    } finally {
+      t.close()
+    }
+  })
+
+  it("posts nothing when it reloads because of another tab's message", async () => {
+    const t = broadcastTabs()
+    try {
+      const seen = nextEntries(t.b, (entries) => entries.length > 0)
+      await t.a.submit(edit("Offline in A"))
+      await seen
+      // Microtasks only: a reload that posted would start an endless ping-pong of microtasks, and
+      // a timer would never fire to show it.
+      await drainMicrotasks()
+      expect([t.channelA.posted, t.channelB.posted]).toEqual([1, 0])
+    } finally {
+      t.close()
+    }
+  })
+
+  it("logs a reload after another tab's message that fails, without an unhandled rejection", async () => {
+    let failing = false
+    let failed!: () => void
+    const read = new Promise<void>((resolve) => (failed = resolve))
+    const t = broadcastTabs((store) => ({
+      ...store,
+      readOutbox: () => {
+        if (!failing) return store.readOutbox()
+        failed()
+        return Promise.reject(new Error("the disk is gone"))
+      },
+    }))
+    try {
+      const logged = await withConsoleErrors(async () => {
+        failing = true
+        await t.a.submit(edit("Offline in A"))
+        await read
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      expect(logged.map(([message]) => message)).toEqual([
+        "realtime: an outbox reload after another tab's change failed",
+      ])
+    } finally {
+      t.close()
+    }
+  })
+
+  it("leaves another tab's screen as it was when the outbox has no channel", async () => {
+    const store: Store = createMemoryOutboxStore()
+    const tab = () =>
+      createOutbox<Text, Item>({
+        store,
+        lock: createPromiseLock(),
+        canSend: () => false,
+        classify,
+        send: () => Promise.resolve(undefined),
+        fetchServer: () => Promise.resolve(null),
+      })
+    const a = tab()
+    const b = tab()
+    await a.submit(edit("Offline in A"))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect([a.entries().length, b.entries().length]).toEqual([1, 0])
+  })
+
+  it("takes a real BroadcastChannel as its channel", () => {
+    const channel = new BroadcastChannel("outbox-test")
+    try {
+      createOutbox<Text, Item>({
+        store: createMemoryOutboxStore(),
+        lock: createPromiseLock(),
+        canSend: () => false,
+        classify,
+        send: () => Promise.resolve(undefined),
+        fetchServer: () => Promise.resolve(null),
+        channel,
+      })
+    } finally {
+      channel.close()
+    }
   })
 })
 

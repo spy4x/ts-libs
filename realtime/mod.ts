@@ -1,8 +1,8 @@
 /**
  * `@spy4x/realtime` — transport mechanics for a hint-only realtime connection.
  *
- * The contract, from ADR 002 (`spy4x/seed`, `docs/decisions/002-realtime-transport-and-sync.md`)
- * as an invariant:
+ * The contract, as an invariant (the design record is
+ * [Seed's ADR 002](https://github.com/spy4x/seed/blob/main/docs/decisions/002-realtime-transport-and-sync.md)):
  *
  * - **Requests over the socket are envelopes only.** The socket carries liveness, a sync handshake,
  *   change hints, and request and response frames (`client.command`, `client.query`,
@@ -16,10 +16,7 @@
  * Nothing here imports Preact, `@preact/signals`, a WebSocket library or a framework. A signals
  * binding is a thin wrapper over {@link ClientTransport} and belongs in the component library.
  *
- * The governing record is ADR 002 in `spy4x/seed`
- * (`docs/decisions/002-realtime-transport-and-sync.md`). Three rules, and
- * everything below follows from them. Where the ADR's wording is quoted, the file
- * and line are given, so a reader can check the citation rather than the summary.
+ * Three rules, and everything below follows from them:
  *
  * 1. **The socket carries request envelopes, and nothing about what they mean.**
  *    Besides liveness, the sync handshake and change hints, the socket carries
@@ -29,27 +26,25 @@
  *    have in flight, times requests out and rejects them when the socket drops.
  *    It never interprets a command or query name or payload, never authorizes and
  *    never dispatches: a host registers one dispatcher with `registry.onRequest`
- *    and maps names to its own buses. Authorization lives in that host code
- *    (ADR 002, Consequences), not in the transport, as ADR 002:50 requires.
- * 2. **A push carries a sequence.** ADR 002:60-61 — "Servers push committed
- *    changes over the socket, stamped with the per-group `next_change_sequence`
- *    they were committed at." A hint names a group and that sequence, and no entity
- *    payload.
- * 3. **A gap triggers a pull.** ADR 002:63-66 — "A client applies a pushed change
- *    only when its sequence is contiguous with the cursor the client already holds.
- *    On any gap it discards the payload and pulls from its cursor over REST.
- *    Correctness therefore lives in exactly one path - the cursor pull - which is
- *    also the path that runs when the socket is absent." Dropped frame, reconnect
- *    gap, reorder, duplicate delivery: each degrades to a redundant pull, never to
- *    divergent state.
+ *    and maps names to its own buses. Authorization lives in that host code, not
+ *    in the transport.
+ * 2. **A push carries a sequence.** The server pushes a committed change stamped
+ *    with the per-group `next_change_sequence` it was committed at. A hint names a
+ *    group and that sequence, and no entity payload.
+ * 3. **A gap triggers a pull.** A client applies a pushed change only when its
+ *    sequence is contiguous with the cursor it already holds; on any gap it
+ *    discards the hint and pulls from its cursor over REST. Correctness lives in
+ *    that one path, which is also the path that runs when the socket is absent.
+ *    Dropped frame, reconnect gap, reorder, duplicate delivery: each degrades to a
+ *    redundant pull, never to divergent state.
  *
- * The test of any future change is ADR 002:72-74: _delete every line of WebSocket
- * code and the application must still converge to correct state._
+ * The test of any future change: _delete every line of WebSocket code and the
+ * application must still converge to correct state._
  *
- * ## Where this package diverges from ADR 002, and why
+ * ## Requests over the socket, and why they keep the rules
  *
- * ADR 002:50 says "`apps/spa` speaks WebSocket for all mutations, queries and
- * realtime updates". This package carries request and response frames for that.
+ * The app speaks WebSocket for its mutations and queries as well as for change
+ * hints. This package carries request and response frames for that.
  *
  * What still holds, and is the reason the change is additive rather than a second
  * application surface:
@@ -60,7 +55,7 @@
  *   it.
  * - **No authorization or business logic here.** The registry hands every request
  *   to the host's dispatcher with the authenticated `userId` it was attached
- *   with; the ADR's prerequisite (authorization inside the CQRS handlers, not in
+ *   with; the prerequisite (authorization inside the CQRS handlers, not in
  *   route middleware) is the host's to meet, and this package gives a host nothing
  *   to bypass it with.
  * - **Closed, typed failures.** A client switches on `RealtimeRequestError.code`,
@@ -98,8 +93,8 @@
  *   `request` keep their parameter types but refuse request frames at runtime
  *   (`send` returns `false`, `request` rejects): use `command` and `query`.
  *
- * The test of any future change is still ADR 002:72-74: delete every line of
- * WebSocket code and the application must still converge through the cursor pull.
+ * The test of any future change is still: delete every line of WebSocket code and
+ * the application must still converge through the cursor pull.
  *
  * ## What "hint-only" buys
  *
@@ -147,21 +142,17 @@
  * - **A signals binding.** The client transport is deliberately signal-free, so it
  *   is testable without Preact. A binding over `onStatus`/`onChange` belongs in
  *   `preact-components`.
- * - **An SSE or long-poll transport.** The name is the design doc's, chosen so
- *   "adding SSE or long-polling later does not make the name a lie"
- *   (`docs/design/realtime-websockets.md:68`); the reason it is not built is ADR
- *   002:76-82 ("One mechanism") — no second, lower-guarantee lane before a
- *   stream-shaped feed justifies one. The ports would accept such a transport; this
- *   package does not ship one.
- * - **A server upgrade adapter.** `apps/api` owns wrapping its own framework's
+ * - **An SSE or long-poll transport.** It is not built because one mechanism is enough:
+ *   no second, lower-guarantee lane before a stream-shaped feed justifies one.
+ *   The ports would accept such a transport; this package does not ship one.
+ * - **A server upgrade adapter.** The host app's server owns wrapping its own framework's
  *   upgraded socket (Hono's, `Deno.upgradeWebSocket`'s, or another's) into
  *   `ManagedSocket` for `registry.attach`, because only the host knows its
  *   upgrade path and its cookie handling. The _client_ side is different: a
  *   browser `WebSocket` has exactly one shape, so this package ships that
  *   adapter itself (`web-socket-adapter.ts`).
- * - **Hint coalescing.** The design doc leaves it open whether a group under rapid
- *   writes should emit at most one hint per client per interval
- *   (`docs/design/realtime-websockets.md:131-132`). `AggregateNotifier` sends one
+ * - **Hint coalescing.** Whether a group under rapid writes should emit at most one
+ *   hint per client per interval is left open. `AggregateNotifier` sends one
  *   hint per committed change; a host that wants coalescing can batch before
  *   calling it, and the client is unaffected because it pulls the latest state
  *   either way. Deliberately not built on speculation.

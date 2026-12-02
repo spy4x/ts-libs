@@ -4,8 +4,12 @@
  * Intents, Charges, Refunds, webhook events) do not justify a large npm dependency.
  *
  * - **API version.** Every request sends {@link STRIPE_API_VERSION}. A webhook payload follows the
- *   version of the webhook endpoint, not of the request, so set the endpoint in Stripe's dashboard
- *   to the same version.
+ *   version of the webhook endpoint, not of the request, so the endpoint must be on the same major
+ *   release (any `….endive` version). A monthly version of that release has no breaking change and
+ *   is accepted. Stripe's dashboard offers only the account's default or the latest version; for
+ *   an older exact one, create the endpoint through Stripe's API with `api_version` set. A
+ *   subscription or payment event on another major release, or with no version, is refused as
+ *   `malformed_payload`, naming both.
  * - **Webhooks.** `Stripe-Signature` is checked by `verifyWebhookRequest` from
  *   `@spy4x/integrations/webhooks`, constant-time, with a five-minute window. The body is parsed
  *   only after the signature passes. A delivery that arrives twice inside the window passes twice:
@@ -146,6 +150,7 @@ const checkoutRequestSchema = type({
   "quantity?": "number.integer > 0",
   "trialDays?": "number.integer > 0",
   "trialWithoutPaymentMethod?": "boolean",
+  "allowPromotionCodes?": "boolean",
   "idempotencyKey?": "0 < string <= 255",
 })
 
@@ -202,6 +207,7 @@ const eventSchema = type({
   id: "string > 0",
   type: "string > 0",
   created: "number.integer >= 0",
+  "api_version?": "string | null",
   data: { object: "object" },
 })
 
@@ -210,6 +216,7 @@ const stripeSubscriptionSchema = type({
   customer: "string > 0",
   status: "string",
   cancel_at_period_end: "boolean",
+  "cancel_at?": "number.integer | null",
   trial_end: "number.integer | null",
   "metadata?": "Record<string, string> | null",
   items: {
@@ -326,6 +333,12 @@ const PAYMENT_EVENTS = new Map<string, BillingEventType>(Object.entries({
   "invoice.payment_failed": BillingEventType.PaymentFailed,
 }))
 
+/**
+ * The major release name of a Stripe API version, the part after the dot (`endive` in
+ * `2026-09-30.endive`), or `""` for a version from before release names (`2024-06-20`).
+ */
+const majorRelease = (version: string): string => version.split(".")[1] ?? ""
+
 const fromSeconds = (seconds: number | null | undefined): Date | null =>
   seconds === null || seconds === undefined ? null : new Date(seconds * 1000)
 
@@ -396,6 +409,7 @@ const checkoutForm = (request: CheckoutRequest, priceId: string): URLSearchParam
     form.set("payment_method_collection", "if_required")
     form.set("subscription_data[trial_settings][end_behavior][missing_payment_method]", "cancel")
   }
+  if (request.allowPromotionCodes === true) form.set("allow_promotion_codes", "true")
   return form
 }
 
@@ -533,6 +547,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         ...(plan?.period === undefined ? {} : { period: plan.period }),
         currentPeriodEnd: fromSeconds(item?.current_period_end),
         cancelAtPeriodEnd: stripe.cancel_at_period_end,
+        cancelAt: fromSeconds(stripe.cancel_at),
         trialEnd: fromSeconds(stripe.trial_end),
         quantity: item?.quantity ?? null,
         reference: typeof reference === "string" && reference !== "" ? reference : null,
@@ -894,6 +909,23 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       const occurredAt = new Date(event.created * 1000)
 
       const subscriptionType = SUBSCRIPTION_EVENTS.get(event.type)
+      const paymentType = PAYMENT_EVENTS.get(event.type)
+      // Another major release moves fields this adapter reads as optional, so the event would
+      // pass with them silently null. A monthly version of the same release has no breaking
+      // change. Only handled events are checked: the rest parse to `null`.
+      const version = event.api_version ?? null
+      if (
+        (subscriptionType !== undefined || paymentType !== undefined) &&
+        (version === null || majorRelease(version) !== majorRelease(STRIPE_API_VERSION))
+      ) {
+        return malformed(
+          `${event.type}: API version ${JSON.stringify(version)}, expected a ` +
+            `".${
+              majorRelease(STRIPE_API_VERSION)
+            }" version: put the webhook endpoint on that release`,
+        )
+      }
+
       if (subscriptionType !== undefined) {
         const subscription = toSubscription(event.data.object)
         if (!subscription.ok) return malformed(`${event.type}: ${subscription.error}`)
@@ -909,7 +941,6 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         return { ok: true, event: parsed }
       }
 
-      const paymentType = PAYMENT_EVENTS.get(event.type)
       if (paymentType !== undefined) {
         const payment = toPayment(paymentType, event.data.object)
         if (!payment.ok) return malformed(`${event.type}: ${payment.error}`)

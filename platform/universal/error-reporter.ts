@@ -12,6 +12,7 @@
  * @module
  */
 
+import { SCHEMELESS_CREDENTIALS, SPACE_IN_PASSWORD } from "./error-reporter-patterns.ts"
 import { uuidV7 } from "./uuid.ts"
 
 /** Where a report goes: the envelope URL and the public key a DSN carries. */
@@ -64,6 +65,7 @@ export interface ReportContext {
 
 /** The target of `install`: `window`, or anything with `addEventListener`. */
 export interface ErrorEventTarget {
+  /** Listens for `error` and `unhandledrejection`; `any` because each event has its own type. */
   // deno-lint-ignore no-explicit-any
   addEventListener(type: string, listener: (event: any) => void): void
 }
@@ -110,18 +112,43 @@ const SECRET_NAME = String
   .raw`(?:pass(?:word|wd)?|pwd|token|secret|api[_-]?key|auth(?:orization)?|cookie|session|otp)`
 
 /**
+ * An http(s) or ws(s) address whose password may hold a `/`, `?`, `#` or `\`: a host with a `:`
+ * followed by a first part (path segment, query or fragment) with an `@` after its start, or a
+ * first part with a `:` and then an `@`. Each run stops at its first `:` or break, so the pattern
+ * takes linear time.
+ */
+const PASSWORD_IN_WEB_PATH =
+  /^[a-z][a-z\d+.-]*:\/\/(?:[^/?#\\:]*:[^/?#\\]*[/?#\\][^/?#\\@]+@|[^/?#\\]*[/?#\\][^/?#\\:]*:[^/?#\\@]*@)/i
+/** Schemes whose addresses the platform parses as the web does, with a host, port and path. */
+const WEB_SCHEMES = ["http:", "https:", "ws:", "wss:"]
+
+/**
  * `url` as origin and path only, with credentials, query and fragment dropped.
  *
  * A password that holds a `/`, `?`, `#` or `\` ends the host early, so the platform reads the rest
- * of it as the path. So an address with a `:` and one of those characters between its `://` and
- * its last `@` is masked whole, as `scheme://<REDACTED>`: `postgres://app:12/a@db/app` shows
- * nothing. An `@` in a path without a `:` before it, as in `https://jsr.io/@std/…`, stays.
+ * of it as the path or query. So an address is masked whole, as `scheme://<REDACTED>`, when a `:`
+ * and one of those characters stand anywhere between its `://` and its last `@`
+ * (`postgres://app:12/x/a@db/app`, `postgres://ap/p:12@db/app`, `postgres://a/b/c:REST@db`).
+ *
+ * An http(s) or ws(s) address is masked so only when the `@` stands in the first part after the
+ * host and not at its start: `https://app:12/a@db/app`. Such an address with a port and an `@`
+ * at the start of a segment (`http://localhost:5173/@fs/…`), in a later segment
+ * (`…/.pnpm/react@18.3.1/…`) or in a query after a path (`/page?t=12:30&u=bob@x.com`) is a page or
+ * a dev server's module, and stays. The price: an http(s) or ws(s) password that starts with a
+ * port number, holds a `/` and has its `@` in a later segment or at the start of one still shows
+ * its part after the first `/`: `https://app:12/x/REST@db/app`, `https://app:12/REST/@db`,
+ * `https://app:12/@REST@db`. The platform reads each as host `app`, port 12 and a path, the same
+ * as a Vite address. Every other scheme is masked in these shapes.
  */
 export function scrubUrl(url: string, redactPathAfter: string[] = []): string {
   try {
     const parsed = new URL(url)
+    // Any other scheme: a `:` and one of those characters anywhere before the last `@`.
     const beforeAt = /^[a-z][a-z\d+.-]*:\/\/(.*)@/is.exec(url)?.[1] ?? ""
-    if (beforeAt.includes(":") && /[/?#\\]/.test(beforeAt)) return `${parsed.protocol}//${MASK}`
+    const hidesPassword = WEB_SCHEMES.includes(parsed.protocol)
+      ? PASSWORD_IN_WEB_PATH.test(url)
+      : beforeAt.includes(":") && /[/?#\\]/.test(beforeAt)
+    if (hidesPassword) return `${parsed.protocol}//${MASK}`
     const segments = parsed.pathname.split("/")
     for (let i = 1; i < segments.length; i++) {
       if (redactPathAfter.includes(segments[i - 1]) && segments[i]) segments[i] = MASK
@@ -138,8 +165,12 @@ export function scrubUrl(url: string, redactPathAfter: string[] = []): string {
   }
 }
 
-/** An address in free text: its scheme and `://`, then all up to a space, quote or bracket. */
-const ADDRESS = /\b([a-z][a-z\d+.-]{0,30}:\/\/)[^\s"'<>)]+/gi
+/**
+ * An address in free text: its scheme and `://`, then all up to a space, quote or bracket, but a
+ * last `:`, which may start the value of a secret name (`postgres://host,password: …`). The scheme
+ * may follow a `_` or a digit, as in `_postgres://…`.
+ */
+const ADDRESS = /([a-z][a-z\d+.-]{0,30}:\/\/)[^\s"'<>)]*[^\s"'<>):]/gi
 /**
  * Text up to its last character that may end an address or its host: the start of a path, query or
  * fragment, a separator between fields, a quote or a bracket.
@@ -153,13 +184,13 @@ const UNSURE = "://@"
 /** An address marked `UNSURE`, with the rest of its word. */
 const UNSURE_TO_END = /:\/\/@\S*/g
 /**
- * Anything named like a secret, then its value: quoted, with escaped quotes inside, or else up to
- * the end of its word. The runs around the name are bounded, so that a long run of names such as
- * `otp-otp-…` takes linear time.
+ * Anything named like a secret, then its value: quoted, with escaped quotes inside, to the end of
+ * its line when the quote never closes, or else up to the end of its word. The runs around the
+ * name are bounded, so that a long run of names such as `otp-otp-…` takes linear time.
  */
 const SECRET_VALUE = new RegExp(
   String
-    .raw`(["']?[\w-]{0,40}${SECRET_NAME}[\w-]{0,40}["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)`,
+    .raw`(["']?[\w-]{0,40}${SECRET_NAME}[\w-]{0,40}["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|["'][^\n]*|\S+)`,
   "gi",
 )
 
@@ -202,9 +233,25 @@ function cutAtWord(text: string): string {
     : cut
 }
 
-/** A PEM private key block, to its end line or, cut short, to the end of the text. */
+/**
+ * A PEM private key block or a PGP private key block, to its end line or, cut short, to the end of
+ * the text: a key cut before its end line never shows its rest, even past a blank line or a header
+ * line such as `Proc-Type:`, which an encrypted key holds before its body.
+ */
 const PEM_PRIVATE_KEY =
-  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g
+  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY( BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY\1-----|$)/g
+/** The name of an on-off setting, such as ssh's `PasswordAuthentication`, up to its `=` or `:`. */
+const SETTING_NAME = /authentication["']?\s*[=:]\s*$/i
+/** The value of an on-off setting, with the quote that may close it. */
+const SETTING_VALUE = /^(?:yes|no)["']?$/i
+
+/**
+ * Whether `name` and `value` are an on-off setting whose name only looks secret:
+ * `PasswordAuthentication=no`. Any other value of such a name is still masked.
+ */
+function isOnOffSetting(name: string, value: string): boolean {
+  return SETTING_NAME.test(name) && SETTING_VALUE.test(value)
+}
 /** An age secret key, as `age-keygen` prints it. */
 const AGE_SECRET_KEY = /\bAGE-SECRET-KEY-1[0-9A-Z]+/gi
 /**
@@ -235,8 +282,8 @@ const PREFIXED_TOKEN = new RegExp(
 
 /** A value in a command: quoted, past escaped quotes, or else up to the next space. */
 const COMMAND_VALUE = String.raw`("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`
-/** Where a command word starts: the text's start, a space or a shell separator. */
-const WORD_START = String.raw`(^|[\s;&|(])`
+/** Where a command word starts: the text's start, a space, a quote or a shell separator. */
+const WORD_START = String.raw`(^|[\s;&|("'])`
 /** Words that make a name secret in a command, wider than `SECRET_NAME`: `KEY`, `PASS`, `AUTH`. */
 const COMMAND_SECRET_NAME = String
   .raw`(?:key|token|secret|pass(?:word|wd)?|pwd|credentials?|auth|cookie|session|otp)`
@@ -246,10 +293,15 @@ const SECRET_ASSIGNMENT = new RegExp(
     .raw`${WORD_START}((?:[A-Za-z_][\w.-]{0,60}?)?${COMMAND_SECRET_NAME}[\w.-]{0,60}=)${COMMAND_VALUE}`,
   "gi",
 )
+/**
+ * Flags that read their secret from standard input and take no value: `--password-stdin`,
+ * `--with-token`, followed by a space, a quote or the end. With `=` attached, the value is masked.
+ */
+const NO_VALUE_FLAG = String.raw`(?!--?[\w-]{0,80}-stdin(?=[\s"']|$)|--with-token(?=[\s"']|$))`
 /** A flag that names a secret and its value, after `=` or a space: `--token x`, `--api-key=x`. */
 const SECRET_FLAG = new RegExp(
   String
-    .raw`${WORD_START}(--?[\w-]{0,40}(?:password|passwd|token|secret|api-key|auth-token)[\w-]{0,40}(?:=|\s+))${COMMAND_VALUE}`,
+    .raw`${WORD_START}${NO_VALUE_FLAG}(--?[\w-]{0,40}(?:password|passwd|token|secret|api-key|auth-token)[\w-]{0,40}(?:=|\s+))${COMMAND_VALUE}`,
   "gi",
 )
 /** `-u user:password`, `-uuser:password`, `--user user:password` and `--user=…`, as curl takes them. */
@@ -257,6 +309,31 @@ const USER_FLAG = new RegExp(
   String.raw`${WORD_START}(-u\s*|--user(?:=|\s+))("[^"]*"|'[^']*'|[^\s:]+:\S+)`,
   "g",
 )
+/**
+ * A command up to its `-u` or `--user`, when that flag belongs to a container tool: the command
+ * word, after an optional `sudo` and `NAME=value` prefixes, is `docker`, `podman` or `nerdctl`,
+ * then `run`, `exec` or `create` (after `container` or `compose`), then only flags, with any value
+ * attached by `=`. A word that is no flag may be a flag's value or the image, after which the flags
+ * belong to the command run inside it, so it ends the match.
+ */
+const CONTAINER_USER_FLAG =
+  /^[\s(]*(?:sudo\s+)?(?:[A-Za-z_]\w*=\S*\s+)*(?:docker|podman|nerdctl)\s+(?:(?:container|compose)\s+)?(?:run|exec|create)(?:\s+-\S+)*\s*$/
+/** Tools whose `-u user:password` a container command may carry inside it. */
+const USER_PASSWORD_TOOL = /\b(?:curl|wget)\b/
+
+/**
+ * Whether `value`, given to the `-u` or `--user` that starts at `flagAt` in `command`, is a
+ * uid:gid of a container tool rather than a user:password: digits on both sides, the flag comes
+ * before the image of `docker`, `podman` or `nerdctl` (`CONTAINER_USER_FLAG`), and neither curl
+ * nor wget stands anywhere in the same command, up to a `|`, `;`, `&` or line break. When in doubt,
+ * the value is masked.
+ */
+function isUidGid(value: string, flagAt: number, command: string): boolean {
+  if (!/^\d+:\d+$/.test(value)) return false
+  const before = command.slice(0, flagAt).split(/[|;&\n]/).at(-1) ?? ""
+  const after = command.slice(flagAt).split(/[|;&\n]/)[0]
+  return CONTAINER_USER_FLAG.test(before) && !USER_PASSWORD_TOOL.test(before + after)
+}
 /** The password MySQL's tools take attached to `-p`: `mysql -pX`, `mysqldump -u a -pX`. */
 const MYSQL_PASSWORD = /(\bmysql\w*\b[^|;&\n]*?\s-p)([^\s-]\S*)/g
 /** The password after `-p` or attached to it, for the tools whose `-p` is one: `sshpass`, `docker login`. */
@@ -276,14 +353,28 @@ const AWS_CONFIGURE_SECRET = new RegExp(
  * A shell command with the secrets it may carry masked: everything {@link scrubText} masks, then
  * what only a command says: `NAME=value` whose name holds a secret word, flags that name a secret
  * (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of
- * `sshpass` and the registry logins, and the secret `aws configure set` writes. Kept apart from `scrubText`, which masks error text: there a
- * `-p` or a `key=` means something else, and masking it would hide what the error says.
+ * `sshpass` and the registry logins, and the secret `aws configure set` writes. Kept apart from
+ * `scrubText`, which masks error text: there a `-p` or a `key=` means something else, and masking
+ * it would hide what the error says.
+ *
+ * Three values stay, as they hold no secret: the word after `--password-stdin` and
+ * `--with-token`, which take no value; the `yes` or `no` of an ssh option such as
+ * `PasswordAuthentication=no`; and a numeric uid:gid given to `-u` or `--user` of `docker`,
+ * `podman` or `nerdctl`.
  */
 export function scrubCommand(command: string): string {
   return scrubText(command)
-    .replace(SECRET_ASSIGNMENT, `$1$2${MASK}`)
+    .replace(
+      SECRET_ASSIGNMENT,
+      (found: string, start: string, name: string, value: string) =>
+        isOnOffSetting(name, value) ? found : `${start}${name}${MASK}`,
+    )
     .replace(SECRET_FLAG, `$1$2${MASK}`)
-    .replace(USER_FLAG, `$1$2${MASK}`)
+    .replace(
+      USER_FLAG,
+      (found: string, start: string, flag: string, value: string, at: number, all: string) =>
+        isUidGid(value, at + start.length, all) ? found : `${start}${flag}${MASK}`,
+    )
     .replace(MYSQL_PASSWORD, `$1${MASK}`)
     .replace(PASSWORD_P_FLAG, `$1${MASK}`)
     .replace(AWS_CONFIGURE_SECRET, `$1${MASK}`)
@@ -293,17 +384,20 @@ export function scrubCommand(command: string): string {
  * Free text with the secrets it may carry masked: URLs lose their query, `Bearer` values, and the
  * value of anything named like a password, token, cookie or key.
  *
- * Such a value is masked up to its closing quote when quoted, past any escaped quote (`\"`), and
- * otherwise up to the end of its word, past a `,`, `;`, `&` or brace: `password=a,b` loses `a,b`.
- * An unquoted value at the end of a JSON object written without spaces takes the closing brace
- * with it.
+ * Such a value is masked up to its closing quote when quoted, past any escaped quote (`\"`), to the
+ * end of its line when the quote never closes, and otherwise up to the end of its word, past a `,`,
+ * `;`, `&` or brace: `password=a,b` loses `a,b`. An unquoted value at the end of a JSON object
+ * written without spaces takes the closing brace with it. A header written as `authorization=` is
+ * masked to the end of its line, as one written with `:`.
  *
  * A URL's credentials go too. Where they end cannot always be told, so a URL is masked with the
  * rest of its word, as `scheme://<REDACTED>`, when a `/`, `?`, `#`, `&`, `=`, `,`, `;`, `\`, quote
  * or bracket stands after its `://` and an `@` stands later in the same word. That is a password
  * that holds such a character, and also a URL with an `@` in its path or query, or one followed
- * without a space by text that holds an `@`. A password with a space in it is not found: the
- * address ends at the space.
+ * without a space by text that holds an `@`. A password with up to three spaces is dropped when
+ * no `/`, `?`, `#` or `@` stands before its `@`. Credentials without a scheme (`//app:pass@db`,
+ * `app:pass@db.example.com`) become `<REDACTED>@`, except after `npm:`, `jsr:`, `node:` and
+ * `mailto:`.
  *
  * Secrets known by their shape go whatever names them: a PEM private key block to its end line
  * (or the end of the text), an age secret key, and tokens known by their prefix
@@ -313,7 +407,13 @@ export function scrubText(text: string, redactPathAfter: string[] = []): string 
   return cutAtWord(text)
     .replace(PEM_PRIVATE_KEY, MASK)
     // A header line is secret to its end: `Cookie: a=1; b=2`, `Authorization: Basic …`.
-    .replace(/\b(authorization|proxy-authorization|set-cookie|cookie)\s*:[^\n]*/gi, `$1: ${MASK}`)
+    .replace(
+      /\b(authorization|proxy-authorization|set-cookie|cookie)\s*[:=][^\n]*/gi,
+      `$1: ${MASK}`,
+    )
+    .replace(SPACE_IN_PASSWORD, "$1@")
+    // Before the addresses: their unsure marker `://@` reads as credentials without a scheme.
+    .replace(SCHEMELESS_CREDENTIALS, `$1$2${MASK}@`)
     .replace(/\S+/g, (word) => scrubAddresses(word, redactPathAfter))
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]*/g, MASK)
     .replace(AGE_SECRET_KEY, MASK)
@@ -322,6 +422,7 @@ export function scrubText(text: string, redactPathAfter: string[] = []): string 
     .replace(
       SECRET_VALUE,
       (found: string, name: string, value: string, at: number, all: string) => {
+        if (isOnOffSetting(name, value)) return found
         // A quoted value may close inside an unsure address, before the end of its word: the
         // marker stays for the next step to mask the rest of the word.
         const wordGoesOn = /\S/.test(all[at + found.length] ?? "")
@@ -352,7 +453,9 @@ function parseFrames(stack: string, redactPathAfter: string[]): Frame[] {
     // below slow down sharply on long input.
     const line = raw.trim().slice(0, MAX_FRAME_LINE)
     const v8 = /^at (?:(.*?) \()?(.*?):(\d+):(\d+)\)?$/.exec(line)
-    const gecko = /^(.*?)@(.*?):(\d+):(\d+)$/.exec(line)
+    // A function name never holds a `:`; an address with credentials in a message line does
+    // (`postgres://app:12/a@db/app:1:2`), and its part before the `@` would be kept as the name.
+    const gecko = /^([^:]*?)@(.*?):(\d+):(\d+)$/.exec(line)
     const match = v8 ?? gecko
     if (!match) continue
     const [, fn, file, lineno, colno] = match

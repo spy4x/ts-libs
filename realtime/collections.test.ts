@@ -1,5 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import { IDBFactory } from "npm:fake-indexeddb@6.2.5"
 import type { CallPort } from "./calls.ts"
 import { ConnectionLostError } from "./client-transport.ts"
@@ -16,9 +17,11 @@ import { createIndexedDbOutboxStore } from "./outbox-indexeddb.ts"
 import {
   createMemoryOutboxStore,
   createPromiseLock,
+  type Outbox,
   type OutboxEntry,
   type OutboxLock,
 } from "./outbox.ts"
+import { channelPair, type FakeChannel } from "./testing.ts"
 
 // Two fake aggregates. A "tag" is the parent; a "note" is the child and names tags by id.
 
@@ -1111,21 +1114,50 @@ describe(`a flush for the sync runner`, () => {
   })
 })
 
+/** Runs `fn` with `console.error` recorded instead of printed, and returns what was logged. */
+async function loggedErrors(fn: () => Promise<unknown>): Promise<unknown[][]> {
+  const logged: unknown[][] = []
+  await withProperties(console, { error: (...args: unknown[]) => logged.push(args) }, fn)
+  return logged
+}
+
 describe(`a cleanup that fails`, () => {
-  it(`still answers withdraw, and leaves the failure to the next flush`, async () => {
+  it(`still answers withdraw, logs the failure and leaves it to the next flush`, async () => {
     const h = setup()
     h.server.state.offline = true
     await h.tags.outbox.submit({ kind: `create`, entityId: `t-new`, payload: { name: `Tag` } })
     await h.notes.outbox.submit({ kind: `create`, entityId: `n1`, payload: note(`One`, [`t-new`]) })
-    h.stores.notes.putEntry = () => Promise.reject(new Error(`disk full`))
+    const failure = new Error(`disk full`)
+    h.stores.notes.putEntry = () => Promise.reject(failure)
 
-    const withdrawn = await h.tags.outbox.withdraw(`t-new`)
+    let withdrawn: boolean | undefined
+    const logged = await loggedErrors(async () => {
+      withdrawn = await h.tags.outbox.withdraw(`t-new`)
+    })
 
     expect(withdrawn).toBe(true)
     expect(h.tags.outbox.entries()).toEqual([])
+    expect(logged).toEqual([[`realtime: an outbox onAbandoned listener threw`, failure]])
   })
 
-  it(`still settles useTheirs when the cleanup fails`, async () => {
+  it(`reports the failed cleanup to onError with the collection and the create`, async () => {
+    const failure = new Error(`disk full`)
+    const reported: [unknown, string, string, string][] = []
+    const h = setup({
+      onError: (error, { collection, entry, reason }) =>
+        reported.push([error, collection, entry.entityId, reason]),
+    })
+    h.server.state.offline = true
+    await h.tags.outbox.submit({ kind: `create`, entityId: `t-new`, payload: { name: `Tag` } })
+    await h.notes.outbox.submit({ kind: `create`, entityId: `n1`, payload: note(`One`, [`t-new`]) })
+    h.stores.notes.putEntry = () => Promise.reject(failure)
+
+    await h.tags.outbox.withdraw(`t-new`)
+
+    expect(reported).toEqual([[failure, `tags`, `t-new`, `withdrawn`]])
+  })
+
+  it(`still settles useTheirs and logs the failure when the cleanup fails`, async () => {
     const h = setup()
     h.server.state.offline = true
     await h.tags.outbox.submit({ kind: `create`, entityId: `t-new`, payload: { name: `Tag` } })
@@ -1133,11 +1165,13 @@ describe(`a cleanup that fails`, () => {
     h.server.state.offline = false
     refuseTagCreates(h.server)
     await h.layer.flush()
-    h.stores.notes.putEntry = () => Promise.reject(new Error(`disk full`))
+    const failure = new Error(`disk full`)
+    h.stores.notes.putEntry = () => Promise.reject(failure)
 
-    await h.tags.outbox.useTheirs(h.tags.outbox.entries()[0])
+    const logged = await loggedErrors(() => h.tags.outbox.useTheirs(h.tags.outbox.entries()[0]))
 
     expect(h.tags.outbox.entries()).toEqual([])
+    expect(logged).toEqual([[`realtime: an outbox onAbandoned listener threw`, failure]])
   })
 })
 
@@ -1228,5 +1262,103 @@ describe(`classifyByCode`, () => {
       kind: `rejected`,
       message: `sign in`,
     })
+  })
+})
+
+describe("collections in two tabs with a channel per collection", () => {
+  /** Two offline layers over the same stores and one lock, a channel pair per collection. */
+  function twoTabs() {
+    const server = fakeServer()
+    server.state.offline = true
+    const stores = {
+      tags: createMemoryOutboxStore<TagPayload, Tag>(),
+      notes: createMemoryOutboxStore<NotePayload, Note>(),
+    }
+    const tags = tagDefinition({ store: stores.tags })
+    const notes = noteDefinition({ store: stores.notes })
+    const lock = createPromiseLock()
+    const pairs = new Map<string, [FakeChannel, FakeChannel]>()
+    const pair = (name: string) => {
+      if (!pairs.has(name)) pairs.set(name, channelPair())
+      return pairs.get(name)!
+    }
+    const layer = (end: 0 | 1) =>
+      createCollections({
+        collections: [tags, notes],
+        calls: server.port,
+        canSend: () => false,
+        lock,
+        channel: (name) => pair(name)[end],
+      })
+    const a = layer(0)
+    const b = layer(1)
+    return {
+      a,
+      b,
+      tags,
+      notes,
+      pairs,
+      close: () => pairs.forEach((ends) => ends.forEach((end) => end.close())),
+    }
+  }
+
+  /** Resolves with the entries `outbox` tells its subscribers next that satisfy `done`. */
+  function next<P, S extends { version: number }>(
+    outbox: Outbox<P, S>,
+    done: (entries: readonly OutboxEntry<P, S>[]) => boolean,
+  ) {
+    return new Promise<readonly OutboxEntry<P, S>[]>((resolve) => {
+      const stop = outbox.subscribe((entries) => {
+        if (!done(entries)) return
+        stop()
+        resolve(entries)
+      })
+    })
+  }
+
+  it("shows a write from one tab in the other tab's same collection, and reloads no other", async () => {
+    const t = twoTabs()
+    try {
+      let tagsTold = 0
+      t.b.get(t.tags).outbox.subscribe(() => tagsTold++)
+      const seen = next(t.b.get(t.notes).outbox, (entries) => entries.length > 0)
+      await t.a.get(t.notes).outbox.submit({
+        kind: "create",
+        entityId: "n1",
+        payload: note("From A"),
+      })
+      expect((await seen).map((e) => e.entityId)).toEqual(["n1"])
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(tagsTold).toBe(0)
+      expect(t.pairs.get("tags")?.map((end) => end.posted)).toEqual([0, 0])
+    } finally {
+      t.close()
+    }
+  })
+
+  it("shows the other tab a note whose withdrawn tag was removed from it", async () => {
+    const t = twoTabs()
+    try {
+      await t.a.get(t.tags).outbox.submit({
+        kind: "create",
+        entityId: "t1",
+        payload: { name: "Tag" },
+      })
+      const queued = next(t.b.get(t.notes).outbox, (entries) => entries.length > 0)
+      await t.a.get(t.notes).outbox.submit({
+        kind: "create",
+        entityId: "n1",
+        payload: note("From A", ["t1"]),
+      })
+      await queued
+      const stripped = next(
+        t.b.get(t.notes).outbox,
+        (entries) => entries[0]?.payload.tagIds.length === 0,
+      )
+      expect(await t.a.get(t.tags).outbox.withdraw("t1")).toBe(true)
+      expect((await stripped).map((e) => e.payload.tagIds)).toEqual([[]])
+    } finally {
+      t.close()
+    }
   })
 })

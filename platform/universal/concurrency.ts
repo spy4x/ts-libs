@@ -18,6 +18,8 @@ interface Waiter {
  *
  * @example
  * ```ts
+ * declare function write(): Promise<void>
+ * const mutex = new AsyncMutex()
  * const release = await mutex.acquire()
  * try {
  *   await write()

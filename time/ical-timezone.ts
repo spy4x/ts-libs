@@ -54,11 +54,22 @@ function parseDateTime(text: string): { ms: number; utc: boolean } | undefined {
   return { ms: wallMs(year, month, day, h, m, s), utc: match[7] === "Z" }
 }
 
-/** `+HHMM` or `-HHMMSS` in milliseconds east of UTC. */
+/**
+ * The widest offset read: 18 hours, the bound of ISO 8601 and java.time's `ZoneOffset`. Zones today
+ * lie within 14 hours, but local mean time before standard zones went further (Manila before 1845
+ * was `-155608`, Anchorage before 1867 `+140024`), and a VTIMEZONE may carry that history.
+ */
+const MAX_OFFSET_SECONDS = 18 * 3600
+
+/**
+ * `+HHMM` or `-HHMMSS` in milliseconds east of UTC. Minutes or seconds above 59, or an offset
+ * beyond 18 hours, make the zone unusable instead of moving times by days.
+ */
 function parseOffset(text: string | undefined): number {
-  const match = /^([+-])(\d{2})(\d{2})(\d{2})?$/.exec(text?.trim() ?? "")
+  const match = /^([+-])(\d{2})([0-5]\d)([0-5]\d)?$/.exec(text?.trim() ?? "")
   if (!match) throw new Unusable()
   const seconds = Number(match[2]) * 3600 + Number(match[3]) * 60 + Number(match[4] ?? 0)
+  if (seconds > MAX_OFFSET_SECONDS) throw new Unusable()
   return (match[1] === "-" ? -seconds : seconds) * 1000
 }
 

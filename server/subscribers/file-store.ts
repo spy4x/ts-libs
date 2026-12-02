@@ -15,6 +15,7 @@ import type {
 
 /** A list or unsubscribe record on disk that this store cannot use. */
 export class SubscriberFileError extends Error {
+  /** Always `SubscriberFileError`. */
   override readonly name = "SubscriberFileError"
 }
 

@@ -39,7 +39,13 @@ export enum IntegrationEnvName {
  */
 export const THROWAWAY_CREDENTIAL = "integration-test-only"
 
-/** Defaults for a developer running `deno task services:up` on their own machine. */
+/**
+ * The addresses used when neither a `TS_LIBS_IT_*` variable nor `docker compose ps` gives one.
+ * `deno task services:up` publishes random host ports since #1055, which `test:integration`
+ * passes on as those variables, so these are no longer where the services listen: they are the
+ * fixed ports of the stacks before #1055, kept high and unusual so that a test without the
+ * services fails with the "start the services" message instead of reaching some other server.
+ */
 export const LOCAL_DEFAULTS = {
   postgresUrl:
     `postgres://${THROWAWAY_CREDENTIAL}:${THROWAWAY_CREDENTIAL}@127.0.0.1:55432/${THROWAWAY_CREDENTIAL}`,
@@ -360,19 +366,35 @@ export function stalwartSettings(): CalDavServerSettings {
  * Call this first in every integration test. An integration test never skips: a
  * missing container is a failure with an address and the command that fixes it, not
  * a silent pass that makes the tier look green while it tested nothing.
+ *
+ * A service still starting (Garage in CI takes a few seconds) gets
+ * {@link REACHABLE_WAIT_MS}: the connection is retried every
+ * {@link REACHABLE_RETRY_MS} until then, and only the last failure is thrown.
  */
 export async function requireReachable(address: ServiceAddress): Promise<void> {
-  let connection: Deno.TcpConn
-  try {
-    connection = await Deno.connect({ hostname: address.hostname, port: address.port })
-  } catch (cause) {
-    const reason = cause instanceof Error ? cause.message : String(cause)
-    throw new Error(
-      `${address.service} is not reachable at ${address.hostname}:${address.port} (${reason}). ` +
-        `Start the integration services with \`deno task services:up\`, or point this test ` +
-        `somewhere else with ${address.envName}.`,
-      { cause },
-    )
+  const giveUpAt = Date.now() + REACHABLE_WAIT_MS
+  while (true) {
+    try {
+      const connection = await Deno.connect({ hostname: address.hostname, port: address.port })
+      connection.close()
+      return
+    } catch (cause) {
+      if (Date.now() < giveUpAt) {
+        await new Promise((resolve) => setTimeout(resolve, REACHABLE_RETRY_MS))
+        continue
+      }
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      throw new Error(
+        `${address.service} is not reachable at ${address.hostname}:${address.port} (${reason}). ` +
+          `Start the integration services with \`deno task services:up\`, or point this test ` +
+          `somewhere else with ${address.envName}.`,
+        { cause },
+      )
+    }
   }
-  connection.close()
 }
+
+/** How long {@link requireReachable} keeps retrying a service that refuses the connection. */
+const REACHABLE_WAIT_MS = 10_000
+/** Pause between two connection attempts of {@link requireReachable}. */
+const REACHABLE_RETRY_MS = 250

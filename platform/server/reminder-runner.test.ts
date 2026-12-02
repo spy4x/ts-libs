@@ -508,6 +508,74 @@ describe("reminder runner: failures", () => {
   })
 })
 
+describe("reminder runner: tasks read per source", () => {
+  /** Three lists, each with one reminder at 10:00; `down` names the lists whose read fails. */
+  function threeLists(start: string) {
+    const down = new Set<string>()
+    const lists: Record<string, string[]> = {
+      home: [task("home", "20261012T100000Z")],
+      work: [task("work", "20261012T100000Z")],
+      shop: [task("shop", "20261012T100000Z")],
+    }
+    const setUp = setup(start, {
+      listTasks: () =>
+        Object.entries(lists).map(([source, tasks]) =>
+          down.has(source) ? { source, error: new Error(`${source} timed out`) } : { source, tasks }
+        ),
+    })
+    return { ...setUp, down }
+  }
+
+  it("sends the other lists' reminders in the same tick when one of three fails", async () => {
+    const { world, runner, down } = threeLists("2026-10-12T09:59:30Z")
+    await runner.tick()
+    down.add("work")
+    world.clock.advance(MINUTE)
+    await runner.tick()
+    expect(world.sent).toEqual(["home|2026-10-12T10:00:00.000Z", "shop|2026-10-12T10:00:00.000Z"])
+    expect(world.errors).toEqual(["list-tasks: work timed out"])
+  })
+
+  it("sends a failed list's reminders on its next successful read, exactly once", async () => {
+    const { world, runner, down } = threeLists("2026-10-12T09:59:30Z")
+    await runner.tick()
+    down.add("work")
+    for (let minute = 0; minute < 3; minute++) {
+      world.clock.advance(MINUTE)
+      await runner.tick()
+    }
+    down.delete("work")
+    world.clock.advance(MINUTE)
+    await runner.tick()
+    world.clock.advance(MINUTE)
+    await runner.tick()
+    expect(world.sent).toEqual([
+      "home|2026-10-12T10:00:00.000Z",
+      "shop|2026-10-12T10:00:00.000Z",
+      "work|2026-10-12T10:00:00.000Z",
+    ])
+    // Every list was read and delivered: the window is closed again.
+    expect((world.state.stored as ReminderRunnerState).lastRunAt).toBe(at("2026-10-12T10:04:30Z"))
+  })
+
+  it("sends a failed list's reminders once after a restart, and repeats none of the others", async () => {
+    const { world, runner, again, down } = threeLists("2026-10-12T09:59:30Z")
+    await runner.tick()
+    down.add("work")
+    world.clock.advance(MINUTE)
+    await runner.tick()
+    await runner.stop()
+    down.delete("work")
+    world.clock.advance(MINUTE)
+    await again().tick()
+    expect(world.sent).toEqual([
+      "home|2026-10-12T10:00:00.000Z",
+      "shop|2026-10-12T10:00:00.000Z",
+      "work|2026-10-12T10:00:00.000Z",
+    ])
+  })
+})
+
 describe("reminder runner: what notify answers", () => {
   it("does not hand a reminder to notify again after it answered delivered", async () => {
     const calls: string[] = []

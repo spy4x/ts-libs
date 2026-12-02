@@ -130,7 +130,7 @@ const HEADER_ROWS = 20
  * the header line disagrees with the rows.
  */
 export function sniffCsv(sample: string): CsvSniff {
-  const text = sample.slice(0, SNIFF_CHARACTERS).replace(/^\uFEFF/, "")
+  const text = lineFeeds(sample.slice(0, SNIFF_CHARACTERS).replace(/^\uFEFF/, ""))
   const ranked = CSV_DELIMITERS
     .map((delimiter, order) => ({ delimiter, order, ...fieldCountAgreement(text, delimiter) }))
     .filter(({ count, agreeing, records }) => count >= 2 && agreeing * 2 > records)
@@ -140,6 +140,15 @@ export function sniffCsv(sample: string): CsvSniff {
     : [","]
   const delimiter = delimiters[0]
   return { delimiter, delimiters, header: hasHeader(text, delimiter) }
+}
+
+/**
+ * `text` with every CR turned into LF when it holds no LF at all: a file from an old Mac export,
+ * whose lines end in CR alone. A file with any LF is left as it is, so a CR inside a quoted field
+ * stays.
+ */
+function lineFeeds(text: string): string {
+  return text.includes("\n") ? text : text.replaceAll("\r", "\n")
 }
 
 /** The most common field count over the first records of `text`, and how many records have it. */
@@ -236,9 +245,15 @@ export type CsvParseError =
 
 /**
  * Parse CSV text into rows of fields, within size limits. Blank lines are skipped, rows may have
- * different field counts, and a leading byte-order mark is dropped. Parsing is `@std/csv`'s strict
- * RFC 4180 mode; the limits ({@link CSV_DEFAULT_LIMITS} for any left out) are checked first, in one
- * pass, so a file past one is refused before any row is built.
+ * different field counts, and a leading byte-order mark is dropped. Lines may end in LF or CRLF, or
+ * in CR alone when the file holds no LF (an old Mac export; there, a CR inside a quoted field
+ * also reads as LF). Parsing is `@std/csv`'s strict RFC 4180
+ * mode; the limits ({@link CSV_DEFAULT_LIMITS} for any left out) are checked first, in one pass, so
+ * a file past one is refused before any row is built.
+ *
+ * The limits count rows, columns and characters, not bytes: a 100 MB file that stays within the
+ * defaults still parses, into about 1.1 GB of memory. A server that parses uploads caps the bytes
+ * it reads before it calls this.
  */
 export function parseCsv(
   text: string,
@@ -249,7 +264,7 @@ export function parseCsv(
     throw new RangeError(`csv delimiter must be one character other than a quote or line break`)
   }
   const checked = { ...CSV_DEFAULT_LIMITS, ...definedLimits(limits) }
-  const input = text.replace(/^\uFEFF/, "")
+  const input = lineFeeds(text.replace(/^\uFEFF/, ""))
   const fault = scanCsv(input, delimiter, checked)
   if (fault) return err(fault)
   try {

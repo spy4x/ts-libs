@@ -101,7 +101,7 @@
  * })
  *
  * // reads Deno.env; a test injects createEnvReader({...}) instead
- * export const config = loadConfig(configSchema)
+ * const config = loadConfig(configSchema)
  * ```
  *
  * @module

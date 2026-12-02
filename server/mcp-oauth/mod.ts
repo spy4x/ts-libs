@@ -43,6 +43,22 @@
  * mcpApp.use("/mcp", rs.guard)
  * ```
  *
+ * An MCP server that is not Hono, a plain `fetch` handler, makes the guard's check with
+ * `rs.authenticate`: it returns the grant, or the `401` response to send as it is.
+ *
+ * ```ts
+ * declare const rs: ResourceServer // from createResourceServer, as above
+ * // The app's MCP handler, given the grant.
+ * declare function handleMcp(request: Request, token: VerifiedAccessToken): Promise<Response>
+ *
+ * const handler = async (request: Request) => {
+ *   if (new URL(request.url).pathname === rs.metadataPath) return Response.json(rs.metadata)
+ *   const result = await rs.authenticate(request)
+ *   if ("response" in result) return result.response
+ *   return handleMcp(request, result.token)
+ * }
+ * ```
+ *
  * Forward-auth on the MCP host would break Claude, so `as.app` must not be reachable there. If it
  * were, anyone could send `Remote-User: owner` and approve themselves. As a second line,
  * `/authorize` answers `403` to any request whose host is not the issuer's. In a real deployment the
@@ -129,6 +145,8 @@
  * ```ts
  * import { createPasswordHasher } from "@spy4x/server/sign-in"
  *
+ * declare const issuer: string, resource: string, store: OAuthStore // as in the first example
+ *
  * const as = createAuthorizationServer({
  *   issuer,
  *   resources: [resource],
@@ -164,14 +182,25 @@
  *
  * ```ts
  * import { clientIp, clientIpBucket } from "@spy4x/platform/rate-limit/client-ip"
+ * import type { PasswordHasher } from "@spy4x/server/sign-in"
  *
- * ownerPassword: {
- *   hash,
- *   hasher,
- *   // One IPv6 /64 counts as one address, as it does for the rate limiter.
- *   clientAddress: (c) =>
- *     clientIpBucket(clientIp(c.req.raw, peerAddress, "x-forwarded-for", { trustedProxies })),
- * }
+ * declare const issuer: string, resource: string, store: OAuthStore // as in the first example
+ * declare const hash: string, hasher: PasswordHasher // as in the example above
+ * // The socket's address, and the CIDR ranges of the proxies in front of the app.
+ * declare const peerAddress: string, trustedProxies: string[]
+ *
+ * const as = createAuthorizationServer({
+ *   issuer,
+ *   resources: [resource],
+ *   store,
+ *   ownerPassword: {
+ *     hash,
+ *     hasher,
+ *     // One IPv6 /64 counts as one address, as it does for the rate limiter.
+ *     clientAddress: (c) =>
+ *       clientIpBucket(clientIp(c.req.raw, peerAddress, "x-forwarded-for", { trustedProxies })),
+ *   },
+ * })
  * ```
  *
  * Without `clientAddress`, every request shares one address, so a single guesser locks the owner
@@ -212,10 +241,12 @@
  * in the app's command-line interface, run where the app's store lives:
  *
  * ```ts
+ * /// <reference lib="deno.unstable" />
  * import { createApprovalCode } from "@spy4x/server/mcp-oauth"
  * import { KvOAuthStore } from "@spy4x/server/mcp-oauth/kv-store"
  *
- * const kv = await Deno.openKv(path) // the database the app's KvOAuthStore uses
+ * declare const path: string // the database the app's KvOAuthStore uses
+ * const kv = await Deno.openKv(path)
  * const { code, expiresAt } = await createApprovalCode(new KvOAuthStore(kv))
  * console.log(`Type this into the password field before ${new Date(expiresAt)}: ${code}`)
  * kv.close()
@@ -235,7 +266,9 @@
  * every restart.
  *
  * ```ts
- * const kv = await Deno.openKv(path) // the database the app's KvOAuthStore uses
+ * /// <reference lib="deno.unstable" />
+ * declare const path: string // the database the app's KvOAuthStore uses
+ * const kv = await Deno.openKv(path)
  * await kv.delete(["mcp-oauth", "attempts", "total"])
  * kv.close()
  * ```
@@ -251,6 +284,8 @@
  * the grant would have ended anyway. Every other client stays signed in.
  *
  * ```ts
+ * declare const store: OAuthStore // the store the server was given
+ *
  * const grants = await store.listGrants()
  * for (const grant of grants) {
  *   console.log(grant.grantId, new URL(grant.clientId).host, new Date(grant.createdAt))
@@ -267,6 +302,7 @@
  * and run the app with `--unstable-kv`.
  *
  * ```ts
+ * /// <reference lib="deno.unstable" />
  * import { KvOAuthStore } from "@spy4x/server/mcp-oauth/kv-store"
  *
  * const kv = await Deno.openKv("/data/oauth.kv") // a path on the mounted volume

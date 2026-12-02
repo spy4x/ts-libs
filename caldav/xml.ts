@@ -89,7 +89,9 @@ export enum XmlErrorCode {
 
 /** A refused document: the code to branch on and a message for logs. */
 export interface XmlError {
+  /** Why the document was refused. */
   code: XmlErrorCode
+  /** What was wrong, for the log. */
   message: string
 }
 
@@ -100,18 +102,23 @@ export type XmlResult<T> =
 
 /** A namespace-qualified name. `namespace` is `""` for a name in no namespace. */
 export interface XmlName {
+  /** The namespace URI, such as `DAV:`; `""` for none. */
   namespace: string
+  /** The local name, without a prefix. */
   name: string
 }
 
 /** An attribute with its namespace resolved. `xmlns` declarations are not listed. */
 export interface XmlAttribute extends XmlName {
+  /** The attribute's decoded value. */
   value: string
 }
 
 /** An element with its namespace resolved. Adjacent text and CDATA are merged into one string. */
 export interface XmlElement extends XmlName {
+  /** The element's attributes, in document order. */
   attributes: XmlAttribute[]
+  /** The element's child elements and text, in document order. */
   children: XmlNode[]
 }
 
@@ -498,7 +505,9 @@ export function textContent(element: XmlElement): string {
 
 /** One `propstat` of a `response`: its HTTP status and the property elements under it. */
 export interface DavPropstat {
+  /** The HTTP status code the server gave these properties, such as `200` or `404`. */
   status: number
+  /** The property elements under this status. */
   props: XmlElement[]
 }
 
@@ -750,7 +759,13 @@ const OBJECT_PROPS: XmlName[] = [
   { namespace: CALDAV_NS, name: "calendar-data" },
 ]
 
-/** A `calendar-query` REPORT body (RFC 4791 §7.8). */
+/**
+ * A `calendar-query` REPORT body (RFC 4791 §7.8).
+ *
+ * @throws {RangeError} When a `timeRange` bound falls outside the years 0000-9999, which iCalendar
+ * cannot write.
+ * @throws {TypeError} When a `timeRange` bound is an invalid `Date`.
+ */
 export function calendarQueryBody(options: CalendarQueryOptions): string {
   const range = options.timeRange
   const rangeAttributes: XmlAttribute[] = []
@@ -813,6 +828,7 @@ export function calendarMultigetBody(
 
 /** Calendar collection properties written by {@link mkcalendarBody} and {@link proppatchBody}. */
 export interface CalendarProps {
+  /** The calendar's name as a person sees it. */
   displayName?: string
   /** Component names the calendar accepts, such as `["VTODO"]`. Only `MKCALENDAR` may set it. */
   components?: string[]

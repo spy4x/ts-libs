@@ -11,11 +11,11 @@
  *   pass as `link.thumbBlob`.
  * - **`postBlueskyLink({ session, text, link: { uri, title, description, thumbBlob? }, langs?,
  *   createdAt?, … })`** creates an `app.bsky.feed.post` record (`com.atproto.repo.createRecord`)
- *   with an `app.bsky.embed.external` card. When `link.uri` appears in `text`, its first
- *   occurrence gets a link facet, with the UTF-8 byte offsets the protocol counts in. Text over
- *   300 graphemes or 3,000 UTF-8 bytes is refused, as the post lexicon limits it. Answers
- *   `{ uri, cid, url }`: the `at://` address, the record's content id and the
- *   `https://bsky.app/profile/<did>/post/<rkey>` page.
+ *   with an `app.bsky.embed.external` card. When `link.uri` appears in `text`, its first whole
+ *   occurrence (not part of a longer URL) gets a link facet, with the UTF-8 byte offsets the
+ *   protocol counts in. Text over 300 graphemes or 3,000 UTF-8 bytes is refused, as the post
+ *   lexicon limits it. Answers `{ uri, cid, url }`: the `at://` address, the record's content id
+ *   and the `https://bsky.app/profile/<did>/post/<rkey>` page.
  * - **`findBlueskyPostByLink({ actor, uri, maxPages?, … })`** reads the author's feed
  *   (`app.bsky.feed.getAuthorFeed`, 100 posts a page, {@link BLUESKY_FEED_PAGES} pages by default)
  *   and answers the author's own post whose card or link facet points at `uri`, or `null`.
@@ -44,6 +44,8 @@
  *
  * @example
  * ```ts
+ * declare const appPassword: string, postUrl: string, title: string, description: string
+ *
  * const signedIn = await createBlueskySession({ identifier: "seed.example.com", appPassword })
  * if (!signedIn.success) throw new Error(signedIn.error)
  * const session = signedIn.output
@@ -103,16 +105,23 @@ const MAX_PAGE_BYTES = 8 * 1024 * 1024
 export interface BlueskySession {
   /** The host the session was made on; writes go there. */
   service: string
+  /** The account's permanent id, `did:plc:…`. */
   did: string
+  /** The account's handle, such as `name.bsky.social`. */
   handle: string
+  /** The bearer token for this session's writes. */
   accessJwt: string
 }
 
 /** An uploaded blob, as the protocol references it from a record. */
 export interface BlueskyBlob {
+  /** Always `blob`. */
   $type: "blob"
+  /** The blob's content id. */
   ref: { $link: string }
+  /** The blob's media type, such as `image/png`. */
   mimeType: string
+  /** The blob's size in bytes. */
   size: number
 }
 
@@ -120,7 +129,9 @@ export interface BlueskyBlob {
 export interface BlueskyLinkCard {
   /** The address the card opens, `http` or `https`. */
   uri: string
+  /** The card's headline. */
   title: string
+  /** The card's text under the headline. */
   description: string
   /** The card image, from {@link uploadBlueskyBlob}. */
   thumbBlob?: BlueskyBlob
@@ -128,16 +139,23 @@ export interface BlueskyLinkCard {
 
 /** A post: its `at://` address, content id and public page. */
 export interface BlueskyPostRef {
+  /** The post's `at://` address. */
   uri: string
+  /** The content id of the post's current version. */
   cid: string
+  /** The post's page on bsky.app. */
   url: string
 }
 
 /** {@link ShareResults} with Bluesky's own counts: likes are `reactions`, replies `comments`. */
 export interface BlueskyPostResults extends ShareResults {
+  /** Bluesky does not count views. */
   views: null
+  /** Bluesky has no score. */
   score: null
+  /** Reposts, or `null` when the answer had no count. */
   reposts: number | null
+  /** Quote posts, or `null` when the answer had no count. */
   quotes: number | null
 }
 
@@ -153,7 +171,9 @@ export interface CreateBlueskySessionOptions extends JsonClientOptions {
 
 /** Options for {@link uploadBlueskyBlob}. */
 export interface UploadBlueskyBlobOptions extends JsonClientOptions {
+  /** The signed-in account, from {@link createBlueskySession}. */
   session: BlueskySession
+  /** The file's bytes. */
   data: Uint8Array<ArrayBuffer>
   /** An image type, such as `image/png`. */
   mimeType: string
@@ -161,8 +181,11 @@ export interface UploadBlueskyBlobOptions extends JsonClientOptions {
 
 /** Options for {@link postBlueskyLink}. */
 export interface PostBlueskyLinkOptions extends JsonClientOptions {
+  /** The signed-in account, from {@link createBlueskySession}. */
   session: BlueskySession
+  /** The post's text. */
   text: string
+  /** The card the post shows for its link. */
   link: BlueskyLinkCard
   /** Up to three language tags, such as `en` or `pt-BR`. */
   langs?: readonly string[]
@@ -312,9 +335,25 @@ const graphemeCount = (text: string): number => {
 
 const utf8 = (text: string): number => new TextEncoder().encode(text).byteLength
 
-/** A link facet over the first occurrence of `uri` in `text`, or `undefined`. */
+/**
+ * What may follow a whole URL: closing punctuation, if any, then the end, a space, `<`, `>`, `…`
+ * or an emoji.
+ */
+const URL_END = /^[.,;:!?)\]}'"]*(?:$|\s|[<>…]|\p{Extended_Pictographic})/u
+
+/** What may come before a whole URL: the start or a space, then opening punctuation, if any. */
+const URL_START = /(?:^|\s)[(\[{'"<]*$/u
+
+/**
+ * A link facet over the first whole occurrence of `uri` in `text`, or `undefined`. An occurrence
+ * inside a longer URL (`…/hello-world`, `…?to=…/hello` or `…?to=(…/hello` for `…/hello`) is
+ * skipped.
+ */
 const linkFacet = (text: string, uri: string) => {
-  const at = text.indexOf(uri)
+  let at = text.indexOf(uri)
+  const whole = (index: number) =>
+    URL_START.test(text.slice(0, index)) && URL_END.test(text.slice(index + uri.length))
+  while (at !== -1 && !whole(at)) at = text.indexOf(uri, at + 1)
   if (at === -1) return undefined
   const byteStart = utf8(text.slice(0, at))
   return {

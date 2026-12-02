@@ -1,7 +1,7 @@
 /**
- * Offline-writable collections: the "read cache plus outbox" level of ADR 003, from one adapter per
- * aggregate. A collection owns an {@link Outbox} (`@spy4x/realtime/outbox`) over its own IndexedDB
- * database and the overlay of its queued entries on a list. {@link createCollections} puts several
+ * Offline-writable collections: the "read cache plus outbox" level of local data, from one adapter
+ * per aggregate. A collection owns an {@link Outbox} (`@spy4x/realtime/outbox`) over its own
+ * IndexedDB database and the overlay of its queued entries on a list. {@link createCollections} puts several
  * collections behind one ordered flush. Nothing here names a product: the commands, the error
  * codes, the wording and the shape of a row come from the adapter, and the calls go through a
  * {@link CallPort}.
@@ -21,14 +21,14 @@
  *   each dependent collection's `without` removes the reference from its queued entries (and from
  *   the edits behind them, so a later `withdraw` does not bring it back). The removal runs just
  *   after the lock is released, so for a moment a child can still hold the reference; the server
- *   ignoring ids it does not know in a write (ADR 003, rule 4) keeps that moment harmless.
+ *   ignoring ids it does not know in a write keeps that moment harmless.
  * - **Sending is the app's call.** `canSend` says whether the calls port is reachable as the
  *   queue's user; this layer never looks at a socket.
  *
  * The stored entries are the outbox's own, in the database the adapter names, so a queue written
  * by an app before it used this module is read unchanged.
  *
- * The top level of ADR 003: a collection is an outbox plus the overlay of its queued writes on a
+ * The top level of local data: a collection is an outbox plus the overlay of its queued writes on a
  * list, built from one adapter. `createCollections` puts several behind one ordered flush. The adapter
  * holds everything that names a product (command names, error codes, wording, the shape of a row);
  * calls go through a `CallPort` and sending is the app's call (`canSend`).
@@ -36,6 +36,32 @@
  * ```ts
  * import { classifyByCode, createCollections, defineCollection } from "@spy4x/realtime/collections"
  * import { createWebLock } from "@spy4x/realtime/outbox"
+ * import type { CallPort } from "@spy4x/realtime/calls"
+ *
+ * interface Tag {
+ *   id: string
+ *   version: number
+ *   name: string
+ * }
+ * interface TagPayload {
+ *   name: string
+ * }
+ * interface Note {
+ *   id: string
+ *   version: number
+ *   title: string
+ *   tagIds: string[]
+ * }
+ * interface NotePayload {
+ *   title: string
+ *   tagIds: string[]
+ * }
+ * type Members = Omit<CollectionDefinition<NotePayload, Note>, "name" | "database" | "dependencies">
+ *
+ * declare const userId: string, calls: CallPort, noteMembers: Members
+ * declare const entityId: string, payload: NotePayload, serverNotes: Note[]
+ * declare function callsReachableAs(userId: string): boolean
+ * declare function tell(message: string): void
  *
  * const tags = defineCollection<TagPayload, Tag>({
  *   name: `tags`,
@@ -56,7 +82,7 @@
  * const notes = defineCollection<NotePayload, Note>({
  *   name: `notes`,
  *   database: `offline:user:${userId}:outbox`,
- *   // ...the same members as above, and:
+ *   ...noteMembers, // toCall, classify and the other members, as for `tags`
  *   dependencies: {
  *     parents: [`tags`], // registered before `notes`
  *     on: (entry) =>
@@ -104,6 +130,9 @@
  *   the ordered flush and answers `"unreachable"` only when an entry that nothing holds back is still
  *   queued, so the runner retries with backoff. A note that waits for a person's choice about its tag
  *   is not counted: retrying cannot help it.
+ * - **Every tab sees the queue.** `channel(name)` gives each collection's outbox a
+ *   `BroadcastChannel`, so a write in one tab, a removed reference included, reloads that
+ *   collection in the others, and `subscribe` and `waiting()` follow. The app closes the channels.
  * - **Existing queues.** The database name and the stored entries are exactly what you pass and what
  *   `createOutbox` writes, so a queue an app kept before using this module is read unchanged.
  * - Conflict choices (`keepMine`, `useTheirs`), `withdraw` and the entries for a "queued" badge are on
@@ -131,6 +160,7 @@ import {
   createOutbox,
   createPromiseLock,
   type Outbox,
+  type OutboxChannel,
   type OutboxCommand,
   type OutboxEntry,
   type OutboxEntrySnapshot,
@@ -143,12 +173,15 @@ import {
 export interface EntityRef {
   /** The `name` of the collection. */
   collection: string
+  /** The entity's id within that collection. */
   entityId: string
 }
 
 /** A call to make: the name and payload the calls port is given. */
 export interface CollectionCall {
+  /** The command or query name, such as `tag.create`. */
   name: string
+  /** What the call sends. */
   payload: unknown
 }
 
@@ -261,9 +294,11 @@ export function classifyByCode(codes: ErrorCodes): (error: unknown) => SendFailu
 
 /** A collection as the app uses it. */
 export interface Collection<P, S extends { version: number }, Item = S> {
+  /** The definition's `name`. */
   name: string
   /** The queue: `submit`, `withdraw`, `keepMine`, `useTheirs`, `entries`, `subscribe`. */
   outbox: Outbox<P, S>
+  /** Where the queue is kept. */
   store: OutboxStore<P, S>
   /** `base` with the queue applied, the queue read from the store now. */
   overlay(base: readonly Item[], scope?: string): Promise<Item[]>
@@ -277,7 +312,9 @@ export interface Collection<P, S extends { version: number }, Item = S> {
 
 /** A queued entry that is not sent because a parent entry is still ahead of it. */
 export interface WaitingEntry {
+  /** The collection of the waiting entry. */
   collection: string
+  /** The waiting entry's entity id. */
   entityId: string
   /** The parent entries in the way, queued (`pending`) or `conflict`. */
   blockedBy: readonly { collection: string; entityId: string; status: "pending" | "conflict" }[]
@@ -292,6 +329,7 @@ export interface WaitingEntry {
 export interface ReferenceRemoved {
   /** The create that left the queue. */
   parent: EntityRef
+  /** Why the create left the queue. */
   reason: AbandonReason
   /** The queued entries that referred to it and were rewritten. */
   children: readonly EntityRef[]
@@ -311,12 +349,34 @@ export interface CollectionsOptions {
   canSend(): boolean
   /** The one lock for every collection. Default: a lock for this tab only. */
   lock?: OutboxLock
+  /**
+   * The channel that tells the other tabs about changes to one collection's queue, called once per
+   * collection when the layer is built: for example
+   * `(name) => new BroadcastChannel("outbox:" + userId + ":" + name)`. One channel per collection, so a
+   * write to notes does not reload tags. The app closes them on sign-out. See `OutboxChannel`.
+   */
+  channel?(collection: string): OutboxChannel
   /** The factory the queues open with. Defaults to `globalThis.indexedDB`. */
   indexedDB?: IDBFactory
+  /** A fresh idempotency key. Defaults to `uuidV7`, a UUID version 7. */
   newKey?(): string
+  /** The current time as an ISO string. Defaults to the system clock. */
   now?(): string
   /** Told after references were removed, so the app can tell the person. */
   onReferenceRemoved?(event: ReferenceRemoved): void
+  /**
+   * Told when removing the references to a create that left the queue fails (the device cannot
+   * write, or `onReferenceRemoved` throws), with the collection and the create. The change that
+   * dropped the create still resolves. Defaults to `console.error`.
+   */
+  onError?(
+    error: unknown,
+    abandoned: {
+      collection: string
+      entry: OutboxEntry<unknown, { version: number }>
+      reason: AbandonReason
+    },
+  ): void
 }
 
 /** Several collections behind one ordered flush. */
@@ -350,6 +410,7 @@ interface Runtime {
   definition: AnyDefinition
   store: OutboxStore<unknown, { version: number }>
   outbox: Outbox<unknown, { version: number }>
+  channel?: OutboxChannel
   bound: Collection<unknown, { version: number }, unknown>
 }
 
@@ -402,9 +463,11 @@ export function createCollections(options: CollectionsOptions): Collections {
       name: definition.database,
       indexedDB: options.indexedDB,
     })
+    const channel = options.channel?.(definition.name)
     const outbox: Outbox<unknown, { version: number }> = createOutbox({
       store,
       lock,
+      channel,
       canSend: options.canSend,
       newKey: options.newKey,
       now: options.now,
@@ -430,6 +493,9 @@ export function createCollections(options: CollectionsOptions): Collections {
       },
       ready: (entry) => isReady(definition, entry),
       onAbandoned: (entry, reason) => removeReferences(definition.name, entry, reason),
+      onError: options.onError &&
+        ((error, abandoned) =>
+          options.onError!(error, { collection: definition.name, ...abandoned })),
       flushQueues: flush,
     })
     outbox.subscribe(() => {
@@ -460,6 +526,7 @@ export function createCollections(options: CollectionsOptions): Collections {
       definition,
       store,
       outbox,
+      channel,
       bound: {
         name: definition.name,
         outbox,
@@ -532,6 +599,8 @@ export function createCollections(options: CollectionsOptions): Collections {
         }
       })
       if (changed.length === 0) continue
+      // This write bypasses the outbox, so it tells the other tabs itself.
+      runtime.channel?.postMessage("changed")
       await runtime.outbox.reload()
       options.onReferenceRemoved?.({ parent, reason, children: changed })
     }

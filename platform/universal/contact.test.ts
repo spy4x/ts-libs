@@ -10,6 +10,7 @@ import {
   contactKind,
   contactText,
   contactValueProblem,
+  contactValueProblemCode,
   normalizeContactValue,
 } from "./contact.ts"
 
@@ -43,6 +44,22 @@ describe("contactValueProblem", () => {
   it("refuses a web page that carries a user name and password", () => {
     expect(contactValueProblem("url", "https://user:secret@example.com/")).not.toBeNull()
   })
+
+  it("keeps its English sentence word for word", () => {
+    expect(contactValueProblem("email", "nope")).toBe(
+      "Enter an email address, such as hello@example.com.",
+    )
+  })
+})
+
+describe("contactValueProblemCode", () => {
+  for (const kind of CONTACT_KINDS) {
+    it(`names the ${kind} rule a refused value breaks and answers null for a valid one`, () => {
+      const { valid, invalid } = CASES[kind]
+      expect(contactValueProblemCode(kind, valid)).toBeNull()
+      for (const value of invalid) expect(contactValueProblemCode(kind, value)).toBe(kind)
+    })
+  }
 })
 
 describe("normalizeContactValue", () => {
@@ -52,6 +69,22 @@ describe("normalizeContactValue", () => {
     expect(normalizeContactValue("telegram", "@my_shop")).toBe("my_shop")
     expect(normalizeContactValue("instagram", "https://www.instagram.com/my.shop/")).toBe("my.shop")
     expect(normalizeContactValue("facebook", "https://m.facebook.com/myshop.vn")).toBe("myshop.vn")
+  })
+
+  it("keeps an Instagram highlight or post link whole, so the user-name check refuses it", () => {
+    for (const link of ["https://instagram.com/s/aGlnaGxpZ2h0", "instagram.com/p/C0abc/"]) {
+      const value = normalizeContactValue("instagram", link)
+      expect(value).toBe(link)
+      expect(contactValueProblemCode("instagram", value)).toBe("instagram")
+    }
+  })
+
+  it("reduces a Telegram preview link to the username", () => {
+    expect(normalizeContactValue("telegram", "https://t.me/s/my_shop")).toBe("my_shop")
+  })
+
+  it("reduces a Zalo link whose number has encoded spaces to the digits", () => {
+    expect(normalizeContactValue("zalo", "zalo.me/0912 345 678")).toBe("0912345678")
   })
 
   it("leaves a link to another host as typed, for the check to refuse", () => {
@@ -113,6 +146,16 @@ describe("contactHref", () => {
     expect(contactHref("phone", "+84912345678")).toBe("tel:+84912345678")
     expect(contactHref("email", "hello@example.com")).toBe("mailto:hello@example.com")
     expect(contactHref("url", "https://Example.com")).toBe("https://example.com/")
+  })
+
+  it("percent-encodes ?, #, & and % in an e-mail address, so the link adds no header", () => {
+    expect(contactHref("email", "a?cc=x@example.com")).toBe("mailto:a%3Fcc%3Dx@example.com")
+    expect(contactHref("email", "a%b#c&d@example.com")).toBe("mailto:a%25b%23c%26d@example.com")
+  })
+
+  it("percent-encodes every character RFC 6068 refuses unencoded in the local part", () => {
+    expect(contactHref("email", "a/b={c}|d^e`f@example.com"))
+      .toBe("mailto:a%2Fb%3D%7Bc%7D%7Cd%5Ee%60f@example.com")
   })
 
   it("throws rather than build a javascript: or credential-bearing link", () => {

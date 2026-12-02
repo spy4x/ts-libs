@@ -1,9 +1,12 @@
-import { assert, assertEquals, assertRejects } from "@std/assert"
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert"
 import { encodeHex } from "@std/encoding/hex"
 import { describe, it } from "@std/testing/bdd"
+import { FakeTime } from "@std/testing/time"
+import { withProperties } from "@integration-testing"
+import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import { sha256Hex } from "@spy4x/platform/tokens"
 import { StorageError } from "./errors.ts"
-import { S3Storage } from "./s3.ts"
+import { S3Storage, type S3StorageConfig } from "./s3.ts"
 import { deriveSigningKey, signS3Request } from "./sigv4.ts"
 
 /** The AWS documentation's example credentials. */
@@ -26,7 +29,10 @@ function fakeFetch(handler: (url: string, init?: RequestInit) => Response) {
 }
 
 /** A path-style provider on a Garage-like endpoint, with a pinned clock. */
-function garage(fetchImpl: typeof fetch = fakeFetch(() => new Response(null)).fetch) {
+function garage(
+  fetchImpl: typeof fetch = fakeFetch(() => new Response(null)).fetch,
+  extra: Partial<S3StorageConfig> = {},
+) {
   return new S3Storage({
     region: "garage",
     ...CREDENTIALS,
@@ -34,6 +40,19 @@ function garage(fetchImpl: typeof fetch = fakeFetch(() => new Response(null)).fe
     forcePathStyle: true,
     clock: () => FIXED_NOW,
     fetch: fetchImpl,
+    ...extra,
+  })
+}
+
+/** A fetch double for a store that accepts the connection and never answers. */
+const silentFetch = (() => new Promise<Response>(() => {})) as typeof fetch
+
+/** A body that sends its first bytes and then never ends. */
+function stalledBody(): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array([1, 2]))
+    },
   })
 }
 
@@ -254,6 +273,14 @@ describe("S3Storage.getRange", () => {
       new Uint8Array([2, 3, 4, 5]),
     )
     assert(cancelled, "the rest of the body must not be read")
+  })
+
+  it("returns a small object's bytes for a range that ends far past it", async () => {
+    const { fetch } = fakeFetch(() => new Response(new Uint8Array([7, 8, 9]), { status: 206 }))
+    assertEquals(
+      await garage(fetch).getRange("uploads", "a.bin", 0, Number.MAX_SAFE_INTEGER),
+      new Uint8Array([7, 8, 9]),
+    )
   })
 
   it("reads a range past the end of the object as no bytes", async () => {
@@ -607,5 +634,254 @@ describe("S3Storage failure messages", () => {
       "delete failed for uploads/a.png with HTTP 403: SignatureDoesNotMatch: " +
         "The request signature we calculated does not match",
     )
+  })
+
+  it("carry the status and the start of a body that is not S3 XML", async () => {
+    const { fetch } = fakeFetch(() =>
+      new Response(`<html>\n  <body>502 Bad Gateway</body>\n</html>${"x".repeat(500)}`, {
+        status: 502,
+      })
+    )
+    const error = await assertRejects(() => garage(fetch).delete("uploads", "a.png"), StorageError)
+
+    assertEquals(error.status, 502)
+    assert(
+      error.message.startsWith(
+        "delete failed for uploads/a.png with HTTP 502: <html> <body>502 Bad Gateway</body>",
+      ),
+      error.message,
+    )
+    assert(error.message.length < 300, "the body excerpt is capped")
+  })
+
+  it("never carry credentials or signature parameters a non-XML body echoes", async () => {
+    const secretSession = "session-token-value"
+    // Short enough that every secret sits inside the 200-character excerpt.
+    const echo = `proxy error ?X-Amz-Credential=${CREDENTIALS.accessKeyId}` +
+      `&X-Amz-Signature=0123abcd&X-Amz-Security-Token=${secretSession} ` +
+      `${CREDENTIALS.accessKeyId} ${CREDENTIALS.secretAccessKey} ` +
+      `${encodeURIComponent(CREDENTIALS.secretAccessKey)}`
+    const { fetch } = fakeFetch(() => new Response(echo, { status: 400 }))
+    const error = await assertRejects(
+      () => garage(fetch, { sessionToken: secretSession }).delete("uploads", "a.png"),
+      StorageError,
+    )
+
+    const secrets = [
+      CREDENTIALS.accessKeyId,
+      CREDENTIALS.secretAccessKey,
+      encodeURIComponent(CREDENTIALS.secretAccessKey),
+      "0123abcd",
+    ]
+    for (const secret of secrets) {
+      assert(!error.message.includes(secret), `${secret} leaked: ${error.message}`)
+    }
+    assert(!error.message.includes(secretSession), error.message)
+    assert(error.message.includes("proxy error"), error.message)
+  })
+
+  it("give no excerpt of an S3 error body that lacks its code and message", async () => {
+    const fields = `<StringToSign>AWS4-HMAC-SHA256</StringToSign>` +
+      `<SignatureProvided>0123abcd</SignatureProvided>`
+    const bodies = [
+      `<Error>${fields}</Error>`,
+      `<Error xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${fields}</Error>`,
+    ]
+    for (const body of bodies) {
+      const { fetch } = fakeFetch(() => new Response(body, { status: 403 }))
+      const error = await assertRejects(
+        () => garage(fetch).delete("uploads", "a.png"),
+        StorageError,
+      )
+      assertEquals(error.message, "delete failed for uploads/a.png with HTTP 403")
+    }
+  })
+
+  it("mask signature parameters written percent-encoded or as character references", async () => {
+    const lowerSecret = encodeURIComponent(CREDENTIALS.secretAccessKey)
+      .replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase())
+    const forms = [
+      "X-Amz-Signature%3Dsig-upper-pct",
+      "X-Amz-Signature%3dsig-lower-pct",
+      "X-Amz-Signature&#61;sig-decimal-ref",
+      "x-amz-signature&#x3d;sig-hex-ref",
+      `secret ${lowerSecret}`,
+    ]
+    for (const form of forms) {
+      const { fetch } = fakeFetch(() => new Response(`proxy error ${form} end`, { status: 400 }))
+      const error = await assertRejects(
+        () => garage(fetch).delete("uploads", "a.png"),
+        StorageError,
+      )
+      assert(!/sig-|wJalr/.test(error.message), `${form} leaked: ${error.message}`)
+      assert(error.message.includes("<REDACTED>"), error.message)
+    }
+  })
+
+  it("mask the signing fields of an S3 error that reaches the excerpt unrecognised", async () => {
+    // A proxy page that quotes the store's XML without its `<Error>` root.
+    const body = `upstream said <StringToSign>AWS4-HMAC-SHA256 secret-scope</StringToSign>` +
+      `<SignatureProvided>0123abcd</SignatureProvided>`
+    const { fetch } = fakeFetch(() => new Response(body, { status: 502 }))
+    const error = await assertRejects(() => garage(fetch).delete("uploads", "a.png"), StorageError)
+    assert(!/secret-scope|0123abcd/.test(error.message), error.message)
+    assert(error.message.includes("upstream said"), error.message)
+  })
+
+  it("read at most 64 KiB of an error body that never ends", async () => {
+    const endless = endlessBody()
+    const { fetch } = fakeFetch(() => new Response(endless.body, { status: 500 }))
+    const error = await assertRejects(() => garage(fetch).delete("uploads", "a.png"), StorageError)
+    assert(error.message.startsWith("delete failed for uploads/a.png with HTTP 500"))
+    assert(endless.sent <= 128 * 1024, `${endless.sent} bytes were read`)
+    assertEquals(endless.cancelled, true)
+  })
+})
+
+/** A body that sends 16 KiB chunks for as long as it is read, counting what it sent. */
+function endlessBody() {
+  const chunk = new Uint8Array(16 * 1024).fill(0x61)
+  const state = { sent: 0, cancelled: false, body: new ReadableStream<Uint8Array>() }
+  state.body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(chunk)
+      state.sent += chunk.length
+    },
+    cancel() {
+      state.cancelled = true
+    },
+  })
+  return state
+}
+
+describe("S3Storage success replies", () => {
+  it("refuse a reply past 16 MiB from every call that reads one, instead of reading on", async () => {
+    const cap = 16 * 1024 * 1024
+    const bodies: ReturnType<typeof endlessBody>[] = []
+    const { fetch } = fakeFetch(() => {
+      const endless = endlessBody()
+      bodies.push(endless)
+      return new Response(endless.body, { status: 200 })
+    })
+    const storage = garage(fetch)
+    const calls: [string, () => Promise<unknown>][] = [
+      ["copy", () => storage.copy("uploads", "a.png", "b.png")],
+      ["list", () => storage.list("uploads", "")],
+      ["createMultipartUpload", () => storage.createMultipartUpload("uploads", "a.png")],
+      ["listParts", () => storage.listParts("uploads", "a.png", "u-1")],
+      [
+        "completeMultipartUpload",
+        () =>
+          storage.completeMultipartUpload("uploads", "a.png", "u-1", [{
+            partNumber: 1,
+            etag: "e",
+          }]),
+      ],
+    ]
+    for (const [operation, call] of calls) {
+      const error = await assertRejects(call, StorageError, `${operation} failed for uploads/`)
+      assert(error.message.endsWith(`: the reply is larger than ${cap} bytes`), error.message)
+      const endless = bodies.at(-1)!
+      assert(endless.sent <= cap + 64 * 1024, `${operation} read ${endless.sent} bytes`)
+      assertEquals(endless.cancelled, true, `${operation} left the body open`)
+    }
+    assertEquals(bodies.length, calls.length)
+  })
+})
+
+describe("S3Storage deadline timer", () => {
+  it("is cleared once a call settles, so it never aborts a finished call's signal", async () => {
+    using time = new FakeTime()
+    const { fetch, calls } = fakeFetch(() => new Response(null, { status: 204 }))
+    await garage(fetch, { timeoutMs: 20 }).delete("uploads", "a.png")
+    time.tick(1_000)
+    assertEquals(calls[0].init?.signal?.aborted, false)
+  })
+})
+
+describe("S3Storage deadlines", () => {
+  it("ends a call to a store that never answers with an error naming the operation", async () => {
+    const error = await assertRejects(
+      () => garage(silentFetch, { timeoutMs: 20 }).head("uploads", "a.png"),
+      StorageError,
+    )
+    assertEquals(error.message, "head timed out after 20 ms for uploads/a.png")
+    assertEquals(error.operation, "head")
+  })
+
+  it("keeps the body read under the same deadline", async () => {
+    const { fetch } = fakeFetch(() => new Response(stalledBody(), { status: 206 }))
+    await assertRejects(
+      () => garage(fetch, { timeoutMs: 20 }).getRange("uploads", "a.bin", 0, 99),
+      StorageError,
+      "getRange timed out after 20 ms",
+    )
+  })
+
+  it("passes the deadline's signal to fetch from every call, so a real request is cancelled", async () => {
+    const { fetch, calls } = fakeFetch(() => new Response("", { status: 200 }))
+    const storage = garage(fetch)
+    const runs: Promise<unknown>[] = [
+      storage.upload("uploads", "a.png", "x"),
+      storage.doesExist("uploads", "a.png"),
+      storage.head("uploads", "a.png"),
+      storage.getRange("uploads", "a.png", 0, 1),
+      storage.copy("uploads", "a.png", "b.png"),
+      storage.delete("uploads", "a.png"),
+      storage.list("uploads", ""),
+      storage.createMultipartUpload("uploads", "a.png"),
+      storage.listParts("uploads", "a.png", "u-1"),
+      storage.completeMultipartUpload("uploads", "a.png", "u-1", [{ partNumber: 1, etag: "e" }]),
+      storage.abortMultipartUpload("uploads", "a.png", "u-1"),
+    ]
+    await Promise.all(runs.map((run) => run.catch(() => {})))
+
+    assertEquals(calls.length, runs.length)
+    for (const call of calls) assert(call.init?.signal instanceof AbortSignal, call.url)
+  })
+
+  it("throws the caller's abort reason when the caller's signal aborts", async () => {
+    const controller = new AbortController()
+    const reason = new Error("caller gave up")
+    const pending = garage(silentFetch).list("uploads", "", { signal: controller.signal })
+    controller.abort(reason)
+    assertEquals(await pending.catch((error: unknown) => error), reason)
+  })
+
+  it("throws at once for a signal that is already aborted, before any request", async () => {
+    const { fetch, calls } = fakeFetch(() => new Response(null))
+    const reason = new Error("already gone")
+    const pending = garage(fetch).delete("uploads", "a.png", { signal: AbortSignal.abort(reason) })
+    assertEquals(await pending.catch((error: unknown) => error), reason)
+    assertEquals(calls.length, 0)
+  })
+
+  it("rejects a timeout that is not a whole number from 1 ms to a timer's limit", () => {
+    for (const timeoutMs of [0, -1, 1.5, Number.NaN, 2 ** 31]) {
+      assertThrows(() => garage(undefined, { timeoutMs }), StorageError, "timeoutMs")
+    }
+  })
+})
+
+describe("S3Storage without an fs", () => {
+  it("downloads through the running runtime's file system, which works on Node and Bun too", async () => {
+    const written: string[] = []
+    const fakes: Pick<typeof runtimeFileSystem, "writeStream" | "rename"> = {
+      writeStream: async (path, source) => {
+        written.push(path)
+        return (await new Response(source).arrayBuffer()).byteLength
+      },
+      rename: (from, to) => {
+        written.push(`${from} -> ${to}`)
+        return Promise.resolve()
+      },
+    }
+    await withProperties(runtimeFileSystem, fakes, async () => {
+      const { fetch } = fakeFetch(() => new Response(new Uint8Array([1, 2, 3])))
+      // A bare file name has no parent folder to make, so `mkdirp` stays out of it.
+      assertEquals(await garage(fetch).download("uploads", "a.png", "copy.png"), 3)
+    })
+    assertEquals(written.length, 2)
+    assertEquals(written[1], `${written[0]} -> copy.png`)
   })
 })

@@ -750,6 +750,7 @@ Deno.test("readFormBody answers 408 when the form stalls", async () => {
 
   assertEquals(error.status, 408)
   assertEquals(error.message, FORM_BODY_TIMEOUT)
+  assertStrictEquals(error.cause instanceof NetBodyReadTimeoutError, true)
   assertEquals(cancelled, true)
 })
 
@@ -770,6 +771,7 @@ Deno.test("readFormBody answers 400 when the body is not a form", async () => {
     const error = await formRejection(request)
     assertEquals(error.status, 400)
     assertEquals(error.message, FORM_BODY_INVALID)
+    assertStrictEquals(error.cause instanceof TypeError, true)
   }
 })
 
@@ -780,5 +782,13 @@ Deno.test("readFormBody rethrows an error that is not about the body", async () 
   const read = new Request(ORIGIN, { method: "POST", headers: URLENCODED, body: "a=1" })
   await read.text()
   const error = await assertRejects(() => readFormBody(read), TypeError)
+  assertStrictEquals(error instanceof HTTPException, false)
+})
+
+Deno.test("readFormBody throws a TypeError, not a 400, for a body another reader has locked", async () => {
+  const request = new Request(ORIGIN, { method: "POST", headers: URLENCODED, body: "a=1" })
+  request.body?.getReader()
+
+  const error = await assertRejects(() => readFormBody(request), TypeError, "already read")
   assertStrictEquals(error instanceof HTTPException, false)
 })

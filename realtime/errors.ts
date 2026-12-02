@@ -47,14 +47,41 @@ export interface RealtimeRequestErrorOptions {
 }
 
 /**
+ * The longest `reason` a frame or an HTTP error body may carry, in UTF-16 code units. Internal to
+ * the package: the codec's schema and both readers use it.
+ */
+export const REASON_MAX_LENGTH = 128
+
+/**
+ * Whether a received `reason` may be kept: a string that is not empty and at most
+ * {@link REASON_MAX_LENGTH} long. The socket and the HTTP reader drop any other, and keep the rest
+ * of the error. Internal to the package.
+ */
+export function isReceivableReason(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && value.length <= REASON_MAX_LENGTH
+}
+
+/**
  * The `reason` and `fields` of `options` that are set, and nothing else, so a frame or body built
- * by spreading it carries no `undefined` keys.
+ * by spreading it carries no `undefined` keys. An empty `reason` counts as unset, and a longer one
+ * is cut to 128 characters without splitting a surrogate pair, so a long host reason never makes
+ * the codec refuse the frame and answer `internal` instead.
  */
 export function errorExtras(options: RealtimeRequestErrorOptions): RealtimeRequestErrorOptions {
+  const reason = options.reason === undefined ? undefined : capReason(options.reason)
   return {
-    ...(options.reason !== undefined ? { reason: options.reason } : {}),
+    ...(reason !== undefined ? { reason } : {}),
     ...(options.fields !== undefined ? { fields: options.fields } : {}),
   }
+}
+
+/** `reason` cut to {@link REASON_MAX_LENGTH}, never inside a surrogate pair; `undefined` when empty. */
+function capReason(reason: string): string | undefined {
+  if (reason === "") return undefined
+  if (reason.length <= REASON_MAX_LENGTH) return reason
+  const last = reason.charCodeAt(REASON_MAX_LENGTH - 1)
+  const isHighSurrogate = last >= 0xd800 && last <= 0xdbff
+  return reason.slice(0, isHighSurrogate ? REASON_MAX_LENGTH - 1 : REASON_MAX_LENGTH)
 }
 
 /**
@@ -68,6 +95,7 @@ export function errorExtras(options: RealtimeRequestErrorOptions): RealtimeReque
  * carrying an idempotency key always is).
  */
 export class RealtimeRequestError extends Error {
+  /** What kind of failure it is; a client switches on it. */
   readonly code: RealtimeErrorCode
   /** Structured, JSON-safe extra detail, such as validation issues. */
   readonly details: unknown
@@ -76,6 +104,7 @@ export class RealtimeRequestError extends Error {
   /** See {@link RealtimeRequestErrorOptions.fields}. */
   readonly fields?: FieldErrors
 
+  /** Makes the error; `message` is text a person may read. */
   constructor(
     code: RealtimeErrorCode,
     message: string,
@@ -101,6 +130,10 @@ export class RealtimeRequestError extends Error {
  *
  * @example
  * ```ts
+ * import type { CallPort } from "@spy4x/realtime/calls"
+ *
+ * declare const calls: CallPort, input: { title: string }, formError: { value: string }
+ *
  * try {
  *   await calls.command(`notes.create`, input)
  * } catch (cause) {

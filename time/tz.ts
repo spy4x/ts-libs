@@ -1,5 +1,5 @@
 /**
- * IANA timezone math on `Intl` — the platform's own tzdata, zero dependencies.
+ * IANA time zone math on `Intl` — the platform's own tzdata, zero dependencies.
  *
  * Two different questions live in this module and conflating them is the usual
  * source of off-by-one-hour bugs:
@@ -831,7 +831,11 @@ export function minToHHMM(minutes: number): string {
  *
  * 1. A name the runtime lists (`Intl.supportedValuesOf("timeZone")`) is returned as given.
  * 2. A name with no `/` (`Japan`, `EST5EDT`, `GMT`) is an alias with no spelling worth
- *    preserving, so `Intl` resolves it (`Japan` becomes `Asia/Tokyo`, `GMT` becomes `UTC`).
+ *    preserving, so it becomes its canonical zone in the Unicode locale data (CLDR), which is
+ *    what Deno's `Intl` answers (`Japan` becomes `Asia/Tokyo`, `GMT` becomes `UTC`). The answer
+ *    comes from a table kept here, so every runtime gives the same one; it can differ from the
+ *    IANA link target (IANA links `Iceland` to `Africa/Abidjan`). A slash-less name the table
+ *    lacks is resolved by `Intl`.
  * 3. Any other name (`america/new_york`, `Etc/GMT+5`, `US/Eastern`, `Asia/Ho_Chi_Minh`) is asked
  *    of `Intl`, and the answer is used only when it is the same name in other casing. That fixes
  *    letter case (`america/new_york` becomes `America/New_York`). A genuinely different answer is
@@ -851,9 +855,64 @@ export function canonicalTimeZone(tz: string): string {
   const supported = Intl.supportedValuesOf("timeZone")
   if (supported.includes(tz)) return tz
   const resolved = new Intl.DateTimeFormat("en", { timeZone: tz }).resolvedOptions().timeZone
-  if (!tz.includes("/")) return resolved
+  if (!tz.includes("/")) return SLASHLESS_ZONES.get(tz.toLowerCase()) ?? resolved
   return resolved.toLowerCase() === tz.toLowerCase() ? resolved : tz
 }
+
+/**
+ * The slash-less IANA zone aliases (mostly from its `backward` file), each mapped to its CLDR
+ * canonical zone, not to its IANA link target, keyed in lower case. Owned here because runtimes
+ * disagree: Deno and Node resolve `Japan` to `Asia/Tokyo`, Bun keeps `Japan`, and Node keeps
+ * `EST5EDT`. The targets are Deno's answers. A slash-less name missing here still goes to `Intl`.
+ */
+const SLASHLESS_ZONES: ReadonlyMap<string, string> = new Map(
+  Object.entries({
+    CET: "Europe/Brussels",
+    CST6CDT: "America/Chicago",
+    Cuba: "America/Havana",
+    EET: "Europe/Athens",
+    EST: "America/Panama",
+    EST5EDT: "America/New_York",
+    Egypt: "Africa/Cairo",
+    Eire: "Europe/Dublin",
+    GB: "Europe/London",
+    "GB-Eire": "Europe/London",
+    GMT: "UTC",
+    "GMT+0": "UTC",
+    "GMT-0": "UTC",
+    GMT0: "UTC",
+    Greenwich: "UTC",
+    HST: "Pacific/Honolulu",
+    Hongkong: "Asia/Hong_Kong",
+    Iceland: "Atlantic/Reykjavik",
+    Iran: "Asia/Tehran",
+    Israel: "Asia/Jerusalem",
+    Jamaica: "America/Jamaica",
+    Japan: "Asia/Tokyo",
+    Kwajalein: "Pacific/Kwajalein",
+    Libya: "Africa/Tripoli",
+    MET: "Europe/Brussels",
+    MST: "America/Phoenix",
+    MST7MDT: "America/Denver",
+    NZ: "Pacific/Auckland",
+    "NZ-CHAT": "Pacific/Chatham",
+    Navajo: "America/Denver",
+    PRC: "Asia/Shanghai",
+    PST8PDT: "America/Los_Angeles",
+    Poland: "Europe/Warsaw",
+    Portugal: "Europe/Lisbon",
+    ROC: "Asia/Taipei",
+    ROK: "Asia/Seoul",
+    Singapore: "Asia/Singapore",
+    Turkey: "Europe/Istanbul",
+    UCT: "UTC",
+    UTC: "UTC",
+    Universal: "UTC",
+    "W-SU": "Europe/Moscow",
+    WET: "Europe/Lisbon",
+    Zulu: "UTC",
+  }).map(([alias, zone]) => [alias.toLowerCase(), zone]),
+)
 
 /**
  * {@link canonicalTimeZone} of `value`, or `null` when it is missing or not a zone this runtime

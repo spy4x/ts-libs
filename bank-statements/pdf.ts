@@ -15,11 +15,13 @@
  * const check = verifyStatement(parsePdfStatement(lines.value, profile))
  * ```
  *
- * The file comes from a stranger. `maxBytes` (10 MiB) is checked before pdf.js sees it and also
- * caps the text read, `maxPages` (50) is checked before any page's text is read, and `maxLines`
- * (100,000) caps the lines. pdf.js loads with `isEvalSupported: false` and renders nothing. A
- * line pattern is a list of typed tokens, never a regular expression, and is matched in time
- * linear in a line's words, on lines of at most 500 words.
+ * The file comes from a stranger. `maxBytes` (10 MiB) is checked before pdf.js sees it,
+ * `maxPages` (50) before any page's text is read, `maxCharacters` (1,000,000) as each page's text
+ * streams in, and `maxLines` (100,000) caps the lines. pdf.js loads with `isEvalSupported: false`
+ * and no fonts, and renders nothing. A line pattern is a list of typed tokens, never a regular
+ * expression, and is matched in time linear in a line's words, on lines of at most 500 words and
+ * on at most 50,000 words of one file; lines that start like a row past that budget become row
+ * errors that say so.
  *
  * @module
  */
@@ -36,6 +38,7 @@ import {
 import type { Result } from "@spy4x/platform/universal/result"
 
 export {
+  DEFAULT_MAX_CHARACTERS,
   DEFAULT_MAX_PAGES,
   type ExtractPdfLinesOptions,
   NO_TEXT_LAYER_MESSAGE,

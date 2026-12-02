@@ -57,6 +57,30 @@ export type PdfToken =
   | { type: "date" | "amount" | "text" }
   | { literal: string }
 
+/** Settings both kinds of {@link StatementPdfLayout} take, each off when left out. */
+export interface PdfLayoutOptions {
+  /**
+   * Read a description the bank wraps onto the lines below its row. A line that does not start
+   * like a row joins the memo of the row above, after one space, when it is on the same page,
+   * follows that row or its last joined line directly, and every word of it, left and right edge,
+   * lies inside the row's description: the description column's range with `columns`, and with a
+   * `pattern` from the description's first word to the word after it. Any other line ends the
+   * description, so a footer, the lines after it and the next page's heading stay out. A word that
+   * crosses the column's edge ends it too, so with `columns` the description's range must be as
+   * wide as the longest word the bank wraps. Needs `description`.
+   */
+  wrappedDescriptions?: boolean
+  /**
+   * The words of the line that states the balance before the first row: `"Opening balance"`. The
+   * first line they start is the statement's `openingBalance`, read from the amount in its last
+   * words, and is never a row. A row starts with its date, so one whose memo holds the words stays
+   * a row. A line whose amount does not read becomes a row error.
+   */
+  openingBalanceLabel?: string
+  /** Like `openingBalanceLabel`, for the balance after the last row; the last line counts. */
+  closingBalanceLabel?: string
+}
+
 /**
  * How a PDF statement's lines become the columns the rest of the profile names.
  *
@@ -64,8 +88,8 @@ export type PdfToken =
  * - `pattern`: each token but a literal fills the next column, in order.
  */
 export type StatementPdfLayout =
-  | { columns: PdfColumnRange[] }
-  | { pattern: PdfToken[] }
+  & ({ columns: PdfColumnRange[] } | { pattern: PdfToken[] })
+  & PdfLayoutOptions
 
 /**
  * One bank's CSV export format. Columns are 0-based indexes into a row, so a file with two columns
@@ -73,36 +97,45 @@ export type StatementPdfLayout =
  * statements too: the layout turns each PDF line into the same columns.
  */
 export interface StatementProfile {
+  /** A stable id the app stores with the file's account. */
   id: string
   /** A name a person recognises: `"Example Bank, current account"`. */
   name: string
   /** The encoding the bank writes when the file is not UTF-8. */
   encoding: TextFileEncoding
+  /** The character between fields. */
   delimiter: CsvDelimiter
   /** The 1-based line of the header. Lines above it are preamble and skipped. */
   headerLine: number
-  date: { column: Column; pattern: DatePattern }
+  /** The 0-based column of the booking date, and how the bank writes it. */
+  date: { column: number; pattern: DatePattern }
   /** One signed column, or a debit and a credit column of which one is filled per row. */
-  amount: { column: Column } | { debit: Column; credit: Column }
+  amount: { column: number } | { debit: number; credit: number }
   /** How amounts and balances are written. */
   numberFormat: NumberFormatGuess
   /** Which ways of writing a negative amount to accept. Default `["minus"]`. */
   negatives?: NegativeStyle[]
   /** A column holding each row's ISO 4217 code, or one fixed code. */
-  currency: { column: Column } | { code: string }
-  payee?: Column
+  currency: { column: number } | { code: string }
+  /** The column read into each row's `payee`. */
+  payee?: number
   /** Read into each row's `memo`. */
-  description?: Column
-  reference?: Column
+  description?: number
+  /** The column read into each row's `reference`. */
+  reference?: number
   /** The balance after each row, which lets {@link verifyStatement} check every row. */
-  balance?: Column
-  originalAmount?: Column
-  originalCurrency?: Column
+  balance?: number
+  /** The column of the amount in the currency it was spent in, before conversion. */
+  originalAmount?: number
+  /** The column of `originalAmount`'s ISO 4217 code. */
+  originalCurrency?: number
   /** What {@link matchProfile} compares a file against. */
   fingerprint: {
     /** The header names, compared after {@link foldHeader}. */
     headers: string[]
+    /** How many columns the header has. */
     columns: number
+    /** The character between the header's fields. */
     delimiter: CsvDelimiter
   }
   /** How the bank's PDF statement lays out its rows, read by `parsePdfStatement`. */
@@ -120,6 +153,12 @@ const literalWords = type("string <= 100").and(/^\S+( \S+)*$/)
 const pdfToken = type({ "+": "reject", type: "'date' | 'amount' | 'text'" })
   .or({ "+": "reject", literal: literalWords })
 
+const pdfLayoutOptions = {
+  "wrappedDescriptions?": "boolean",
+  "openingBalanceLabel?": literalWords,
+  "closingBalanceLabel?": literalWords,
+} as const
+
 const pdfLayout = type({
   "+": "reject",
   columns: type({ "+": "reject", from: "number >= 0", to: "number >= 0" })
@@ -127,9 +166,11 @@ const pdfLayout = type({
     .array()
     .moreThanLength(0)
     .atMostLength(MAX_PDF_LAYOUT),
+  ...pdfLayoutOptions,
 }).or({
   "+": "reject",
   pattern: pdfToken.array().moreThanLength(0).atMostLength(MAX_PDF_LAYOUT),
+  ...pdfLayoutOptions,
 })
 
 /** The arktype schema of {@link StatementProfile}, for a profile read from storage or an AI. */
@@ -164,6 +205,24 @@ export const statementProfile: Type<StatementProfile> = type({
     delimiter: type.enumerated(...CSV_DELIMITERS),
   },
   "pdf?": pdfLayout,
+}).narrow((profile, ctx) => {
+  if (profile.pdf?.wrappedDescriptions && profile.description === undefined) {
+    return ctx.mustBe("a profile with a description column when its pdf wraps descriptions")
+  }
+  // A PDF row has one cell per column range, so a column past them reads as empty on every row.
+  if (!profile.pdf || !("columns" in profile.pdf)) return true
+  const ranges = profile.pdf.columns.length
+  const used = [
+    profile.date.column,
+    ...("column" in profile.amount
+      ? [profile.amount.column]
+      : [profile.amount.debit, profile.amount.credit]),
+    ...(profile.balance === undefined ? [] : [profile.balance]),
+  ]
+  return used.every((index) => index < ranges) ||
+    ctx.mustBe(
+      `a profile whose date, amount and balance columns are below its ${ranges} pdf columns`,
+    )
 }) as Type<StatementProfile>
 
 /** A header name as profiles compare it: Unicode-normalised, trimmed, lower case, one space. */

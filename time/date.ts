@@ -176,6 +176,12 @@ export function dayInMonth(date: string, dayNumber: number): string {
   return `${startOfMonth(date).slice(0, 8)}${pad2(clipped)}`
 }
 
+function checkFirstWeekday(firstWeekday: number): void {
+  if (!Number.isInteger(firstWeekday) || firstWeekday < 1 || firstWeekday > 7) {
+    throw new RangeError(`firstWeekday must be a whole number from 1 to 7, got ${firstWeekday}`)
+  }
+}
+
 /**
  * Weekday of the first of `date`'s month, counted from the week's own first day.
  *
@@ -186,8 +192,10 @@ export function dayInMonth(date: string, dayNumber: number): string {
  * @param date Any date in the month.
  * @param firstWeekday The week's first day, `1` = Monday … `7` = Sunday, as `Intl` numbers them.
  * `localeFirstWeekday` in `./locale.ts` reads it from a locale.
+ * @throws {RangeError} When `firstWeekday` is not a whole number from 1 to 7.
  */
 export function monthFirstWeekday(date: string, firstWeekday = 1): number {
+  checkFirstWeekday(firstWeekday)
   const sundayFirst = new Date(parseIsoDate(startOfMonth(date))).getUTCDay()
   return (sundayFirst - (firstWeekday % 7) + 7) % 7
 }
@@ -203,8 +211,10 @@ export function monthFirstWeekday(date: string, firstWeekday = 1): number {
  * `localeFirstWeekday` in `./locale.ts` reads it from a locale. Default: Monday, the ISO week.
  * @throws When `date` is not a `YYYY-MM-DD` date, and when the week opens before `0000-01-01`. A
  * week that opens in year 0000 is answered with a year-0000 date, as the module header allows.
+ * @throws {RangeError} When `firstWeekday` is not a whole number from 1 to 7.
  */
 export function startOfWeek(date: string, firstWeekday = 1): string {
+  checkFirstWeekday(firstWeekday)
   const ms = parseIsoDate(date)
   const back = (new Date(ms).getUTCDay() - (firstWeekday % 7) + 7) % 7
   return formatIsoDate(ms - back * MS_PER_DAY)
@@ -322,7 +332,8 @@ const DATE_PATTERN_REGEXPS = new Map(
  * pattern or names a day the calendar lacks: `parseDateWithPattern("31.02.2026", "DD.MM.YYYY")`
  * is `null`, never 3 March. Surrounding spaces and a time after the date (`03.04.2026 14:05`) are
  * ignored; a day or month may have one digit. A two-digit year `00`–`69` is 2000–2069 and `70`–`99`
- * is 1970–1999, the POSIX `strptime` rule.
+ * is 1970–1999, the POSIX `strptime` rule. A four-digit year reads as written, `0000` included, as
+ * {@link parseIsoDate} reads it; a caller that wants only plausible years checks the range itself.
  */
 export function parseDateWithPattern(text: string, pattern: DatePattern): string | null {
   const regExp = DATE_PATTERN_REGEXPS.get(pattern)

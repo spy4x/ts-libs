@@ -22,6 +22,7 @@ import {
   NUMBER_FORMATS,
   parseAmount,
   parseMoney,
+  plainDecimal,
   sumMoney,
 } from "./money.ts"
 import { seededRandom } from "./statistics.ts"
@@ -439,9 +440,11 @@ describe("the ISO 4217 currency table", () => {
   })
 
   it("still lets a code the table lacks fall back to Intl", () => {
-    // The Italian lira is no longer in ISO 4217; Intl still knows it, with no decimals.
+    // The Italian lira is no longer in ISO 4217, and runtimes disagree on its decimals: Deno's and
+    // Node's Intl give it none, Bun's two. The promise is only that Intl answers.
     expect(Object.hasOwn(currencies, "ITL")).toBe(false)
-    expect(currencyDecimals("ITL")).toBe(0)
+    const intl = new Intl.NumberFormat("en", { style: "currency", currency: "ITL" })
+    expect(currencyDecimals("ITL")).toBe(intl.resolvedOptions().maximumFractionDigits)
   })
 })
 
@@ -498,6 +501,21 @@ describe("currencyOptions", () => {
       decimals: 8,
       aliases: ["BTC"],
     })
+  })
+
+  it("shows a custom currency's own symbol and finds it by that symbol", () => {
+    const options = currencyOptions("en", [
+      { code: "BTC", name: "Bitcoin", decimals: 8, symbol: "₿" },
+    ])
+    expect(options.find((option) => option.code === "BTC")).toEqual({
+      code: "BTC",
+      name: "Bitcoin",
+      symbol: "₿",
+      decimals: 8,
+      aliases: ["BTC", "₿"],
+    })
+    expect(() => currencyOptions("en", [{ code: "BTC", name: "Bitcoin", decimals: 8, symbol: "" }]))
+      .toThrow(RangeError)
   })
 
   it("refuses a custom currency that is ISO, repeated, unnamed, badly coded or past 8 decimals", () => {
@@ -576,6 +594,13 @@ describe("allocate", () => {
     expect(() => allocate(100, [0, 0])).toThrow(/a weight above zero/)
     expect(() => allocate(1.5, [1])).toThrow(/safe integer, got 1.5/)
   })
+
+  it("never returns -0 for a zero part of a negative or a -0 amount", () => {
+    // toEqual alone does not tell 0 from -0; Object.is does.
+    const parts = [...allocate(-1, [1, 1]), ...allocate(-0, [1, 1]), ...allocate(-5, [0, 1])]
+    expect(parts).toEqual([-1, 0, 0, 0, 0, -5])
+    for (const index of [1, 2, 3, 4]) expect(Object.is(parts[index], 0)).toBe(true)
+  })
 })
 
 /** An exchange rate dated and sourced like a real one, for the conversion tests. */
@@ -646,6 +671,15 @@ describe("convertMoney", () => {
     expect(() => convertMoney(1, "EUR", "USD", rate("EUR", "USD", "1.1", "2026/11/03")))
       .toThrow(RangeError)
   })
+
+  it("refuses a rate date the calendar does not have, and accepts 29 February of a leap year", () => {
+    for (const date of ["2026-13-45", "2026-00-10", "2026-02-29", "2026-04-31", "2026-11-00"]) {
+      expect(() => convertMoney(1, "EUR", "USD", rate("EUR", "USD", "1.1", date)))
+        .toThrow(`an exchange rate date is YYYY-MM-DD, got ${date}`)
+    }
+    expect(convertMoney(100, "EUR", "USD", rate("EUR", "USD", "1.1", "2028-02-29")))
+      .toEqual({ ok: true, value: 110 })
+  })
 })
 
 describe("crossRate", () => {
@@ -669,11 +703,21 @@ describe("crossRate", () => {
     })
   })
 
-  it("keeps 20 significant digits of a rate that does not end", () => {
+  it("rounds a rate that does not end up at its 20th significant digit", () => {
     const derived = crossRate(rate("EUR", "USD", "3"), rate("EUR", "VND", "1"))
-    expect(derived.ok && derived.value.rate).toBe("0.33333333333333333333")
+    expect(derived.ok && derived.value.rate).toBe("0.33333333333333333334")
     const back = crossRate(rate("EUR", "USD", "3"), rate("EUR", "VND", "2"))
     expect(back.ok && back.value.rate).toBe("0.66666666666666666667")
+    const exact = crossRate(rate("EUR", "USD", "4"), rate("EUR", "VND", "1"))
+    expect(exact.ok && exact.value.rate).toBe("0.25")
+  })
+
+  it("keeps an exact half-unit tie rounding away from zero through a derived rate", () => {
+    // One USD buys 1/12 VND, so $6 is exactly half a dong and $-6 minus half a dong.
+    const derived = crossRate(rate("EUR", "USD", "12"), rate("EUR", "VND", "1"))
+    if (!derived.ok) throw new Error(`expected a derived rate, got ${derived.error}`)
+    expect(convertMoney(600, "USD", "VND", derived.value)).toEqual({ ok: true, value: 1 })
+    expect(convertMoney(-600, "USD", "VND", derived.value)).toEqual({ ok: true, value: -1 })
   })
 
   it("returns wrong-pair for rates that share no currency, or both", () => {
@@ -681,6 +725,69 @@ describe("crossRate", () => {
       .toEqual({ ok: false, error: "wrong-pair" })
     expect(crossRate(rate("EUR", "USD", "1.1"), rate("USD", "EUR", "0.9")))
       .toEqual({ ok: false, error: "wrong-pair" })
+  })
+})
+
+describe("money with a custom currency symbol", () => {
+  const bitcoin = { code: "BTC", name: "Bitcoin", decimals: 8, symbol: "₿" }
+
+  it("prints a sign-shaped symbol where the locale puts the euro sign", () => {
+    expect(formatMoney(150_000_000, "BTC", "en", bitcoin)).toBe("₿1.50000000")
+    expect(formatMoney(-150_000_000, "BTC", "en", bitcoin)).toBe("-₿1.50000000")
+    expect(formatMoney(150_000_000, "BTC", "de", bitcoin)).toBe("1,50000000 ₿")
+    expect(formatMoney(150_000_000, "BTC", "en", { ...bitcoin, signDisplay: "exceptZero" }))
+      .toBe("+₿1.50000000")
+  })
+
+  it("spaces a letter-shaped symbol from the digits as the locale spaces a code", () => {
+    const points = { decimals: 0, symbol: "pts" }
+    expect(formatMoney(1200, "PTS", "en", points)).toBe("pts 1,200")
+    expect(formatMoney(1200, "PTS", "de", points)).toBe("1.200 pts")
+    expect(formatMoney(100, "CAD", "en", { symbol: "CA$" })).toBe("CA$1.00")
+  })
+
+  it("returns the symbol as the currency part", () => {
+    expect(formatMoneyParts(100_000_000, "BTC", "en", bitcoin)[0]).toEqual({
+      type: "currency",
+      value: "₿",
+    })
+  })
+
+  it("refuses a blank symbol", () => {
+    expect(() => formatMoney(1, "BTC", "en", { decimals: 8, symbol: " " })).toThrow(RangeError)
+  })
+
+  it("refuses a symbol of only zero-width characters or marks", () => {
+    for (const symbol of ["​", "‍﻿", "️", "́"]) {
+      expect(() => formatMoney(1, "BTC", "en", { decimals: 8, symbol })).toThrow(RangeError)
+    }
+  })
+
+  it("places a sign-shaped symbol that ends in a variation selector like the sign alone", () => {
+    expect(formatMoney(100, "STR", "en", { decimals: 0, symbol: "⭐️" }))
+      .toBe("⭐️100")
+  })
+
+  it("still needs decimals for a code Intl does not know, even with a symbol", () => {
+    expect(() => formatMoney(1, "USDT", "en", { symbol: "₮" })).toThrow(RangeError)
+    expect(formatMoney(1_500_000, "USDT", "en", { decimals: 6, symbol: "₮" })).toBe("₮1.500000")
+  })
+})
+
+describe("plainDecimal", () => {
+  it("writes small and huge numbers as digits instead of an exponent", () => {
+    expect(plainDecimal(1.2907e-5)).toBe("0.000012907")
+    expect(plainDecimal(5.0112e-10)).toBe("0.00000000050112")
+    expect(plainDecimal(1.5e21)).toBe("1500000000000000000000")
+    expect(plainDecimal(1.2345e22)).toBe("12345000000000000000000")
+    expect(plainDecimal(0.5)).toBe("0.5")
+    expect(plainDecimal(1234.5)).toBe("1234.5")
+  })
+
+  it("gives undefined unless the value is a finite number above zero", () => {
+    for (const value of [0, -0, -1.2, "1.2", Infinity, NaN, null, undefined]) {
+      expect(plainDecimal(value)).toBeUndefined()
+    }
   })
 })
 
@@ -757,6 +864,15 @@ describe("parseAmount", () => {
     expect(parseAmount("1,234.56", "USD", { decimal: ".", group: "" }).ok).toBe(false)
     expect(parseAmount("12,34", "USD", english).ok).toBe(false)
     expect(parseAmount("1.2.3", "USD", english).ok).toBe(false)
+  })
+
+  it("refuses a fraction that holds anything but digits", () => {
+    for (const text of ["12.5a", "12.-5", "12. 5"]) {
+      expect(parseAmount(text, "USD", english)).toEqual({
+        ok: false,
+        error: { type: "invalid-characters" },
+      })
+    }
   })
 
   it("reads space and apostrophe groups and lakh grouping", () => {

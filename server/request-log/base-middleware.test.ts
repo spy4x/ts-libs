@@ -54,6 +54,14 @@ describe("the request id's options", () => {
     expect(await (await capped.request("/api/id")).text()).toMatch(/^[A-Za-z0-9_-]{8}$/)
   })
 
+  it("generates a version 7 UUID when the cap is exactly a UUID's 36", async () => {
+    const capped = new Hono<APIContext>().basePath("/api")
+    applyBaseMiddleware(capped, { write: () => {}, requestIdMaxLength: 36 })
+    capped.get("/id", (c) => c.text(c.get("requestId")))
+
+    expect(await (await capped.request("/api/id")).text()).toMatch(UUID_V7)
+  })
+
   it("applies a request id cap the caller sets", async () => {
     const capped = new Hono<APIContext>().basePath("/api")
     applyBaseMiddleware(capped, { write: () => {}, requestIdMaxLength: 10 })

@@ -25,6 +25,8 @@ export type Transaction = postgres.TransactionSql<Record<string, unknown>>
 export interface RowCache<T> {
   /** Return the cached row, or compute, store and return it. */
   wrap(key: string | number, compute: () => Promise<T>): Promise<T>
+  /** Stores `value` under `key`. */
   set(key: string | number, value: T): Promise<void>
+  /** Drops `key`. */
   delete(key: string | number): Promise<void>
 }

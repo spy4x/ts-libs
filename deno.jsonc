@@ -24,11 +24,17 @@
     "./validation"
   ],
   "tasks": {
-    // Runs `fmt:check`, `lint`, `ts:check`, `test` and `test:bundle` in parallel and prints only a
-    // line per task, plus the output of a task that failed. See `infra/scripts/check.ts`.
+    // Runs `fmt:check`, `lint`, `ts:check`, `doc:examples`, `doc:lint`, `test`, `test:bundle` and
+    // `test:heavy` in parallel and prints only a line per task, plus the output of a task that
+    // failed. See `infra/scripts/check.ts`.
+    //
+    // `check`, `test:integration`, `test:runtimes`, `test:vips` and `demo-video` run through
+    // `infra/scripts/heavy.sh`, which takes a slot of the machine-wide limiter in the owner's
+    // dotfiles so parallel sessions cannot overload the machine. Where there is no limiter (CI,
+    // another machine) the command runs plainly.
     "check": {
-      "command": "deno run --allow-run=deno infra/scripts/check.ts",
-      "description": "Format, lint, types and the unit tier; quiet unless something fails"
+      "command": "bash infra/scripts/heavy.sh deno run --allow-run=deno infra/scripts/check.ts",
+      "description": "Format, lint, types, docs and the unit tier; quiet unless something fails"
     },
     // Both tiers, unit first — the order issue #74 asks for. `check` itself stays
     // free of Docker so a package PR can be verified on a machine with no
@@ -42,6 +48,12 @@
     "lint": "deno lint",
     "lint:fix": "deno lint --fix",
     "ts:check": "deno run --allow-read --allow-run=deno infra/scripts/type-check.ts",
+    // The published docs (#1056): `doc:examples` type-checks the code blocks in the JSDoc of the
+    // entry points, of the files they re-export from (#1069) and in the READMEs, `doc:lint` runs
+    // `deno doc --lint` over the entry points.
+    // Files listed in `infra/scripts/doc-check-pending.ts` are skipped until they are fixed.
+    "doc:examples": "deno run --allow-read --allow-run=deno infra/scripts/doc-check.ts examples",
+    "doc:lint": "deno run --allow-read --allow-run=deno infra/scripts/doc-check.ts lint",
     // CI emulation: the named tasks (default `check`) with `CI=true` and an empty `DENO_DIR`
     // under `.volumes/denodir/`, removed afterwards. A task rather than a shell block so that
     // nobody runs `rm` on a shell variable — see `infra/scripts/cold-check.ts`.
@@ -64,11 +76,19 @@
     // integration tier, which the root `test.exclude` lets in. A package alone: `deno task test net/`.
     //
     // `platform/universal/core-bundle.test.ts` runs on its own, as `test:bundle`, with
-    // `--allow-run=deno` added: it runs `deno bundle` to prove the `money-core` and `color-core`
-    // subpaths carry no arktype into a browser bundle (#863). No other test gets that grant. It is a
-    // task of its own so that `deno task test net/` adds `net/` to the one `deno test` command.
-    "test": "deno test --no-prompt --unstable-kv --allow-read --allow-env --ignore=**/*.integration.test.ts,**/*.vips.test.ts,.volumes,platform/universal/core-bundle.test.ts",
+    // `--allow-run=deno` added: it runs `deno bundle` to prove the `money-core`, `color-core` and
+    // `seo` subpaths carry no arktype into a browser bundle (#863). No other test gets that grant.
+    // It is a task of its own so that `deno task test net/` adds `net/` to the one `deno test`
+    // command.
+    "test": "deno test --no-prompt --unstable-kv --allow-read --allow-env --ignore=**/*.integration.test.ts,**/*.vips.test.ts,.volumes,platform/universal/core-bundle.test.ts,infra/scripts/heavy.test.ts",
     "test:bundle": "deno test --no-prompt --allow-read --allow-env --allow-run=deno platform/universal/core-bundle.test.ts",
+    // `infra/scripts/heavy.test.ts` runs on its own too: it writes fake limiters to a temp dir
+    // and runs `bash infra/scripts/heavy.sh`, grants the unit tier does not get.
+    "test:heavy": "deno test --no-prompt --allow-read --allow-write --allow-run=bash infra/scripts/heavy.test.ts",
+    // The unit tier of the packages that claim Node and Bun, bundled and run on Node and on Bun
+    // (#1052). Needs `node` and `bun` on PATH; `deno task test:runtimes node` runs one runtime.
+    // See `infra/scripts/test-runtimes.ts` for the files it leaves out and why.
+    "test:runtimes": "bash infra/scripts/heavy.sh deno run --allow-read --allow-write=.volumes --allow-run=deno,node,bun infra/scripts/test-runtimes.ts",
     // The integration tier. The glob is the only thing that selects it, so a file
     // joins the tier by its name alone.
     //
@@ -89,15 +109,20 @@
     // (#927). It adds the glob only when no path is given, because the task shell has no `$@`: a
     // path is appended after the command, so a glob in the task would run the whole tier anyway.
     // `deno task test:integration server/outbox/` runs one folder; with no argument, the tier.
-    "test:integration": "deno run --allow-run=deno infra/scripts/test-integration.ts",
+    // `--allow-run=docker`, `--allow-env=TS_LIBS_IT_*` and `--allow-read=.` let it read this
+    // checkout's compose project and its random host ports (`docker compose ps`) and pass them on
+    // as the `TS_LIBS_IT_*` variables the tests read, for every one not set already (#1055); it
+    // reads no other variable. The quotes keep the task shell from expanding the `*` as a glob.
+    "test:integration": "bash infra/scripts/heavy.sh deno run --allow-run=deno,docker '--allow-env=TS_LIBS_IT_*' --allow-read=. infra/scripts/test-integration.ts",
     // `@spy4x/server/images` against the real `vips`, `exiftool` and `heif-enc` (#762), which neither tier
     // installs: CI's `vips` step adds them to the Deno image, and `docs/testing.md` gives the local
     // command. Files named `*.vips.test.ts`; `--ignore=.volumes` as in the integration tier.
     // Folders come from `createScratchFolder`, under `.volumes`.
-    "test:vips": "deno test --no-prompt --allow-read --allow-env --allow-write=.volumes --allow-run=vips,vipsheader,exiftool,heif-enc --ignore=.volumes '**/*.vips.test.ts'",
-    "services:up": "docker compose -f infra/compose.integration.yml up -d --wait",
-    "services:down": "docker compose -f infra/compose.integration.yml down -v",
-    "services:logs": "docker compose -f infra/compose.integration.yml logs",
+    "test:vips": "bash infra/scripts/heavy.sh deno test --no-prompt --allow-read --allow-env --allow-write=.volumes --allow-run=vips,vipsheader,exiftool,heif-enc --ignore=.volumes '**/*.vips.test.ts'",
+    // One compose project per checkout, named after its folder or `TS_LIBS_IT_PROJECT` (#1055).
+    "services:up": "deno run --allow-run=docker --allow-env=TS_LIBS_IT_PROJECT --allow-read=. infra/scripts/services.ts up",
+    "services:down": "deno run --allow-run=docker --allow-env=TS_LIBS_IT_PROJECT --allow-read=. infra/scripts/services.ts down",
+    "services:logs": "deno run --allow-run=docker --allow-env=TS_LIBS_IT_PROJECT --allow-read=. infra/scripts/services.ts logs",
     // Simulates a JSR publish of every workspace member and fails on a dangling `exports`
     // target (TS2307) — the failure mode that blocked the sibling `time/` package. A task
     // rather than a bare command so `deno task check:cold publish:dry` can wrap it (#111);
@@ -105,7 +130,7 @@
     "publish:dry": "deno publish --dry-run --allow-dirty",
     // Records the demo video in `media/demo/` (vhs, bat, ffmpeg); `--encode` re-encodes the last
     // take only. See `media/demo/recipe/README.md`.
-    "demo-video": "deno run --allow-read --allow-write --allow-run --allow-env media/demo/recipe/demo-video.ts",
+    "demo-video": "bash infra/scripts/heavy.sh deno run --allow-read --allow-write --allow-run --allow-env media/demo/recipe/demo-video.ts",
     // Regenerates `llms.txt`: the exports of every entry point, each with its kind, import
     // specifier and one-sentence JSDoc summary. See `infra/scripts/llms.ts`.
     "llms": "deno run --allow-read --allow-write=llms.txt --allow-run=deno infra/scripts/llms.ts",
@@ -117,8 +142,9 @@
     // Fails when a workspace member does not exist on JSR yet, with the link to create it (#914).
     // CI runs it on every PR and tag, so a new package fails its own PR, not the tag build.
     "jsr:exists": "deno run --allow-read --allow-net=jsr.io infra/scripts/jsr-packages.ts exists",
-    // `release:bump <X.Y.Z>`: sets that version in every member's `deno.json`, or changes nothing
-    // and fails. The background lead runs it from `.ringmaster/release.json`.
+    // `release:bump <X.Y.Z>`: sets that version in every member's `deno.json` and the `llms.txt`
+    // header, or changes nothing and fails. The background lead runs it from
+    // `.ringmaster/release.json`.
     "release:bump": "deno run --allow-read --allow-write infra/scripts/release-bump.ts",
     // `jsr:published <version>`: after a tag build's `publish` step, polls JSR for up to five
     // minutes and fails, notifying ntfy, when a member does not list `<version>` (#914). Plain
@@ -149,9 +175,11 @@
     // Stdlib. Nothing else may be added without naming the issue that needs it.
     "@std/assert": "jsr:@std/assert@1.0.19",
     "@std/expect": "jsr:@std/expect@1.0.20",
-    // `@std/testing` has no "." export — only subpaths — so only the one
-    // subpath in use is mapped; a bare `@std/testing` entry has no importer.
+    // `@std/testing` has no "." export — only subpaths — so only the
+    // subpaths in use are mapped; a bare `@std/testing` entry has no importer.
     "@std/testing/bdd": "jsr:@std/testing@1.0.20/bdd",
+    // The fake clock for `serve`'s shutdown timer, so its tests wait no real time (#1053).
+    "@std/testing/time": "jsr:@std/testing@1.0.20/time",
     "@std/path": "jsr:@std/path@1.1.6",
     "@std/encoding": "jsr:@std/encoding@1.0.11",
     "@std/crypto": "jsr:@std/crypto@1.1.0",
@@ -164,6 +192,9 @@
     // `platform/universal/csv.ts`'s reader (#818): RFC 4180 parsing is well solved, so the parser
     // stays; the reader adds the encoding guess, the delimiter sniff and the size limits.
     "@std/csv": "jsr:@std/csv@1.0.6",
+    // `platform/universal/markdown.ts` decodes every named entity in heading text (#753) with the
+    // HTML spec's entity list and `unescape`, instead of a hand-written table.
+    "@std/html": "jsr:@std/html@1.0.7",
 
     // HTTP framework. `server/http` (#9) and `platform/rate-limit` (#4)
     // middleware.

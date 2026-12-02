@@ -25,7 +25,9 @@ export type IdempotencyUserId = number | string
 
 /** The user, key and input a command was sent with. */
 export interface IdempotencyClaim<UserId extends IdempotencyUserId = number> {
+  /** The user who sent the command; keys never collide across users. */
   userId: UserId
+  /** The idempotency key the client sent. */
   key: string
   /** The command's class name; a key belongs to one kind of command. */
   commandName: string
@@ -69,6 +71,7 @@ export interface IdempotencyStore<UserId extends IdempotencyUserId = number> {
   sweep(): Promise<number>
 }
 
+/** Why `IdempotencyError` refused a command: a bad key or command, a reused key, or a run in progress. */
 export type IdempotencyErrorCode =
   | "INVALID_KEY"
   | "INVALID_COMMAND"
@@ -77,6 +80,7 @@ export type IdempotencyErrorCode =
 
 /** Why a command with an idempotency key was refused before it ran. */
 export class IdempotencyError extends Error {
+  /** An error with `code` saying why the command was refused. */
   constructor(public readonly code: IdempotencyErrorCode, message: string) {
     super(message)
     this.name = "IdempotencyError"
@@ -118,7 +122,7 @@ function isEnvelope(name: string, value: unknown): boolean {
  * what it returns; a `Map`, `Set` or other non-plain object without one makes this throw a
  * `TypeError`, because it cannot be told apart from another one.
  *
- * Left out: `actor`, `idempotencyKey`, a string `requestId` and a `request` shaped like a
+ * Left out: `actor`, `idempotencyKey`, a string or `null` `requestId` and a `request` shaped like a
  * `RequestInfo`. A command whose own input is a string must therefore not name it `requestId`:
  * two sends that differ only there share a fingerprint.
  */
@@ -295,5 +299,18 @@ export function createIdempotencyMiddleware(options: IdempotencyOptions): CqrsMi
 export function assertPositiveFinite(name: string, value: number): void {
   if (!Number.isFinite(value) || value <= 0) {
     throw new RangeError(`${name} must be a finite number above zero, got ${value}`)
+  }
+}
+
+/**
+ * Throws unless the lease is shorter than the retention. With a longer lease, the retention cleanup
+ * deletes a claim whose run is still going, and a retry runs the command a second time.
+ */
+export function assertLeaseBelowRetention(leaseSeconds: number, retentionDays: number): void {
+  const retentionSeconds = retentionDays * 86_400
+  if (leaseSeconds >= retentionSeconds) {
+    throw new RangeError(
+      `leaseSeconds (${leaseSeconds}) must be below retentionDays (${retentionDays} days = ${retentionSeconds} seconds)`,
+    )
   }
 }

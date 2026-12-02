@@ -42,6 +42,15 @@ Deno.test("reads every field of a repeating Tasks.org task", () => {
   expect(read.status).toBe(TaskStatus.NeedsAction)
 })
 
+Deno.test("writes an absolute reminder as it was written: Z only on a UTC value", () => {
+  const triggers = (line: string) =>
+    fixtureTask(task(`1`, `Call`, [`BEGIN:VALARM`, `ACTION:DISPLAY`, line, `END:VALARM`]))
+      .reminders.filter((reminder) => reminder.alarm.kind === AlarmTriggerKind.Absolute)
+      .map((reminder) => reminder.trigger)
+  expect(triggers(`TRIGGER;VALUE=DATE-TIME:20261012T090000Z`)).toEqual([`20261012T090000Z`])
+  expect(triggers(`TRIGGER;VALUE=DATE-TIME:20261012T090000`)).toEqual([`20261012T090000`])
+})
+
 Deno.test("keeps the href, etag, list and raw text it was given", () => {
   const result = parseTask({ href: `/a.ics`, etag: `"e7"`, listHref: LIST_HREF, ics: RECURRING })
   if (!result.success) throw new Error(result.error)

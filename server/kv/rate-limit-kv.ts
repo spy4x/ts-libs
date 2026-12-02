@@ -10,9 +10,13 @@ import type { RateLimitKv } from "@spy4x/platform/rate-limit/kv"
 
 /** The part of {@link RedisKvStore} the adapter needs. A fake satisfies it in tests. */
 export interface RateLimitRedisStore {
+  /** The value under `key`, or null. */
   get(key: string): Promise<string | null>
+  /** Stores `value` under `key` for `ttlSec` seconds. */
   set(key: string, value: string, ttlSec: number): Promise<void>
+  /** Stores `value` under `key` with no expiry. */
   setWithoutExpiry(key: string, value: string): Promise<void>
+  /** Deletes `key`. */
   del(key: string): Promise<void>
 }
 

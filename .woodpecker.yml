@@ -126,6 +126,26 @@ steps:
       # It is the one task `check:cold` retries (#392).
       - deno task check:cold install:frozen check publish:dry
 
+  # The unit tier on Node and Bun (#1052): `deno task test:runtimes`, which `docs/testing.md`
+  # describes. It starts beside `check`, not after it. The Node image is the one spy4x/seed pins
+  # for its own runtimes step, and Deno and Bun come from their release zips, checked against the
+  # SHA-256 sums their releases publish, at the versions the `check` image and seed use. `unzip`
+  # comes with the pinned image (its `buildpack-deps` base), so nothing is installed unpinned. The
+  # run is cold, as in `check`, so a run that rewrites `deno.lock` fails.
+  runtimes:
+    image: docker.io/library/node:26.13.0-bookworm@sha256:fa52d1669505e29b58c042875b1d65c229e0787a3610fd52869b22b68e480853
+    commands:
+      - |
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/deno.zip https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-unknown-linux-gnu.zip
+          echo "c6527f24f4b16031d3ae4fa9f658d5f11534c8d84ce7dc8502420280919c3490  /tmp/deno.zip" | sha256sum -c -
+          unzip -q -o /tmp/deno.zip -d /usr/local/bin
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  /tmp/bun.zip" | sha256sum -c -
+          unzip -q -o -j /tmp/bun.zip bun-linux-x64/bun -d /usr/local/bin
+          chmod +x /usr/local/bin/deno /usr/local/bin/bun
+      - deno --version && node --version && bun --version
+      - deno task check:cold install:frozen test:runtimes
+
   # Fails when a workspace member does not exist on JSR yet (#914): `deno publish` then fails only
   # in the tag build, which is how v1.119.0 to v1.122.0 never reached JSR. Its own step so the
   # cause shows in the UI; `on-main` waits for it, so a tag never publishes with a package missing.
@@ -194,7 +214,7 @@ steps:
   # clone is full but has no `main` ref, which is why the step fetches it.
   on-main:
     image: alpine/git:2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c
-    depends_on: [check, jsr-exists, integration, integration-postgres-17, vips]
+    depends_on: [check, runtimes, jsr-exists, integration, integration-postgres-17, vips]
     when:
       event: tag
       ref: refs/tags/v*
@@ -220,12 +240,14 @@ steps:
       - deno task install:retry
       # A stalled upload is retried (#683): each attempt gets 10 minutes, and a version already
       # on JSR is skipped, so a retry publishes only what is missing. Each attempt logs its start,
-      # end and exit code, so a stall shows whether the time went to the upload or to JSR.
+      # end and exit code, so a stall shows whether the time went to the upload or to JSR. An
+      # attempt that ignores SIGTERM is killed 30 seconds later. The loop's `exit 0` ends the
+      # step's script, so nothing may be added after the loop.
       - |
           for attempt in 1 2 3; do
             echo "publish attempt $${attempt} started $$(date -u +%H:%M:%S)"
             rc=0
-            timeout 600 deno publish --token "$${JSR_TOKEN}" || rc=$$?
+            timeout -k 30 600 deno publish --token "$${JSR_TOKEN}" || rc=$$?
             echo "publish attempt $${attempt} ended $$(date -u +%H:%M:%S), exit code $${rc}"
             if [ "$${rc}" -eq 0 ]; then exit 0; fi
           done

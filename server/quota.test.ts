@@ -347,8 +347,8 @@ Deno.test("quotaStatusCode: pins 200, 429 and 503 to the three decisions", () =>
 
 Deno.test("quotaStatusCode: a disabled budget is 429, distinct from the 503 service case", async () => {
   // The source could not tell these apart: it used `usage.limit === 0` as the
-  // "no demo key" sentinel (`apps/api/routes/analyze.ts:115`,
-  // `apps/api/routes/batch.ts:113`), which is also a legitimate disabled budget.
+  // "no demo key" sentinel in its request handlers, which is also a legitimate
+  // disabled budget.
   // Here the two are different decisions with different statuses, so a
   // correctly configured `limit: 0` is not reported as a server misconfiguration.
   const disabled = makeMeter({ policy: { limit: 0 } })

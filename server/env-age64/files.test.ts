@@ -1,4 +1,4 @@
-import { assertEquals, assertThrows } from "@std/assert"
+import { assertEquals } from "@std/assert"
 import { classifyFileEntry } from "./files.ts"
 
 // A real named pipe (`mkfifo`) can't be created in either test tier — the unit tier has no write
@@ -21,9 +21,9 @@ Deno.test("classifyFileEntry: collects a regular file the filter matches", () =>
   assertEquals(classifyFileEntry(entry, () => true), "collect")
 })
 
-Deno.test("classifyFileEntry: throws for a symlink the filter matches, before ever opening it", () => {
+Deno.test("classifyFileEntry: marks a symlink the filter matches for reporting, never collects it", () => {
   const entry = fakeEntry(".env", { isFile: false, isSymlink: true })
-  assertThrows(() => classifyFileEntry(entry, () => true), Error, "symlink")
+  assertEquals(classifyFileEntry(entry, () => true), "symlink")
 })
 
 Deno.test("classifyFileEntry: skips a matching name that is neither a symlink nor a regular file", () => {

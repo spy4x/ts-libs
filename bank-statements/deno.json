@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/bank-statements",
-  "version": "1.134.0",
+  "version": "1.137.0",
   "exports": {
     ".": "./mod.ts",
     "./pdf": "./pdf.ts",

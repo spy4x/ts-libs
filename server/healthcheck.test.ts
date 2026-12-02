@@ -1,16 +1,20 @@
 import { assertEquals, assertRejects, assertStrictEquals, assertThrows } from "@std/assert"
+import { withProperties } from "@integration-testing"
 import {
   DEFAULT_PORT,
   DEFAULT_TIMEOUT_MS,
+  denoConnector,
   healthcheckExitCode,
   HealthcheckTimeoutError,
   LOOPBACK_HOSTS,
+  nodeConnector,
   type ProbeConnection,
   type ProbeConnector,
   type ProbeFetcher,
   probeLoopback,
   resolveHealthcheckPort,
   runHealthcheck,
+  runtimeConnector,
   withDeadline,
 } from "./healthcheck.ts"
 
@@ -150,6 +154,21 @@ Deno.test("healthcheck: a hanging connect fails when the deadline fires", async 
   await manual.fire()
   assertEquals(await pending, { healthy: false, reason: "connect_failed" })
   assertEquals(manual.cleared.length, 1, "the deadline timer was not cleared")
+})
+
+Deno.test("healthcheck: a socket that opens after the deadline fired is closed", async () => {
+  const manual = manualTimer()
+  const socket = closableSocket()
+  let open: (connection: ProbeConnection) => void = () => {}
+  const connector: ProbeConnector = {
+    connect: () => new Promise<ProbeConnection>((resolve) => open = resolve),
+  }
+  const pending = probeLoopback({ port: 3000, connector, timeoutMs: 50, timer: manual.timer })
+  await manual.fire()
+  assertEquals(await pending, { healthy: false, reason: "connect_failed" })
+  open(socket.connection)
+  await Promise.resolve()
+  assertEquals(socket.closed, true, "the late socket was left open")
 })
 
 Deno.test("healthcheck: a zero timeout disables the deadline", async () => {
@@ -301,6 +320,63 @@ Deno.test("healthcheck: runHealthcheck passes the exit code to the process exit"
   assertEquals(exits, [0, 1])
 })
 
+Deno.test("healthcheck: runHealthcheck exits through Deno.exit by default on Deno", async () => {
+  const exits: number[] = []
+  const socket = closableSocket()
+  await withProperties(
+    Deno,
+    { exit: (code: number) => void exits.push(code) },
+    () =>
+      runHealthcheck({ port: 3000, connector: staticConnector(socket.connection), timeoutMs: 0 }),
+  )
+  assertEquals(exits, [0])
+})
+
+Deno.test("healthcheck: runHealthcheck exits through process.exit by default without Deno", async () => {
+  const exits: number[] = []
+  const socket = closableSocket()
+  const process = { exit: (code: number) => void exits.push(code) }
+  await withProperties(
+    globalThis,
+    { Deno: undefined, process },
+    () =>
+      runHealthcheck({ port: 3000, connector: staticConnector(socket.connection), timeoutMs: 0 }),
+  )
+  assertEquals(exits, [0])
+})
+
+/** Replaces the connect of both runtime connectors, recording which one the call reached. */
+function recordConnectors(fn: () => Promise<unknown>) {
+  const reached: string[] = []
+  const fake = (name: string) => () => {
+    reached.push(name)
+    return Promise.resolve(closableSocket().connection)
+  }
+  return withProperties(
+    denoConnector,
+    { connect: fake("deno") },
+    () => withProperties(nodeConnector, { connect: fake("node") }, fn),
+  ).then(() => reached)
+}
+
+Deno.test("healthcheck: runtimeConnector connects through denoConnector on Deno", async () => {
+  const reached = await recordConnectors(() =>
+    runtimeConnector.connect({ hostname: "127.0.0.1", port: 3000 })
+  )
+  assertEquals(reached, ["deno"])
+})
+
+Deno.test("healthcheck: runtimeConnector connects through nodeConnector without Deno", async () => {
+  const reached = await recordConnectors(() =>
+    withProperties(
+      globalThis,
+      { Deno: undefined },
+      () => runtimeConnector.connect({ hostname: "127.0.0.1", port: 3000 }),
+    )
+  )
+  assertEquals(reached, ["node"])
+})
+
 Deno.test("healthcheck: the probe port comes from HEALTHCHECK_PORT, then PORT", () => {
   assertEquals(
     resolveHealthcheckPort({ get: (name) => ({ HEALTHCHECK_PORT: "8080" })[name] }),
@@ -446,6 +522,142 @@ Deno.test("healthcheck: a hanging HTTP request is aborted when the deadline fire
   assertEquals(await pending, { healthy: false, reason: "request_failed" })
   assertEquals(signal?.aborted, true, "the timed-out request was not aborted")
   assertEquals(manual.cleared.length, 1, "the deadline timer was not cleared")
+})
+
+Deno.test("healthcheck: a body whose cancel never settles still ends at the deadline", async () => {
+  const cases = [
+    { status: 200, expected: { healthy: true } },
+    { status: 503, expected: { healthy: false, reason: "unexpected_status" } },
+  ]
+  for (const { status, expected } of cases) {
+    const manual = manualTimer()
+    let cancelling = false
+    const fetcher: ProbeFetcher = {
+      fetch: () => {
+        const body = new ReadableStream({
+          cancel: () => {
+            cancelling = true
+            return new Promise<void>(() => {})
+          },
+        })
+        return Promise.resolve(new Response(body, { status }))
+      },
+    }
+    const pending = probeLoopback({
+      port: 8080,
+      path: "/api/health",
+      fetcher,
+      timeoutMs: 50,
+      timer: manual.timer,
+    })
+    // Fire the deadline only once the cancel is under way, so it is the cancel that is stuck.
+    for (let attempt = 0; !cancelling && attempt < 100; attempt++) await Promise.resolve()
+    assertEquals(cancelling, true, "the probe never cancelled the body")
+    await manual.fire()
+    assertEquals(await pending, expected, "the status, not the stuck cancel, decides the result")
+    assertEquals(manual.armed, 1, "the cancel got a deadline of its own")
+    assertEquals(manual.cleared.length, 1, "the deadline timer was not cleared")
+  }
+})
+
+Deno.test("healthcheck: localhost and 0.0.0.0 connect to 127.0.0.1, not the resolver", async () => {
+  for (const hostname of ["localhost", "0.0.0.0"]) {
+    const targets: string[] = []
+    const connector: ProbeConnector = {
+      connect: (options) => {
+        targets.push(options.hostname)
+        return Promise.resolve(closableSocket().connection)
+      },
+    }
+    await probeLoopback({ port: 8080, hostname, connector })
+    const http = recordingFetcher(200)
+    await probeLoopback({ port: 8080, hostname, path: "/api/health", fetcher: http.fetcher })
+    assertEquals(targets, ["127.0.0.1"], `the TCP probe for ${hostname}`)
+    assertEquals(http.calls[0]?.url, "http://127.0.0.1:8080/api/health", `HTTP for ${hostname}`)
+  }
+})
+
+Deno.test("healthcheck: localhost falls back to ::1 when 127.0.0.1 refuses", async () => {
+  const targets: string[] = []
+  const connector: ProbeConnector = {
+    connect: (options) => {
+      targets.push(options.hostname)
+      return options.hostname === "::1"
+        ? Promise.resolve(closableSocket().connection)
+        : Promise.reject(new Error("connection refused"))
+    },
+  }
+  assertEquals(await probeLoopback({ port: 8080, hostname: "localhost", connector }), {
+    healthy: true,
+  })
+  assertEquals(targets, ["127.0.0.1", "::1"])
+
+  const urls: string[] = []
+  const fetcher: ProbeFetcher = {
+    fetch: (url) => {
+      urls.push(url)
+      return url.includes("[::1]")
+        ? Promise.resolve(new Response(null, { status: 200 }))
+        : Promise.reject(new TypeError("connection refused"))
+    },
+  }
+  assertEquals(
+    await probeLoopback({ port: 8080, hostname: "localhost", path: "/up", fetcher }),
+    { healthy: true },
+  )
+  assertEquals(urls, ["http://127.0.0.1:8080/up", "http://[::1]:8080/up"])
+})
+
+Deno.test("healthcheck: no further address is tried once the deadline fired", async () => {
+  const manual = manualTimer()
+  const targets: string[] = []
+  let refuse: (error: Error) => void = () => {}
+  const connector: ProbeConnector = {
+    connect: (options) => {
+      targets.push(options.hostname)
+      return new Promise<ProbeConnection>((_, reject) => refuse = reject)
+    },
+  }
+  const pending = probeLoopback({
+    port: 8080,
+    hostname: "localhost",
+    connector,
+    timeoutMs: 50,
+    timer: manual.timer,
+  })
+  await manual.fire()
+  assertEquals(await pending, { healthy: false, reason: "connect_failed" })
+  // 127.0.0.1 refuses only after the deadline: ::1 must not get a connect nobody waits for.
+  refuse(new Error("connection refused"))
+  for (let tick = 0; tick < 10; tick++) await Promise.resolve()
+  assertEquals(targets, ["127.0.0.1"])
+})
+
+Deno.test("healthcheck: an HTTP answer that arrives after the deadline has its body cancelled", async () => {
+  const manual = manualTimer()
+  let cancelled = false
+  let answer: (response: Response) => void = () => {}
+  // A fetcher that ignores the abort signal, as a stuck runtime fetch can.
+  const fetcher: ProbeFetcher = {
+    fetch: () => new Promise<Response>((resolve) => answer = resolve),
+  }
+  const pending = probeLoopback({
+    port: 8080,
+    path: "/api/health",
+    fetcher,
+    timeoutMs: 50,
+    timer: manual.timer,
+  })
+  await manual.fire()
+  assertEquals(await pending, { healthy: false, reason: "request_failed" })
+  const body = new ReadableStream({
+    cancel: () => {
+      cancelled = true
+    },
+  })
+  answer(new Response(body, { status: 200 }))
+  for (let tick = 0; tick < 10 && !cancelled; tick++) await Promise.resolve()
+  assertEquals(cancelled, true, "the late answer's body was left open")
 })
 
 Deno.test("healthcheck: an HTTP probe brackets an IPv6 loopback host", async () => {

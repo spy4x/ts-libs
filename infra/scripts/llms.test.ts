@@ -11,7 +11,9 @@ import {
   exportSurface,
   FINGERPRINT_PREFIX,
   firstSentence,
-  HEADER,
+  header,
+  moduleSummary,
+  packageVersion,
   renderLlms,
   surfaceFingerprint,
 } from "./llms.ts"
@@ -108,6 +110,7 @@ describe("exportsFromDocJson", () => {
       "Deprecated: Use `c`. Does B.",
       "Does C.",
     ])
+    expect(exportsFromDocJson(json).map((item) => item.deprecated)).toEqual([true, true, undefined])
   })
 })
 
@@ -222,16 +225,18 @@ describe("exportLine", () => {
 
 describe("renderLlms", () => {
   const entry = { specifier: "@spy4x/net/ip", pkg: "net" }
+  const summary = "IP address parsing."
   const exports = [
     { name: "ParseIpOptions", kind: "interface", summary: "What parseIp takes." },
-    { name: "ParseIpResult", kind: "type", summary: "" },
+    { name: "ParseIpResult", kind: "type", summary: "What parseIp returns." },
     { name: "parseIp", kind: "function", summary: "Parse one address." },
   ]
 
-  it("writes the header, one line per export and the fingerprint, and nothing else", () => {
-    expect(renderLlms([{ entry, exports }], "abc").split("\n")).toEqual([
-      ...HEADER,
-      "ParseIpResult\ttype\t@spy4x/net/ip\t",
+  it("writes the header, a module line, one line per export and the fingerprint, and nothing else", () => {
+    expect(renderLlms([{ entry, summary, exports }], "abc", "1.2.3").split("\n")).toEqual([
+      ...header("1.2.3"),
+      "@spy4x/net/ip\tmodule\t@spy4x/net/ip\tIP address parsing.",
+      "ParseIpResult\ttype\t@spy4x/net/ip\tWhat parseIp returns.",
       "parseIp\tfunction\t@spy4x/net/ip\tParse one address.",
       `${FINGERPRINT_PREFIX}abc`,
       "",
@@ -239,20 +244,246 @@ describe("renderLlms", () => {
   })
 
   it("starts every header line and the fingerprint line with #, so none reads as an export", () => {
-    for (const line of [...HEADER, FINGERPRINT_PREFIX]) {
+    for (const line of [...header("1.2.3"), FINGERPRINT_PREFIX]) {
       expect(line.startsWith("# ")).toBe(true)
       expect(line).not.toContain("\t")
     }
   })
 
+  it("names the version and the deno doc command for a signature in the header", () => {
+    const text = header("1.2.3").join("\n")
+    expect(text).toContain("# ts-libs 1.2.3:")
+    expect(text).toContain("NO_COLOR=1 deno doc --filter <name> jsr:")
+    expect(text).toContain("jsr:@spy4x/net@1.2.3/ip")
+  })
+
   it("leaves a parameter type out only in the entry point that lists its namesake", () => {
     const other = { specifier: "@spy4x/net/types", pkg: "net" }
-    const text = renderLlms([
-      { entry, exports },
-      { entry: other, exports: [exports[0]] },
-    ], "abc")
+    const text = renderLlms(
+      [
+        { entry, summary, exports },
+        { entry: other, summary: "Shared types.", exports: [exports[0]] },
+      ],
+      "abc",
+      "1.2.3",
+    )
     expect(text).not.toContain("ParseIpOptions\tinterface\t@spy4x/net/ip\t")
     expect(text).toContain("ParseIpOptions\tinterface\t@spy4x/net/types\tWhat parseIp takes.\n")
+  })
+
+  it("lists a declaration two entry points reach once, under the one with fewer exports", () => {
+    const at = (declaredAt: string, name: string) => ({
+      name,
+      kind: "function",
+      summary: `Does ${name}.`,
+      declaredAt,
+    })
+    const barrel = { specifier: "@spy4x/net", pkg: "net" }
+    const text = renderLlms(
+      [
+        {
+          entry: barrel,
+          summary: "Everything.",
+          exports: [at("net/ip.ts:1:0", "parseIp"), at("net/url.ts:1:0", "parseUrl")],
+        },
+        { entry, summary, exports: [at("net/ip.ts:1:0", "parseIp")] },
+      ],
+      "abc",
+      "1.2.3",
+    )
+    const rows = text.split("\n").filter((line) => line.startsWith("parseIp\t"))
+    expect(rows).toEqual(["parseIp\tfunction\t@spy4x/net/ip\tDoes parseIp."])
+    expect(text).toContain("parseUrl\tfunction\t@spy4x/net\tDoes parseUrl.")
+  })
+
+  it("leaves a parameter type out everywhere once one entry point lists its namesake", () => {
+    const options = { ...exports[0], declaredAt: "net/ip.ts:9:0" }
+    const types = { specifier: "@spy4x/net/types", pkg: "net" }
+    const text = renderLlms(
+      [
+        { entry, summary, exports: [options, exports[2]] },
+        { entry: types, summary: "Shared types.", exports: [options] },
+      ],
+      "abc",
+      "1.2.3",
+    )
+    expect(text).not.toContain("ParseIpOptions")
+  })
+
+  it("keeps a line for each name one declaration is exported under", () => {
+    const named = (name: string) => ({
+      name,
+      kind: "type",
+      summary: "A to-do status.",
+      declaredAt: "time/todo.ts:33:0",
+    })
+    const model = { specifier: "@spy4x/time/model", pkg: "time" }
+    const text = renderLlms(
+      [
+        { entry, summary, exports: [named("TodoStatus")] },
+        {
+          entry: model,
+          summary: "The model.",
+          exports: [named("TaskStatus"), named("TodoStatus")],
+        },
+      ],
+      "abc",
+      "1.2.3",
+    )
+    expect(text).toContain("\nTodoStatus\ttype\t@spy4x/net/ip\t")
+    expect(text).toContain("\nTaskStatus\ttype\t@spy4x/time/model\t")
+  })
+
+  it("homes an export where it is not deprecated, then where its own file declares it", () => {
+    const item = (summary: string, deprecated?: boolean) => ({
+      name: "parseIp",
+      kind: "function",
+      summary,
+      declaredAt: "net/ip.ts:1:0",
+      ...(deprecated && { deprecated }),
+    })
+    const barrel = { specifier: "@spy4x/net", pkg: "net" }
+    const old = { specifier: "@spy4x/old/ip", pkg: "old" }
+    const other = { name: "x", kind: "function", summary: "Does x.", declaredAt: "net/x.ts:1:0" }
+    const text = renderLlms(
+      [
+        { entry: barrel, summary: "Everything.", exports: [item("Parses."), other] },
+        {
+          entry,
+          file: "net/ip.ts",
+          summary,
+          exports: [item("Deprecated: Use `@spy4x/net`.", true)],
+        },
+        { entry: old, summary: "Old.", exports: [item("Parses.")] },
+      ],
+      "abc",
+      "1.2.3",
+    )
+    expect(text).toContain("\nparseIp\tfunction\t@spy4x/old/ip\tParses.")
+    const own = renderLlms(
+      [
+        { entry: barrel, summary: "Everything.", exports: [item("Parses.")] },
+        { entry, file: "net/ip.ts", summary, exports: [item("Parses."), other] },
+      ],
+      "abc",
+      "1.2.3",
+    )
+    expect(own).toContain("\nparseIp\tfunction\t@spy4x/net/ip\tParses.")
+  })
+
+  it("ranks by the @deprecated tag, not by a summary that starts with the word", () => {
+    const item = { name: "drop", kind: "function", declaredAt: "net/ip.ts:1:0" }
+    const barrel = { specifier: "@spy4x/net", pkg: "net" }
+    const other = { name: "x", kind: "function", summary: "Does x.", declaredAt: "net/x.ts:1:0" }
+    const text = renderLlms(
+      [
+        { entry: barrel, summary: "Everything.", exports: [{ ...item, summary: "Drops." }, other] },
+        {
+          entry,
+          file: "net/ip.ts",
+          summary,
+          exports: [{ ...item, summary: "Deprecated flags are dropped." }],
+        },
+      ],
+      "abc",
+      "1.2.3",
+    )
+    expect(text).toContain("\ndrop\tfunction\t@spy4x/net/ip\tDeprecated flags are dropped.")
+  })
+
+  it("keeps one line each for different declarations that share a name", () => {
+    const other = { specifier: "@spy4x/clock", pkg: "clock" }
+    const clock = (declaredAt: string) => ({
+      name: "Clock",
+      kind: "type",
+      summary: "A clock.",
+      declaredAt,
+    })
+    const text = renderLlms(
+      [
+        { entry: other, summary: "Clocks.", exports: [clock("clock/a.ts:1:0")] },
+        { entry, summary, exports: [clock("net/b.ts:1:0")] },
+      ],
+      "abc",
+      "1.2.3",
+    )
+    expect(text.split("\n").filter((line) => line.startsWith("Clock\t")).length).toBe(2)
+  })
+
+  it("refuses an export whose summary is empty or only its name, naming it and its file", () => {
+    const render =
+      (item: { name: string; kind: string; summary: string; declaredAt: string }) => () =>
+        renderLlms([{ entry, summary, exports: [item] }], "abc", "1.2.3")
+    expect(render({ name: "Bare", kind: "type", summary: "", declaredAt: "net/a.ts:3:0" }))
+      .toThrow("Bare (net/a.ts:3:0)")
+    expect(render({ name: "Bare", kind: "type", summary: "`Bare`.", declaredAt: "net/a.ts:3:0" }))
+      .toThrow("Bare (net/a.ts:3:0)")
+  })
+
+  it("refuses an entry point without a module doc", () => {
+    expect(() => renderLlms([{ entry, summary: "", exports }], "abc", "1.2.3"))
+      .toThrow("@spy4x/net/ip (its module doc)")
+  })
+})
+
+describe("moduleSummary", () => {
+  it("takes the first sentence of the entry point's module doc", () => {
+    const json = {
+      nodes: { "file:///a.ts": { module_doc: { doc: "Rate limits. More." }, symbols: [] } },
+    }
+    expect(moduleSummary(json, "file:///a.ts")).toBe("Rate limits.")
+  })
+
+  it("reads the entry point's own module doc when a re-exported file comes first", () => {
+    const json = {
+      nodes: {
+        "file:///old.ts": { module_doc: { doc: "The old module. More." }, symbols: [] },
+        "file:///new.ts": { module_doc: { doc: "The new module. More." }, symbols: [] },
+      },
+    }
+    expect(moduleSummary(json, "file:///new.ts")).toBe("The new module.")
+  })
+
+  it("says a deprecated module is deprecated and names its replacement", () => {
+    const json = {
+      nodes: {
+        "file:///old.ts": {
+          module_doc: {
+            doc: "The old module.",
+            tags: [{ kind: "deprecated", doc: "Import from `@spy4x/tasks/edit`." }],
+          },
+          symbols: [],
+        },
+      },
+    }
+    expect(moduleSummary(json, "file:///old.ts"))
+      .toBe("Deprecated: Import from `@spy4x/tasks/edit`. The old module.")
+  })
+
+  it("is empty when the entry point's file is not among the nodes", () => {
+    const json = {
+      nodes: { "file:///old.ts": { module_doc: { doc: "The old module." }, symbols: [] } },
+    }
+    expect(moduleSummary(json, "file:///new.ts")).toBe("")
+  })
+})
+
+describe("exportsFromDocJson declaredAt", () => {
+  it("records where an export is declared, relative to the repository root", () => {
+    const json = {
+      nodes: {
+        "file:///repo/net/mod.ts": {
+          symbols: [{
+            name: "parseIp",
+            declarations: [{
+              kind: "function",
+              location: { filename: "file:///repo/net/ip.ts", line: 4, col: 0 },
+            }],
+          }],
+        },
+      },
+    }
+    expect(exportsFromDocJson(json, "file:///repo/")[0].declaredAt).toBe("net/ip.ts:4:0")
   })
 })
 
@@ -272,6 +503,11 @@ describe("exportSurface", () => {
     const deprecated = exportSurface(module(" @deprecated Import from `@spy4x/tasks`."))
     expect(deprecated).not.toBe(plain)
     expect(exportSurface(module(" @deprecated Import from `@spy4x/time`."))).not.toBe(deprecated)
+  })
+
+  it("changes when a module doc changes, since its first sentence is the module line", () => {
+    const module = (text: string) => `/**\n * ${text}\n * @module\n */\n\nimport "./a.ts"\n`
+    expect(exportSurface(module("Rate limits."))).not.toBe(exportSurface(module("Limits.")))
   })
 
   it("reads a multi-line braced re-export in full", () => {
@@ -301,7 +537,9 @@ describe("generated files", () => {
         throw new Error(`llms.txt has no line for ${entry.specifier}. ${fix}`)
       }
     }
-    expect(text.startsWith(`${HEADER.join("\n")}\n`)).toBe(true)
+    if (!text.startsWith(`${header(await packageVersion(root, entries)).join("\n")}\n`)) {
+      throw new Error(`llms.txt: the header or the version is out of date. ${fix}`)
+    }
     const fingerprint = await surfaceFingerprint(root, entries)
     if (!text.endsWith(`\n${FINGERPRINT_PREFIX}${fingerprint}\n`)) {
       throw new Error(
@@ -309,4 +547,47 @@ describe("generated files", () => {
       )
     }
   })
+
+  it("llms.txt has a module line for every entry point", async () => {
+    const text = await Deno.readTextFile(`${root}/llms.txt`)
+    for (const entry of await loadEntries(root)) {
+      if (!text.includes(`\n${entry.specifier}\tmodule\t${entry.specifier}\t`)) {
+        throw new Error(`llms.txt has no module line for ${entry.specifier}. ${fix}`)
+      }
+    }
+  })
+
+  // Real searches an agent in another repository runs before writing code, each with the entry
+  // point whose module line must answer it. A miss means the agent writes a second copy.
+  const searches: [string, string][] = [
+    ["rate limit", "@spy4x/platform/rate-limit"],
+    ["send email", "@spy4x/email/sender"],
+    ["csrf", "@spy4x/server/http/same-origin"],
+    ["time zone", "@spy4x/time/tz"],
+    ["retry", "@spy4x/integrations"],
+    ["uuid", "@spy4x/platform/universal/uuid"],
+    ["markdown", "@spy4x/platform/universal/markdown"],
+    ["push notification", "@spy4x/integrations/push"],
+    ["idempotency", "@spy4x/server/idempotency"],
+    ["sitemap", "@spy4x/platform/universal/seo"],
+    ["slug", "@spy4x/platform/universal/text"],
+    ["money", "@spy4x/platform/universal/money"],
+    ["cron", "@spy4x/time/cron"],
+    ["webhook", "@spy4x/integrations/webhooks"],
+  ]
+
+  for (const [search, module] of searches) {
+    it(`a case-insensitive grep for "${search}" finds the module line of ${module}`, async () => {
+      const text = await Deno.readTextFile(`${root}/llms.txt`)
+      const hits = text.split("\n").filter((line) =>
+        line.toLowerCase().includes(search.toLowerCase())
+      )
+      const moduleLine = hits.find((line) => line.startsWith(`${module}\tmodule\t`))
+      if (moduleLine === undefined) {
+        throw new Error(
+          `grep -i '${search}' llms.txt misses ${module}: put the words in the first sentence of its module doc, then run \`deno task llms\`.`,
+        )
+      }
+    })
+  }
 })

@@ -713,16 +713,43 @@ export function describeAuthStoreContract(
         expect((await store.findKeyById(ann.key.id))?.userId).toBe(ann.user.id)
       }))
 
-    it("takes an unproven address off the key too, so a later proof cannot delete the key", () =>
+    it("takes an unproven address off a provider key too, so a later proof cannot delete the key", () =>
       withStore(async (store) => {
-        const ann = await store.createUserWithKey(emailKey("password", "ann@example.com"))
+        const ann = await store.createUserWithKey({
+          method: "oauth:google",
+          subject: "sub-1",
+          email: "ann@example.com",
+          secret: null,
+          provenAt: null,
+        })
 
         expect(await releaseKeyEmail(store, ann.user.id, ann.key.id)).toBe(true)
         await store.createUserWithKey(emailKey("email-code", "ann@example.com", NOW))
 
         const kept = await store.findKeyById(ann.key.id)
+        expect(kept?.userId).toBe(ann.user.id)
         expect(kept?.email).toBeNull()
-        expect(kept?.subject).toBe("ann@example.com")
+      }))
+
+    it("refuses a key named by its address, so an unproven one still loses to the holder's proof", () =>
+      withStore(async (store) => {
+        const squatter = await store.createUserWithKey(emailKey("password", "ann@example.com"))
+
+        await expectRejects(releaseKeyEmail(store, squatter.user.id, squatter.key.id), TypeError)
+        expect(await store.findKeyById(squatter.key.id)).toEqual(squatter.key)
+
+        const holder = await store.createUserWithKey(emailKey("password", "ann@example.com", NOW))
+        expect(await store.findKey("password", "ann@example.com")).toEqual(holder.key)
+        expect(await store.findKeyById(squatter.key.id)).toBeNull()
+      }))
+
+    it("refuses a proven key named by its address and keeps the address owned", () =>
+      withStore(async (store) => {
+        const ann = await store.createUserWithKey(emailKey("email-code", "ann@example.com", NOW))
+
+        await expectRejects(releaseKeyEmail(store, ann.user.id, ann.key.id), TypeError)
+        expect(await store.findKeyById(ann.key.id)).toEqual(ann.key)
+        expect(await store.findUserIdByProvenEmail("ann@example.com")).toBe(ann.user.id)
       }))
   })
 

@@ -354,6 +354,152 @@ describe("createChangesPull", () => {
     expect(calls).toBe(1)
   })
 
+  /**
+   * A copy at cursor 4 and a pull whose server answers `answer` to the first request, when it asks
+   * after 4, and rejects every other request, so a pull that does not move forward fails instead
+   * of looping.
+   */
+  async function pullAnswering(answer: Record<string, unknown>) {
+    const copy = createChangesCopy<Rows>({
+      name: "changes:u1",
+      kinds,
+      indexedDB: new IDBFactory() as unknown as IDBFactory,
+    })
+    await copy.replace("g1", { notes: [note("a")], tags: [] }, 4)
+    let asked = 0
+    const pull = createChangesPull<Rows>({
+      kinds,
+      copy,
+      fetch: (_g, after) =>
+        after === 4 && ++asked === 1
+          ? Promise.resolve({
+            status: "changes",
+            after: 4,
+            through: 5,
+            current: 5,
+            more: false,
+            upserts: { notes: [note("b")] },
+            tombstones: [{ kind: "notes", id: "a" }],
+            ...answer,
+          })
+          : Promise.reject(new Error(`asked after ${after}`)),
+    })
+    return { copy, pull }
+  }
+
+  it("rejects a page that answers another cursor than the one asked for", async () => {
+    const { copy, pull } = await pullAnswering({ after: 3 })
+
+    await expect(pull("g1")).rejects.toThrow(/do not move forward/)
+    expect(ids(await copy.read("notes", "g1"))).toEqual(["a"])
+    expect(await copy.cursor("g1")).toBe(4)
+  })
+
+  it("rejects a page complete through a sequence past the group's current one", async () => {
+    const { copy, pull } = await pullAnswering({ through: 9, current: 5, more: true })
+
+    await expect(pull("g1")).rejects.toThrow(/do not move forward/)
+    expect(ids(await copy.read("notes", "g1"))).toEqual(["a"])
+    expect(await copy.cursor("g1")).toBe(4)
+  })
+
+  it("rejects a last page that stops short of the group's current sequence", async () => {
+    const { copy, pull } = await pullAnswering({ through: 5, current: 9, more: false })
+
+    await expect(pull("g1")).rejects.toThrow(/do not move forward/)
+    expect(ids(await copy.read("notes", "g1"))).toEqual(["a"])
+    expect(await copy.cursor("g1")).toBe(4)
+  })
+
+  it("drops a row deleted on the server while a full read pages through the group", async () => {
+    const { server, copy } = setup(1)
+    server.write("notes", note("a"))
+    server.write("notes", note("b"))
+    const pull = createChangesPull<Rows>({
+      kinds,
+      copy,
+      fetch: (g, after) => {
+        if (after === 1) server.remove("notes", "a")
+        return server.fetch(g, after)
+      },
+    })
+
+    const result = await pull("g1")
+
+    expect(server.requests).toEqual([0, 1, 2])
+    expect(result).toMatchObject({ mode: "full", cursor: 3, pages: 3 })
+    expect(ids(await copy.read("notes", "g1"))).toEqual(["b"])
+  })
+
+  it("restarts a full read once when the server cuts its log meanwhile", async () => {
+    const { server, copy } = setup(1)
+    server.write("notes", note("a"))
+    server.write("notes", note("b"))
+    let cut = false
+    const pull = createChangesPull<Rows>({
+      kinds,
+      copy,
+      fetch: (g, after) => {
+        if (after === 1 && !cut) {
+          cut = true
+          server.remove("notes", "a")
+          server.forget()
+        }
+        return server.fetch(g, after)
+      },
+    })
+
+    const result = await pull("g1")
+
+    expect(server.requests).toEqual([0, 1, 0])
+    expect(result).toMatchObject({ mode: "full", cursor: 3 })
+    expect(ids(await copy.read("notes", "g1"))).toEqual(["b"])
+    expect(await copy.cursor("g1")).toBe(3)
+  })
+
+  it("rejects a full read that the server cuts again after its one restart", async () => {
+    const copy = createChangesCopy<Rows>({
+      name: "changes:u1",
+      kinds,
+      indexedDB: new IDBFactory() as unknown as IDBFactory,
+    })
+    const asked: number[] = []
+    const pull = createChangesPull<Rows>({
+      kinds,
+      copy,
+      fetch: (_g, after) => {
+        asked.push(after)
+        if (asked.length > 6) return Promise.reject(new Error(`looped`))
+        return Promise.resolve(
+          after === 0
+            ? {
+              status: "changes",
+              after,
+              through: 1,
+              current: 2,
+              more: true,
+              upserts: { notes: [note("a")] },
+              tombstones: [],
+            }
+            : { status: "too-old", current: 2 },
+        )
+      },
+    })
+
+    await expect(pull("g1")).rejects.toThrow(/too old/)
+    expect(asked).toEqual([0, 1, 0, 1])
+    expect(await copy.cursor("g1")).toBeUndefined()
+  })
+
+  it("reads a group in full on every pull while the server's cursor stays at 0", async () => {
+    const { server, copy, pull } = setup()
+
+    expect(await pull("g1")).toMatchObject({ mode: "full", cursor: 0 })
+    expect(await copy.cursor("g1")).toBe(0)
+    expect(await pull("g1")).toMatchObject({ mode: "full", cursor: 0 })
+    expect(server.requests).toEqual([0, 0])
+  })
+
   it("ignores rows and tombstones of a kind the app does not know", async () => {
     const copy = createChangesCopy<Rows>({
       name: "changes:u1",

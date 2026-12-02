@@ -31,9 +31,13 @@
  * the supported list, so its result is safe as an import key. The loop, from catalog to lock:
  *
  * ```ts
+ * import { expect } from "@std/expect"
+ *
  * // i18n/app/en.json: { "notes.count": { "one": "{count} note", "other": "{count} notes" } }
- * import en from "./i18n/app/en.json" with { type: "json" }
- * import de from "./i18n/app/de.json" with { type: "json" }
+ * // An app imports each one: `import en from "./i18n/app/en.json" with { type: "json" }`.
+ * declare const en: Catalog<"notes.count">
+ * declare const de: Catalog<"notes.count">
+ * declare const header: string | null // the request's `Accept-Language`
  * const language = negotiateLanguage(parseAcceptLanguage(header), ["en", "de"], "en")
  * const { t, dir } = createTranslator<keyof typeof en>({
  *   language,
@@ -120,25 +124,37 @@ export interface Translator<Key extends string> {
   parts(key: Key, values?: MessageValues): MessagePart[]
 }
 
+/** Locales kept per cache; an app uses a handful, so the oldest is dropped past this. */
+const CACHE_LIMIT = 32
 const pluralRulesCache = new Map<string, Intl.PluralRules>()
 const numberFormatCache = new Map<string, Intl.NumberFormat>()
 
-function pluralRules(language: string): Intl.PluralRules {
-  let rules = pluralRulesCache.get(language)
-  if (!rules) {
-    rules = new Intl.PluralRules(language)
-    pluralRulesCache.set(language, rules)
+/**
+ * The cached value for `locale`, made by `make` on a miss. Keyed on the canonical tag, so `en-us`
+ * and `en-US` share one entry; a tag `Intl` rejects keys on itself and `make` throws as before.
+ */
+function cached<T>(cache: Map<string, T>, locale: string, make: (locale: string) => T): T {
+  let key = locale
+  try {
+    key = Intl.getCanonicalLocales(locale)[0] ?? locale
+  } catch {
+    // An invalid tag: `make` reports it.
   }
-  return rules
+  let value = cache.get(key)
+  if (value === undefined) {
+    value = make(key)
+    if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value!)
+    cache.set(key, value)
+  }
+  return value
+}
+
+function pluralRules(language: string): Intl.PluralRules {
+  return cached(pluralRulesCache, language, (locale) => new Intl.PluralRules(locale))
 }
 
 function numberFormat(locale: string): Intl.NumberFormat {
-  let format = numberFormatCache.get(locale)
-  if (!format) {
-    format = new Intl.NumberFormat(locale)
-    numberFormatCache.set(locale, format)
-  }
-  return format
+  return cached(numberFormatCache, locale, (tag) => new Intl.NumberFormat(tag))
 }
 
 /**

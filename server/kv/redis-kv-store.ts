@@ -75,6 +75,7 @@ export class RedisKvStoreClosedError extends Error {
  * unchanged instead of treating the connection as dead.
  */
 export class RedisKvStoreConnectionError extends Error {
+  /** An error that keeps the socket failure as `cause`. */
   constructor(cause: unknown) {
     super("RedisKvStore's connection is no longer usable", { cause })
     this.name = "RedisKvStoreConnectionError"
@@ -97,6 +98,7 @@ export class RedisKvStoreAuthError extends Error {
    */
   readonly code: string
 
+  /** An error with the reply's first word as `code`. */
   constructor(code: string, message: string) {
     super(message)
     this.name = "RedisKvStoreAuthError"
@@ -125,6 +127,18 @@ class SendFailure {
 /** Whether `error` is the `TimeoutError` a {@link COMMAND_TIMEOUT_MS} deadline recorded. */
 function isCommandTimeout(error: unknown): boolean {
   return error instanceof DOMException && error.name === "TimeoutError"
+}
+
+/**
+ * Closes `connection` on a failure path. `Deno.Conn.close()` throws `BadResource` on a socket the
+ * far end already closed; that is swallowed so the error that led here is the one thrown.
+ */
+function closeQuietly(connection: TcpConnection): void {
+  try {
+    connection.close()
+  } catch {
+    // Already gone, which is what closing it was for.
+  }
 }
 
 /**
@@ -283,7 +297,7 @@ export class RedisKvStore {
     let timedOut = false
     const deadline = setTimeout(() => {
       timedOut = true
-      connection.close()
+      closeQuietly(connection)
     }, CONNECT_TIMEOUT_MS)
     let step: "AUTH" | "PING" = "PING"
     try {
@@ -307,7 +321,7 @@ export class RedisKvStore {
       if (timedOut) {
         throw new DOMException(`${step} got no reply in time`, "TimeoutError")
       }
-      connection.close()
+      closeQuietly(connection)
       // Redis error replies name the failure by their first word (`WRONGPASS`, `NOAUTH`). The
       // rethrown errors carry that word only, never the server's text and never the password.
       if (error instanceof RedisError) {
@@ -327,7 +341,7 @@ export class RedisKvStore {
       clearTimeout(deadline)
     }
     if (reply !== "PONG") {
-      connection.close()
+      closeQuietly(connection)
       throw new Error(`Failed to connect to KV: ${reply}`)
     }
     return { connection, client, connectionError }
@@ -391,7 +405,7 @@ export class RedisKvStore {
   async #doReconnect(): Promise<void> {
     const opened = await RedisKvStore.#openConnection(this.hostname, this.port, this.#credentials)
     if (this.#closed) {
-      opened.connection.close()
+      closeQuietly(opened.connection)
       throw new RedisKvStoreClosedError()
     }
     try {

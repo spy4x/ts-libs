@@ -217,15 +217,22 @@ function readRegister(text: string, options: ParseYnabOptions): ParsedHistory {
     }
 
     noteAccount(row.target)
-    const partner = waiting.get(`${item.date}\n${row.target}\n${row.account}\n${-row.amount}`)
+    // JSON keeps the parts apart whatever an account name holds, line breaks included.
+    const partner = waiting.get(JSON.stringify([item.date, row.target, row.account, -row.amount]))
     if (partner && partner.next < partner.rows.length) {
       const other = partner.rows[partner.next++]
       const [out, into] = other.row.amount <= row.amount ? [other.row, row] : [row, other.row]
-      history.transfers[other.index] = transferOf(out, out.account, into.account, options.currency)
+      const transfer = transferOf(out, out.account, into.account, options.currency)
+      // Only the receiving row is a split part: the pair joins its group, with its memo.
+      if (!transfer.groupId && into.item.groupId) {
+        transfer.groupId = into.item.groupId
+        if (into.item.notes) transfer.notes = into.item.notes
+      }
+      history.transfers[other.index] = transfer
       continue
     }
     const [from, to] = row.amount < 0 ? [row.account, row.target] : [row.target, row.account]
-    const key = `${item.date}\n${row.account}\n${row.target}\n${row.amount}`
+    const key = JSON.stringify([item.date, row.account, row.target, row.amount])
     const own = waiting.get(key) ?? { rows: [], next: 0 }
     own.rows.push({ row, index: history.transfers.length })
     waiting.set(key, own)
@@ -274,7 +281,11 @@ function readRow(
   if (category && !category.toLowerCase().startsWith("inflow:")) item.category = category
   if (notes) item.notes = notes
 
-  const row: RegisterRow = { item, account, amount: inflow.value - outflow.value }
+  const amount = inflow.value - outflow.value
+  if (!Number.isSafeInteger(amount)) {
+    return fail("inflow minus outflow is outside the safe amount range")
+  }
+  const row: RegisterRow = { item, account, amount }
   if (split) row.split = { part: split.part, parts: split.parts }
   const target = payee.startsWith(TRANSFER_PREFIX) ? payee.slice(TRANSFER_PREFIX.length).trim() : ""
   if (target) row.target = target
