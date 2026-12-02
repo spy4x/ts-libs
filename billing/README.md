@@ -14,6 +14,12 @@ deno add jsr:@spy4x/billing
 
 Runs on: server.
 
+## Promotion codes
+
+Pass `allowPromotionCodes: true` to `createCheckout` and Stripe Checkout shows a code field. Create
+the codes and their limits (first-time customers only, how many, until when) in Stripe's dashboard,
+under Product catalog, Coupons.
+
 ## Re-read on webhook
 
 Stripe delivers events out of order, `occurredAt` is per second and no ordering, and a delivery
