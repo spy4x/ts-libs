@@ -1,6 +1,7 @@
 import { decodeBase64 } from "@std/encoding"
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import { NotificationSeverity, NtfyClient, ntfyConfigFromEnv, NtfyPriority } from "./ntfy.ts"
 import { createAsciiHeaders } from "./header-safety.ts"
 import type { Sleeper } from "./retry.ts"
@@ -94,25 +95,6 @@ const clientFor = (
   return { client, transport, timer }
 }
 
-/**
- * Runs `fn` with the globals Node and Bun have and Deno's hidden, so the default env reader has to
- * take the `process.env` path. Restored before returning, even when `fn` throws.
- */
-const withNodeLikeHost = <T>(env: Record<string, string>, fn: () => T): T => {
-  const saved = ["Deno", "process"].map((name) =>
-    [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
-  )
-  Object.defineProperty(globalThis, "Deno", { value: undefined, configurable: true })
-  Object.defineProperty(globalThis, "process", { value: { env }, configurable: true })
-  try {
-    return fn()
-  } finally {
-    for (const [name, descriptor] of saved) {
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
-    }
-  }
-}
-
 describe("ntfyConfigFromEnv", () => {
   it("reads URL, topic and token", () => {
     const env: Record<string, string> = { NTFY_URL: BASE_URL, NTFY_TOPIC: TOPIC, NTFY_TOKEN: TOKEN }
@@ -135,7 +117,11 @@ describe("ntfyConfigFromEnv", () => {
 
   it("reads process.env by default on a runtime without Deno", () => {
     const env = { NTFY_URL: BASE_URL, NTFY_TOPIC: TOPIC, NTFY_TOKEN: TOKEN }
-    const config = withNodeLikeHost(env, () => ntfyConfigFromEnv())
+    const config = withProperties(
+      globalThis,
+      { Deno: undefined, process: { env } },
+      () => ntfyConfigFromEnv(),
+    )
     expect(config).toEqual({ baseUrl: BASE_URL, topic: TOPIC, token: TOKEN })
   })
 })
@@ -686,6 +672,25 @@ describe("NtfyClient non-ASCII handling", () => {
     expect(title).toMatch(/^=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?=( =\?UTF-8\?B\?[A-Za-z0-9+/=]+\?=)*$/)
     expect(decodeEncodedWords(title)).toBe(hostileTitle)
     expect(result.ok && result.status === "pushed" && result.title).toBe(title)
+  })
+
+  it("turns NUL, DEL and VT in a title into a space, so no control character arrives", async () => {
+    const { client, transport } = clientFor([{ status: 200 }])
+    await client.push({
+      title: "a\u0000b\u007fc\u000bd",
+      message: "body",
+      severity: NotificationSeverity.Failure,
+    })
+    expect(transport.requests[0].headers.get("Title")).toBe("a b c d")
+  })
+
+  it("encodes an ASCII title that looks like an encoded word, so ntfy shows it as written", async () => {
+    const { client, transport } = clientFor([{ status: 200 }])
+    const literal = "=?UTF-8?B?aGk=?="
+    await client.push({ title: literal, message: "body", severity: NotificationSeverity.Failure })
+    const title = transport.requests[0].headers.get("Title") ?? ""
+    expect(title).not.toBe(literal)
+    expect(decodeEncodedWords(title)).toBe(literal)
   })
 
   it("keeps each encoded word within 75 characters and whole UTF-8 characters", async () => {

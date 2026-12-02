@@ -569,6 +569,13 @@ describe("cleanSessionDevice", () => {
   it("turns an empty hint into no hint", () => {
     expect(cleanSessionDevice({ deviceName: "x", ipHint: "\n" }).ipHint).toBeNull()
   })
+
+  it("trims white space, so a name of only spaces is stored as no name", () => {
+    expect(cleanSessionDevice({ deviceName: "   ", ipHint: "  " }))
+      .toEqual({ deviceName: "", ipHint: null })
+    expect(cleanSessionDevice({ deviceName: "  Firefox on Linux ", ipHint: null }).deviceName)
+      .toBe("Firefox on Linux")
+  })
 })
 
 describe("SessionManager session lists", () => {

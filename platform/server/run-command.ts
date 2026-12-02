@@ -52,9 +52,13 @@ import type { OsSignal } from "./process.ts"
 
 /** What a finished child process reports; the subset of `Deno.CommandOutput` this module reads. */
 export interface RunCommandOutput {
+  /** Whether the process exited with code `0`. */
   success: boolean
+  /** The exit code. */
   code: number
+  /** Everything the process wrote to standard output. */
   stdout: Uint8Array
+  /** Everything the process wrote to standard error. */
   stderr: Uint8Array
   /** The signal that killed the process, or `null` when it exited on its own. */
   signal?: OsSignal | null
@@ -62,10 +66,15 @@ export interface RunCommandOutput {
 
 /** The subset of `Deno.CommandOptions` {@link runCommand} passes to its spawner. */
 export interface SpawnOptions {
+  /** The arguments after the command. */
   args: string[]
+  /** The directory the child runs in; the parent's when unset. */
   cwd?: string
+  /** Variables added to the parent's environment. */
   env?: Record<string, string>
+  /** Standard output is always captured. */
   stdout: "piped"
+  /** Standard error is always captured. */
   stderr: "piped"
   /** Standard input of the child: always passed, `"null"` unless the caller set another. */
   stdin?: RunCommandStdin
@@ -134,6 +143,7 @@ export interface RunCommandResult {
 
 /** The subset of `node:child_process` and `node:os` that {@link nodeSpawner} uses. */
 export interface NodeChildProcess {
+  /** Starts `command` with `args`, as `child_process.spawn` does. */
   spawn(command: string, args: string[], options: {
     cwd?: string
     env: Record<string, string | undefined>

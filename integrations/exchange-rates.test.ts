@@ -516,6 +516,34 @@ describe("createCoinGeckoRates", () => {
     })
   })
 
+  /** A coin map of `count` coins, `C1` to `C<count>`, and its codes. */
+  const manyCoins = (count: number) => {
+    const codes = Array.from({ length: count }, (_, index) => `C${index + 1}`)
+    return { codes, coins: Object.fromEntries(codes.map((code) => [code, code.toLowerCase()])) }
+  }
+
+  it("asks 25 coins against a currency base, one call each", async () => {
+    const { codes, coins } = manyCoins(25)
+    const { calls, fetcher } = stub(() => recorded("coingecko/coin-not-found.json", 404))
+    const source = createCoinGeckoRates({ apiKey: CG_KEY, plan: "demo", coins, fetch: fetcher })
+
+    const day = output(await source.daily("2026-10-30", "USD", [...codes, "EUR"]))
+
+    assertEquals(calls.length, 25)
+    assertEquals(day.missing, [...codes, "EUR"])
+  })
+
+  it("refuses 26 coins against a currency base without sending a request", async () => {
+    const { codes, coins } = manyCoins(26)
+    const { calls, fetcher } = stub(() => recorded("coingecko/coin-not-found.json", 404))
+    const source = createCoinGeckoRates({ apiKey: CG_KEY, plan: "demo", coins, fetch: fetcher })
+
+    const result = await source.daily("2026-10-30", "USD", codes)
+
+    assertEquals(result.success ? null : result.error.code, "invalid-request")
+    assertEquals(calls.length, 0)
+  })
+
   it("reports a date past the plan's history as a plan limit", async () => {
     const { fetcher } = stub(() => recorded("coingecko/past-plan-range.json", 401))
     const source = createCoinGeckoRates({ apiKey: CG_KEY, plan: "demo", fetch: fetcher })
@@ -698,6 +726,29 @@ describe("the checks on a request and its reply", () => {
 
     const price = await withInherited("zzz", 5, () => coinGecko.daily("2026-10-30", "BTC", ["ZZZ"]))
     assertEquals(output(price), { rates: [], missing: ["ZZZ"] })
+  })
+
+  it("times out a fetch that ignores its signal and never answers", async () => {
+    const fetcher = (() => new Promise<Response>(() => {})) as typeof fetch
+    const source = createFrankfurterRates({ fetch: fetcher, timeoutMs: 50 })
+
+    const result = await within(5_000, source.daily("2026-10-30", "EUR", ["USD"]))
+
+    assertEquals(result.success ? null : result.error.code, "timeout")
+  })
+
+  it("releases the body of a reply that arrives after the deadline", async () => {
+    let answer: (response: Response) => void = () => {}
+    let cancelled = false
+    const fetcher = (() => new Promise<Response>((resolve) => answer = resolve)) as typeof fetch
+    const source = createFrankfurterRates({ fetch: fetcher, timeoutMs: 50 })
+
+    const result = await within(5_000, source.daily("2026-10-30", "EUR", ["USD"]))
+    answer(new Response(new ReadableStream({ cancel: () => void (cancelled = true) })))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    assertEquals(result.success ? null : result.error.code, "timeout")
+    assertEquals(cancelled, true)
   })
 
   it("times out a reply whose body stalls after the headers", async () => {

@@ -47,7 +47,11 @@ export class SessionCookie {
   readonly #userIdName: string
   readonly #clock: Clock
 
-  /** @throws {TypeError} When the secret is missing or shorter than 32 characters. */
+  /**
+   * A cookie helper signing with `options.secret`.
+   *
+   * @throws {TypeError} When the secret is missing or shorter than 32 characters.
+   */
   constructor(options: SessionCookieOptions) {
     this.#secret = requireSecret("secret", options.secret)
     // Only the literal `false` turns it off, so a config value that arrives as `"false"`, `0` or

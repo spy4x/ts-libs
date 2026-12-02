@@ -81,6 +81,31 @@ Deno.test("refuses a button, image or footer link with an unsafe scheme", () => 
   }
 })
 
+Deno.test("names the allowed schemes in full when it refuses one", () => {
+  const error = assertThrows(() => button("javascript:alert(1)", "Go"), TypeError)
+  assertEquals(error.message, `button href must use https:, http:, mailto:, got "javascript:"`)
+})
+
+// The mail client decodes a mailto: link's query into headers, so an encoded line break adds one.
+Deno.test("refuses a mailto link with a percent-encoded line break or control character", () => {
+  for (
+    const bad of [
+      "mailto:a@example.com?subject=Hi%0D%0ABcc:victim@example.com",
+      "mailto:a@example.com?subject=Hi%0aBcc:victim@example.com",
+      "mailto:a@example.com?body=%00",
+      "mailto:a@example.com?subject=Hi%C2%85Bcc:victim@example.com",
+      "mailto:a@example.com?subject=Hi%E2%80%A8Bcc:victim@example.com",
+    ]
+  ) {
+    const error = assertThrows(() => button(bad, "Go"), TypeError)
+    assertEquals(
+      error.message,
+      "button href must not percent-encode a control character or line break in a mailto: link",
+    )
+  }
+  assertStringIncludes(button("mailto:a@example.com?subject=Hi%20there", "Go").html, "Hi%20there")
+})
+
 Deno.test("accepts https, http and mailto links", () => {
   for (const ok of ["https://example.com", "http://example.com", "mailto:a@example.com"]) {
     assertStringIncludes(button(ok, "Go").html, ok)

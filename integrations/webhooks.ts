@@ -33,10 +33,15 @@
  * reaches a handler.
  *
  * ```ts
- * const raw = new Uint8Array(await request.arrayBuffer())
- * const result = await verifyWebhookRequest(raw, request.headers, { secret })
- * if (!result.ok) return new Response(null, { status: 401 })
- * const payload = JSON.parse(new TextDecoder().decode(result.body))
+ * declare const secret: string // the secret shared with the sender
+ *
+ * async function handle(request: Request): Promise<Response> {
+ *   const raw = new Uint8Array(await request.arrayBuffer())
+ *   const result = await verifyWebhookRequest(raw, request.headers, { secret })
+ *   if (!result.ok) return new Response(null, { status: 401 })
+ *   const payload = JSON.parse(new TextDecoder().decode(result.body))
+ *   return Response.json({ received: payload.id })
+ * }
  * ```
  *
  * - HMAC-SHA256 over `<timestamp seconds>.<raw body>`, compared with `crypto.subtle.verify` —
@@ -60,6 +65,8 @@
  * them:
  *
  * ```ts
+ * declare const raw: Uint8Array, request: Request, secret: string
+ *
  * const result = await verifyWebhookRequest(raw, request.headers, {
  *   secret,
  *   combinedHeader: {

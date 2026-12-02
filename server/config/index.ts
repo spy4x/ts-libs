@@ -69,7 +69,7 @@
  * that threw gives an empty `issues`.
  *
  * **A root-level check is reported by its own `expected` text, printed verbatim.** A cross-field rule
- * written with `.narrow()` (financy's "`TELEGRAM_WEBHOOK_URL` is required outside dev", checked across
+ * written with `.narrow()` (pursekin's "`TELEGRAM_WEBHOOK_URL` is required outside dev", checked across
  * two fields) fails at no single key, so arktype reports it at the root path, mapped here to the
  * issue's own `expected` text — never `actual`, which is the whole rejected object. Write it as a rule
  * (`TELEGRAM_WEBHOOK_URL is required outside dev`), never built from the value:
@@ -101,7 +101,7 @@
  * })
  *
  * // reads Deno.env; a test injects createEnvReader({...}) instead
- * export const config = loadConfig(configSchema)
+ * const config = loadConfig(configSchema)
  * ```
  *
  * @module

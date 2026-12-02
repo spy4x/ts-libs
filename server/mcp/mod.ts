@@ -46,10 +46,24 @@
  * import { type } from "arktype"
  * import { createMcpHttpHandler, createMcpServer, registerCqrsTools } from "@spy4x/server/mcp"
  * import {
+ *   type AccessTokenVerifier,
  *   createResourceServer,
  *   type ResourceGuardEnv,
  *   type VerifiedAccessToken,
  * } from "@spy4x/server/mcp-oauth"
+ * import type { Command, CommandBus, Query, QueryBus } from "@spy4x/platform/cqrs"
+ *
+ * declare const commands: CommandBus, queries: QueryBus
+ * declare const resource: string, issuer: string, verifier: AccessTokenVerifier
+ * // The app's own message classes.
+ * declare class AddNote implements Command<{ title: string }, string> {
+ *   data: { title: string }
+ *   constructor(data: { title: string })
+ * }
+ * declare class ListNotes implements Query<Record<string, never>, string[]> {
+ *   data: Record<string, never>
+ *   constructor(data: Record<string, never>)
+ * }
  *
  * const server = createMcpServer<VerifiedAccessToken>({ name: "notes", version: "1.0.0" })
  * registerCqrsTools(server, {

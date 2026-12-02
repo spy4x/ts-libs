@@ -109,14 +109,19 @@ export interface ResourceServerOptions {
 
 /** The protected resource metadata document (RFC 9728). */
 export interface ProtectedResourceMetadata {
+  /** The canonical resource URL. */
   resource: string
+  /** The issuer URLs of the authorization servers whose tokens it accepts. */
   authorization_servers: string[]
+  /** `["header"]`: the token goes in the `Authorization` header. */
   bearer_methods_supported: string[]
+  /** The scopes the resource understands, when it names them. */
   scopes_supported?: string[]
 }
 
 /** Hono variables the guard sets. */
 export interface ResourceGuardEnv {
+  /** The variables `c.get` reads. */
   Variables: {
     /** The grant behind the request's access token. */
     oauth: VerifiedAccessToken
@@ -169,10 +174,12 @@ export interface ResourceServer {
  * // The issuer's URL, and `verifier` from its authorization server (or createAccessTokenVerifier).
  * declare const issuer: string, verifier: AccessTokenVerifier
  *
- * const app = new Hono()
+ * // Typed with ResourceGuardEnv, so handlers behind the guard read the grant as `c.var.oauth`.
+ * const app = new Hono<ResourceGuardEnv>()
  * const rs = createResourceServer({ resource: "https://mcp.example.com/mcp", issuer, verifier })
  * app.get(rs.metadataPath, rs.metadataHandler)
  * app.use("/mcp", rs.guard)
+ * app.post("/mcp", (c) => c.json({ client: c.var.oauth.clientId }))
  * ```
  *
  * A request with no token gets `401` and `WWW-Authenticate: Bearer resource_metadata="…"`; one

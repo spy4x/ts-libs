@@ -1,11 +1,13 @@
 /**
- * The integration tier's shared harness, imported as `@integration-testing`.
+ * The shared test harness, imported as `@integration-testing`: the integration tier's services,
+ * and the growth check that unit tests use too.
  *
- * Five jobs, and nothing else belongs here:
+ * Six jobs, and nothing else belongs here:
  *
  * 1. **Addresses.** Where Postgres, MinIO, Garage, Mailpit, the two Redis servers, Radicale
- *    and Stalwart are, from one environment variable each, defaulting to
- *    `infra/compose.integration.yml`. `createStalwartUser` adds a per-run Stalwart login.
+ *    and Stalwart are, from one `TS_LIBS_IT_*` environment variable each, which
+ *    `deno task test:integration` fills from the ports `infra/compose.integration.yml` published.
+ *    `createStalwartUser` adds a per-run Stalwart login.
  * 2. **Failing loudly.** `requireReachable` turns a missing container into a red
  *    test that names the service, the address and the command that starts it.
  * 3. **Isolation.** Unique schema names, key prefixes and recipients, so several
@@ -14,6 +16,9 @@
  *    that needs an actual filesystem, inside the tier's `--allow-write=.volumes` grant.
  * 5. **Speed by growth.** `assertLinearGrowth` checks that code stays linear without a time
  *    budget, so unit tests that guard against slow inputs pass on a loaded machine too.
+ * 6. **Swapped globals.** `withProperties` replaces globals such as `Deno` and `process`, or a
+ *    shared object's methods, for one callback and restores them, so a test that checks which
+ *    runtime a default picks cannot leak its fakes into the next test.
  *
  * It lives in `infra/` because `infra/` is not a workspace member: nothing here is
  * published to JSR and nothing here is reachable from a `@spy4x/*` entry point.
@@ -74,3 +79,5 @@ export {
 export { createScratchFolder, removeScratchFolder } from "./scratch.ts"
 
 export { assertLinearGrowth, type GrowthOptions } from "./growth.ts"
+
+export { withProperties } from "./properties.ts"

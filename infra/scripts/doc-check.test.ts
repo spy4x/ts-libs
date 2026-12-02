@@ -1,7 +1,7 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
-import { filesToCheck, lintFindings } from "./doc-check.ts"
+import { exampleFindings, filesToCheck, lintFindings } from "./doc-check.ts"
 
 const root = "/repo"
 
@@ -48,7 +48,45 @@ describe("lintFindings", () => {
     expect(lintFindings(output, root, ["a/x.ts", "a/fixed.ts"]).passing).toEqual(["a/fixed.ts"])
   })
 
-  it("rejects an error block without a location", () => {
-    expect(() => lintFindings("error[broken]: no location here\n", root, [])).toThrow("location")
+  it("keeps an error block without a location as an error", () => {
+    const { errors } = lintFindings("error[broken]: no location here\n", root, [])
+    expect(errors).toEqual(["error[broken]: no location here"])
+  })
+
+  it("keeps a block that does not start with error[ as an error, and drops the summary", () => {
+    const warning = "Warning Failed resolving types.\n    at file:///cache/x.d.mts:48:46\n\n"
+    const output = `${warning}${block("a/x.ts", 4)}warning[new-rule]: something new\n` +
+      `error: Found 1 documentation lint error.\n`
+    const { errors } = lintFindings(output, root, ["a/x.ts"])
+    expect(errors).toEqual(["warning[new-rule]: something new"])
+  })
+})
+
+describe("exampleFindings", () => {
+  const rootUrl = `file://${root}`
+  /** One error as `deno check --doc-only` prints it, in a code block of `file`. */
+  const diagnostic = (file: string, block = "4-7.ts") =>
+    [
+      "TS2322 [ERROR]: Type 'string' is not assignable to type 'number'.",
+      `const n: number = "x";`,
+      "      ^",
+      `    at ${rootUrl}/${file}#${block}:2:7`,
+      "",
+      "",
+    ].join("\n")
+
+  it("keeps errors in files that are not pending and reports a pending file that passes", () => {
+    const output = `${diagnostic("a/x.ts")}${diagnostic("b/README.md", "5-12.tsx")}` +
+      `Found 2 errors.\n\n` +
+      `error: Type checking failed.\n`
+    const { errors, passing } = exampleFindings(output, rootUrl, ["b/README.md", "c/fixed.ts"])
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toContain(`${rootUrl}/a/x.ts#4-7.ts:2:7`)
+    expect(passing).toEqual(["c/fixed.ts"])
+  })
+
+  it("keeps a message that is no type error as an error", () => {
+    const output = `error: Import 'file:///repo/x/README.md' failed, not found.\n`
+    expect(exampleFindings(output, rootUrl, ["x/README.md"]).errors).toEqual([output.trimEnd()])
   })
 })

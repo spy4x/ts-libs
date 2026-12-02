@@ -14,7 +14,7 @@
  * string and the `fields` record (`fieldErrorsSchema` of `@spy4x/validation`) of an `error` object,
  * each left out when absent or of another shape. Non-string fields are ignored. Any other field
  * (such as `requestId`) is read from `error.body`, the whole parsed body, which a failure keeps
- * unless the body was not JSON. `init.fetch` replaces `globalThis.fetch`, for a test or a wrapped
+ * unless the body was not JSON or was the JSON `null`. `init.fetch` replaces `globalThis.fetch`, for a test or a wrapped
  * `fetch`. Only HTTP answers resolve: a network failure
  * still rejects, and so does a request with no answer within `timeoutMs` (default
  * {@link DEFAULT_TIMEOUT_MS}, 30 seconds; `0` turns it off), with a `TimeoutError`. Wrap the call

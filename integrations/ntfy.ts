@@ -16,6 +16,8 @@
  *    never logged.
  *
  * ```ts
+ * declare const baseUrl: string, topic: string, token: string
+ *
  * const client = new NtfyClient({ baseUrl, topic, token })
  * const result = await client.notifyFailure("backup failed", "3 of 5 repositories failed")
  * ```
@@ -57,7 +59,8 @@
  *
  * - A **title** that is not printable ASCII is sent as RFC 2047 encoded words (`=?UTF-8?B?…?=`,
  *   base64 of its UTF-8, each within 75 characters), which ntfy decodes, so it arrives as written.
- *   Line breaks are folded to spaces first; an ASCII title is sent unchanged.
+ *   Line breaks and other control characters are folded to spaces first; an ASCII title is sent
+ *   unchanged, unless it holds `=?`, which ntfy would decode.
  * - Every **other header value** must be transliterated to printable ASCII. `toAsciiHeaderValue`
  *   maps the characters that matter for readability (`—` → `-`, `"` → `"`, `…` → `...`,
  *   non-breaking space → space) and replaces everything else — Latin-1 accents, Cyrillic, CJK,
@@ -95,14 +98,16 @@ const ENCODED_WORD_BYTES = 45
 /**
  * Prepares a title for the `Title` header, which ntfy decodes as RFC 2047.
  *
- * Each run of HT, LF and CR is folded to one space first. A title that is then printable ASCII is
- * returned as it is. Any other title becomes space-separated `=?UTF-8?B?…?=` encoded words, each
+ * Each run of control characters (HT, LF, CR, NUL, DEL and the rest) is folded to one space
+ * first. A title that is then printable ASCII and holds no `=?`, which ntfy would read as the start
+ * of an encoded word, is returned as it is. Any other title becomes space-separated
+ * `=?UTF-8?B?…?=` encoded words, each
  * within RFC 2047's 75 characters and each holding whole characters, so no word ends inside a
  * multi-byte UTF-8 sequence. ntfy drops the space between two encoded words when it decodes them.
  */
 const encodeTitle = (title: string): string => {
-  const folded = title.replace(/[\t\r\n]+/g, " ")
-  if (/^[\x20-\x7E]*$/.test(folded)) return folded
+  const folded = title.replace(/\p{Cc}+/gu, " ")
+  if (/^[\x20-\x7E]*$/.test(folded) && !folded.includes("=?")) return folded
   const encoder = new TextEncoder()
   const words: string[] = []
   let chunk: number[] = []
@@ -160,8 +165,9 @@ export interface NtfyClientConfig {
 /** One notification to send through {@link NtfyClient.push}. */
 export interface NtfyPush {
   /**
-   * Goes into the `Title` header. Line breaks become spaces; a title that is not printable ASCII
-   * is sent as RFC 2047 encoded words, which ntfy decodes, so non-ASCII survives.
+   * Goes into the `Title` header. Line breaks and other control characters become spaces; a title
+   * that is not printable ASCII, or holds `=?`, is sent as RFC 2047 encoded words, which ntfy
+   * decodes, so it arrives as written.
    */
   title: string
   /** Goes into the body verbatim, so non-ASCII survives. */

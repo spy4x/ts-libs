@@ -28,6 +28,7 @@ import {
 
 /** What a handler gets for one update. */
 export interface TelegramContext {
+  /** The update being handled, as Telegram sent it. */
   update: TelegramUpdate
   /** The chat to answer in. */
   chatId: number
@@ -42,6 +43,7 @@ export interface TelegramContext {
    * the data after `prefix:` (`menu:open` under `menu` gives `open`). Otherwise `""`.
    */
   args: string
+  /** The bot's client, for any call the shortcuts here do not cover. */
   client: TelegramClient
   /** Sends a message to this chat. */
   reply(
@@ -97,6 +99,7 @@ export type TelegramConversationStore = Pick<ICacheStorage, `get` | `set` | `del
 
 /** Construction options for {@link TelegramBot}. */
 export interface TelegramBotOptions {
+  /** The client the bot answers with. */
   client: TelegramClient
   /**
    * The bot's username without `@`. When set, a command addressed to another bot
@@ -125,6 +128,16 @@ type SavedState = typeof savedState.infer
  * addressed to another bot (`/start@other_bot`) reaches no handler at all.
  *
  * ```ts
+ * import type {
+ *   TelegramClient,
+ *   TelegramConversationStore,
+ *   TelegramInlineKeyboard,
+ *   TelegramUpdate,
+ * } from "@spy4x/integrations/telegram"
+ *
+ * declare const client: TelegramClient, store: TelegramConversationStore
+ * declare const menu: TelegramInlineKeyboard, update: TelegramUpdate
+ *
  * const bot = new TelegramBot({ client, conversations: { store } })
  *   .command(`start`, (ctx) => ctx.reply(`Hi`, { reply_markup: menu }))
  *   .callback(`menu`, (ctx) => ctx.reply(`You chose ${ctx.args}`))
@@ -142,6 +155,7 @@ export class TelegramBot {
   /** The last queued update of each person in each chat, by state key. */
   readonly #queues = new Map<string, Promise<void>>()
 
+  /** Makes a bot with no handlers; add them with `command`, `callback` and `conversation`. */
   constructor(options: TelegramBotOptions) {
     this.#client = options.client
     this.#username = options.username?.toLowerCase()
@@ -424,6 +438,7 @@ export function createTelegramWebhookHandler(
 
 /** Options of {@link pollTelegramUpdates}. */
 export interface TelegramPollingOptions {
+  /** The client that asks Telegram for updates. */
   client: TelegramClient
   /** Receives every valid update, in order, one at a time. */
   onUpdate: (update: TelegramUpdate) => unknown | Promise<unknown>

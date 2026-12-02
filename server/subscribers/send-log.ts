@@ -7,6 +7,7 @@
 export interface SendLogEntry {
   /** The id the app gave the issue, such as a post slug. */
   issue: string
+  /** The mail's subject line. */
   subject: string
   /** When the send was claimed, before the first mail went out. */
   startedAt: Date
@@ -31,18 +32,23 @@ export interface SendLogEntry {
 
 /** The input of {@link SendLog.start}. */
 export interface StartSendInput {
+  /** The id the app gave the issue. */
   issue: string
+  /** The mail's subject line. */
   subject: string
   /** The marks of everyone on the list now, under the current secret. */
   audience: readonly string[]
+  /** When the send starts. */
   at: Date
 }
 
 /** The input of {@link SendLog.finish}. */
 export interface FinishSendInput {
+  /** The id the app gave the issue. */
   issue: string
   /** How many mails failed in this run. Zero closes the issue. */
   failed: number
+  /** When the run finished. */
   at: Date
 }
 

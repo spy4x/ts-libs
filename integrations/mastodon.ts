@@ -20,13 +20,26 @@
  * - **Answers are checked.** Bodies are read under a byte cap and validated with arktype.
  *   `instanceUrl` must be a bare `https` origin, and a status `url` that is not `https` is refused.
  * - **The instance must be public.** Without a caller's `fetch`, both functions first check that
- *   the instance's host resolves only to public addresses, so a mistyped or hostile
- *   `instanceUrl` cannot reach a private network. A caller that passes `fetch` owns that check.
+ *   the instance's host resolves only to public addresses, so a mistyped `instanceUrl` or one
+ *   that names a private host cannot reach a private network. A caller that passes `fetch` owns
+ *   that check.
+ * - **The check does not stop DNS rebinding.** The request that follows hands the host name to
+ *   `fetch`, which looks it up again, and the platform `fetch` cannot be pinned to the address
+ *   that was checked. A host whose DNS answers a public address first and a private one second
+ *   passes the check, and the connection goes to the private address and port. The TLS
+ *   certificate check then refuses it, so no request or token is sent, unless the private host
+ *   shows a certificate valid for the name or certificate checks are off. The connection alone
+ *   still lets someone probe which internal ports are open. An app that takes `instanceUrl` from
+ *   its users runs with Deno's `--deny-net` list (`denyNetFlag()` from `@spy4x/net/url-policy`,
+ *   which leaves `0.0.0.0` open; "The second lookup, and how to close it" in
+ *   `@spy4x/net/safe-fetch`) or sends these requests through an egress proxy.
  * - `429` is waited out with `Retry-After`, up to 30 s; three attempts at most. Both functions
  *   answer `{ success, output, error }` and never throw.
  *
  * @example
  * ```ts
+ * declare const accessToken: string, postId: string
+ *
  * const posted = await postMastodonStatus({
  *   instanceUrl: "https://mastodon.social",
  *   accessToken,
@@ -40,7 +53,7 @@
  */
 
 import { type } from "arktype"
-import { validatePublicUrl } from "@spy4x/net/url-policy"
+import { checkPublicOrigin } from "./_public-host.ts"
 import {
   createJsonTransport,
   failure,
@@ -160,26 +173,16 @@ const prepare = (options: MastodonClientOptions, token: unknown, required: boole
 /**
  * Without a caller's `fetch`, refuses an instance whose host is not a public address, so an
  * operator-entered `instanceUrl` cannot reach a private network. The DNS lookup gets the request
- * timeout. A caller that passes `fetch` owns this check. Returns why it failed, or `undefined`.
+ * timeout. A caller that passes `fetch` owns this check. It does not stop DNS rebinding: see the
+ * module doc. Returns why it failed, or `undefined`.
  */
-const checkPublicHost = async (
+const checkPublicHost = (
   origin: string,
   options: MastodonClientOptions,
-): Promise<string | undefined> => {
-  if (options.fetch !== undefined) return undefined
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("timed out")), options.requestTimeoutMs ?? 30_000)
-  })
-  try {
-    await Promise.race([validatePublicUrl(origin, { allowHttp: false }), deadline])
-    return undefined
-  } catch {
-    return "invalid options: instanceUrl must be a public address that resolves in time"
-  } finally {
-    clearTimeout(timer)
-  }
-}
+): Promise<string | undefined> =>
+  options.fetch !== undefined
+    ? Promise.resolve(undefined)
+    : checkPublicOrigin(origin, "instanceUrl", options.requestTimeoutMs ?? 30_000)
 
 const headersFor = (token: string | undefined): Headers => {
   const headers = new Headers({ Accept: "application/json" })
@@ -199,8 +202,6 @@ export const postMastodonStatus = async (
 ): Promise<MastodonPostResult> => {
   const prepared = prepare(options, options?.accessToken, true)
   if (typeof prepared === "string") return failure(prepared)
-  const hostError = await checkPublicHost(prepared.origin, options)
-  if (hostError !== undefined) return failure(hostError)
   const input = PostInput({
     status: options.status,
     idempotencyKey: options.idempotencyKey,
@@ -208,6 +209,8 @@ export const postMastodonStatus = async (
     ...(options.visibility === undefined ? {} : { visibility: options.visibility }),
   })
   if (input instanceof type.errors) return failure(`invalid status: ${input.summary}`)
+  const hostError = await checkPublicHost(prepared.origin, options)
+  if (hostError !== undefined) return failure(hostError)
 
   const headers = headersFor(options.accessToken)
   headers.set("Content-Type", "application/json")

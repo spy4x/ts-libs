@@ -1,11 +1,10 @@
 /**
  * Wire protocol for a hint-only socket.
  *
- * Originally (ADR 001) the socket was a hint lane and nothing here could mutate anything. ADR 002
- * (both ADRs are spy4x/seed's, `docs/decisions/001-*.md` and `002-realtime-transport-and-sync.md`)
- * moves every non-auth call onto the socket, so the protocol now carries request and response
- * frames. It still does not dispatch, validate a payload or authorize: the envelope is the
- * library's, the meaning of `name` and `payload` is the host's.
+ * Originally the socket was a hint lane and nothing here could mutate anything. Every call but
+ * sign-in now goes over the socket too, so the protocol carries request and response frames. It
+ * still does not dispatch, validate a payload or authorize: the envelope is the library's, the
+ * meaning of `name` and `payload` is the host's.
  *
  * Two rules follow, and both are visible in the shapes below:
  *
@@ -70,9 +69,11 @@ import {
 } from "@spy4x/validation"
 import {
   errorExtras,
+  isReceivableReason,
   REALTIME_ERROR_CODES,
   type RealtimeErrorCode,
   type RealtimeRequestErrorOptions,
+  REASON_MAX_LENGTH,
 } from "./errors.ts"
 
 /** A client liveness frame. */
@@ -270,7 +271,7 @@ export const serverMessageSchema: Type<ServerMessage> = type({
     code: type.enumerated(...REALTIME_ERROR_CODES),
     message: errorMessageSchema,
     "details?": "unknown",
-    "reason?": "string <= 128",
+    "reason?": type.string.atMostLength(REASON_MAX_LENGTH),
     "fields?": fieldErrorsSchema,
   }),
 )
@@ -430,6 +431,10 @@ export function isChangeHint(message: WireMessage): message is ServerHintMessage
  * `decode` treats an unparsable frame, and a frame that is not one of the known kinds, as a
  * rejection with a reason string — the caller drops it and counts it. A transport that guesses at a
  * malformed frame is a transport that can act on it.
+ *
+ * One exception: a `server.error` frame whose `reason` or `fields` is malformed (a `reason` that is
+ * empty or over 128 characters included) is kept without that detail, so the call still gets its
+ * code and message instead of waiting for its timeout.
  */
 export function createJsonCodec(): MessageCodec {
   return {
@@ -466,8 +471,6 @@ export function createJsonCodec(): MessageCodec {
   }
 }
 
-const errorReasonSchema = type("0 < string <= 128")
-
 /**
  * A received `server.error` frame without the `reason` or `fields` that break the protocol (an
  * empty `reason` included), so a malformed detail costs only that detail: dropping the whole frame
@@ -477,7 +480,7 @@ function withoutBadErrorExtras(json: unknown): unknown {
   if (typeof json !== "object" || json === null || Array.isArray(json)) return json
   const frame: Record<string, unknown> = { ...json }
   if (frame.kind !== "server.error") return json
-  if ("reason" in frame && !errorReasonSchema.allows(frame.reason)) delete frame.reason
+  if ("reason" in frame && !isReceivableReason(frame.reason)) delete frame.reason
   if ("fields" in frame && !fieldErrorsSchema.allows(frame.fields)) delete frame.fields
   return frame
 }

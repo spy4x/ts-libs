@@ -93,6 +93,7 @@ export interface DkimBodyCoverage {
 
 /** Outcome of {@link verifyDkim}. A malformed message returns, it does not throw. */
 export interface DkimVerificationResult {
+  /** Whether a signature on the message verified. */
   valid: boolean
   /** Present when `valid` is false; a stable, human-readable diagnosis. */
   reason?: string
@@ -121,6 +122,7 @@ export interface DkimVerificationResult {
  * {@link fetchDkimPublicKey} does before parsing.
  */
 export interface DnsTxtResolver {
+  /** The TXT records at `name`, each as the strings it is split into. */
   resolveTxt: (name: string) => Promise<string[][]>
 }
 
@@ -195,5 +197,6 @@ export const MIN_RSA_KEY_BITS = 1024
 
 /** Thrown for a malformed DKIM-Signature header or DNS key record. */
 export class DkimParseError extends Error {
+  /** Always `"DkimParseError"`, so a caught error can be told apart by name. */
   override name = "DkimParseError"
 }

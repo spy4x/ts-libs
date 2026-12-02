@@ -26,13 +26,17 @@ const CANNED_ACLS = new Set([
 
 /** Credentials for one presign. `sessionToken` is required for STS-issued keys. */
 export interface PresignCredentials {
+  /** The access key id. */
   accessKeyId: string
+  /** The secret access key, used to derive the signing key. */
   secretAccessKey: string
+  /** The session token of temporary credentials. */
   sessionToken?: string
 }
 
 /** Everything SigV4 needs to describe the request being signed. */
 export interface PresignRequest {
+  /** The HTTP method the URL is good for. */
   method: "GET" | "PUT" | "POST" | "HEAD" | "DELETE"
   /**
    * Full endpoint origin, e.g. `https://s3.eu-central-1.amazonaws.com`, or
@@ -46,8 +50,11 @@ export interface PresignRequest {
    * signature covers, so it must match the URL exactly.
    */
   key: string
+  /** The region the signature is scoped to. */
   region: string
+  /** The credentials that sign the request. */
   credentials: PresignCredentials
+  /** Lifetime of the URL in seconds. */
   expiresIn: number
   /** `Date` of the signature. Injected so a test can pin the signature. */
   now: Date

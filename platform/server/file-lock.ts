@@ -24,10 +24,12 @@ export enum LockState {
 
 /** Raised when another holder owns the lock. */
 export class LockUnavailableError extends Error {
+  /** Always `"LockUnavailableError"`. */
   override readonly name = "LockUnavailableError"
   /** The path whose lock was contended. */
   readonly path: string
 
+  /** Builds the error for `path`, naming the `holder` that owns it when known. */
   constructor(path: string, holder = "another process") {
     super(`another instance is running for ${path} (lock held by ${holder})`)
     this.path = path
@@ -43,10 +45,12 @@ export class LockUnavailableError extends Error {
  * hang forever.
  */
 export class FileLockWaitError extends Error {
+  /** Always `"FileLockWaitError"`. */
   override readonly name = "FileLockWaitError"
   /** The path of the lock that was waited for. */
   readonly path: string
 
+  /** Builds the error for the lock at `path`, which was waited for `waitMs` milliseconds. */
   constructor(path: string, waitMs: number) {
     super(
       `runExclusive on ${path} waited ${waitMs} ms for an earlier runExclusive on the same ` +
@@ -70,6 +74,7 @@ const MAX_TIMER_MS = 2_147_483_647
 
 /** Options for {@link FileLock}. */
 export interface FileLockOptions {
+  /** The file system the lock file lives on. */
   fs: FileSystemPort
   /** Path of the lock file itself, e.g. `<dir>/.job.lock`. */
   path: string
@@ -97,6 +102,11 @@ export class FileLock {
   /** The lock attempt in progress, shared by every caller that arrives while it runs. */
   #taking: Promise<boolean> | null = null
 
+  /**
+   * Creates the lock, not yet taken.
+   *
+   * @throws {RangeError} When `options.waitMs` is `NaN` or negative.
+   */
   constructor(options: FileLockOptions) {
     this.#fs = options.fs
     this.#path = options.path
@@ -107,10 +117,12 @@ export class FileLock {
     this.#waitMs = waitMs
   }
 
+  /** The path of the lock file. */
   get path(): string {
     return this.#path
   }
 
+  /** Whether this instance holds the lock now. */
   get state(): LockState {
     return this.#handle === null ? LockState.Free : LockState.Owned
   }

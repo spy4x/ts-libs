@@ -30,9 +30,11 @@ import {
 
 /** A word on a PDF line. */
 export interface PdfWord {
+  /** The word's text. */
   text: string
   /** Its left edge, in PDF points from the left of the page. */
   x: number
+  /** Its width, in PDF points. */
   width: number
 }
 
@@ -47,6 +49,7 @@ export interface PdfLine {
   page: number
   /** Its baseline, in PDF points from the bottom of the page. */
   y: number
+  /** The line's words, left to right. */
   words: PdfWord[]
   /** The words joined by single spaces. */
   text: string
@@ -54,7 +57,9 @@ export interface PdfLine {
 
 /** One page's lines, top to bottom. */
 export interface PdfPage {
+  /** The 1-based page number. */
   page: number
+  /** The page's lines, top to bottom. */
   lines: PdfLine[]
 }
 
@@ -87,7 +92,9 @@ export type PdfRefusalCode =
 
 /** A refused file, with a message a person can act on. */
 export interface PdfRefusal {
+  /** Why the file was refused. */
   code: PdfRefusalCode
+  /** What happened and what to do, for the person who uploaded the file. */
   message: string
 }
 
@@ -331,12 +338,12 @@ export function parsePdfStatement(
     // A page break ends a description.
     wrap = null
     for (const line of lines) {
-      if (layout.openingBalanceLabel && holdsWords(line, layout.openingBalanceLabel)) {
+      if (layout.openingBalanceLabel && statesBalance(line, layout.openingBalanceLabel)) {
         opening ??= line
         wrap = null
         continue
       }
-      if (layout.closingBalanceLabel && holdsWords(line, layout.closingBalanceLabel)) {
+      if (layout.closingBalanceLabel && statesBalance(line, layout.closingBalanceLabel)) {
         closing = line
         wrap = null
         continue
@@ -387,9 +394,12 @@ export function parsePdfStatement(
   return statement
 }
 
-/** Whether `line` holds `label`'s words, one after another. */
-function holdsWords(line: PdfLine, label: string): boolean {
-  return ` ${line.text} `.includes(` ${label} `)
+/**
+ * Whether `line` states a balance under `label`: the label's words start the line. A row starts
+ * with its date, so one whose memo holds the label, such as `"Opening balance fee"`, stays a row.
+ */
+function statesBalance(line: PdfLine, label: string): boolean {
+  return `${line.text} `.startsWith(`${label} `)
 }
 
 /** The amount the last one to three words of `words` write, longest first; null when none. */

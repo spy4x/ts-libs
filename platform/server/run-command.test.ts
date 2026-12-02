@@ -3,6 +3,7 @@
 import { describe, it } from "@std/testing/bdd"
 import { FakeTime } from "@std/testing/time"
 import { expect } from "@std/expect"
+import { withProperties } from "@integration-testing"
 
 import type { OsSignal } from "./process.ts"
 import {
@@ -443,15 +444,13 @@ describe("runCommand without an injected spawner", () => {
         return Promise.resolve({ success: true, code: 0, ...bytes("from deno", "") })
       }
     }
-    const saved = Object.getOwnPropertyDescriptor(Deno, "Command")!
-    Object.defineProperty(Deno, "Command", { value: FakeCommand, configurable: true })
-    let result
-    try {
-      result = runCommand(["tool", "a"])
-    } finally {
-      Object.defineProperty(Deno, "Command", saved)
-    }
-    expect(await result).toMatchObject({ success: true, stdout: "from deno" })
+    // The fake stays in place until the run settles, not only until `runCommand` returns.
+    const result = await withProperties(
+      Deno,
+      { Command: FakeCommand },
+      () => runCommand(["tool", "a"]),
+    )
+    expect(result).toMatchObject({ success: true, stdout: "from deno" })
     expect(built).toEqual([{ command: "tool", args: ["a"] }])
   })
 })

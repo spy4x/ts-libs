@@ -13,6 +13,12 @@
  * `CommandBus` from `@spy4x/platform/cqrs`:
  *
  * ```ts
+ * import type { CommandBus } from "@spy4x/platform/cqrs"
+ * import type { Sql } from "@spy4x/server/db"
+ * import { createIdempotencyMiddleware, PostgresIdempotencyStore } from "@spy4x/server/idempotency"
+ *
+ * declare const bus: CommandBus, sql: Sql
+ *
  * bus.use(createIdempotencyMiddleware({ store: new PostgresIdempotencyStore(sql) }))
  * ```
  *

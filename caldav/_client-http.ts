@@ -293,7 +293,8 @@ export async function send(settings: Settings, call: Call, exchange: Exchange): 
 
 /**
  * Run one public call: one deadline for all its requests, failures turned into results. When the
- * caller's `signal` aborts, before or during the call, the call rejects with its reason instead.
+ * caller's `signal` aborts, before or during the call, the call rejects with its reason instead,
+ * unless the call had already timed out: then it returns `Timeout`.
  */
 export async function run<T>(
   timeoutMs: number,
@@ -309,10 +310,16 @@ export async function run<T>(
   const joined = signal === undefined
     ? controller.signal
     : AbortSignal.any([controller.signal, signal])
+  const deadline = Date.now() + timeoutMs
   try {
-    const output = await work({ signal: joined, caller: signal, deadline: Date.now() + timeoutMs })
+    const output = await work({ signal: joined, caller: signal, deadline })
     return { success: true, output, error: null }
   } catch (cause) {
+    // The call's own timeout wins over a caller abort that lands a moment after it: the timer or
+    // the body reader's deadline ended the call first.
+    const timedOut = cause instanceof CallFailure && cause.error.code === CalDavErrorCode.Timeout &&
+      (controller.signal.aborted || Date.now() >= deadline)
+    if (timedOut) return { success: false, output: null, error: cause.error }
     signal?.throwIfAborted()
     if (cause instanceof CallFailure) return { success: false, output: null, error: cause.error }
     throw cause

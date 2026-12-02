@@ -13,7 +13,9 @@ import type { JsonSchemaObject, McpServer } from "./server.ts"
 interface McpCqrsToolBase {
   /** The tool's name in `tools/list` and `tools/call`. */
   name: string
+  /** A human-readable name for clients that show one. */
   title?: string
+  /** What the tool does, for the model. */
   description: string
   /**
    * Validates `arguments` before anything is dispatched. Its input side, as JSON Schema, is the
@@ -22,18 +24,23 @@ interface McpCqrsToolBase {
   input: Type<unknown>
   /** A scope the caller must hold, or the call is refused before validation and dispatch. */
   scope?: string
+  /** MCP tool annotations, such as `readOnlyHint`, passed through to `tools/list`. */
   annotations?: Record<string, unknown>
 }
 
 /** A tool that sends one command class through the command bus. */
 export interface McpCommandTool extends McpCqrsToolBase {
+  /** The command class the tool sends, built from the validated arguments. */
   command: CommandConstructor<Command<unknown, unknown>>
+  /** Never set on a command tool. */
   query?: never
 }
 
 /** A tool that sends one query class through the query bus. */
 export interface McpQueryTool extends McpCqrsToolBase {
+  /** The query class the tool sends, built from the validated arguments. */
   query: QueryConstructor<Query<unknown, unknown>>
+  /** Never set on a query tool. */
   command?: never
 }
 
@@ -67,12 +74,18 @@ export interface McpCqrsOptions<C> {
  * does not run. The handler's value is the result; its thrown error's message is the error text.
  *
  * @throws {Error} At registration, when a tool names both or neither of `command` and `query`, the
- * bus it needs or the `scopes` function is missing, or its `input` has no JSON Schema object form
- * (a non-object type, or a `Date` or other value JSON cannot carry).
+ * bus it needs or the `scopes` function is missing, its `input` has no JSON Schema object form
+ * (a non-object type, or a `Date` or other value JSON cannot carry), or its name appears twice in
+ * the list. These checks run on the whole list before any tool is registered, so such a tool
+ * leaves the server without any of the list. A name the server already has is found only when it
+ * is registered: the server then throws, and the tools before it in the list stay registered.
  */
 export function registerCqrsTools<C>(server: McpServer<C>, options: McpCqrsOptions<C>): void {
-  for (const tool of options.tools) {
-    const { name, input, scope } = tool
+  const names = new Set<string>()
+  const checked = options.tools.map((tool) => {
+    const { name, scope } = tool
+    if (names.has(name)) throw new Error(`Tool ${name}: listed twice`)
+    names.add(name)
     if ((tool.command === undefined) === (tool.query === undefined)) {
       throw new Error(`Tool ${name}: name exactly one of command and query`)
     }
@@ -81,17 +94,21 @@ export function registerCqrsTools<C>(server: McpServer<C>, options: McpCqrsOptio
     if (scope !== undefined && !options.scopes) {
       throw new Error(`Tool ${name}: has a scope, but no scopes function is given`)
     }
+    return { tool, bus, inputSchema: inputSchemaOf(name, tool.input) }
+  })
+  const scopes = options.scopes
+  for (const { tool, bus, inputSchema } of checked) {
+    const { name, input, scope } = tool
     const Message = (tool.command ?? tool.query) as new (data: unknown) => Command<
       unknown,
       unknown
     >
-    const scopes = options.scopes
 
     server.tool({
       name,
       ...(tool.title === undefined ? {} : { title: tool.title }),
       description: tool.description,
-      inputSchema: inputSchemaOf(name, input),
+      inputSchema,
       ...(tool.annotations === undefined ? {} : { annotations: tool.annotations }),
     }, async (args, context) => {
       if (scope !== undefined) {

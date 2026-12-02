@@ -85,6 +85,12 @@ describe("renderMarkdown: links", () => {
     expect(html("[a](/about)")).not.toContain("rel=")
   })
 
+  it("adds rel noopener noreferrer to a backslash start a browser reads as another host", () => {
+    for (const href of ["/\\\\example.com", "\\\\\\\\example.com"]) {
+      expect(html(`[a](${href})`)).toContain(`rel="noopener noreferrer"`)
+    }
+  })
+
   it("escapes a title that tries to open a second attribute", () => {
     const out = html(`[a](/x "t\\" onmouseover=\\"alert(1)")`)
     expect(out).toContain(`title="t&quot; onmouseover=&quot;alert(1)"`)
@@ -142,6 +148,10 @@ describe("renderMarkdown: images", () => {
     expect(out).not.toContain(`" onload="`)
   })
 
+  it("keeps an entity in a code span or after a backslash literal in the alt text", () => {
+    expect(html("![`&eacute;` \\&amp;](/a.png)")).toContain(`alt="&amp;eacute; &amp;amp;"`)
+  })
+
   it("turns a data: or javascript: image into its alt text", () => {
     expect(html("![pic](data:image/svg+xml;base64,PHN2Zz4=)")).toBe("<p>pic</p>\n")
     expect(html("![pic](javascript:alert(1))")).toBe("<p>pic</p>\n")
@@ -191,6 +201,17 @@ describe("renderMarkdown: headings", () => {
     const { html: out, headings } = renderMarkdown("## &amp;eacute; &amp;#60;b>")
     expect(headings[0].text).toBe("&eacute; &#60;b>")
     expect(out).toContain("&amp;eacute; &amp;#60;b&gt;</h2>")
+  })
+
+  it("reads a reference to no character as U+FFFD in the heading text, never NUL or a half pair", () => {
+    const { headings } = renderMarkdown("## *a&#0;b&#xD800;c&#57343;d&#x110000;e*")
+    expect(headings[0].text).toBe("a�b�c�d�e")
+  })
+
+  it("keeps entities in a code span or after a backslash as written in the heading text", () => {
+    const { html: out, headings } = renderMarkdown("## `&eacute;` and \\&copy;")
+    expect(headings[0].text).toBe("&eacute; and &copy;")
+    expect(out).toContain("<code>&amp;eacute;</code> and &amp;copy;</h2>")
   })
 
   it("prefixes every heading id with idPrefix, in the HTML and in headings", () => {
@@ -370,5 +391,16 @@ describe("renderMarkdown: task lists", () => {
         `<li><input aria-label="Not done" disabled="" type="checkbox"> Write the post</li>\n` +
         `</ul>\n`,
     )
+  })
+
+  it("names each box by its state in renderMarkdownSegments too", () => {
+    const { segments } = renderMarkdownSegments("- [x] Ship it\n- [ ] Write the post\n")
+    expect(segments).toEqual([{
+      kind: "html",
+      html: `<ul>\n` +
+        `<li><input checked="" aria-label="Done" disabled="" type="checkbox"> Ship it</li>\n` +
+        `<li><input aria-label="Not done" disabled="" type="checkbox"> Write the post</li>\n` +
+        `</ul>\n`,
+    }])
   })
 })

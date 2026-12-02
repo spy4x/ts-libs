@@ -28,6 +28,7 @@ import {
   assertStrictEquals,
 } from "@std/assert"
 import { fromFileUrl } from "@std/path"
+import { withProperties } from "@integration-testing"
 import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import {
   type AppliedMigration,
@@ -285,22 +286,20 @@ Deno.test("@spy4x/server/db exports the same fileMigrationReader as its /migrate
 
 Deno.test("fileMigrationReader throws when the folder disappears while it is being listed", async () => {
   // The folder exists until it is listed: the listing finds nothing because it is gone.
-  const { exists, readDir } = runtimeFileSystem
   let listed = false
-  runtimeFileSystem.exists = () => Promise.resolve(!listed)
-  runtimeFileSystem.readDir = () => {
-    listed = true
-    return Promise.resolve([])
+  const fakes = {
+    exists: () => Promise.resolve(!listed),
+    readDir: () => {
+      listed = true
+      return Promise.resolve([])
+    },
   }
-  try {
-    await assertRejects(
+  await withProperties(runtimeFileSystem, fakes, () =>
+    assertRejects(
       () => fileMigrationReader.list("/srv/app/migrations"),
       Error,
       "Migrations folder not found",
-    )
-  } finally {
-    Object.assign(runtimeFileSystem, { exists, readDir })
-  }
+    ))
 })
 
 Deno.test("fileMigrationReader throws for a missing migration file", async () => {

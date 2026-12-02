@@ -162,7 +162,7 @@ const PLAIN_FORMS: Array<[string, NotesServiceFactory]> = [
  * the root client: it sees committed rows only, and it is not expected to follow.
  */
 const EXTENDING_FORMS: Array<[string, NotesServiceFactory]> = [
-  // financy's shape: every table there is written this way.
+  // pursekin's shape: every table there is written this way.
   ["a spread class field", (sql, cache) => {
     class SpreadService extends DbServiceBase {
       notes = {

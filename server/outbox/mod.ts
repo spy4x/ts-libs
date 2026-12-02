@@ -41,6 +41,16 @@
  *
  * ```ts
  * import { nextCronRun } from "@spy4x/time/cron"
+ * import type { Sql } from "@spy4x/server/db"
+ * import {
+ *   ensureScheduledOutboxEvent,
+ *   OutboxProcessor,
+ *   type OutboxPublisher,
+ *   type OutboxRepository,
+ * } from "@spy4x/server/outbox"
+ *
+ * declare const sql: Sql, repository: OutboxRepository, publisher: OutboxPublisher
+ * declare const JOB_ID: string // the app's fixed id for this job
  *
  * const NIGHTLY = "0 3 * * *"
  * const job = { eventKind: "outbox.cleanup", aggregateType: "job", aggregateId: JOB_ID }
@@ -199,6 +209,17 @@
  * own keys count as handlers, so a row whose kind is `toString` has none.
  *
  * ```ts
+ * import type { Sql } from "@spy4x/server/db"
+ * import {
+ *   JobPublisher,
+ *   OutboxProcessor,
+ *   type OutboxPublisher,
+ *   type OutboxRepository,
+ * } from "@spy4x/server/outbox"
+ *
+ * declare const sql: Sql, repository: OutboxRepository, changeNotifier: OutboxPublisher
+ * declare function removeOldRows(sql: Sql): Promise<void>
+ *
  * const publisher = new JobPublisher({
  *   aggregateType: "job",
  *   handlers: { "outbox.cleanup": () => removeOldRows(sql) },
@@ -218,6 +239,20 @@
  * message, and then throws naming the failed steps so the processor retries.
  *
  * ```ts
+ * import type { Sql } from "@spy4x/server/db"
+ * import {
+ *   attemptFailureLine,
+ *   JobPublisher,
+ *   OutboxProcessor,
+ *   type OutboxPublisher,
+ *   type PostgresOutboxRepository,
+ *   stepsJob,
+ * } from "@spy4x/server/outbox"
+ *
+ * declare const sql: Sql, repository: PostgresOutboxRepository, changeNotifier: OutboxPublisher
+ * declare function removeExpiredSessions(sql: Sql): Promise<void>
+ * declare function log(line: string): void
+ *
  * const processor = new OutboxProcessor(
  *   repository,
  *   new JobPublisher({

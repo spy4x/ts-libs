@@ -20,6 +20,9 @@
  *
  * ```ts
  * import { patchTodo, readTodo, TodoStatus } from "@spy4x/time/ical-tasks"
+ * import type { IcalComponent } from "@spy4x/time/ical"
+ *
+ * declare const root: IcalComponent // from `parseIcal`
  *
  * const todo = readTodo(root) // summary, status, due, relatedTo (PARENT by default), sortOrder, alarms…
  * const result = patchTodo(root, { status: TodoStatus.Completed, priority: null }, {
@@ -83,6 +86,9 @@
  *
  * ```ts
  * import { completeTodo, CompleteTodoKind } from "@spy4x/time/ical-tasks"
+ * import type { IcalComponent } from "@spy4x/time/ical"
+ *
+ * declare const root: IcalComponent // from `parseIcal`
  *
  * const done = completeTodo(root, { now: new Date(), timeZone: "Europe/Berlin" })
  * if (!done.success) throw new Error(done.error.message) // root is unchanged
@@ -93,4 +99,6 @@
  */
 
 export * from "./ical-tasks-todo.ts"
+export { findMaster, readEvent, readTodo } from "./ical-tasks-read.ts"
+export * from "./ical-tasks-patch.ts"
 export * from "./ical-tasks-complete.ts"

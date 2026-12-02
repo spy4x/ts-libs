@@ -100,21 +100,25 @@ export interface ServerWebSocket extends EventTarget {
   send(data: string | ArrayBuffer | Uint8Array): void
   /** Starts the closing handshake. */
   close(code?: number, reason?: string): void
+  /** Listens for `open`, `message`, `close` or `error`, typed by the event name. */
   addEventListener<K extends keyof WebSocketEventMap>(
     type: K,
     listener: (event: WebSocketEventMap[K]) => void,
     options?: boolean | AddEventListenerOptions,
   ): void
+  /** Listens for any event by name. */
   addEventListener(
     type: string,
     listener: EventListenerOrEventListenerObject | null,
     options?: boolean | AddEventListenerOptions,
   ): void
+  /** Removes a listener added for `open`, `message`, `close` or `error`. */
   removeEventListener<K extends keyof WebSocketEventMap>(
     type: K,
     listener: (event: WebSocketEventMap[K]) => void,
     options?: boolean | EventListenerOptions,
   ): void
+  /** Removes a listener added for any event by name. */
   removeEventListener(
     type: string,
     listener: EventListenerOrEventListenerObject | null,
@@ -124,7 +128,9 @@ export interface ServerWebSocket extends EventTarget {
 
 /** What {@link upgradeWebSocket} returns: the socket, and the response the handler must return. */
 export interface WebSocketUpgrade {
+  /** The socket, connecting until the handler returns `response`. */
   socket: ServerWebSocket
+  /** The `101 Switching Protocols` response the handler must return. */
   response: Response
 }
 

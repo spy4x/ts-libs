@@ -45,8 +45,11 @@ export interface SessionRecord {
   userId: number
   /** Lower-case hex HMAC-SHA-256 of the session token. The token itself is never stored. */
   tokenHash: string
+  /** Whether the session is active, expired or signed out. */
   status: SessionStatus
+  /** Whether a second factor was not required, is still pending or was completed. */
   secondFactor: SecondFactorStatus
+  /** When the session stops being valid, unless a validation extends it. */
   expiresAt: Date
 }
 
@@ -73,7 +76,9 @@ export interface NewSessionDevice extends SessionDevice {
 
 /** One live session of a user, as {@link SessionManager.listForUser} returns it. */
 export interface SessionListEntry extends SessionDevice {
+  /** The session's id. */
   id: number
+  /** When the session was created. */
   createdAt: Date
   /** Created, or last recorded by {@link SessionManager.touch}, whichever is later. */
   lastUsedAt: Date
@@ -180,6 +185,7 @@ export type NewSessionFields<S extends SessionRecord = SessionRecord> = Omit<
 
 /** Options for {@link SessionManager}. */
 export interface SessionManagerOptions<S extends SessionRecord = SessionRecord> {
+  /** Where sessions are kept. */
   store: SessionStore<S>
   /** HMAC key for session tokens, at least 32 printable characters. */
   pepper: string
@@ -191,6 +197,7 @@ export interface SessionManagerOptions<S extends SessionRecord = SessionRecord> 
 
 /** A session that passed {@link SessionManager.validate}. */
 export interface ValidSession<S extends SessionRecord = SessionRecord> {
+  /** The session, as the store holds it after this validation. */
   session: S
   /** True when this validation moved `expiresAt`; the cookie should be sent again. */
   extended: boolean
@@ -198,6 +205,7 @@ export interface ValidSession<S extends SessionRecord = SessionRecord> {
 
 /** A newly created session and the cookie value that proves it. */
 export interface CreatedSession<S extends SessionRecord = SessionRecord> {
+  /** The stored session. */
   session: S
   /** `<id>:<token>`. The only place the token exists; it is not stored. */
   cookieValue: string
@@ -240,6 +248,8 @@ export class SessionManager<S extends SessionRecord = SessionRecord> {
   readonly #key: Promise<CryptoKey>
 
   /**
+   * A manager over `options.store`, checking its options once, here.
+   *
    * @throws {TypeError} When the pepper is missing or shorter than 32 characters.
    * @throws {RangeError} When `durationMinutes` is not an integer from 1 to
    *     {@link MAX_SESSION_MINUTES}.
@@ -477,9 +487,10 @@ function missingStoreMethod(name: string): TypeError {
 /**
  * A {@link SessionDevice} that any store can hold, from whatever the app passed: control,
  * text-direction and invisible characters and lone surrogates removed
- * (`removeUnsafeTextCharacters` from `@spy4x/platform`), the name cut to
- * {@link MAX_DEVICE_NAME_LENGTH} and the hint to {@link MAX_IP_HINT_LENGTH}. A name that is not
- * a string becomes `""`; a hint that is not a string, or is empty, becomes `null`. It never
+ * (`removeUnsafeTextCharacters` from `@spy4x/platform`), white space trimmed from both ends, the
+ * name cut to {@link MAX_DEVICE_NAME_LENGTH} and the hint to {@link MAX_IP_HINT_LENGTH}. A name
+ * that is not a string becomes `""`, as does one of white space only; a hint that is not a
+ * string, or is empty after trimming, becomes `null`. It never
  * throws: a display label must not be able to fail a sign-in.
  */
 export function cleanSessionDevice(device: SessionDevice): SessionDevice {
@@ -491,6 +502,6 @@ export function cleanSessionDevice(device: SessionDevice): SessionDevice {
 
 function cleanLabel(value: unknown, maxLength: number): string {
   if (typeof value !== "string") return ""
-  // Clean, cut, then repair: a cut through a surrogate pair leaves a lone half to replace.
-  return removeUnsafeTextCharacters(value).slice(0, maxLength).toWellFormed()
+  // Clean, trim, cut, then repair: a cut through a surrogate pair leaves a lone half to replace.
+  return removeUnsafeTextCharacters(value).trim().slice(0, maxLength).trimEnd().toWellFormed()
 }

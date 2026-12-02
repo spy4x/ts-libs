@@ -47,6 +47,8 @@
  * ```ts
  * import { createStorage } from "@spy4x/server/storage"
  *
+ * declare const bytes: Uint8Array
+ *
  * const storage = await createStorage() // reads the storage variables, undefined if unconfigured
  * await storage?.upload("media/photo.png", bytes)
  * ```
@@ -65,6 +67,10 @@
  * that does not want the environment path builds one directly:
  *
  * ```ts
+ * import { createBucketStorage, createMemoryObjectFs, S3Storage } from "@spy4x/server/storage"
+ *
+ * declare const myFetch: typeof fetch
+ *
  * const provider = new S3Storage({
  *   region: "eu-central-1",
  *   accessKeyId: Deno.env.get("S3_ACCESS_KEY_ID")!,
@@ -104,6 +110,10 @@
  * | `abortMultipartUpload(bucket, path, uploadId)` | Stops the upload and frees its parts; an upload already gone is not an error. |
  *
  * ```ts
+ * import type { S3Storage } from "@spy4x/server/storage"
+ *
+ * declare const provider: S3Storage, userId: string, fileId: string, file: File
+ *
  * const url = await provider.presignPut("uploads", `${userId}/${fileId}`, {
  *   contentType: "image/png",
  *   contentLength: file.size,
@@ -116,6 +126,10 @@
  * type it claimed: a signed URL holds the upload to a name, not to what the file is.
  *
  * ```ts
+ * import { matchesContentType, type S3Storage, SNIFF_BYTES } from "@spy4x/server/storage"
+ *
+ * declare const provider: S3Storage, key: string
+ *
  * const head = await provider.getRange("uploads", key, 0, SNIFF_BYTES - 1)
  * if (!matchesContentType(head, "image/png")) await provider.delete("uploads", key)
  * ```
@@ -166,6 +180,10 @@
  * `public-read` remains available as a deliberate, per-call opt-in:
  *
  * ```ts
+ * import type { BucketStorage } from "@spy4x/server/storage"
+ *
+ * declare const storage: BucketStorage
+ *
  * await storage.getUploadURL("public/hero.png", { acl: "public-read" })
  * ```
  *
@@ -259,7 +277,12 @@ import type { S3StorageConfig } from "./s3.ts"
 export { StorageError, type StorageErrorCode } from "./errors.ts"
 export { matchesContentType, SNIFF_BYTES, SNIFFABLE_CONTENT_TYPES } from "./content-type.ts"
 export { parseExpiresIn, parseStorageEnv, type StorageConfig, StorageEnvName } from "./env.ts"
-export { createDenoObjectFs, ensureFileDirectory } from "./fs.ts"
+export {
+  createDenoObjectFs,
+  type DenoFsHost,
+  ensureFileDirectory,
+  type WritableFileHandle,
+} from "./fs.ts"
 export { DEFAULT_LOCAL_BASE_PATH, LocalStorage, type LocalStorageConfig } from "./local.ts"
 export { createMemoryObjectFs } from "./memory-fs.ts"
 export {
@@ -286,6 +309,7 @@ export {
   type PresignGetOptions,
   type PresignPutOptions,
   type PresignUploadPartOptions,
+  type S3CallOptions,
   type S3ListedObject,
   type S3ListOptions,
   type S3ListPage,
@@ -297,17 +321,27 @@ export {
 
 /** A `FileStorage` provider bound to one bucket, with the bucket argument removed. */
 export interface BucketStorage {
+  /** The bucket every call goes to. */
   readonly bucket: string
+  /** The provider the calls go through. */
   readonly provider: FileStorage
+  /** {@link FileStorage.getUploadURL} in the bucket. */
   getUploadURL(path: string, options?: PresignOptions): Promise<string>
+  /** {@link FileStorage.getDownloadURL} in the bucket. */
   getDownloadURL(path: string, options?: PresignOptions): Promise<string>
+  /** {@link FileStorage.upload} in the bucket. */
   upload(path: string, body: UploadBody): Promise<void>
+  /** {@link FileStorage.download} from the bucket. */
   download(fromPath: string, toPath: string): Promise<number>
+  /** {@link FileStorage.doesExist} in the bucket. */
   doesExist(path: string): Promise<boolean>
 }
 
+/** What {@link createBucketStorage} binds: one bucket and the provider that serves it. */
 export interface BucketStorageConfig {
+  /** The bucket every call goes to. */
   bucket: string
+  /** The provider the calls go through. */
   provider: FileStorage
 }
 
@@ -320,24 +354,30 @@ export interface BucketStorageConfig {
  * can subclass and override a single method.
  */
 export class DefaultBucketStorage implements BucketStorage {
+  /** Binds `provider` to `bucket`. */
   constructor(readonly bucket: string, readonly provider: FileStorage) {}
 
+  /** {@link FileStorage.getUploadURL} in the bucket. */
   getUploadURL(path: string, options?: PresignOptions): Promise<string> {
     return this.provider.getUploadURL(this.bucket, path, options)
   }
 
+  /** {@link FileStorage.getDownloadURL} in the bucket. */
   getDownloadURL(path: string, options?: PresignOptions): Promise<string> {
     return this.provider.getDownloadURL(this.bucket, path, options)
   }
 
+  /** {@link FileStorage.upload} in the bucket. */
   upload(path: string, body: UploadBody): Promise<void> {
     return this.provider.upload(this.bucket, path, body)
   }
 
+  /** {@link FileStorage.download} from the bucket. */
   download(fromPath: string, toPath: string): Promise<number> {
     return this.provider.download(this.bucket, fromPath, toPath)
   }
 
+  /** {@link FileStorage.doesExist} in the bucket. */
   doesExist(path: string): Promise<boolean> {
     return this.provider.doesExist(this.bucket, path)
   }

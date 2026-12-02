@@ -29,6 +29,9 @@
  *
  * @example
  * ```ts
+ * declare const token: string, publicationId: string, slug: string
+ * declare const title: string, contentMarkdown: string, canonical: string
+ *
  * const found = await findHashnodePostBySlug({ token, publicationId, slug })
  * if (found.success && found.output === null) {
  *   const made = await publishHashnodePost({
@@ -76,12 +79,15 @@ export interface HashnodeClientOptions extends JsonClientOptions {
 export interface PublishHashnodePostOptions extends HashnodeClientOptions {
   /** The publication's id, 24 hex digits. */
   publicationId: string
+  /** The post's title. */
   title: string
+  /** The post's body, in Markdown. */
   contentMarkdown: string
   /** The original's address, which search engines are told to rank. `http` or `https`. */
   originalArticleURL: string
   /** Pass one, so {@link findHashnodePostBySlug} can find the post before a second attempt. */
   slug?: string
+  /** The line shown under the title. */
   subtitle?: string
   /** Cover image address, `http` or `https`. */
   coverImageURL?: string
@@ -110,7 +116,9 @@ export type ReadHashnodePostResultsOptions =
 
 /** A Hashnode post: its id and public address. */
 export interface HashnodePostRef {
+  /** The post's id. */
   id: string
+  /** The post's public address. */
   url: string
 }
 

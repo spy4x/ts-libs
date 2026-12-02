@@ -154,6 +154,16 @@ Deno.test("reports a 403 plainly and does not retry it", async () => {
   assertEquals(calls.length, 1)
 })
 
+Deno.test("keeps the text of an error reply out of the message", async () => {
+  const marker = "PROVIDER-TEXT-7f3a"
+  const { fetcher } = stub(() => json({ error: marker, message: marker }, 403))
+  const result = await readRedditPostResults({ id: "1abc2d", userAgent: AGENT, fetch: fetcher })
+  assertEquals(
+    result.error,
+    "reddit answered HTTP 403: Reddit refuses unauthenticated reads from this host or user agent",
+  )
+})
+
 Deno.test("retries a 429 after Retry-After and stops after three attempts", async () => {
   const { calls, fetcher } = stub(() => json({}, 429, { "Retry-After": "2" }))
   const { waits, sleep } = recorder()

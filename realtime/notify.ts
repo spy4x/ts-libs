@@ -22,7 +22,9 @@ import { callListener } from "./listener-guard.ts"
 
 /** A committed, group-scoped change, reduced to what a hint needs. */
 export interface AggregateChange {
+  /** The group the change was committed in. */
   groupId: string
+  /** The aggregate that changed, such as `note`. */
   aggregate: string
   /** Sequence the change was committed at; 1-based. */
   sequence: number
@@ -53,9 +55,13 @@ export enum NotifyStatus {
 
 /** Result of one {@link AggregateNotifier.notify} call. */
 export interface NotifyOutcome {
+  /** What happened. */
   status: NotifyStatus
+  /** The change's aggregate. */
   aggregate: string
+  /** The change's group. */
   groupId: string
+  /** The change's sequence. */
   sequence: number
   /** Sockets reached. Always `0` unless the status is {@link NotifyStatus.Sent}. */
   recipients: number
@@ -90,6 +96,7 @@ export class AggregateNotifier {
     | ((change: AggregateChange, error: Error) => void)
     | undefined
 
+  /** Creates a notifier over `options.fanout` with the given resolvers. */
   constructor(options: AggregateNotifierOptions) {
     this.#fanout = options.fanout
     this.#resolvers = new Map(options.resolvers ?? [])

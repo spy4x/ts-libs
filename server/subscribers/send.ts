@@ -8,7 +8,9 @@ import type { Subscriber } from "./store.ts"
 
 /** Where a send writes. Every line is free of addresses: a row is named by its number only. */
 export interface SendIssueLog {
+  /** Logs progress. */
   info(...args: unknown[]): void
+  /** Logs a failure. */
   error(...args: unknown[]): void
 }
 
@@ -17,15 +19,18 @@ export interface SendIssueInput {
   /** The issue's id in the {@link SendLog}, such as a post slug. It is part of every sent mark, so
    * a changed id makes the log forget who was mailed. */
   issue: string
+  /** The mail's subject line. */
   subject: string
   /** The rendered letter with `UNSUBSCRIBE_PLACEHOLDER` where each recipient's link goes. Render
    * it once: `sendIssue` fills in the link per recipient. */
   letter: Letter
   /** Everyone on the list now, such as `SubscriberStore.list()`. */
   subscribers: readonly Subscriber[]
+  /** Makes the sent marks and each recipient's unsubscribe token. */
   crypto: Pick<SubscriptionCrypto, "sentMarks" | "unsubscribeToken">
   /** Builds the app's absolute unsubscribe URL around a token. */
   unsubscribeLink(token: string): string
+  /** Sends each mail. */
   sender: EmailSender
   /** Defaults to `console`. */
   log?: SendIssueLog
@@ -71,15 +76,32 @@ export type SendIssueResult =
  * that fails stops the run and throws, because carrying on could mail someone twice.
  *
  * The log names each row by its number and redacts the address from every relay error.
+ *
+ * It can also reject after every mail went out: releasing the lock rejects when the adapter finds
+ * the lock was lost meanwhile. The marks are recorded by then, so retrying on that rejection mails
+ * nobody twice as long as the log is intact; a caller that retries by sending the issue some other
+ * way does send it twice. When the run throws and the release rejects too, it throws an
+ * `AggregateError` whose `errors` are the run's error and then the release's, and whose `cause` is
+ * the run's error; neither original error is changed.
  */
 export async function sendIssue(input: SendIssueInput, log: SendLog): Promise<SendIssueResult> {
   const lock = await log.lock(input.issue)
   if (lock === undefined) return { status: "in-progress" }
+  let result: SendIssueResult
   try {
-    return await sendLocked(input, log)
-  } finally {
-    await lock.release()
+    result = await sendLocked(input, log)
+  } catch (sendError) {
+    await lock.release().catch((releaseError) => {
+      throw new AggregateError(
+        [sendError, releaseError],
+        "the send failed, and releasing its lock failed too",
+        { cause: sendError },
+      )
+    })
+    throw sendError
   }
+  await lock.release()
+  return result
 }
 
 async function sendLocked(input: SendIssueInput, log: SendLog): Promise<SendIssueResult> {

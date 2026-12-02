@@ -30,6 +30,14 @@
  *
  * @example
  * ```ts
+ * import { createReminderRunner } from "@spy4x/platform/server/reminder-runner"
+ * import type { DueReminder } from "@spy4x/time/ical-tasks-reminders"
+ * import type { WebPushSender } from "@spy4x/integrations/push"
+ * import type { FilePushSubscriptionStore } from "@spy4x/integrations/push-file-store"
+ *
+ * declare const sender: WebPushSender, store: FilePushSubscriptionStore
+ * declare function listTasks(signal: AbortSignal): Promise<string[]> // iCalendar texts
+ *
  * const runner = createReminderRunner({
  *   listTasks,
  *   notify: createReminderNotify({
@@ -197,8 +205,8 @@ export interface ReminderNotifyOptions<R extends ReminderForPush = ReminderForPu
    * string is the same for every reminder and is checked once, when the notify function is built.
    * A function builds it per reminder, such as `/tasks/<uid>`; what it returns must be a path on
    * the app's own origin (`/…`, not `//host`) or `null`, and is checked for each message. A
-   * reminder whose URL fails that check, or takes too many bytes, is dropped and told to
-   * `onDeviceFailure`; the other reminders are still sent.
+   * reminder whose URL fails that check, takes too many bytes, or whose function throws, is
+   * dropped and told to `onDeviceFailure`; the other reminders are still sent.
    */
   url?: string | null | ((reminder: R) => string | null)
   /** The sender, from `createWebPushSender`. */
@@ -213,7 +221,8 @@ export interface ReminderNotifyOptions<R extends ReminderForPush = ReminderForPu
    * how many devices and which HTTP status, such as
    * `1 of 2 devices did not get a reminder: HTTP 403 (1)`. It never holds an endpoint, a key or a
    * push service's answer. Also told, with a `RangeError`, when a URL built per reminder cannot
-   * be sent and the reminder is dropped before any device is tried. What the callback throws is
+   * be sent, or with what the `url` function threw (a `TypeError` when it returned neither a
+   * string nor null), and the reminder is dropped before any device is tried. What the callback throws is
    * ignored.
    */
   onDeviceFailure?: (error: Error) => void
@@ -247,13 +256,16 @@ export function createReminderNotify<R extends ReminderForPush = ReminderForPush
   return async (reminder) => {
     let own = fixed
     if (typeof url === "function") {
-      own = url(reminder)
       try {
+        own = url(reminder)
+        if (own !== null && typeof own !== "string") {
+          throw new TypeError("the url function must return a string or null")
+        }
         checkPath(own)
         checkSize(own)
       } catch (error) {
         // Only this reminder can never be sent: drop it rather than fail it on every tick.
-        tell(onDeviceFailure, error as RangeError)
+        tell(onDeviceFailure, error instanceof Error ? error : new Error(String(error)))
         return "drop"
       }
     }

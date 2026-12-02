@@ -64,15 +64,17 @@ export interface PdfLayoutOptions {
    * like a row joins the memo of the row above, after one space, when it is on the same page,
    * follows that row or its last joined line directly, and every word of it, left and right edge,
    * lies inside the row's description: the description column's range with `columns`, and with a
-   * `pattern` from
-   * the description's first word to the word after it. Any other line ends the description, so a
-   * footer, the lines after it and the next page's heading stay out. Needs `description`.
+   * `pattern` from the description's first word to the word after it. Any other line ends the
+   * description, so a footer, the lines after it and the next page's heading stay out. A word that
+   * crosses the column's edge ends it too, so with `columns` the description's range must be as
+   * wide as the longest word the bank wraps. Needs `description`.
    */
   wrappedDescriptions?: boolean
   /**
    * The words of the line that states the balance before the first row: `"Opening balance"`. The
-   * first line that holds them is the statement's `openingBalance`, read from the amount in its
-   * last words, and is never a row. A line whose amount does not read becomes a row error.
+   * first line they start is the statement's `openingBalance`, read from the amount in its last
+   * words, and is never a row. A row starts with its date, so one whose memo holds the words stays
+   * a row. A line whose amount does not read becomes a row error.
    */
   openingBalanceLabel?: string
   /** Like `openingBalanceLabel`, for the balance after the last row; the last line counts. */
@@ -95,36 +97,45 @@ export type StatementPdfLayout =
  * statements too: the layout turns each PDF line into the same columns.
  */
 export interface StatementProfile {
+  /** A stable id the app stores with the file's account. */
   id: string
   /** A name a person recognises: `"Example Bank, current account"`. */
   name: string
   /** The encoding the bank writes when the file is not UTF-8. */
   encoding: TextFileEncoding
+  /** The character between fields. */
   delimiter: CsvDelimiter
   /** The 1-based line of the header. Lines above it are preamble and skipped. */
   headerLine: number
-  date: { column: Column; pattern: DatePattern }
+  /** The 0-based column of the booking date, and how the bank writes it. */
+  date: { column: number; pattern: DatePattern }
   /** One signed column, or a debit and a credit column of which one is filled per row. */
-  amount: { column: Column } | { debit: Column; credit: Column }
+  amount: { column: number } | { debit: number; credit: number }
   /** How amounts and balances are written. */
   numberFormat: NumberFormatGuess
   /** Which ways of writing a negative amount to accept. Default `["minus"]`. */
   negatives?: NegativeStyle[]
   /** A column holding each row's ISO 4217 code, or one fixed code. */
-  currency: { column: Column } | { code: string }
-  payee?: Column
+  currency: { column: number } | { code: string }
+  /** The column read into each row's `payee`. */
+  payee?: number
   /** Read into each row's `memo`. */
-  description?: Column
-  reference?: Column
+  description?: number
+  /** The column read into each row's `reference`. */
+  reference?: number
   /** The balance after each row, which lets {@link verifyStatement} check every row. */
-  balance?: Column
-  originalAmount?: Column
-  originalCurrency?: Column
+  balance?: number
+  /** The column of the amount in the currency it was spent in, before conversion. */
+  originalAmount?: number
+  /** The column of `originalAmount`'s ISO 4217 code. */
+  originalCurrency?: number
   /** What {@link matchProfile} compares a file against. */
   fingerprint: {
     /** The header names, compared after {@link foldHeader}. */
     headers: string[]
+    /** How many columns the header has. */
     columns: number
+    /** The character between the header's fields. */
     delimiter: CsvDelimiter
   }
   /** How the bank's PDF statement lays out its rows, read by `parsePdfStatement`. */

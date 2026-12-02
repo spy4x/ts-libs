@@ -81,6 +81,7 @@ export type BackoffJitterMode =
   /** `[capped * (1 - jitterRatio), capped]` — never longer than the unjittered delay. */
   | "downward"
 
+/** Options for {@link backoffDelay}. */
 export interface BackoffDelayOptions {
   /**
    * The delay before jitter, in milliseconds. Callers compute this from whatever grows per

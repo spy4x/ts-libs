@@ -1210,8 +1210,11 @@ describe("a message carrying several signatures (§6.1)", () => {
       2,
     )
 
+    // On failure, `verifyDkim` returns the first (broken) signature's result; the reason worth
+    // reading is the second one's.
     const result = await verifyDkim(attacked, publicKey)
-    assert(result.valid, `reason=${result.reason}`)
+    const second = (await verifyDkimSignatures(attacked, publicKey))[1]
+    assert(result.valid, `second signature: reason=${second.reason}`)
   })
 
   it("returns one result per signature, in the order they appear", async () => {

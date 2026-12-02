@@ -10,16 +10,22 @@
 
 /** The one clipboard method this helper calls. `navigator.clipboard` satisfies it. */
 export interface ClipboardWriter {
+  /** Puts `text` on the clipboard. */
   writeText(text: string): Promise<void>
 }
 
 /** The document surface the legacy `execCommand("copy")` path needs. `document` satisfies it. */
 export interface ClipboardDocument {
+  /** Makes the hidden text area the copy selects. */
   createElement(tagName: "textarea"): HTMLTextAreaElement
+  /** Holds the text area while the copy runs. */
   body: {
+    /** Attaches the text area. */
     appendChild(node: HTMLTextAreaElement): unknown
+    /** Removes the text area again. */
     removeChild(node: HTMLTextAreaElement): unknown
   }
+  /** Copies the current selection; `false` when the browser refused. */
   execCommand(commandId: "copy"): boolean
 }
 

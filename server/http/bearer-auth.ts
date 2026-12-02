@@ -130,16 +130,26 @@ function sha256Sync(text: string): Uint8Array {
  * Read a bearer token from the environment. The environment is passed in explicitly —
  * `processEnv` of `@spy4x/platform/server/process` on any runtime, or `Deno.env`; there is no
  * default — so an entry point has to opt in at startup and no
- * import can pick up a credential as a side effect. Throws on a missing or empty value,
- * so a misconfigured server fails at startup instead of serving unauthenticated.
+ * import can pick up a credential as a side effect. Throws on a missing or empty value, and on
+ * one shorter than 16 characters, so a misconfigured server fails at
+ * startup instead of serving behind a guessable token. The error names the variable, never its
+ * value.
  */
 export function bearerTokenFromEnv(name: string, env: EnvReader): string {
   const value = env.get(name)
   if (value === undefined || value.length === 0) {
     throw new Error(`${name} is not set: refusing to start an authenticated transport without it`)
   }
+  if (value.length < MIN_BEARER_TOKEN_LENGTH) {
+    throw new Error(
+      `${name} is shorter than ${MIN_BEARER_TOKEN_LENGTH} characters: refusing to start an authenticated transport behind a guessable token`,
+    )
+  }
   return value
 }
+
+/** The shortest token {@link bearerTokenFromEnv} accepts. */
+const MIN_BEARER_TOKEN_LENGTH = 16
 
 /**
  * The shortest secret {@link redactor} replaces. A shorter one matches inside ordinary words, so
@@ -155,13 +165,15 @@ const MIN_REDACTED_LENGTH = 4
  * A secret of 1 to 3 characters is skipped and stays readable in the log: replacing it would
  * garble every line, a one-letter password every such letter. Such a secret is only realistic in a
  * test. A secret of 4 characters or more, such as a short real password, is always replaced.
+ * Longer secrets are replaced first, so a secret that is part of another cannot leave the rest
+ * of the longer one in the line.
  */
 export function redactor(
   secrets: ReadonlyArray<string | undefined>,
 ): (input: string) => string {
   const known = secrets.filter((secret): secret is string =>
     typeof secret === "string" && secret.length >= MIN_REDACTED_LENGTH
-  )
+  ).sort((a, b) => b.length - a.length)
   return (input: string): string => {
     let output = input
     for (const secret of known) {

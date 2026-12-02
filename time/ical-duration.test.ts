@@ -1,6 +1,7 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { durationMs, readDuration } from "./ical-duration-read.ts"
+import { isRfcDuration } from "./ical-duration.ts"
 
 describe("readDuration", () => {
   it("splits a duration into weeks, days, hours, minutes and seconds", () => {
@@ -51,21 +52,42 @@ describe("readDuration", () => {
   })
 })
 
+/** The milliseconds of `text`, failing with the text when it does not read as a duration. */
+function msOf(text: string): number {
+  const duration = readDuration(text)
+  if (!duration) throw new Error(`${text} does not read as a duration`)
+  return durationMs(duration)
+}
+
 describe("durationMs", () => {
   it("adds hours, minutes and seconds", () => {
-    expect(durationMs(readDuration("PT1H2M3S")!)).toBe(3_723_000)
+    expect(msOf("PT1H2M3S")).toBe(3_723_000)
   })
 
   it("counts a day as 24 hours and a week as 168 hours", () => {
-    expect(durationMs(readDuration("P1D")!)).toBe(24 * 3_600_000)
-    expect(durationMs(readDuration("P1W")!)).toBe(168 * 3_600_000)
+    expect(msOf("P1D")).toBe(24 * 3_600_000)
+    expect(msOf("P1W")).toBe(168 * 3_600_000)
   })
 
   it("is negative for a negative duration", () => {
-    expect(durationMs(readDuration("-P1DT1H")!)).toBe(-25 * 3_600_000)
+    expect(msOf("-P1DT1H")).toBe(-25 * 3_600_000)
   })
 
   it("is zero for a duration of zero", () => {
-    expect(durationMs(readDuration("PT0S")!)).toBe(0)
+    expect(msOf("PT0S")).toBe(0)
+  })
+})
+
+describe("isRfcDuration", () => {
+  it("accepts weeks alone, days with an optional time, and a time", () => {
+    for (const text of ["P2W", "P1D", "P1DT2H", "PT15M", "-PT1H", "+PT1H2M3S", "PT0S"]) {
+      expect([text, isRfcDuration(text)]).toEqual([text, true])
+    }
+  })
+
+  it("refuses what the lenient reading accepts but RFC 5545 does not write", () => {
+    for (const text of ["p1d", "P1W2D", "P1WT1H", "PT1H1S", "P", "PT", "P1DT", "P1M", ""]) {
+      expect([text, isRfcDuration(text)]).toEqual([text, false])
+    }
   })
 })

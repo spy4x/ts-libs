@@ -83,8 +83,9 @@ exported name, parameter or return type changes only additively, or it waits for
 an interface an app implements (`BillingProvider`, a store, the double an app writes for its
 tests): a new member is optional, or it waits for 2.0 (#565).
 
-1. One PR sets the new version in every `<dir>/deno.json` with `deno task release:bump <version>`,
-   and passes `deno task check:cold install:frozen check publish:dry`. The background lead cuts
+1. One PR sets the new version in every `<dir>/deno.json` and the `llms.txt` header with
+   `deno task release:bump <version>`, and passes
+   `deno task check:cold install:frozen check publish:dry`. The background lead cuts
    releases from `.ringmaster/release.json`: that bump, those checks, the tag `v{version}` and the
    JSR package list.
 2. After it merges, tag that merge commit on `main` with `v<version>` and push the tag without
@@ -122,9 +123,15 @@ after the rebase.
 
 ## Checks
 
-`deno task check` runs `fmt:check`, `lint`, `ts:check`, `doc:examples`, `doc:lint`, `test` and
-`test:bundle` in parallel and prints one line per task; a failing task also prints its errors (`infra/scripts/check.ts`). It needs no
-containers, so a package PR can be verified anywhere.
+`deno task check` runs `fmt:check`, `lint`, `ts:check`, `doc:examples`, `doc:lint`, `test`,
+`test:bundle` and `test:heavy` in parallel and prints one line per task; a failing task also
+prints its errors (`infra/scripts/check.ts`). It needs no containers, so a package PR can be
+verified anywhere.
+
+`check`, `test:integration`, `test:runtimes`, `test:vips` and `demo-video` run through
+`infra/scripts/heavy.sh`: it takes a slot of the dotfiles limiter `tools/heavy.sh` when that file
+is executable (`HEAVY_SH` overrides the path) and runs the command plainly elsewhere, as in CI.
+Exit code `75` means no slot came free in time; nothing ran.
 
 `deno task check:cold [task…]` runs the named tasks (default `check`) with `CI=true` and an empty
 `DENO_DIR` under `.volumes/denodir/`, removed afterwards, and fails when the run rewrote

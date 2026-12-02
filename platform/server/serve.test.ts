@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 import { FakeTime } from "@std/testing/time"
+import { withProperties } from "@integration-testing"
 
 import {
   BridgedSocket,
@@ -20,6 +21,13 @@ import {
 import type { ServeHandler, ServeInfo } from "./serve.ts"
 
 const OPTIONS = { hostname: "127.0.0.1", port: 8000, onListen: () => {} }
+
+/** Runs `fn` with `console.error` recorded instead of printed, and returns what it logged. */
+async function loggedErrors(fn: () => Promise<unknown>): Promise<unknown[][]> {
+  const logged: unknown[][] = []
+  await withProperties(console, { error: (...args: unknown[]) => logged.push(args) }, fn)
+  return logged
+}
 
 /** Answers with the peer address the handler was given. */
 const echoPeer: ServeHandler = (_request, info) => Response.json(info.remoteAddr)
@@ -478,31 +486,39 @@ describe("serve on Node", () => {
     assertEquals([signal?.aborted, res.statusCode, res.body], [true, undefined, undefined])
   })
 
-  it("answers 500 and keeps serving when Node refuses a response header", async () => {
+  it("answers 500, logs the refusal and keeps serving when Node refuses a response header", async () => {
     const node = fakeNode()
     // What Hono's `c.redirect(next)` answers for `?next=%2Fhome%01x`.
     const redirect = () => new Response(null, { status: 302, headers: { location: "/home\x01x" } })
     await serveOver(node.host)(redirect, OPTIONS)
     const res = outgoing()
 
-    await node.request()(incoming({ host: "app.test" }, "/login"), res)
+    const logged = await loggedErrors(() =>
+      node.request()(incoming({ host: "app.test" }, "/login"), res)
+    )
 
     assertEquals([res.statusCode, res.body], [500, "Internal Server Error"])
+    assertEquals(logged.map(([error]) => (error as Error).message), [
+      "Invalid character in header content",
+    ])
   })
 
-  it("destroys the raw socket when a refused upgrade's response cannot be read", async () => {
+  it("destroys the raw socket and logs why when a refused upgrade's response cannot be read", async () => {
     const node = fakeNode()
     const failing = new ReadableStream({ pull: (c) => c.error(new Error("body failed")) })
     await serveOver(node.host)(() => new Response(failing, { status: 403 }), OPTIONS)
     const raw = rawSocket()
 
-    await node.upgrade()(
-      incoming({ host: "app.test", upgrade: "websocket" }),
-      raw.socket,
-      new Uint8Array(),
+    const logged = await loggedErrors(() =>
+      node.upgrade()(
+        incoming({ host: "app.test", upgrade: "websocket" }),
+        raw.socket,
+        new Uint8Array(),
+      )
     )
 
     assertEquals(raw.written, ["destroyed"])
+    assertEquals(logged.map(([error]) => (error as Error).message), ["body failed"])
   })
 
   it("closes the app's socket with 1006 when ws refuses the handshake", async () => {

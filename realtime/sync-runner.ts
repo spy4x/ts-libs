@@ -57,11 +57,24 @@
  * import { createIndexedDbOutboxStore } from "@spy4x/realtime/outbox-indexeddb"
  * import { createOutbox, createWebLock } from "@spy4x/realtime/outbox"
  * import { createSyncRunner, flushOutbox } from "@spy4x/realtime/sync-runner"
+ * import type { OutboxPorts } from "@spy4x/realtime/outbox"
+ *
+ * interface Note {
+ *   id: string
+ *   version: number
+ *   title: string
+ * }
+ * interface NotePayload {
+ *   title: string
+ * }
+ * // canSend, send, fetchServer, classify, cache: as in `@spy4x/realtime/outbox`'s example
+ * declare const ports: Omit<OutboxPorts<NotePayload, Note>, "store" | "lock">
+ * declare const userId: string
  *
  * const outbox = createOutbox<NotePayload, Note>({
+ *   ...ports,
  *   store: createIndexedDbOutboxStore({ name: `outbox:${userId}` }),
  *   lock: createWebLock(navigator.locks, `outbox:${userId}`),
- *   // canSend, send, fetchServer, classify, cache: as in `@spy4x/realtime/outbox`'s example
  * })
  * const cache = createDataCache<Note>({ name: `data:${userId}`, getId: (n) => n.id })
  *
@@ -93,7 +106,9 @@ export type SyncFlushResult = "unreachable" | void | undefined
 
 /** The parts of `window` and `document` the runner listens to. The global `window` fits. */
 export interface SyncRunnerTarget extends PageLifecycleTarget {
+  /** Listens for the browser going online, a restored page, or the window taking focus. */
   addEventListener(type: "online" | "pageshow" | "focus", listener: (event: Event) => void): void
+  /** Stops listening. */
   removeEventListener(type: "online" | "pageshow" | "focus", listener: (event: Event) => void): void
 }
 

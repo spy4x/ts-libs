@@ -37,6 +37,8 @@ export const fieldErrorsSchema: Type<FieldErrors> = type({
  *
  * @example
  * ```ts
+ * import { type ArkErrors, type } from "arktype"
+ *
  * fieldErrors(type({ title: "string <= 120" })({ title: "x".repeat(121) }) as ArkErrors)
  * // { title: { code: "maxLength", values: { rule: 120 } } }
  * ```

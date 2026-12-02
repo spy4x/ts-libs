@@ -16,6 +16,8 @@ import { memoryStorage } from "./storage.ts"
  *
  * @example
  * ```ts
+ * import { expect } from "@std/expect"
+ *
  * const { kept, restore } = installLocalStorage()
  * try {
  *   localStorage.setItem(`theme`, `dark`)

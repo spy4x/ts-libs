@@ -1,6 +1,8 @@
 // The entry points every workspace member publishes, read from the `exports` map of its
 // `deno.json`, and a `deno doc` runner. `llms.ts` builds `llms.txt` from them.
 
+import { dirname, join } from "@std/path"
+
 export interface Entry {
   /** The import specifier a consumer writes. */
   specifier: string
@@ -104,6 +106,16 @@ export async function resolveEntry(specifier: string, root = "."): Promise<strin
   const target = config.exports?.[key]
   if (typeof target !== "string") throw new Error(`${specifier}: no "${key}" in ${pkg}/deno.json`)
   return `${pkg}/${target.replace(/^\.\//, "")}`
+}
+
+const REEXPORT = /^export\b[^"]*?from\s+"(\.{1,2}\/[^"]+)"/gms
+
+/**
+ * The files that `source`, the text of `file`, re-exports from (`export * from "./x.ts"`,
+ * `export { a } from "../y.ts"`), as paths relative to the same root as `file`.
+ */
+export function reexportedFiles(source: string, file: string): string[] {
+  return [...source.matchAll(REEXPORT)].map((match) => join(dirname(file), match[1]))
 }
 
 export async function denoDoc(args: string[]): Promise<string> {

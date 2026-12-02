@@ -22,7 +22,9 @@ import type { AppliedMigration, Migration, MigrationDriver } from "./migrate.ts"
 
 /** What a write reports back: the driver's own counts, unconverted. */
 export interface SqliteRunResult {
+  /** Rows the write changed. */
   changes: number | bigint
+  /** The rowid of the last row inserted. */
   lastInsertRowid: number | bigint
 }
 
@@ -35,8 +37,11 @@ export interface SqliteRunResult {
  * no-op, so one port serves a synchronous and an asynchronous driver.
  */
 export interface SqliteStatement {
+  /** The first row, or `undefined`. */
   get(...parameters: unknown[]): unknown
+  /** Every row. */
   all(...parameters: unknown[]): unknown[] | Promise<unknown[]>
+  /** Runs a write and reports what it changed. */
   run(...parameters: unknown[]): SqliteRunResult | Promise<SqliteRunResult>
 }
 
@@ -63,8 +68,11 @@ export interface SqliteStatement {
  * `void` rejects it.
  */
 export interface SqliteDriver {
+  /** Runs one or more statements with no parameters. */
   exec(sql: string): unknown
+  /** Prepares one statement. */
   prepare(sql: string): SqliteStatement | Promise<SqliteStatement>
+  /** Closes the database. */
   close(): unknown
 }
 
@@ -182,6 +190,7 @@ export class SqliteScopeEndedError extends Error {
  * describes both rather than naming one.
  */
 export class SqliteTransactionWaitError extends Error {
+  /** An error naming how long the wait lasted. */
   constructor(milliseconds: number) {
     super(
       `sqlite connection is held by an open transaction and did not become free within ` +
@@ -250,8 +259,11 @@ function quoteIdentifier(name: string): string {
 
 /** How a transaction is opened and closed, per driver dialect. */
 export interface TransactionStatements {
+  /** Opens a transaction, such as `BEGIN IMMEDIATE`. */
   begin: string
+  /** Commits it. */
   commit: string
+  /** Rolls it back. */
   rollback: string
 }
 
@@ -376,6 +388,7 @@ export class SqliteDb {
   /** The close in flight, so two callers racing share one, or `null` when none is. */
   private closing: Promise<void> | null = null
 
+  /** A handle over an open `driver` for the database at `path`. */
   constructor(
     driver: SqliteDriver,
     path: string,
@@ -854,6 +867,8 @@ export class SqliteMigrationDriver implements MigrationDriver {
   private readonly unquotedTable: string
 
   /**
+   * A driver keeping its history in `options.table` of `options.db`.
+   *
    * @throws {RangeError} when `table` is not a bare identifier. Validated here, in
    * the constructor, and not at first use: `options.table` reaches `exec`, whose
    * multi-statement behaviour turns a table name into arbitrary SQL, so a bad value

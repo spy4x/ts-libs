@@ -25,7 +25,9 @@ export type IdempotencyUserId = number | string
 
 /** The user, key and input a command was sent with. */
 export interface IdempotencyClaim<UserId extends IdempotencyUserId = number> {
+  /** The user who sent the command; keys never collide across users. */
   userId: UserId
+  /** The idempotency key the client sent. */
   key: string
   /** The command's class name; a key belongs to one kind of command. */
   commandName: string
@@ -78,6 +80,7 @@ export type IdempotencyErrorCode =
 
 /** Why a command with an idempotency key was refused before it ran. */
 export class IdempotencyError extends Error {
+  /** An error with `code` saying why the command was refused. */
   constructor(public readonly code: IdempotencyErrorCode, message: string) {
     super(message)
     this.name = "IdempotencyError"

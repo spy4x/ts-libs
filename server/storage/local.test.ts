@@ -1,5 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import { workingDirectory } from "@spy4x/platform/server/process"
 import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import { LocalStorage } from "./local.ts"
@@ -24,16 +25,13 @@ describe("LocalStorage.getDownloadURL", () => {
 describe("LocalStorage without an fs", () => {
   it("uses the running runtime's file system, which works on Node and Bun too", async () => {
     const asked: string[] = []
-    const real = runtimeFileSystem.exists
-    runtimeFileSystem.exists = (path) => {
+    const exists = (path: string) => {
       asked.push(path)
       return Promise.resolve(true)
     }
-    try {
+    await withProperties(runtimeFileSystem, { exists }, async () => {
       expect(await new LocalStorage({ basePath: "/srv" }).doesExist("photos", "a.png")).toBe(true)
-    } finally {
-      runtimeFileSystem.exists = real
-    }
+    })
     expect(asked).toEqual(["/srv/photos/a.png"])
   })
 })

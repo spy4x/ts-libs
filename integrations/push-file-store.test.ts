@@ -376,6 +376,16 @@ describe("file push store: what save refuses", () => {
     ["an IPv6 unique-local endpoint", { ...subscription("x"), endpoint: "https://[fd00::1]/x" }],
     ["a localhost endpoint", { ...subscription("x"), endpoint: "https://localhost/send/x" }],
     ["a .local endpoint", { ...subscription("x"), endpoint: "https://printer.local/send/x" }],
+    ["a single-label endpoint", { ...subscription("x"), endpoint: "https://router/send/x" }],
+    ["an endpoint whose name ends in a dot", {
+      ...subscription("x"),
+      endpoint: "https://push.example.com./send/x",
+    }],
+    ["an .internal endpoint", { ...subscription("x"), endpoint: "https://push.corp.internal/x" }],
+    ["an .internal endpoint in capitals", {
+      ...subscription("x"),
+      endpoint: "https://PUSH.INTERNAL/send/x",
+    }],
     ["a loopback endpoint written in hex", {
       ...subscription("x"),
       endpoint: "https://0x7f000001/send/x",

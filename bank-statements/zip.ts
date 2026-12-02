@@ -121,7 +121,8 @@ export function listZipEntries(bytes: Uint8Array): ZipEntry[] {
 /**
  * The bytes of `entry`, at most `maxBytes` of them. Throws a {@link StatementError}: `"too-large"`
  * when the entry declares more than `maxBytes` or inflates past its declared size, `"malformed"`
- * when its data is outside the file, does not inflate, or inflates short of its declared size.
+ * when its data is outside the file, does not inflate, inflates short of its declared size, or is
+ * stored with a size other than the one it declares.
  */
 export async function readZipEntry(
   bytes: Uint8Array,
@@ -144,8 +145,17 @@ export async function readZipEntry(
   if (data.length !== entry.compressedSize) {
     malformed(`the data of ${JSON.stringify(entry.name)} is outside the file`)
   }
-  // A stored entry is no bigger than the archive, which the caller has capped at `maxBytes`.
-  if (entry.method === 0) return data
+  // A stored entry is its own data, so both sizes must agree: else a crafted header reads part of
+  // the file, or more of it than declared, without an error. It is no bigger than `maxBytes`,
+  // since its uncompressed size was checked above.
+  if (entry.method === 0) {
+    const { compressedSize, uncompressedSize } = entry
+    const name = JSON.stringify(entry.name)
+    if (compressedSize !== uncompressedSize) {
+      malformed(`${name} is stored as ${compressedSize} bytes but declares ${uncompressedSize}`)
+    }
+    return data
+  }
 
   // The declared size is the stranger's word: count the output and stop the moment it passes. The
   // input goes in slices of INFLATE_SLICE bytes, pulled only when the output is read, since a

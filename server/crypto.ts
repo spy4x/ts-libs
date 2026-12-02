@@ -139,8 +139,10 @@ export enum CryptoErrorCode {
  * into a message here.
  */
 export class CryptoError extends Error {
+  /** What failed. */
   readonly code: CryptoErrorCode
 
+  /** An error with `code`, a constant `message` and the original failure as `cause`. */
   constructor(code: CryptoErrorCode, message: string, options?: { cause?: unknown }) {
     super(message, options)
     this.name = "CryptoError"
@@ -161,6 +163,7 @@ export interface SecretCipher {
    * it, because a silently unbound ciphertext is one a row copy can still open.
    */
   encrypt(plaintext: string, context?: string): Promise<string>
+  /** Opens a ciphertext `encrypt` made with the same `context`, and rejects any other. */
   decrypt(ciphertext: string, context?: string): Promise<string>
 }
 

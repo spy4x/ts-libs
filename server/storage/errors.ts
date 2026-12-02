@@ -13,8 +13,10 @@ export type StorageErrorCode =
  * failure without parsing the message.
  */
 export class StorageError extends Error {
+  /** Always `"StorageError"`, so a log shows the class. */
   override readonly name = "StorageError"
 
+  /** A failure with `code` and `message`, and where known the operation, status and cause. */
   constructor(
     readonly code: StorageErrorCode,
     message: string,

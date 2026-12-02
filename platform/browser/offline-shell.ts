@@ -16,9 +16,10 @@
  * The worker's whole file is then the lines below. A browser cannot load a `.ts` URL or a `jsr:`
  * specifier, so bundle the worker (esbuild, Vite's worker build) before serving it:
  *
- * ```js
- * // installOfflineShell comes from this package's `browser/offline-shell` entry point
- * import { installOfflineShell } from "<this package>/browser/offline-shell"
+ * ```ts
+ * import { installOfflineShell, type ShellScope } from "@spy4x/platform/browser/offline-shell"
+ *
+ * declare const self: ShellScope // the service worker's global scope
  * installOfflineShell(self, { shellUrls: ["/", "/config.json"] })
  * ```
  *
@@ -29,41 +30,57 @@
 
 /** Cache surface this module needs; a real `Cache` fits. */
 export interface ShellCache {
+  /** The stored response for `request`, if any. */
   match: (request: Request | string) => Promise<Response | undefined>
+  /** Stores `response` for `request`. */
   put: (request: Request | string, response: Response) => Promise<void>
+  /** Fetches `request` and stores its response. */
   add: (request: Request | string) => Promise<void>
 }
 
 /** Cache storage surface; a real `CacheStorage` fits. */
 export interface ShellCacheStorage {
+  /** Opens the cache called `name`, creating it when missing. */
   open: (name: string) => Promise<ShellCache>
+  /** The names of every cache. */
   keys: () => Promise<string[]>
+  /** Deletes the cache called `name`; answers whether there was one. */
   delete: (name: string) => Promise<boolean>
 }
 
 /** The parts of an `ExtendableEvent` this module uses. */
 export interface ShellEvent {
+  /** Keeps the worker alive until `promise` settles. */
   waitUntil: (promise: Promise<unknown>) => void
 }
 
 /** The parts of a `FetchEvent` this module uses. */
 export interface ShellFetchEvent extends ShellEvent {
+  /** The request the page made. */
   request: Request
+  /** Answers the request with `response` instead of the network. */
   respondWith: (response: Promise<Response>) => void
 }
 
 /** The parts of a `message` event this module uses. */
 export interface ShellMessageEvent {
+  /** What the page posted, such as {@link SKIP_WAITING_MESSAGE}. */
   data?: unknown
 }
 
 /** The parts of the service-worker global scope this module uses; `self` fits. */
 export interface ShellScope {
+  /** The worker's location; only its origin is read. */
   location: { origin: string }
+  /** Whether the device reports a network connection. */
   navigator: { onLine: boolean }
+  /** The origin's cache storage. */
   caches: ShellCacheStorage
+  /** The pages this worker controls; `claim` takes over the open ones. */
   clients: { claim: () => Promise<void> }
+  /** Activates a waiting worker without waiting for every tab to close. */
   skipWaiting: () => Promise<void> | void
+  /** The worker's `fetch`, for requests the shell does not answer from the cache. */
   fetch: (input: Request | string, init?: RequestInit) => Promise<Response>
   /** `any` because the real scope types each event name's listener differently. */
   // deno-lint-ignore no-explicit-any

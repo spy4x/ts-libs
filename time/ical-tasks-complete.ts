@@ -54,15 +54,9 @@ import {
   removeProperty,
   resolveInstant,
 } from "./ical.ts"
-import {
-  findMaster,
-  patchTodo,
-  readTodo,
-  RepeatFrom,
-  type Todo,
-  type TodoPatch,
-  TodoStatus,
-} from "./ical-tasks-todo.ts"
+import { RepeatFrom, type Todo, type TodoPatch, TodoStatus } from "./ical-tasks-todo.ts"
+import { findMaster, readTodo } from "./ical-tasks-read.ts"
+import { patchTodo } from "./ical-tasks-patch.ts"
 import { formatIsoDate, parseIsoDate } from "./date.ts"
 import { formatIcsUtc } from "./ics-core.ts"
 import { nextOccurrence, parseRrule, type Rrule, RruleFreq } from "./rrule.ts"
@@ -97,7 +91,9 @@ export enum CompleteTodoErrorCode {
 
 /** The error half of {@link CompleteTodoResult}. */
 export interface CompleteTodoError {
+  /** What kind of failure this is. */
   code: CompleteTodoErrorCode
+  /** One sentence for a log or a developer, in English. */
   message: string
   /** The rule part at fault, upper-case, for {@link CompleteTodoErrorCode.UnsupportedRule}. */
   part?: string
@@ -110,6 +106,7 @@ export type CompleteTodoResult<T> =
 
 /** What a successful {@link completeTodo} reports. */
 export interface CompleteTodoOutput {
+  /** Whether the task was completed or, for a repeating one, moved to its next occurrence. */
   kind: CompleteTodoKind
   /** The task as it now reads. */
   todo: Todo

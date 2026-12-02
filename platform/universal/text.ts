@@ -82,6 +82,8 @@ export function search(value: unknown, word: string, condition = true): boolean 
  *
  * @example
  * ```ts
+ * declare const rows: { name: string }[]
+ * declare const query: string
  * const visible = filterRows(rows, query, (row, word) => search(row.name, word))
  * ```
  */
@@ -125,8 +127,11 @@ export function convertToKebabCase(str: string): string {
     .toLowerCase()
 }
 
-/** Cyrillic letters written with a mark that is part of the letter, which a slug keeps whole. */
-const OWN_LETTERS = /([йЙўЎїЇ])/
+/**
+ * Cyrillic letters written with a mark that is part of the letter, which a slug keeps whole, and
+ * any further marks after one, which a slug drops. Matched on lower-cased text.
+ */
+const OWN_LETTERS = /([йўїѓќӣӯ])\p{M}*/u
 
 /**
  * A URL- and `id`-safe slug of a title or heading, in any script.
@@ -137,12 +142,15 @@ const OWN_LETTERS = /([йЙўЎїЇ])/
  * either end are dropped. Text with no letter or digit gives `""`; the caller picks a fallback.
  * Arabic and Hebrew lose their vowel marks and the hamza, so `"كَتَبَ"` is `"كتب"` and `"أحمد"` is
  * `"احمد"`.
- * Unlike {@link fold}, the Cyrillic letters `й`, `ў` and `ї` stay, because a reader sees `и`, `у`
- * or `і` in their place as a misspelling: `"Офлайн"` is `"офлайн"`. `ё` still becomes `е`.
+ * Unlike {@link fold}, the Cyrillic letters `й`, `ў`, `ї`, Macedonian `ѓ` and `ќ` and Tajik `ӣ`
+ * and `ӯ` stay, because a reader sees the bare letter in their place as a misspelling:
+ * `"Офлайн"` is `"офлайн"`; a stray mark typed after one of them is dropped. `ё` still becomes
+ * `е`. The whole text is lower-cased before it is split around those letters, so a Greek `Σ`
+ * takes its final form `ς` only at the end of a word.
  */
 export function slugify(text: string): string {
-  const folded = text.normalize("NFC").split(OWN_LETTERS)
-    .map((part, index) => index % 2 ? part.toLowerCase() : fold(part)).join("")
+  const folded = text.normalize("NFC").toLowerCase().split(OWN_LETTERS)
+    .map((part, index) => index % 2 ? part : fold(part)).join("")
   return folded.replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "")
 }
 
@@ -168,15 +176,20 @@ const SLUG_SPELLINGS: Record<string, string> = {
   "ћ": "c",
   "џ": "dz",
   "ѕ": "dz",
+  "ѓ": "gj",
+  "ќ": "kj",
+  "ӣ": "i",
+  "ӯ": "u",
 }
-const SPELLED_IN_SLUG = /[ßæœþðђјљњћџѕ]/g
+const SPELLED_IN_SLUG = /[ßæœþðђјљњћџѕѓќӣӯ]/g
 
 /**
  * A slug of only `a-z`, digits and single dashes, for an address that refuses other scripts.
  *
  * The text goes through {@link slugify}, then {@link cyrillicToLatin}, so `"Футболка"` is
  * `"futbolka"`. Latin letters without an `a-z` form are spelled out (`ß` is `ss`, `æ` is `ae`),
- * and so are the Serbian and Macedonian Cyrillic letters (`љ` is `lj`). Letters of any other script
+ * and so are the Serbian and Macedonian Cyrillic letters (`љ` is `lj`, `ѓ` is `gj`) and Tajik
+ * `ӣ` and `ӯ` (`i`, `u`). Letters of any other script
  * are dropped, and so is a word made only of them. Dashes at either end are dropped before the
  * slug is cut to `maxLength`, and a dash the cut leaves at the end is dropped too. The result
  * matches `^[a-z0-9]+(?:-[a-z0-9]+)*$`, or is `""` when nothing is left; the caller picks a
@@ -442,7 +455,9 @@ const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[
  * `value` without every character {@link hasUnsafeTextCharacters} refuses in one-line text:
  * control characters (tab and the line breaks among them), the line and paragraph separators, the
  * bidirectional controls, the listed invisible characters and lone surrogates. Nothing is put in
- * their place, and nothing else changes: no trimming, no cut.
+ * their place, and nothing else changes: no trimming, no cut. So a label made only of such
+ * characters, or of them and spaces, comes back `""` or blank: trim the result and treat an empty
+ * one as missing before you store or show it.
  *
  * Use it for a one-line label that comes from someone else and is shown or stored as it is, such
  * as a name an OAuth provider sends or a device name: a refused label would fail a sign-in, and a
@@ -618,6 +633,7 @@ export interface EntryMatch {
 
 /** One result of {@link searchEntries}. */
 export interface SearchMatch<E extends SearchEntry> extends EntryMatch {
+  /** The entry that matched. */
   entry: E
 }
 

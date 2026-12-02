@@ -38,6 +38,8 @@
  *   withFallback,
  * } from "@spy4x/integrations/exchange-rates"
  *
+ * declare const apiKey: string // an ExchangeRate-API key
+ *
  * const rates = withFallback(
  *   createFrankfurterRates({ providers: [`ECB`] }), // or baseUrl: a self-hosted Frankfurter
  *   createExchangeRateApiRates({ apiKey }),
@@ -105,8 +107,11 @@ export type RatesErrorCode =
 
 /** A failed call: which source, and why. `message` never holds a URL or a key. */
 export interface RatesError {
+  /** The source that failed, such as `frankfurter`. */
   source: string
+  /** What kind of failure it was. */
   code: RatesErrorCode
+  /** What went wrong, for a log. */
   message: string
   /** The HTTP status, when the server answered with one. */
   status?: number
@@ -114,6 +119,7 @@ export interface RatesError {
 
 /** What a source found for one day. */
 export interface Rates {
+  /** The rates found, one per quote. */
   rates: ExchangeRate[]
   /** The asked quotes with no rate, in the order asked. */
   missing: string[]
@@ -235,15 +241,28 @@ const getJson = async (
   const deadline = Date.now() + timeoutMs
   const signal = AbortSignal.timeout(timeoutMs)
   let response: Response
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    response = await transport.fetch(url, {
+    const reply = transport.fetch(url, {
       headers: { Accept: "application/json", ...transport.headers },
       redirect: "manual",
       signal,
     })
+    // The fetch loses a race against the deadline, so one that ignores `signal` still ends.
+    const expired = new Promise<"expired">((resolve) => {
+      timer = setTimeout(() => resolve("expired"), timeoutMs)
+    })
+    const winner = await Promise.race([reply, expired])
+    if (winner === "expired") {
+      reply.then(releaseResponseBody).catch(() => {})
+      return timedOut()
+    }
+    response = winner
   } catch (cause) {
     if (isRequestTimeout(cause)) return timedOut()
     return failure(source, "network-error", `request failed (${describeTransportError(cause)})`)
+  } finally {
+    clearTimeout(timer)
   }
   if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
     await releaseResponseBody(response).catch(() => {})
@@ -600,7 +619,9 @@ export const COINGECKO_COINS: Readonly<Record<string, string>> = Object.freeze({
 
 /** Options of {@link createCoinGeckoRates}. */
 export interface CoinGeckoRatesOptions extends ExchangeRateClientOptions {
+  /** The CoinGecko API key. Never logged. */
   apiKey: string
+  /** The key's plan, which picks the host and the header the key goes in. */
   plan: CoinGeckoPlan
   /** Coin code to CoinGecko id; defaults to {@link COINGECKO_COINS}. */
   coins?: Readonly<Record<string, string>>
@@ -616,6 +637,8 @@ const CoinGeckoHistory = type({
 })
 const CoinGeckoErrorCode = type({ "error?": "unknown", "status?": "unknown" })
 const COIN_ID = /^[a-z0-9-]{1,100}$/
+/** Coins one call with a currency `base` may ask: each takes its own request. */
+const MAX_COINS_PER_CALL = 25
 const HEADER_VALUE = /^[\x21-\x7E]+$/
 
 /** CoinGecko's `error_code`, which sits under `status` or under `error.status`. */
@@ -633,7 +656,8 @@ const coinGeckoErrorCode = (body: unknown): unknown => {
  * With a coin as `base`, one call gives its price in every quote CoinGecko lists. With a currency
  * as `base`, each coin among `quotes` takes a call, and its rate comes the other way round: `BTC`
  * buys `rate` `USD`. A quote that is not a coin, or a coin CoinGecko has no price for that day, is
- * listed as missing.
+ * listed as missing. Such a call asks at most 25 coins, so it cannot spend the plan's quota
+ * unbounded; more fail with `invalid-request` before any request is sent.
  *
  * CoinGecko's terms ask for "Data provided by CoinGecko" next to its data on a paid plan, and for
  * stored prices to be refreshed within 24 hours and deleted when access ends.
@@ -708,6 +732,9 @@ export const createCoinGeckoRates = (options: CoinGeckoRatesOptions): ExchangeRa
           if (rate) rates.push({ base, quote, rate, date, source: id })
         }
         return found(rates, asked, base)
+      }
+      if (asked.filter((quote) => coinOf(quote) !== undefined).length > MAX_COINS_PER_CALL) {
+        return failure(id, "invalid-request", `ask at most ${MAX_COINS_PER_CALL} coins per call`)
       }
       for (const quote of asked) {
         const coin = coinOf(quote)

@@ -34,8 +34,11 @@ export interface PasswordHashInput {
 
 /** What {@link runPasswordHash} prints: the hash on success, otherwise a message without secrets. */
 export interface PasswordHashResult {
+  /** Whether a hash was made. */
   success: boolean
+  /** The hash, on success. */
   output?: string
+  /** What went wrong, without secrets, on failure. */
   error?: string
 }
 

@@ -618,6 +618,36 @@ Deno.test("patchEvent refuses to move the start after the end, or the end before
   assert(both.success)
 })
 
+Deno.test("patchEvent compares a floating start with a zoned end in the end's zone", () => {
+  const text = "BEGIN:VEVENT\r\nUID:1\r\nDTSTART:20261009T100000\r\n" +
+    "DTEND;TZID=Asia/Tokyo:20261009T120000\r\nEND:VEVENT\r\n"
+  const floating = (time: string) => ({ kind: IcalDateKind.Floating, date: "2026-10-09", time })
+  const root = parse(text)
+  const before = patchEvent(root, { start: floating("11:00:00") }, { now: NOW })
+  assert(before.success, before.error?.message)
+  const after = patchEvent(parse(text), { start: floating("13:00:00") }, { now: NOW })
+  assertEquals(after.error?.code, IcalErrorCode.InvalidValue)
+})
+
+Deno.test("patchEvent compares a floating end with a zoned start in the start's zone", () => {
+  const text = "BEGIN:VEVENT\r\nUID:1\r\nDTSTART;TZID=Asia/Tokyo:20261009T100000\r\n" +
+    "DTEND:20261009T110000\r\nEND:VEVENT\r\n"
+  const floating = (time: string) => ({ kind: IcalDateKind.Floating, date: "2026-10-09", time })
+  const early = patchEvent(parse(text), { end: floating("09:00:00") }, { now: NOW })
+  assertEquals(early.error?.code, IcalErrorCode.InvalidValue)
+  const later = patchEvent(parse(text), { end: floating("10:30:00") }, { now: NOW })
+  assert(later.success, later.error?.message)
+})
+
+Deno.test("patchEvent refuses a negative duration, which would end the event before it starts", () => {
+  const text = "BEGIN:VEVENT\r\nUID:1\r\nDTSTART:20261009T100000Z\r\nEND:VEVENT\r\n"
+  const root = parse(text)
+  const result = patchEvent(root, { duration: "-PT1H" }, { now: NOW })
+  assertEquals(result.error?.code, IcalErrorCode.InvalidValue)
+  assertEquals(serializeIcal(root), serializeIcal(parse(text)))
+  assert(patchEvent(root, { duration: "+PT1H" }, { now: NOW }).success)
+})
+
 Deno.test("patchEvent refuses a duration with no length instead of writing DURATION:P", () => {
   for (const duration of ["P", "PT", "P1DT", "PT1H1S"]) {
     const root = parse("BEGIN:VEVENT\r\nUID:1\r\nDTSTART:20261009T100000Z\r\nEND:VEVENT\r\n")
