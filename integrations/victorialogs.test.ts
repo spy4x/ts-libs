@@ -63,7 +63,7 @@ Deno.test("fails on an entry without _time or with a value that is no string", a
   }
 })
 
-Deno.test("refuses an empty query, a reversed range or a limit out of range without a request", async () => {
+Deno.test("refuses an empty query, a reversed range or a bad limit, sending nothing", async () => {
   const { calls, fetcher } = stub(() => new Response(""))
   const bad = [
     { query: " ", start: START, end: END },

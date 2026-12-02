@@ -55,7 +55,7 @@ Deno.test("reports VictoriaMetrics' own message for a bad query", async () => {
   })
 })
 
-Deno.test("lists only the firing alerts, named from alertname when vmalert gives no name", async () => {
+Deno.test("lists only firing alerts, named from alertname when vmalert gives none", async () => {
   const { calls, fetcher } = stub(() => recorded("victoriametrics/vmalert-alerts.json"))
   const read = await readFiringVmalertAlerts({ baseUrl: `${BASE}/vmalert`, fetch: fetcher })
   assertEquals(read, {

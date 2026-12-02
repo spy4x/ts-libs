@@ -64,7 +64,7 @@ Deno.test("fails on an issue without a count", async () => {
   })
 })
 
-Deno.test("refuses a slug that would change the path, and a missing token, without a request", async () => {
+Deno.test("refuses a path-changing slug and a missing token, without a request", async () => {
   const { calls, fetcher } = stub(() => json([]))
   for (
     const options of [
