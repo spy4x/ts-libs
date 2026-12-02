@@ -209,6 +209,11 @@ export interface CheckoutRequest {
    */
   trialWithoutPaymentMethod?: boolean
   /**
+   * Lets the customer type a promotion code on the checkout page. The codes, and their limits, are
+   * kept in the provider's dashboard. Default `false`: checkout shows no code field.
+   */
+  allowPromotionCodes?: boolean
+  /**
    * Makes a retried call safe: the provider returns the first call's session instead of creating
    * a second one, as long as the retry comes within the provider's key window (24 hours on
    * Stripe). Use one key per intended checkout.

@@ -150,6 +150,7 @@ const checkoutRequestSchema = type({
   "quantity?": "number.integer > 0",
   "trialDays?": "number.integer > 0",
   "trialWithoutPaymentMethod?": "boolean",
+  "allowPromotionCodes?": "boolean",
   "idempotencyKey?": "0 < string <= 255",
 })
 
@@ -408,6 +409,7 @@ const checkoutForm = (request: CheckoutRequest, priceId: string): URLSearchParam
     form.set("payment_method_collection", "if_required")
     form.set("subscription_data[trial_settings][end_behavior][missing_payment_method]", "cancel")
   }
+  if (request.allowPromotionCodes === true) form.set("allow_promotion_codes", "true")
   return form
 }
 

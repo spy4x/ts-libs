@@ -553,7 +553,7 @@ Deno.test("a row whose inflow minus outflow passes the largest safe integer is a
   ])
   const history = await parseYnab(csv, { currency: "USD" })
   assertEquals(history.rowErrors, [
-    { line: 2, reason: "inflow minus outflow is over the largest safe amount" },
+    { line: 2, reason: "inflow minus outflow is outside the safe amount range" },
   ])
   assertEquals(history.entries.map((entry) => entry.amount), [Number.MAX_SAFE_INTEGER])
 })

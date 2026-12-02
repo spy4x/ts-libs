@@ -16,7 +16,7 @@
  * ```ts ignore
  * type ValidationResult<T extends Type> =
  *   | { error: ValidationError; data: null }
- *   | { error: null; data: T["infer"] }
+ *   | { error: null; data: SchemaOutput<T> }
  *
  * interface ValidationError {
  *   type: ErrType.Validation // so a union of store errors narrows on `type`

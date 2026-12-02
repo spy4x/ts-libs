@@ -263,6 +263,24 @@ describe("createCheckout", () => {
       .toBe(false)
   })
 
+  it("shows the promotion code field only when asked", async () => {
+    const { calls, fetcher } = fakeFetch(() =>
+      json({ id: "cs_test_6", url: "https://checkout.stripe.com/c/pay/cs_test_6" })
+    )
+    const provider = billing({ fetch: fetcher })
+    const urls = {
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+    }
+    await provider.createCheckout({ planId: "pro", ...urls, allowPromotionCodes: true })
+    await provider.createCheckout({ planId: "pro", ...urls, allowPromotionCodes: false })
+    await provider.createCheckout({ planId: "pro", ...urls })
+    const sent = calls.map((call) =>
+      new URLSearchParams(String(call.init.body)).getAll("allow_promotion_codes")
+    )
+    expect(sent).toEqual([["true"], [], []])
+  })
+
   it("sends a new customer's e-mail as customer_email", async () => {
     const { calls, fetcher } = fakeFetch(() =>
       json({ id: "cs_test_3", url: "https://checkout.stripe.com/c/pay/cs_test_3" })
@@ -300,6 +318,7 @@ describe("createCheckout", () => {
       { planId: "pro", ...urls, quantity: 0 },
       { planId: "pro", ...urls, trialDays: 1.5 },
       { planId: "pro", ...urls, trialWithoutPaymentMethod: true },
+      { planId: "pro", ...urls, allowPromotionCodes: "yes" as unknown as boolean },
       { planId: "pro", ...urls, customerId: "cus_1", customerEmail: "jenny@example.com" },
     ]
     for (const request of requests) {
