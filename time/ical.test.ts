@@ -799,9 +799,9 @@ Deno.test("parseIcal names a continuation line that has no line to continue", ()
 
 Deno.test("time/ical and time/ical-tasks and their local imports use web-platform APIs only", async () => {
   // ical-tasks.ts adds itself, ical-tasks-todo.ts, ical-tasks-read.ts, ical-tasks-write.ts,
-  // ical-tasks-patch.ts, ical-tasks-complete.ts, ical-duration.ts, rrule.ts, and rrule's locale.ts,
-  // first-weekday.ts and rrule-words/en.ts to the files ical.ts reaches.
-  for (const [entry, count] of [["./ical.ts", 7], ["./ical-tasks.ts", 18]] as const) {
+  // ical-tasks-patch.ts, ical-tasks-complete.ts, ical-duration.ts, rrule.ts, and rrule's locale.ts
+  // and rrule-words/en.ts to the files ical.ts reaches.
+  for (const [entry, count] of [["./ical.ts", 8], ["./ical-tasks.ts", 18]] as const) {
     const seen = new Set<string>()
     const queue = [new URL(entry, import.meta.url)]
     while (queue.length > 0) {

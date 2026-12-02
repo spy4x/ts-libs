@@ -50,7 +50,6 @@ import {
   startOfMonth,
   startOfWeek,
 } from "./date.ts"
-import { checkFirstWeekday } from "./first-weekday.ts"
 import { monthLabel } from "./locale.ts"
 import { addDays, isoDateInTz } from "./tz.ts"
 
