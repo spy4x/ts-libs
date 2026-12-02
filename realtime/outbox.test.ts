@@ -18,7 +18,7 @@ import {
   type SendFailure,
 } from "./outbox.ts"
 import { describeOutboxStoreContract } from "./outbox-store-contract.test.ts"
-import { channelPair } from "./testing.ts"
+import { channelPair, drainMicrotasks } from "./testing.ts"
 
 interface Text {
   title: string
@@ -2414,7 +2414,9 @@ describe("outbox tabs told of each other's changes", () => {
       const seen = nextEntries(t.b, (entries) => entries.length > 0)
       await t.a.submit(edit("Offline in A"))
       await seen
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      // Microtasks only: a reload that posted would start an endless ping-pong of microtasks, and
+      // a timer would never fire to show it.
+      await drainMicrotasks()
       expect([t.channelA.posted, t.channelB.posted]).toEqual([1, 0])
     } finally {
       t.close()

@@ -385,17 +385,21 @@ export class FakeChannel implements OutboxChannel {
   posted = 0
   /** The other end. */
   peer?: FakeChannel
+  /** Whether `close` was called: nothing reaches or leaves this end. */
   closed = false
   readonly #listeners: (() => void)[] = []
+  /** Counts the message and delivers it to the other end's listeners in a later microtask. */
   postMessage(_message: unknown): void {
     this.posted++
     const peer = this.peer
     if (this.closed || !peer) return
     queueMicrotask(() => peer.#deliver())
   }
+  /** Adds a listener for messages from the other end. */
   addEventListener(_type: "message", listener: () => void): void {
     this.#listeners.push(listener)
   }
+  /** Stops delivery both ways, as a test's `finally` does. */
   close(): void {
     this.closed = true
   }
