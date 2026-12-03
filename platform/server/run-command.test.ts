@@ -1,14 +1,19 @@
 // `runCommand` against a fake spawner: the root test task has no `--allow-run`.
 
 import { describe, it } from "@std/testing/bdd"
+import { FakeTime } from "@std/testing/time"
 import { expect } from "@std/expect"
 import { withProperties } from "@integration-testing"
 
+import type { OsSignal } from "./process.ts"
 import {
   type CommandSpawner,
+  KILL_GRACE_MS,
   type NodeChildProcess,
   nodeSpawner,
   runCommand,
+  type RunCommandOptions,
+  type RunCommandOutput,
   type SpawnOptions,
 } from "./run-command.ts"
 
@@ -149,6 +154,17 @@ describe("runCommand", () => {
     expect(seen[0].stdin).toBe("null")
   })
 
+  it("asks the spawner to kill the group only when killGroup is set", async () => {
+    const seen: SpawnOptions[] = []
+    const spawn: CommandSpawner = (_command, options) => {
+      seen.push(options)
+      return { output: () => Promise.resolve({ success: true, code: 0, ...bytes("", "") }) }
+    }
+    await runCommand(["cat"], { spawn, killGroup: true })
+    await runCommand(["cat"], { spawn, killGroup: false })
+    expect(seen.map((options) => options.killGroup)).toEqual([true, undefined])
+  })
+
   it("passes stdin and the abort signal to the spawner when given", async () => {
     const seen: SpawnOptions[] = []
     const spawn: CommandSpawner = (_command, options) => {
@@ -162,23 +178,33 @@ describe("runCommand", () => {
   })
 })
 
-/** A fake `node:child_process` whose child ends as `finish` says, recording the spawn call. */
+/**
+ * A fake `node:child_process` whose child, pid 7, ends as `finish` says, recording the spawn call
+ * and each `kill`, after which it calls `onKill`.
+ */
 function fakeNode(
   finish: (child: {
     out(text: string): void
     err(text: string): void
     emit(event: "error" | "close", ...args: unknown[]): void
   }) => void,
+  onKill = () => {},
 ) {
   const calls: { command: string; args: string[]; options: Record<string, unknown> }[] = []
+  const kills: [number, OsSignal][] = []
   const node: NodeChildProcess = {
     signals: { SIGTERM: 15, SIGKILL: 9 },
+    kill(pid, signal) {
+      kills.push([pid, signal])
+      onKill()
+    },
     spawn(command, args, options) {
       calls.push({ command, args, options })
       const listeners: Record<string, ((...args: never[]) => void)[]> = {}
       const on = (event: string) => (listener: (...args: never[]) => void) =>
         void (listeners[event] ??= []).push(listener)
       const child = {
+        pid: 7,
         stdout: { on: (_: string, listener: (chunk: Uint8Array) => void) => on("out")(listener) },
         stderr: { on: (_: string, listener: (chunk: Uint8Array) => void) => on("err")(listener) },
         on: (event: string, listener: (...args: never[]) => void) => on(event)(listener),
@@ -196,8 +222,149 @@ function fakeNode(
       return child as ReturnType<NodeChildProcess["spawn"]>
     },
   }
-  return { calls, spawn: nodeSpawner(() => Promise.resolve(node)) }
+  return { calls, kills, spawn: nodeSpawner(() => Promise.resolve(node)) }
 }
+
+/**
+ * A fake Deno whose child, pid 42, dies on the first signal in `diesOn` or on `finish()`,
+ * recording the spawn options and each kill. A group kill throws `groupError` when given; the
+ * child's own kill is recorded with its positive pid. `run` is `runCommand` with `killGroup` while
+ * the fake stands in for the global, so it works on Node and Bun too.
+ */
+function fakeDeno(diesOn: OsSignal[], groupError?: Error) {
+  const spawned: Record<string, unknown>[] = []
+  const kills: [number, OsSignal][] = []
+  let exit: (signal: OsSignal | null) => void = () => {}
+  const record = (pid: number, signal: OsSignal) => {
+    kills.push([pid, signal])
+    if (diesOn.includes(signal)) exit(signal)
+  }
+  class Command {
+    constructor(_program: string, readonly options: Record<string, unknown>) {}
+    spawn() {
+      spawned.push(this.options)
+      const output = new Promise<RunCommandOutput>((resolve) => {
+        exit = (signal) =>
+          resolve({ success: signal === null, code: signal ? 143 : 0, signal, ...bytes("", "") })
+      })
+      return { pid: 42, output: () => output, kill: (signal: OsSignal) => record(42, signal) }
+    }
+  }
+  const kill = (pid: number, signal: OsSignal) => {
+    if (groupError) throw groupError
+    record(pid, signal)
+  }
+  const run = (command: string[], options: RunCommandOptions) =>
+    withProperties(
+      globalThis,
+      { Deno: { Command, kill } },
+      () => runCommand(command, { ...options, killGroup: true }),
+    )
+  return { spawned, kills, run, finish: () => exit(null) }
+}
+
+describe("killGroup", () => {
+  it("starts a detached child on Deno and sends SIGTERM to its whole group on abort", async () => {
+    const { spawned, kills, run } = fakeDeno(["SIGTERM"])
+    const controller = new AbortController()
+    const pending = run(["bash", "-c", "sleep 60 | cat"], {
+      signal: controller.signal,
+    })
+    controller.abort()
+    expect((await pending).signal).toBe("SIGTERM")
+    expect(spawned[0]).toMatchObject({ args: ["-c", "sleep 60 | cat"], detached: true })
+    expect(spawned[0].signal).toBeUndefined()
+    // The last SIGKILL reaches any member that ignored SIGTERM and closed its pipes.
+    expect(kills).toEqual([[-42, "SIGTERM"], [-42, "SIGKILL"]])
+  })
+
+  it("sends SIGKILL to a group that ignores SIGTERM once the grace period ends", async () => {
+    using time = new FakeTime()
+    const { kills, run } = fakeDeno(["SIGKILL"])
+    const controller = new AbortController()
+    const pending = run(["stubborn"], { signal: controller.signal })
+    controller.abort()
+    await time.tickAsync(KILL_GRACE_MS - 1)
+    expect(kills).toEqual([[-42, "SIGTERM"]])
+    await time.tickAsync(1)
+    expect((await pending).signal).toBe("SIGKILL")
+    expect(kills.slice(0, 2)).toEqual([[-42, "SIGTERM"], [-42, "SIGKILL"]])
+  })
+
+  it("stops the leader itself when the group kill is not allowed", async () => {
+    const notCapable = Object.assign(new Error("Requires run access"), { name: "NotCapable" })
+    const { kills, run } = fakeDeno(["SIGTERM"], notCapable)
+    const controller = new AbortController()
+    const pending = run(["sleep", "60"], {
+      signal: controller.signal,
+    })
+    controller.abort()
+    expect((await pending).signal).toBe("SIGTERM")
+    expect(kills[0]).toEqual([42, "SIGTERM"])
+  })
+
+  it("sends no late SIGKILL once the group is gone", async () => {
+    using time = new FakeTime()
+    const { kills, run } = fakeDeno(["SIGTERM"])
+    const controller = new AbortController()
+    const pending = run(["sleep"], { signal: controller.signal })
+    controller.abort()
+    await pending
+    await time.tickAsync(KILL_GRACE_MS)
+    expect(kills).toEqual([[-42, "SIGTERM"], [-42, "SIGKILL"]])
+  })
+
+  it("leaves the leader alone when its group is gone already", async () => {
+    const gone = Object.assign(new Error("No such process"), { name: "NotFound" })
+    const { kills, run, finish } = fakeDeno([], gone)
+    const controller = new AbortController()
+    const pending = run(["true"], { signal: controller.signal })
+    controller.abort()
+    finish()
+    await pending
+    expect(kills).toEqual([])
+  })
+
+  it("signals nothing when the child ends on its own", async () => {
+    const { kills, run, finish } = fakeDeno([])
+    const controller = new AbortController()
+    const pending = run(["true"], { signal: controller.signal })
+    finish()
+    expect((await pending).success).toBe(true)
+    controller.abort()
+    expect(kills).toEqual([])
+  })
+
+  it("starts a detached child on Node and signals its group instead of node's own kill", async () => {
+    let close = () => {}
+    const { calls, kills, spawn } = fakeNode(
+      (child) => (close = () => child.emit("close", null, "SIGTERM")),
+      () => close(),
+    )
+    const controller = new AbortController()
+    const pending = runCommand(["bash"], { spawn, killGroup: true, signal: controller.signal })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    controller.abort()
+    expect((await pending).signal).toBe("SIGTERM")
+    expect(calls[0].options.detached).toBe(true)
+    expect(calls[0].options.signal).toBeUndefined()
+    expect(kills).toEqual([[-7, "SIGTERM"], [-7, "SIGKILL"]])
+  })
+
+  it("kills the group when the abort comes while Node's modules load", async () => {
+    let close = () => {}
+    const { kills, spawn } = fakeNode(
+      (child) => (close = () => child.emit("close", null, "SIGTERM")),
+    )
+    const controller = new AbortController()
+    const pending = runCommand(["sleep"], { spawn, killGroup: true, signal: controller.signal })
+    controller.abort()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    close()
+    expect((await pending).signal).toBe("SIGTERM")
+    expect(kills).toEqual([[-7, "SIGTERM"], [-7, "SIGKILL"]])
+  })
+})
 
 describe("nodeSpawner", () => {
   it("collects both streams and the exit code of a child that exits", async () => {
