@@ -360,6 +360,16 @@ createCoinGeckoRates	function	@spy4x/integrations/exchange-rates	Coin prices fro
 createExchangeRateApiRates	function	@spy4x/integrations/exchange-rates	Rates from exchangerate-api.com's history endpoint (`GET /v6/{key}/history/{base}/{year}/{month}/{day}`, Pro plan and above).
 createFrankfurterRates	function	@spy4x/integrations/exchange-rates	Rates from Frankfurter v2 (`GET /v2/rates?date=&base=&quotes=`), which needs no key.
 withFallback	function	@spy4x/integrations/exchange-rates	One source made of several: each is asked in turn for the quotes still missing, and the rates are joined.
+@spy4x/integrations/gatus	module	@spy4x/integrations/gatus	Gatus: read every endpoint's status and its recent checks.
+GatusEndpoint	interface	@spy4x/integrations/gatus	One endpoint Gatus watches.
+GatusResult	interface	@spy4x/integrations/gatus	One check of an endpoint.
+OpsAuth	type	@spy4x/integrations/gatus	Credentials for a service behind a proxy or with its own auth: a Bearer token, or a user name and password sent as HTTP Basic auth.
+readGatusStatuses	function	@spy4x/integrations/gatus	Reads every endpoint's recent checks.
+@spy4x/integrations/glitchtip	module	@spy4x/integrations/glitchtip	GlitchTip: list one project's unresolved errors, most frequent first.
+GlitchTipIssue	interface	@spy4x/integrations/glitchtip	One unresolved issue: every event that grouped as the same error.
+OpsConnection	interface	@spy4x/integrations/glitchtip	Where a self-hosted service is, and how to reach it.
+OpsReadResult	type	@spy4x/integrations/glitchtip	Outcome of every operations read.
+readGlitchTipIssues	function	@spy4x/integrations/glitchtip	Lists a project's unresolved issues, most frequent first.
 @spy4x/integrations/hackernews	module	@spy4x/integrations/hackernews	Hacker News: read how a story did, and find the stories that link to an address.
 HACKERNEWS_SEARCH_LIMIT	constant	@spy4x/integrations/hackernews	Stories asked for per address search: plenty for one address, cheap to read.
 HackerNewsFindResult	type	@spy4x/integrations/hackernews	Outcome of findHackerNewsStoriesByUrl; an empty list when nobody submitted it.
@@ -558,12 +568,28 @@ readUmamiPageviews	function	@spy4x/integrations/umami	Reads page views and visit
 readUmamiStats	function	@spy4x/integrations/umami	Reads a website's totals over a period, and the same totals over the period of the same length just before it (Umami's `GET /api/websites/<id>/stats`).
 syncUmamiReports	function	@spy4x/integrations/umami	Makes a website's saved Goal and Funnel reports match `reports`, and returns what it changed.
 umamiLinkUrl	function	@spy4x/integrations/umami	The public address of a link: `<baseUrl>/q/<slug>`, which counts the visit and redirects.
+@spy4x/integrations/victorialogs	module	@spy4x/integrations/victorialogs	VictoriaLogs: read the log lines a LogsQL query matches, and count them grouped by a field.
+VICTORIALOGS_DEFAULT_LIMIT	constant	@spy4x/integrations/victorialogs	Entries queryVictoriaLogs asks for when the caller gives no `limit`.
+VICTORIALOGS_MAX_LIMIT	constant	@spy4x/integrations/victorialogs	The most entries one queryVictoriaLogs call may ask for.
+VictoriaLogsEntry	interface	@spy4x/integrations/victorialogs	One log entry.
+VictoriaLogsHits	interface	@spy4x/integrations/victorialogs	How many entries had one value of the grouping field.
+VictoriaLogsRange	interface	@spy4x/integrations/victorialogs	What both VictoriaLogs reads take: a query, a time range and optional credentials.
+countVictoriaLogsHits	function	@spy4x/integrations/victorialogs	Counts the log entries a LogsQL query matches over a time range, grouped by the values of one field, most first.
+queryVictoriaLogs	function	@spy4x/integrations/victorialogs	Reads the log entries a LogsQL query matches over a time range, at most `limit` of them.
+@spy4x/integrations/victoriametrics	module	@spy4x/integrations/victoriametrics	VictoriaMetrics and vmalert: run an instant PromQL query, and list the alerts that fire.
+VictoriaMetricsSample	interface	@spy4x/integrations/victoriametrics	One sample of a vector result.
+VmalertAlert	interface	@spy4x/integrations/victoriametrics	One firing alert.
+queryVictoriaMetrics	function	@spy4x/integrations/victoriametrics	Runs an instant query and answers its vector's samples.
+readFiringVmalertAlerts	function	@spy4x/integrations/victoriametrics	Lists the alerts vmalert has in the `firing` state.
 @spy4x/integrations/webhooks	module	@spy4x/integrations/webhooks	Inbound webhook verification: HMAC-SHA256 over a timestamp and the raw request body, signed with a shared secret.
 CombinedSignatureHeader	interface	@spy4x/integrations/webhooks	One header that carries the timestamp and the signatures together, as a list of `key=value` pairs: Stripe's `Stripe-Signature: t=1492774577,v1=5257…,v0=6ffb…` is `{ name: "Stripe-Signature", pairSeparator: ",", timestampKey: "t", signatureKey: "v1" }`.
 WebhookRejectReason	type	@spy4x/integrations/webhooks	Why a delivery was rejected.
 WebhookVerifierConfig	interface	@spy4x/integrations/webhooks	Shared secret and header names verifyWebhookRequest needs to check a delivery.
 WebhookVerifyResult	type	@spy4x/integrations/webhooks	Result of verifyWebhookRequest: the verified body, or why it was rejected.
 verifyWebhookRequest	function	@spy4x/integrations/webhooks	Verifies one inbound delivery.
+@spy4x/integrations/woodpecker	module	@spy4x/integrations/woodpecker	Woodpecker CI: list a repository's recent pipelines.
+WoodpeckerPipeline	interface	@spy4x/integrations/woodpecker	One pipeline run.
+readWoodpeckerPipelines	function	@spy4x/integrations/woodpecker	Lists a repository's recent pipelines, newest first.
 @spy4x/net	module	@spy4x/net	`@spy4x/net` — outbound-request primitives.
 @spy4x/net/bounded-body	module	@spy4x/net/bounded-body	Bounded body reading — a hard byte cap, a stall budget and an optional total deadline.
 BodyReadErrorCode	enum	@spy4x/net/bounded-body	Finite failure kinds a bounded read can raise.
@@ -2626,4 +2652,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 0addcbf21ab6b627c4a6a323ecd52d5ff072e29b8cf58a0056a77d49356cdea5
+# export surface: sha256 ffeb2a597440f97daf1af61fbffbf45f1559578c7e60ba0ca6c5afaafe4b9d99

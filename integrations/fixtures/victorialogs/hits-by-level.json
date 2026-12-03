@@ -1,0 +1,22 @@
+{
+  "hits": [
+    {
+      "fields": { "level": "error" },
+      "timestamps": ["2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z"],
+      "values": [12, 3],
+      "total": 15
+    },
+    {
+      "fields": { "level": "info" },
+      "timestamps": ["2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z"],
+      "values": [4100, 900],
+      "total": 5000
+    },
+    {
+      "fields": {},
+      "timestamps": ["2024-01-01T00:00:00Z"],
+      "values": [2],
+      "total": 2
+    }
+  ]
+}

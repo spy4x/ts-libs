@@ -1,9 +1,10 @@
 /**
  * The JSON request every social, publishing and public-read client (`mastodon.ts`, `bluesky.ts`,
- * `hashnode.ts`, `linkedin.ts`, `devto.ts`, `reddit.ts`, `hackernews.ts`) shares: one place for the redirect refusal, the byte caps, the secret redaction,
- * the `429` and `Retry-After` handling and the rule that a request which is not idempotent is
- * never sent again after a `5xx` or a lost answer. Each client keeps only what differs: its URL,
- * its headers and how it reads the answer.
+ * `hashnode.ts`, `linkedin.ts`, `devto.ts`, `reddit.ts`, `hackernews.ts`) and every operations
+ * read (`_ops-read.ts`) shares: one place for the redirect refusal, the byte caps, the secret
+ * redaction, the `429` and `Retry-After` handling and the rule that a request which is not
+ * idempotent is never sent again after a `5xx` or a lost answer. Each client keeps only what
+ * differs: its URL, its headers and how it reads the answer.
  *
  * Not an entry point: only the type `JsonClientOptions`, which every client's options extend, is
  * exported from the package, through `mod.ts`.
@@ -11,7 +12,7 @@
  * @module
  */
 
-import { readBoundedJson } from "@spy4x/net/bounded-body"
+import { readBoundedJson, readBoundedText } from "@spy4x/net/bounded-body"
 import { createPostTransport, type PostTransport } from "./_post.ts"
 import {
   type Clock,
@@ -62,8 +63,11 @@ export interface JsonRequest {
   maxBytes: number
   /** Whether a `5xx`, a timeout or a transport failure may be sent again. */
   idempotent: boolean
-  /** `false`: a success answer's body is released unread and `body` is `null`. Default `true`. */
-  readBody?: boolean
+  /**
+   * `false`: a success answer's body is released unread and `body` is `null`. `"text"`: `body` is
+   * the answer as a string, for a format that is not one JSON value (JSON lines). Default `true`.
+   */
+  readBody?: boolean | "text"
   /** Values that must never appear in an error: the token, a client secret, a code. */
   secrets: readonly string[]
   /** What replaces each secret in an error; {@link REDACTED} by default. */
@@ -257,7 +261,10 @@ const sendOnce = async (
       return { ok: true, status: response.status, headers: response.headers, body: null }
     }
     try {
-      const body = await readBoundedJson(response, { maxBytes: request.maxBytes, timeoutMs })
+      const limits = { maxBytes: request.maxBytes, timeoutMs }
+      const body = request.readBody === "text"
+        ? await readBoundedText(response, limits)
+        : await readBoundedJson(response, limits)
       return { ok: true, status: response.status, headers: response.headers, body }
     } catch (cause) {
       return {

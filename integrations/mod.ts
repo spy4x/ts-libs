@@ -276,6 +276,34 @@ export type {
 } from "./umami.ts"
 
 export {
+  countVictoriaLogsHits,
+  queryVictoriaLogs,
+  VICTORIALOGS_DEFAULT_LIMIT,
+  VICTORIALOGS_MAX_LIMIT,
+} from "./victorialogs.ts"
+export type {
+  CountVictoriaLogsHitsOptions,
+  QueryVictoriaLogsOptions,
+  VictoriaLogsEntry,
+  VictoriaLogsHits,
+  VictoriaLogsRange,
+} from "./victorialogs.ts"
+export { queryVictoriaMetrics, readFiringVmalertAlerts } from "./victoriametrics.ts"
+export type {
+  QueryVictoriaMetricsOptions,
+  ReadFiringVmalertAlertsOptions,
+  VictoriaMetricsSample,
+  VmalertAlert,
+} from "./victoriametrics.ts"
+export { readGlitchTipIssues } from "./glitchtip.ts"
+export type { GlitchTipIssue, ReadGlitchTipIssuesOptions } from "./glitchtip.ts"
+export { readGatusStatuses } from "./gatus.ts"
+export type { GatusEndpoint, GatusResult, ReadGatusStatusesOptions } from "./gatus.ts"
+export { readWoodpeckerPipelines } from "./woodpecker.ts"
+export type { ReadWoodpeckerPipelinesOptions, WoodpeckerPipeline } from "./woodpecker.ts"
+export type { OpsAuth, OpsConnection, OpsReadResult } from "./_ops-read.ts"
+
+export {
   COINGECKO_COINS,
   createCoinGeckoRates,
   createExchangeRateApiRates,

@@ -1,0 +1,50 @@
+[
+  {
+    "id": 902,
+    "repo_id": 7,
+    "number": 58,
+    "author": "octo",
+    "parent": 0,
+    "event": "pull_request",
+    "status": "running",
+    "errors": null,
+    "created": 1704067260,
+    "updated": 1704067270,
+    "started": 1704067265,
+    "finished": 0,
+    "deploy_to": "",
+    "commit": "5f0c9a1b2c3d4e5f60718293a4b5c6d7e8f90123",
+    "branch": "feat/x",
+    "ref": "refs/pull/12/head",
+    "refspec": "feat/x:main",
+    "title": "Add x",
+    "message": "feat: add x",
+    "timestamp": 1704067200,
+    "sender": "octo",
+    "forge_url": "https://git.example.com/acme/app/pull/12"
+  },
+  {
+    "id": 901,
+    "repo_id": 7,
+    "number": 57,
+    "event": "push",
+    "status": "failure",
+    "created": 1704060000,
+    "started": 1704060005,
+    "finished": 1704060300,
+    "commit": "aa11bb22cc33dd44ee55ff6677889900aabbccdd",
+    "branch": "main"
+  },
+  {
+    "id": 900,
+    "repo_id": 7,
+    "number": 56,
+    "event": "cron",
+    "status": "pending",
+    "created": 1704050000,
+    "started": 0,
+    "finished": 0,
+    "commit": "aa11bb22cc33dd44ee55ff6677889900aabbccdd",
+    "branch": "main"
+  }
+]

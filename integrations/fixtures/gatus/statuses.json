@@ -1,0 +1,31 @@
+[
+  {
+    "name": "api",
+    "group": "core",
+    "key": "core_api",
+    "results": [
+      {
+        "status": 200,
+        "hostname": "api.example.com",
+        "duration": 123456789,
+        "conditionResults": [{ "condition": "[STATUS] == 200", "success": true }],
+        "success": true,
+        "timestamp": "2024-01-01T00:00:00Z"
+      },
+      {
+        "status": 502,
+        "hostname": "api.example.com",
+        "duration": 2000000,
+        "errors": ["unexpected status"],
+        "success": false,
+        "timestamp": "2024-01-01T00:01:00.5Z"
+      }
+    ],
+    "events": [{ "type": "HEALTHY", "timestamp": "2023-12-31T00:00:00Z" }]
+  },
+  {
+    "name": "site",
+    "key": "_site",
+    "results": null
+  }
+]
