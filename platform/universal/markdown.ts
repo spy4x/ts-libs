@@ -22,6 +22,9 @@
  *   surrogate, past U+10FFFF) reads `�`, as a browser shows it. Image alt text follows the same
  *   rules. The `idPrefix` option puts a prefix such as `h-`
  *   before every id, so a heading named `location` cannot share its id with a browser global.
+ * - **A line break inside a paragraph is dropped between two CJK characters** (Chinese,
+ *   Japanese, their punctuation), so wrapped CJK text shows no stray space; next to anything
+ *   else, Korean Hangul included, it stays a break that reads as a space.
  *
  * Both functions take the same optional {@link MarkdownOptions}; with none, the output is as
  * described above.
@@ -214,6 +217,55 @@ function safeUrl(href: string, httpsOnly: boolean): SafeUrl | null {
 }
 
 /**
+ * A character that takes no space before a line break in CJK text: Han, Hiragana, Katakana and
+ * Bopomofo (with the marks they share, such as `ー`), CJK punctuation and full-width forms. Hangul
+ * is left out: Korean separates words with spaces, so a break there still reads as one.
+ */
+const CJK = `[\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}\\p{scx=Bopomofo}\\u3000-\\u303F` +
+  `\\uFF00-\\uFF9F\\uFFE0-\\uFFEF]`
+/** A soft line break with a CJK character on both sides. Each lookaround reads one character. */
+const CJK_BREAK = new RegExp(`(?<=${CJK})\\n(?=${CJK})`, `gu`)
+
+/** The first or last character of the text `token` renders, or `""` for a code span, an image. */
+function edgeChar(token: Token | undefined, last: boolean): string {
+  if (token === undefined) return ``
+  if (token.type === `text` && !(`tokens` in token && token.tokens)) {
+    const text: string = token.text
+    const chars = Array.from(last ? text.slice(-2) : text.slice(0, 2))
+    return (last ? chars.at(-1) : chars[0]) ?? ``
+  }
+  if (`tokens` in token && token.tokens) {
+    const children = token.tokens
+    return edgeChar(last ? children.at(-1) : children[0], last)
+  }
+  return ``
+}
+
+/**
+ * Drops each soft line break in `tokens` (one inline run) that has a CJK character on both sides,
+ * looking into the neighbouring token when the break is at the edge of a text token, so
+ * `**今日**\n晴れ` joins too. Browsers other than Firefox show such a break as a space.
+ */
+function joinCjkBreaks(tokens: Token[]): void {
+  tokens.forEach((token, i) => {
+    if (token.type !== `text` || (`tokens` in token && token.tokens)) return
+    if (!token.text.includes(`\n`)) return
+    const before = edgeChar(tokens[i - 1], true)
+    const after = edgeChar(tokens[i + 1], false)
+    const joined = (before + token.text + after).replace(CJK_BREAK, ``)
+    token.text = joined.slice(before.length, joined.length - after.length)
+  })
+}
+
+/**
+ * {@link joinCjkBreaks} on the children of `token`. `parse` runs it on every token as a
+ * `walkTokens` hook; a caller that runs `lexer` and `parser` itself calls it in its own walk.
+ */
+function joinCjkBreaksBelow(token: Token): void {
+  if (`tokens` in token && token.tokens) joinCjkBreaks(token.tokens)
+}
+
+/**
  * A `Marked` instance with the safe renderer, which pushes each heading it renders onto
  * `headings`. Heading ids are unique within one instance, so each render makes its own.
  */
@@ -231,6 +283,7 @@ function safeMarked(headings: MarkdownHeading[], options: MarkdownOptions): Mark
 
   const marked = new Marked({ gfm: true, async: false })
   marked.use({
+    walkTokens: joinCjkBreaksBelow,
     renderer: {
       html({ text, block }: Tokens.HTML | Tokens.Tag) {
         return block ? `<p>${escapeAll(text.trimEnd())}</p>\n` : escapeAll(text)
@@ -511,6 +564,13 @@ export function renderMarkdownSegments(
   const tokens = marked.lexer(markdown)
   const segments: MarkdownSegment[] = []
   const problems: MarkdownProblem[] = []
+  // `lexer` and `parser` skip the `walkTokens` hook that `parse` runs, so it runs here. Problems
+  // come in source order, nested tags included, since every problem token is in the tree.
+  marked.walkTokens(tokens, (token) => {
+    joinCjkBreaksBelow(token)
+    const { problem } = token as ComponentToken
+    if (token.type === "markdownComponent" && problem) problems.push(problem)
+  })
   let run: Token[] = []
   const flush = () => {
     if (run.length === 0) return
@@ -532,10 +592,5 @@ export function renderMarkdownSegments(
     }
   }
   flush()
-  // Collected in source order, nested tags included, since every problem token is in the tree.
-  marked.walkTokens(tokens, (token) => {
-    const { problem } = token as ComponentToken
-    if (token.type === "markdownComponent" && problem) problems.push(problem)
-  })
   return { segments, headings, problems }
 }

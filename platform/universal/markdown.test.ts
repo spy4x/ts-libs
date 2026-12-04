@@ -404,3 +404,53 @@ describe("renderMarkdown: task lists", () => {
     }])
   })
 })
+
+describe("renderMarkdown: line breaks in CJK text", () => {
+  it("joins a wrapped Japanese line without a space", () => {
+    expect(html(`今日は\n晴れです。`)).toBe(`<p>今日は晴れです。</p>\n`)
+  })
+
+  it("joins a wrapped Chinese line without a space", () => {
+    expect(html(`我们今天\n去公园。`)).toBe(`<p>我们今天去公园。</p>\n`)
+  })
+
+  it("joins a line that ends in CJK punctuation", () => {
+    expect(html(`日本語。\n次の文`)).toBe(`<p>日本語。次の文</p>\n`)
+  })
+
+  it("joins a break whose CJK neighbour sits in another inline token", () => {
+    expect(html(`**今日**\n晴れ`)).toBe(`<p><strong>今日</strong>晴れ</p>\n`)
+    expect(html(`今日\n**晴れ**`)).toBe(`<p>今日<strong>晴れ</strong></p>\n`)
+  })
+
+  it("keeps the break between two English words", () => {
+    expect(html(`Claude\nCode`)).toBe(`<p>Claude\nCode</p>\n`)
+  })
+
+  it("keeps the break when one side is not CJK", () => {
+    expect(html(`日本\nCode`)).toBe(`<p>日本\nCode</p>\n`)
+    expect(html(`Code\n日本`)).toBe(`<p>Code\n日本</p>\n`)
+  })
+
+  it("keeps the break between Hangul syllables, since Korean separates words with spaces", () => {
+    expect(html(`한국\n어`)).toBe(`<p>한국\n어</p>\n`)
+  })
+
+  it("keeps a hard break written with two trailing spaces", () => {
+    expect(html(`今日は  \n晴れ`)).toBe(`<p>今日は<br>晴れ</p>\n`)
+  })
+
+  it("keeps the break inside a fenced code block", () => {
+    expect(html("```\n今日\n晴れ\n```")).toBe(`<pre><code>今日\n晴れ\n</code></pre>\n`)
+  })
+
+  it("keeps the break next to a code span", () => {
+    expect(html("`今`\n日")).toBe(`<p><code>今</code>\n日</p>\n`)
+  })
+
+  it("joins a wrapped Japanese line in renderMarkdownSegments too", () => {
+    expect(renderMarkdownSegments(`今日は\n晴れです。`).segments).toEqual([
+      { kind: `html`, html: `<p>今日は晴れです。</p>\n` },
+    ])
+  })
+})
