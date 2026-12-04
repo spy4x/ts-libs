@@ -127,6 +127,7 @@ export {
   type McpCommandTool,
   type McpCqrsOptions,
   type McpCqrsTool,
+  type McpCqrsToolBase,
   type McpQueryTool,
   registerCqrsTools,
 } from "./cqrs.ts"

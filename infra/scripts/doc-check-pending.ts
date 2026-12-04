@@ -24,6 +24,4 @@ export const PENDING_LINT: string[] = [
   "platform/universal/contact.ts",
   "platform/universal/settings.ts",
   "realtime/codec.ts",
-  // `McpCqrsToolBase`, which both tool interfaces extend, is not exported.
-  "server/mcp/cqrs.ts",
 ]

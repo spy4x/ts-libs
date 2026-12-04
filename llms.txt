@@ -1986,6 +1986,7 @@ MODERN_PROTOCOL_VERSION	constant	@spy4x/server/mcp	The current, stateless protoc
 McpCommandTool	interface	@spy4x/server/mcp	A tool that sends one command class through the command bus.
 McpCqrsOptions	interface	@spy4x/server/mcp	Options for registerCqrsTools.
 McpCqrsTool	type	@spy4x/server/mcp	One tool: a name, a schema, and the one command or query class it sends.
+McpCqrsToolBase	interface	@spy4x/server/mcp	What every tool registerCqrsTools exposes has, whether it sends a command or a query.
 McpErrorCode	enum	@spy4x/server/mcp	JSON-RPC and MCP error codes this handler answers with.
 McpHandleOptions	interface	@spy4x/server/mcp	What `handle` passes along with a message.
 McpHttpOptions	interface	@spy4x/server/mcp	Options for createMcpHttpHandler.
@@ -2652,4 +2653,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 ffeb2a597440f97daf1af61fbffbf45f1559578c7e60ba0ca6c5afaafe4b9d99
+# export surface: sha256 da2d98d0e92c4bb4490002f997bf86049cd26f2df10f72f5b3d2973dd63da89d
