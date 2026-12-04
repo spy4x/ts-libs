@@ -77,7 +77,8 @@ describe("lintFindings on private-type-ref", () => {
       `    | ${marker} is the referenced type`,
       "    | ",
       "",
-      "  info: to ensure documentation is complete all types that are exposed in the public API must be public",
+      "  info: to ensure documentation is complete all types that are exposed in the public API " +
+      "must be public",
       "",
       "",
     ].join("\n")
