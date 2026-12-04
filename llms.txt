@@ -1488,7 +1488,7 @@ Outbox	interface	@spy4x/realtime/outbox	The outbox as the app uses it.
 OutboxChannel	interface	@spy4x/realtime/outbox	Tells the other tabs of a browser that the outbox queue they share changed: the part of a `BroadcastChannel` the outbox uses, so a real one fits as it is, `new BroadcastChannel("outbox:" + userId)`.
 OutboxCommand	interface	@spy4x/realtime/outbox	The command the app sends for one entry.
 OutboxEntry	interface	@spy4x/realtime/outbox	One write made while offline, waiting to be sent.
-OutboxEntrySnapshot	interface	@spy4x/realtime/outbox	The parts of an OutboxEntry that an edit merged into it changes.
+OutboxEntrySnapshot	interface	@spy4x/realtime/outbox	The parts of an OutboxEntry that an edit merged into it changes, as they were just before that edit was merged.
 OutboxKind	type	@spy4x/realtime/outbox	What an outgoing write does to an entity.
 OutboxLock	type	@spy4x/realtime/outbox	Runs `work` while no other caller holds the queue.
 OutboxPorts	interface	@spy4x/realtime/outbox	What the outbox needs from the outside.
@@ -2654,4 +2654,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 dd117c631d66beb222c5decea6f7f3ec8a4d8246ece93da5b00ebff6a5bfbccf
+# export surface: sha256 5c7a5b884556db51756623cfcbf3b39fedd9167798b71727626a249d0007df4f

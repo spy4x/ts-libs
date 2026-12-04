@@ -146,17 +146,20 @@ export type OutboxKind = "create" | "update" | "delete"
  */
 export type ConflictReason = "version" | "gone" | "rejected"
 
-/** The parts of an {@link OutboxEntry} that an edit merged into it changes. */
+/**
+ * The parts of an {@link OutboxEntry} that an edit merged into it changes, as they were just before
+ * that edit was merged.
+ */
 export interface OutboxEntrySnapshot<P> {
-  /** The entry's idempotency key at this step. */
+  /** The entry's idempotency key before the edit was merged. */
   key: string
-  /** The entry's kind at this step. */
+  /** The entry's kind before the edit was merged. */
   kind: OutboxKind
-  /** The entry's content at this step. */
+  /** The entry's content before the edit was merged. */
   payload: P
-  /** The version the write was based on at this step. */
+  /** The version the write was based on before the edit was merged. */
   baseVersion: number
-  /** Whether a send was started at this step. */
+  /** Whether a send had been started before the edit was merged. */
   attempted: boolean
   /** The snapshot's own step back, so `withdraw` walks back one merged edit at a time. */
   before?: OutboxEntrySnapshot<P>
