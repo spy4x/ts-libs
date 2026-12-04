@@ -12,13 +12,14 @@
  * distinction callers branch on. `error` is set only when the process could not be started, so a
  * caller can tell "ran and failed" from "never ran".
  *
- * A caller that must not wait forever passes `signal`: aborting it kills the child (`SIGTERM`), and
- * the result comes back with `success: false` and `signal: "SIGTERM"` rather than a throw. A signal
- * that is already aborted never starts the process. `stdin` defaults to `"null"`, so a child that
- * reads standard input sees end-of-file at once. That is what `Deno.Command(...).output()` already
- * gave the child before the option existed (despite Deno's docs saying `"inherit"`); it is passed
- * explicitly so a Deno release cannot change it. Pass `"inherit"` to hand the child the caller's
- * own standard input, such as data piped into `restic backup --stdin`.
+ * A caller that must not wait forever passes `signal`, such as `AbortSignal.timeout(30_000)`:
+ * aborting it kills the child (`SIGTERM`), and the result comes back with `success: false` and
+ * `signal: "SIGTERM"` rather than a throw. A signal that is already aborted never starts the
+ * process. `stdin` defaults to `"null"`, so a child that reads standard input sees end-of-file at
+ * once. That is what `Deno.Command(...).output()` already gave the child before the option existed
+ * (despite Deno's docs saying `"inherit"`); it is passed explicitly so a Deno release cannot change
+ * it. Pass `"inherit"` to hand the child the caller's own standard input, such as data piped into
+ * `restic backup --stdin`.
  *
  * The abort kills only the child, so `bash -c 'sleep 60 | cat'` leaves `sleep` running. Pass
  * `killGroup: true` to start the child as the leader of a new process group and signal the whole
@@ -31,19 +32,6 @@
  * The spawner is injected. The root `test` task grants no `--allow-run`, so the tests pass a fake
  * shaped like `Deno.Command`. The default spawner is `new Deno.Command(...)` on Deno and
  * {@link nodeSpawner} (`node:child_process`) on Node and Bun.
- *
- * `server/run-command` runs a child process and never throws: `runCommand(["git", "status"])` resolves
- * with `{ success, code, stdout, stderr }`, and a missing binary or bad `cwd` gives `success: false`,
- * `code: -1` and the reason in `stderr` and `error` (set only when the process never started). It
- * keeps the process's own shape rather than the house `{ success, output, error }` because a command
- * has two streams and an exit code callers branch on. An optional `signal` bounds a command:
- * `runCommand(cmd, { signal: AbortSignal.timeout(30_000) })` kills the child with `SIGTERM` on abort
- * and resolves with `success: false` and `signal: "SIGTERM"`, and an already-aborted signal never
- * starts it. `stdin` defaults to `"null"`, so a child that reads input gets end-of-file at once, which
- * is what it already got before the option existed; `"inherit"` hands it the caller's own standard
- * input. The spawner is injectable, because
- * the unit tier has no `--allow-run`; there is no real-process test for the same reason (the
- * integration tier has none either).
  *
  * @module
  */
