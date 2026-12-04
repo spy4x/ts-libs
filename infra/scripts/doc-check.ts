@@ -12,7 +12,7 @@
  *
  * Every file is checked unless `doc-check-pending.ts` lists it, so a new file is covered from
  * its first commit. A listed file that passes fails its run until it leaves the list, so the list
- * only shrinks. Issue #1056 tracks emptying it.
+ * only shrinks.
  */
 
 import { toFileUrl } from "@std/path"
