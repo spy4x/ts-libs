@@ -78,7 +78,10 @@ export interface NewAuthKey {
 
 /** Session row: `SessionRecord` from `@spy4x/server/sign-in` plus the key that created it. */
 export interface AuthSessionRecord extends SessionRecord {
-  /** The key the person signed in with; deleting it ends the session. */
+  /**
+   * The key the person signed in with. The Postgres store deletes a key's sessions with the key
+   * (`ON DELETE CASCADE`); the in-memory store keeps no sessions, so its `deleteKey` ends none.
+   */
   keyId: number
 }
 
