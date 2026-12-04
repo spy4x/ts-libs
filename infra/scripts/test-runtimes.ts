@@ -392,7 +392,9 @@ async function main(args: string[]): Promise<number> {
     for (const runtime of runtimes) {
       const passed = runtime === "node"
         ? await run("node", ["--test", ...runnable])
-        : await run("bun", ["test", ...runnable])
+        // Deno and Node give a test no time limit; Bun's default 5 s failed a slow test on a
+        // loaded CI machine (#1113). 30 s keeps a hang visible.
+        : await run("bun", ["test", "--timeout", "30000", ...runnable])
       if (!passed) failed.push(runtime)
     }
     for (const runtime of runtimes) {
