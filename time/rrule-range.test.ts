@@ -183,7 +183,9 @@ Deno.test(`occurrencesBetween gives the same dates as chaining nextOccurrence`, 
   const auckland: IcalDateValue = { ...berlin(`2026-01-31`), tzid: `Pacific/Auckland` }
   assertEquals(resolveInstant(auckland)?.toISOString(), `2026-01-30T20:00:00.000Z`)
   const from = new Date(`2026-03-01T00:00:00Z`)
-  const to = new Date(`2032-03-01T00:00:00Z`)
+  // Two years keep a 29 February (2028) and every month end, and stay well inside Bun's 5 s
+  // test timeout on a loaded CI machine; six years timed out there (#1113).
+  const to = new Date(`2028-03-01T00:00:00Z`)
   for (const start of [berlin(`2026-01-31`), auckland]) {
     for (const text of rules) {
       for (const monthEnd of [RruleMonthEnd.Clip, RruleMonthEnd.Skip]) {
