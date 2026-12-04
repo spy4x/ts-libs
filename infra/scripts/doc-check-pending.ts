@@ -17,9 +17,6 @@ export const PENDING_LINT: string[] = [
   "platform/browser/storage.ts",
   "platform/cache/cache.ts",
   "platform/keyset-cursor.ts",
-  // `Default` from `platform/model/default.ts`, which no entry point exports.
-  "platform/model/base-model.ts",
-  "platform/model/push.ts",
   "platform/signed-payload.ts",
   "platform/universal/contact.ts",
   "platform/universal/settings.ts",

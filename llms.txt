@@ -825,6 +825,7 @@ BaseModel	type	@spy4x/platform/model	Value BaseModelSchema produces.
 BaseModelSchema	constant	@spy4x/platform/model	UndeletableBaseModelSchema plus a nullable `deletedAt`, for a soft-deletable record.
 DateNullableSchema	constant	@spy4x/platform/model	dateSchema, also accepting `null` and defaulting to it when the field is absent.
 DateType	type	@spy4x/platform/model	Value dateSchema produces: always a `Date`, regardless of which input form it parsed.
+Default	type	@spy4x/platform/model	A value of type `T` whose key defaults to `V` when it is absent; arktype's own `Default`.
 ImmutableBaseModelSchema	constant	@spy4x/platform/model	The two fields present on every record: its id and when it was created.
 PUSH_SUBSCRIPTION_LIMITS	constant	@spy4x/platform/model	The longest value, in characters, of each text field of a push subscription request.
 PushNotificationMessage	type	@spy4x/platform/model	Value pushNotificationMessageSchema produces.
@@ -2653,4 +2654,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 da2d98d0e92c4bb4490002f997bf86049cd26f2df10f72f5b3d2973dd63da89d
+# export surface: sha256 ed3a042d36922f60f1513b22896abaf16359f63cb631a010b9960637e3987643

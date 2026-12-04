@@ -14,8 +14,9 @@
  * **Every exported schema declares its type.** JSR refuses an exported constant whose type is only
  * inferred, so each schema in `model/` carries an explicit arktype `Type<…>` annotation. The
  * annotation spells out what arktype infers: `dateSchema` is `Type<Date | ((In: string) => Out<Date>)>`,
- * a pipe from a string to a `Date`, and a field with a default is `Default<T, V>`, imported from
- * `arktype/internal/attributes.ts` because arktype's main entry point does not export it.
+ * a pipe from a string to a `Date`, and a field with a default is {@link Default}`<T, V>`, rebuilt
+ * in `model/default.ts` from arktype's public API because arktype's main entry point does not
+ * export it.
  * `model/types.test.ts` fails to compile if `DateType`, `BaseModel`, a push type, or the input a
  * schema accepts changes.
  *
@@ -42,6 +43,8 @@
  */
 
 export { DateNullableSchema, dateSchema, type DateType } from "./date.ts"
+
+export type { Default } from "./default.ts"
 
 export {
   type BaseModel,
