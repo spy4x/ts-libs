@@ -10,7 +10,7 @@ import type {
 import type { JsonSchemaObject, McpServer } from "./server.ts"
 
 /** What every tool {@link registerCqrsTools} exposes has, whether it sends a command or a query. */
-interface McpCqrsToolBase {
+export interface McpCqrsToolBase {
   /** The tool's name in `tools/list` and `tools/call`. */
   name: string
   /** A human-readable name for clients that show one. */

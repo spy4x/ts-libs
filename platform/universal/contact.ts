@@ -56,7 +56,9 @@ export const CONTACT_KIND_NAMES: Readonly<Record<ContactKind, string>> = {
 
 /** One contact channel: its kind and its normalised value. */
 export interface ContactLink {
+  /** The channel: a messenger, a phone, an e-mail address or a web page. */
   kind: ContactKind
+  /** The value as {@link normalizeContactValue} leaves it, such as a handle without its `@`. */
   value: string
 }
 
@@ -264,11 +266,15 @@ export function contactText(kind: ContactKind, value: string, label?: string | n
 
 /** A schema.org `ContactPoint`: one way to reach an organization. */
 export interface ContactPointJsonLd {
+  /** Always `ContactPoint`. */
   "@type": "ContactPoint"
+  /** What the contact point is for, such as `customer service`. */
   contactType: string
   /** The messenger's or channel's name, such as `Zalo`. */
   name: string
+  /** The phone number, for a phone, Zalo or WhatsApp contact; WhatsApp's starts with `+`. */
   telephone?: string
+  /** The e-mail address, for an e-mail contact. */
   email?: string
   /** The link that opens the chat, for a messenger. */
   url?: string

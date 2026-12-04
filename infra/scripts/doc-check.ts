@@ -6,11 +6,13 @@
  *   agent copies still compiles.
  * - `lint` runs `deno doc --lint` over every entry point at once: each export has JSDoc and
  *   explicit types, and names no type the package keeps private. All entry points go in one run,
- *   because a type one entry exports is public for every other entry that names it.
+ *   because a type one entry exports is public for every other entry that names it. A private
+ *   type that a dependency declares (arktype's `Type`, postgres.js's `Sql`) is no finding, since
+ *   only that dependency could make it public; one that a file of this repository declares is.
  *
  * Every file is checked unless `doc-check-pending.ts` lists it, so a new file is covered from
  * its first commit. A listed file that passes fails its run until it leaves the list, so the list
- * only shrinks. Issue #1056 tracks emptying it.
+ * only shrinks.
  */
 
 import { toFileUrl } from "@std/path"
@@ -49,16 +51,17 @@ export interface DocFindings {
  * locations start with. A block with no location is kept as an error, since it cannot be told
  * apart from one in a file that is not pending, and so is any text before the first block that is
  * not blank, indented, or a `Download`, `Check` or `Warning` line. Lines `summary` matches, and
- * what follows them up to the next block, are dropped.
+ * what follows them up to the next block, are dropped, and so is a block `ignore` accepts.
  */
 function findings(
   output: string,
-  { header, location, summary, root, pending }: {
+  { header, location, summary, root, pending, ignore = () => false }: {
     header: RegExp
     location: RegExp
     summary: RegExp
     root: string
     pending: string[]
+    ignore?: (block: string) => boolean
   },
 ): DocFindings {
   const errors: string[] = []
@@ -73,7 +76,7 @@ function findings(
     const blockLines = lines.slice(start, starts[i + 1] ?? lines.length)
     const end = blockLines.findIndex((line) => summary.test(line))
     const block = blockLines.slice(0, end === -1 ? undefined : end).join("\n").trimEnd()
-    if (block === "") continue
+    if (block === "" || ignore(block)) continue
     const found = block.match(location)
     if (found === null) {
       errors.push(block)
@@ -87,16 +90,37 @@ function findings(
 }
 
 /**
- * Reads `deno doc --lint` output: its `error[…]` blocks, located by their `-->` line, and any
- * other message. `root` is the absolute path the output's file paths start with.
+ * Whether `block` is a `private-type-ref` finding on a dependency's type. `deno doc` prints the
+ * referenced declaration as `<line> | <text>` without its file, so the type counts as a
+ * dependency's only when `ours` says no file of this repository has `text` on that line. A block
+ * whose referenced declaration cannot be read is kept.
  */
-export function lintFindings(output: string, root: string, pending: string[]): DocFindings {
+function dependencyTypeRef(block: string, ours: (line: number, text: string) => boolean): boolean {
+  if (!block.startsWith("error[private-type-ref]:")) return false
+  const ref = block.match(/^\s*(\d+) \| (.*)\n\s*\|\s+- this is the referenced type$/m)
+  return ref !== null && !ours(Number(ref[1]), ref[2])
+}
+
+/**
+ * Reads `deno doc --lint` output: its `error[…]` blocks, located by their `-->` line, and any
+ * other message. `root` is the absolute path the output's file paths start with. A
+ * `private-type-ref` block on a type no repository file declares is dropped, since a dependency's
+ * type cannot be made public here; `ours` tells whether a file of the repository has `text` on
+ * line `line`, and by default every type counts as ours.
+ */
+export function lintFindings(
+  output: string,
+  root: string,
+  pending: string[],
+  ours: (line: number, text: string) => boolean = () => true,
+): DocFindings {
   return findings(output, {
     header: /^(error|warning)(\[[^\]]*\])?:/,
     location: /^\s*--> (.+):\d+:\d+$/m,
     summary: /^error: Found \d+ documentation lint errors?\.?$/,
     root,
     pending,
+    ignore: (block) => dependencyTypeRef(block, ours),
   })
 }
 
@@ -214,9 +238,32 @@ async function examples(): Promise<number> {
   return report(0, "", pending, "PENDING_EXAMPLES")
 }
 
+/** Every line of every `.ts` file in the workspace members, as `<line number> | <text>`. */
+async function sourceLines(): Promise<Set<string>> {
+  const lines = new Set<string>()
+  const visit = async (dir: string) => {
+    for await (const entry of Deno.readDir(dir)) {
+      const path = `${dir}/${entry.name}`
+      if (entry.isDirectory) await visit(path)
+      if (!entry.isFile || !path.endsWith(".ts")) continue
+      const text = await Deno.readTextFile(path)
+      text.split("\n").forEach((line, index) => lines.add(`${index + 1} | ${line}`))
+    }
+  }
+  for (const dir of workspaceDirs(await Deno.readTextFile("deno.jsonc"))) await visit(dir)
+  return lines
+}
+
 async function lint(): Promise<number> {
   const { code, output } = await runDeno(["doc", "--lint", ...await entryFiles()])
-  return report(code, output, lintFindings(output, Deno.cwd(), PENDING_LINT), "PENDING_LINT")
+  const lines = await sourceLines()
+  const found = lintFindings(
+    output,
+    Deno.cwd(),
+    PENDING_LINT,
+    (line, text) => lines.has(`${line} | ${text}`),
+  )
+  return report(code, output, found, "PENDING_LINT")
 }
 
 if (import.meta.main) {

@@ -94,8 +94,10 @@ export enum SignedPayloadErrorCode {
  * throws it; it returns the code instead.
  */
 export class SignedPayloadError extends Error {
+  /** Why `sign` refused: `InvalidPayload` or `Malformed`. */
   readonly code: SignedPayloadErrorCode
 
+  /** An error for refusal `code` with `message`; `options.cause` keeps the underlying error. */
   constructor(code: SignedPayloadErrorCode, message: string, options?: { cause?: unknown }) {
     super(message, options)
     this.name = "SignedPayloadError"

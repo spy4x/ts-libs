@@ -46,7 +46,9 @@ export interface VersionedSettings<T> {
 
 /** A record as the store hands it back: the value is unchecked JSON until it is resolved. */
 export interface StoredSettings {
+  /** The version the record was saved as. */
   version: number
+  /** The saved JSON, not yet checked against the app's schema. */
   value: unknown
 }
 

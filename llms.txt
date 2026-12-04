@@ -825,6 +825,7 @@ BaseModel	type	@spy4x/platform/model	Value BaseModelSchema produces.
 BaseModelSchema	constant	@spy4x/platform/model	UndeletableBaseModelSchema plus a nullable `deletedAt`, for a soft-deletable record.
 DateNullableSchema	constant	@spy4x/platform/model	dateSchema, also accepting `null` and defaulting to it when the field is absent.
 DateType	type	@spy4x/platform/model	Value dateSchema produces: always a `Date`, regardless of which input form it parsed.
+Default	type	@spy4x/platform/model	A value of type `T` whose key defaults to `V` when it is absent; arktype's own `Default`.
 ImmutableBaseModelSchema	constant	@spy4x/platform/model	The two fields present on every record: its id and when it was created.
 PUSH_SUBSCRIPTION_LIMITS	constant	@spy4x/platform/model	The longest value, in characters, of each text field of a push subscription request.
 PushNotificationMessage	type	@spy4x/platform/model	Value pushNotificationMessageSchema produces.
@@ -1487,7 +1488,7 @@ Outbox	interface	@spy4x/realtime/outbox	The outbox as the app uses it.
 OutboxChannel	interface	@spy4x/realtime/outbox	Tells the other tabs of a browser that the outbox queue they share changed: the part of a `BroadcastChannel` the outbox uses, so a real one fits as it is, `new BroadcastChannel("outbox:" + userId)`.
 OutboxCommand	interface	@spy4x/realtime/outbox	The command the app sends for one entry.
 OutboxEntry	interface	@spy4x/realtime/outbox	One write made while offline, waiting to be sent.
-OutboxEntrySnapshot	interface	@spy4x/realtime/outbox	The parts of an OutboxEntry that an edit merged into it changes.
+OutboxEntrySnapshot	interface	@spy4x/realtime/outbox	The parts of an OutboxEntry that an edit merged into it changes, as they were just before that edit was merged.
 OutboxKind	type	@spy4x/realtime/outbox	What an outgoing write does to an entity.
 OutboxLock	type	@spy4x/realtime/outbox	Runs `work` while no other caller holds the queue.
 OutboxPorts	interface	@spy4x/realtime/outbox	What the outbox needs from the outside.
@@ -1986,6 +1987,7 @@ MODERN_PROTOCOL_VERSION	constant	@spy4x/server/mcp	The current, stateless protoc
 McpCommandTool	interface	@spy4x/server/mcp	A tool that sends one command class through the command bus.
 McpCqrsOptions	interface	@spy4x/server/mcp	Options for registerCqrsTools.
 McpCqrsTool	type	@spy4x/server/mcp	One tool: a name, a schema, and the one command or query class it sends.
+McpCqrsToolBase	interface	@spy4x/server/mcp	What every tool registerCqrsTools exposes has, whether it sends a command or a query.
 McpErrorCode	enum	@spy4x/server/mcp	JSON-RPC and MCP error codes this handler answers with.
 McpHandleOptions	interface	@spy4x/server/mcp	What `handle` passes along with a message.
 McpHttpOptions	interface	@spy4x/server/mcp	Options for createMcpHttpHandler.
@@ -2652,4 +2654,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 ffeb2a597440f97daf1af61fbffbf45f1559578c7e60ba0ca6c5afaafe4b9d99
+# export surface: sha256 5c7a5b884556db51756623cfcbf3b39fedd9167798b71727626a249d0007df4f

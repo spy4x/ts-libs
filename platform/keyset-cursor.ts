@@ -75,8 +75,10 @@ export enum KeysetCursorErrorCode {
 
 /** The one error every refusal raises. Its message is a constant; read {@link code}. */
 export class KeysetCursorError extends Error {
+  /** Why the cursor was refused. */
   readonly code: KeysetCursorErrorCode
 
+  /** An error for refusal `code`; `options.cause` keeps the underlying error, if any. */
   constructor(code: KeysetCursorErrorCode, options?: { cause?: unknown }) {
     super("keyset cursor is invalid", options)
     this.name = "KeysetCursorError"

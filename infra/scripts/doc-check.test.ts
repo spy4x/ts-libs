@@ -62,6 +62,70 @@ describe("lintFindings", () => {
   })
 })
 
+describe("lintFindings on private-type-ref", () => {
+  /** A `private-type-ref` block whose referenced type is `text` on line `line` of its file. */
+  const privateRef = (file: string, line: number, text: string, marker = "- this") =>
+    [
+      "error[private-type-ref]: public type 'x' references private type 'Type'",
+      `   --> ${root}/${file}:4:14`,
+      "    | ",
+      "  4 | export const x: Type<X> = type({",
+      "    |              ^",
+      "    = hint: make the referenced type public or remove the reference",
+      "    | ",
+      `${line} | ${text}`,
+      `    | ${marker} is the referenced type`,
+      "    | ",
+      "",
+      "  info: to ensure documentation is complete all types that are exposed in the public API " +
+      "must be public",
+      "",
+      "",
+    ].join("\n")
+  const ownText = "interface Base {"
+  /** Our repository: only `ownText` on line 13 is ours. */
+  const ours = (line: number, text: string) => line === 13 && text === ownText
+  const dependencyText = "export type Type<t = unknown, $ = {}> = instantiateType<t, $>;"
+
+  it("drops a reference to a type no repository file declares, a dependency type", () => {
+    const output = privateRef("a/x.ts", 142, dependencyText)
+    expect(lintFindings(output, root, [], ours).errors).toEqual([])
+  })
+
+  it("drops a reference to an indented dependency declaration, its marker indented too", () => {
+    const output = privateRef("a/x.ts", 280, "  namespace camel {", "  - this")
+    expect(lintFindings(output, root, [], ours).errors).toEqual([])
+  })
+
+  it("keeps a reference to a type a repository file declares on that line", () => {
+    const { errors } = lintFindings(privateRef("a/x.ts", 13, ownText), root, [], ours)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toContain("references private type")
+  })
+
+  it("keeps a reference whose referenced type cannot be read", () => {
+    const output = privateRef("a/x.ts", 142, dependencyText).replace("142 | ", "")
+    expect(lintFindings(output, root, [], ours).errors).toHaveLength(1)
+  })
+
+  it("keeps a missing-jsdoc error whatever the repository declares", () => {
+    expect(lintFindings(block("a/x.ts", 4), root, [], () => false).errors).toHaveLength(1)
+  })
+
+  it("does not report a pending file with a finding on our type as passing", () => {
+    const { errors, passing } = lintFindings(privateRef("a/x.ts", 13, ownText), root, [
+      "a/x.ts",
+    ], ours)
+    expect(errors).toEqual([])
+    expect(passing).toEqual([])
+  })
+
+  it("reports a pending file whose only findings are dependency types as passing", () => {
+    const output = privateRef("a/x.ts", 142, dependencyText)
+    expect(lintFindings(output, root, ["a/x.ts"], ours).passing).toEqual(["a/x.ts"])
+  })
+})
+
 describe("exampleFindings", () => {
   const rootUrl = `file://${root}`
   /** One error as `deno check --doc-only` prints it, in a code block of `file`. */
