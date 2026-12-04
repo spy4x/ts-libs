@@ -13,12 +13,4 @@
 export const PENDING_EXAMPLES: string[] = []
 
 /** Source files where `deno doc --lint` over every entry point still reports an error. */
-export const PENDING_LINT: string[] = [
-  "platform/browser/storage.ts",
-  "platform/cache/cache.ts",
-  "platform/keyset-cursor.ts",
-  "platform/signed-payload.ts",
-  "platform/universal/contact.ts",
-  "platform/universal/settings.ts",
-  "realtime/codec.ts",
-]
+export const PENDING_LINT: string[] = ["realtime/codec.ts"]

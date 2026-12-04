@@ -149,6 +149,7 @@ export class CacheService implements ICacheService {
     this.pending.delete(key)
   }
 
+  /** A cache that keeps its values in `storage`, read back with `options.reviver` if one is set. */
   constructor(private storage: ICacheStorage, private options: CacheServiceOptions = {}) {}
 
   async get<T>(key: string): Promise<T | null> {
@@ -291,9 +292,19 @@ export interface PublicAPICacheModel<T, K extends string | number = number> {
   key(id: K): string
   /** Seconds a cached item stays valid, as passed to {@link buildMethods}. */
   readonly ttl: number
+  /**
+   * The cached item for `id`, or `null` when absent. With a schema, a cached item that fails it
+   * throws the validation details.
+   */
   get(id: K): Promise<T | null>
+  /** Cache `item` for `id` for {@link ttl} seconds. Not validated against the schema. */
   set(id: K, item: T): Promise<void>
+  /** Remove the cached item for `id`. */
   delete(id: K): Promise<void>
+  /**
+   * The cached item for `id`, or `fn()`'s result, cached for {@link ttl} seconds; see
+   * {@link CacheService.wrap}. With a schema, the item is validated as in `get`.
+   */
   wrap(id: K, fn: () => Promise<T>): Promise<T>
   /** Like `wrap`, but for a list cached under `` `${prefix}_${listPrefix}` ``. */
   wrapMany(listPrefix: string, fn: () => Promise<T[]>): Promise<T[]>

@@ -68,6 +68,10 @@ export function makeStorage<S extends Type>(
   key: string,
   options: MakeStorageOptions<S> & { schema: S },
 ): TypedStorage<InferSchema<S>>
+/**
+ * Bind a {@link StorageLike} to one key as a raw JSON store of the type `T` the caller names: a
+ * read only parses the stored JSON, and a value that fails to parse is evicted.
+ */
 export function makeStorage<T>(
   storage: StorageLike,
   key: string,
