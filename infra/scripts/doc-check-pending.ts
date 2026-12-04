@@ -13,4 +13,4 @@
 export const PENDING_EXAMPLES: string[] = []
 
 /** Source files where `deno doc --lint` over every entry point still reports an error. */
-export const PENDING_LINT: string[] = ["realtime/codec.ts"]
+export const PENDING_LINT: string[] = []

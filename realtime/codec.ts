@@ -78,16 +78,21 @@ import {
 
 /** A client liveness frame. */
 export interface ClientLivenessMessage {
+  /** `client.ping` asks the server for a `server.pong`; `client.pong` answers a `server.ping`. */
   kind: "client.ping" | "client.pong"
+  /** Optional, up to 128 characters; a pong repeats the id of the ping it answers. */
   id?: string
 }
 
 /** The sync handshake: the cursors the client holds, or an explicit cold start. */
 export interface ClientSyncMessage {
+  /** Always `client.sync`. */
   kind: "client.sync"
+  /** The last sequence the client holds for each group it follows. */
   cursors: CursorSnapshot[]
   /** True when the client holds no durable cursor at all. */
   fromStart: boolean
+  /** Optional, up to 128 characters; a `server.ack` that answers this frame names it as `ackId`. */
   id?: string
 }
 
@@ -98,9 +103,13 @@ export interface ClientSyncMessage {
  * The library does not interpret `name` or `payload`. A host maps `name` to whatever handles it.
  */
 export interface ClientCommandMessage {
+  /** Always `client.command`. */
   kind: "client.command"
+  /** Up to 128 characters, unique per connection; the answer names it as `requestId`. */
   id: string
+  /** Which command, up to 128 characters; the host decides what it means. */
   name: string
+  /** The command's arguments, passed to the host unread. */
   payload?: unknown
   /**
    * Client-chosen key that makes a retried command safe. The library only carries it; storing keys
@@ -111,9 +120,13 @@ export interface ClientCommandMessage {
 
 /** A request to read. Same shape as a command minus the idempotency key: a read has no effect. */
 export interface ClientQueryMessage {
+  /** Always `client.query`. */
   kind: "client.query"
+  /** Up to 128 characters, unique per connection; the answer names it as `requestId`. */
   id: string
+  /** Which query, up to 128 characters; the host decides what it means. */
   name: string
+  /** The query's arguments, passed to the host unread. */
   payload?: unknown
 }
 
@@ -130,13 +143,17 @@ export type ClientMessage = ClientLivenessMessage | ClientSyncMessage | ClientRe
 
 /** A server liveness frame. */
 export interface ServerLivenessMessage {
+  /** `server.ping` asks the client for a `client.pong`; `server.pong` answers a `client.ping`. */
   kind: "server.ping" | "server.pong"
+  /** Optional, up to 128 characters; a pong repeats the id of the ping it answers. */
   id?: string
 }
 
 /** An acknowledgement, correlated to the `id` of the frame being acknowledged. */
 export interface ServerAckMessage {
+  /** Always `server.ack`. */
   kind: "server.ack"
+  /** The `id` of the frame this acknowledges, up to 128 characters. */
   ackId: string
 }
 
@@ -149,7 +166,9 @@ export interface ServerAckMessage {
  * have to name it on the wire.
  */
 export interface ChangeHint {
+  /** The group whose changes moved, as in a client's cursors. */
   groupId: string
+  /** The aggregate that changed, such as `note`, when the server names it. */
   aggregate?: string
   /** Sequence the change was committed at; 1-based. */
   sequence: number
@@ -160,17 +179,25 @@ export type ServerHintMessage = ChangeHint & { kind: "change.hint" }
 
 /** A successful answer to a request, correlated by `requestId`. */
 export interface ServerResultMessage {
+  /** Always `server.result`. */
   kind: "server.result"
+  /** The `id` of the request this answers. */
   requestId: string
+  /** What the host answers the request with; the library does not read it. */
   payload?: unknown
 }
 
 /** A failed answer to a request, correlated by `requestId`. */
 export interface ServerErrorMessage {
+  /** Always `server.error`. */
   kind: "server.error"
+  /** The `id` of the request this answers. */
   requestId: string
+  /** Which of `REALTIME_ERROR_CODES` the request failed with. */
   code: RealtimeErrorCode
+  /** A human-readable explanation, up to 1024 characters. */
   message: string
+  /** Anything else the host sends about the failure, passed to the client unread. */
   details?: unknown
   /** The host's finer name for the refusal; see `RealtimeRequestErrorOptions.reason`. */
   reason?: string
