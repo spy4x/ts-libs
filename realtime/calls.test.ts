@@ -403,6 +403,48 @@ describe("the HTTP port", () => {
     expect(clock.pendingTimers).toBe(0)
   })
 
+  it("waits past the port's timeout for a call with its own longer timeout", async () => {
+    let answer: (response: Response) => void = () => {}
+    const fetcher: typeof fetch = (_input, init) =>
+      new Promise((resolve, reject) => {
+        answer = resolve
+        init!.signal!.addEventListener("abort", () => reject(new DOMException("x", "AbortError")))
+      })
+
+    const clock = new FakeClock()
+    let settled: unknown = "pending"
+    const call = port(fetcher, { clock }).query("review", undefined, { timeoutMs: 150_000 })
+    void call.then((value) => settled = value, (error) => settled = error)
+
+    await clock.advance(20_000)
+    expect(settled).toBe("pending")
+    answer(Response.json({ result: "reviewed" }))
+
+    expect(await call).toBe("reviewed")
+    expect(clock.pendingTimers).toBe(0)
+  })
+
+  it("gives up with a lost connection at a call's own timeout", async () => {
+    const fetcher: typeof fetch = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        init!.signal!.addEventListener("abort", () => reject(new DOMException("x", "AbortError")))
+      })
+
+    const clock = new FakeClock()
+    let settled: unknown = "pending"
+    const call = port(fetcher, { clock })
+      .command("export", {}, { idempotencyKey: "k", timeoutMs: 150_000 })
+      .catch((e) => e)
+    void call.then((value) => settled = value)
+
+    await clock.advance(149_999)
+    expect(settled).toBe("pending")
+    await clock.advance(1)
+
+    expect(settled).toBeInstanceOf(ConnectionLostError)
+    expect((settled as Error).message).toContain("within 150000 ms")
+  })
+
   it("rejects with the signal's reason, not a lost connection, when the caller aborts", async () => {
     const fetcher: typeof fetch = (_input, init) =>
       new Promise((_resolve, reject) => {
@@ -543,6 +585,36 @@ describe("the composed port", () => {
     await expect(port.query("x")).rejects.toBeInstanceOf(RequestTimeoutError)
     expect(httpServer.seen).toHaveLength(0)
   })
+
+  it("hands a call's timeout to whichever port carries it", async () => {
+    for (const status of [TransportStatus.Open, TransportStatus.Reconnecting]) {
+      const socketSaw: unknown[] = []
+      const transport: SocketCallTransport = {
+        status,
+        command: (_name, _payload, options) => {
+          socketSaw.push(options?.timeoutMs)
+          return Promise.resolve(1)
+        },
+        query: (_name, _payload, options) => {
+          socketSaw.push(options?.timeoutMs)
+          return Promise.resolve(1)
+        },
+      }
+      const http = scriptedPort([1, 1])
+      const port = createComposedCallPort({
+        socket: createSocketCallPort(transport),
+        http: http.port,
+      })
+
+      await port.query("x", undefined, { timeoutMs: 150_000 })
+      await port.command("y", {}, { idempotencyKey: "k", timeoutMs: 150_000 })
+
+      const carried = status === TransportStatus.Open
+        ? socketSaw
+        : http.sent.map((s) => s.timeoutMs)
+      expect(carried).toEqual([150_000, 150_000])
+    }
+  })
 })
 
 describe("the socket port", () => {
@@ -578,6 +650,27 @@ describe("the socket port", () => {
     })
 
     expect(received).toEqual([{ idempotencyKey: "k" }])
+  })
+
+  it("passes a call's timeout to the transport, for a query and a command", async () => {
+    const received: unknown[] = []
+    const transport: SocketCallTransport = {
+      status: TransportStatus.Open,
+      command: (_name, _payload, options) => {
+        received.push(options)
+        return Promise.resolve(1)
+      },
+      query: (_name, _payload, options) => {
+        received.push(options)
+        return Promise.resolve(1)
+      },
+    }
+    const port = createSocketCallPort(transport)
+
+    await port.query("x", {}, { timeoutMs: 150_000 })
+    await port.command("y", {}, { idempotencyKey: "k", timeoutMs: 150_000 })
+
+    expect(received).toEqual([{ timeoutMs: 150_000 }, { idempotencyKey: "k", timeoutMs: 150_000 }])
   })
 
   it("rejects at once when the signal aborts while the transport still waits", async () => {
@@ -624,6 +717,8 @@ interface Sent {
   key?: string
   /** The `signal` of the call's options, recorded only when one was passed. */
   signal?: AbortSignal
+  /** The `timeoutMs` of the call's options, recorded only when one was passed. */
+  timeoutMs?: number
 }
 
 /** A port whose next answers are scripted: an Error rejects, anything else resolves. */
@@ -633,15 +728,21 @@ function scriptedPort(answers: unknown[]): { port: CallPort; sent: Sent[] } {
     const answer = answers.shift()
     return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer)
   }
+  const timeout = (timeoutMs: number | undefined) => timeoutMs === undefined ? {} : { timeoutMs }
   return {
     sent,
     port: {
       command(name, payload, options) {
-        sent.push({ name, payload, key: options?.idempotencyKey })
+        sent.push({ name, payload, key: options?.idempotencyKey, ...timeout(options?.timeoutMs) })
         return next()
       },
       query(name, payload, options) {
-        sent.push({ name, payload, ...(options?.signal ? { signal: options.signal } : {}) })
+        sent.push({
+          name,
+          payload,
+          ...(options?.signal ? { signal: options.signal } : {}),
+          ...timeout(options?.timeoutMs),
+        })
         return next()
       },
     },
@@ -908,6 +1009,21 @@ describe("sendCommand", () => {
     expect(result).toBe("done")
     expect(calls).toEqual(["k-1", "k-1", "k-1"])
   })
+
+  it("sends every try with the caller's timeout", async () => {
+    const { port, sent } = scriptedPort([new ConnectionLostError("late"), { ok: 1 }])
+
+    await sendCommand(port, "report.export", {}, {
+      timeoutMs: 150_000,
+      sleep: noSleep,
+      newKey: () => "k-1",
+    })
+
+    expect(sent).toEqual([
+      { name: "report.export", payload: {}, key: "k-1", timeoutMs: 150_000 },
+      { name: "report.export", payload: {}, key: "k-1", timeoutMs: 150_000 },
+    ])
+  })
 })
 
 describe("sendQuery", () => {
@@ -921,6 +1037,19 @@ describe("sendQuery", () => {
       { name: "group.list", payload: { limit: 5 } },
       { name: "group.list", payload: { limit: 5 } },
     ])
+  })
+
+  it("makes one try with the caller's timeout when attempts is 1", async () => {
+    const { port, sent } = scriptedPort([new ConnectionLostError("late"), "never"])
+
+    const call = sendQuery(port, "insights.review", { month: 1 }, {
+      attempts: 1,
+      timeoutMs: 150_000,
+      sleep: noSleep,
+    })
+
+    await expect(call).rejects.toBeInstanceOf(ConnectionLostError)
+    expect(sent).toEqual([{ name: "insights.review", payload: { month: 1 }, timeoutMs: 150_000 }])
   })
 })
 
