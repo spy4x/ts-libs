@@ -26,8 +26,8 @@
  *   finer detail of `RealtimeRequestErrorOptions`.
  *
  * A store should not know whether its calls travel over the socket or over HTTP. It takes a
- * `CallPort`: `command(name, payload, { idempotencyKey, signal? })` and
- * `query(name, payload, { signal? })`. Every module throws the same two errors:
+ * `CallPort`: `command(name, payload, { idempotencyKey, signal?, timeoutMs? })` and
+ * `query(name, payload, { signal?, timeoutMs? })`. Every module throws the same two errors:
  * `RealtimeRequestError` (the server answered; `code` is one of the closed set, `details`, `reason`
  * and `fields` are what the server sent) and `ConnectionLostError` (the server could not be reached, so a command may or
  * may not have run).
@@ -54,9 +54,10 @@
  *   `code` is the same string the socket uses. A `reason` or `fields` of the wrong shape, or a
  *   `reason` that is empty or over 128 characters, is dropped, as the socket drops it, and the code
  *   and message still arrive.
- * - `ConnectionLostError`: `fetch` failed, no answer within `timeoutMs` (default 15 s), a 5xx with no
- *   readable error body, a bare 404 or 429 (a proxy answers them while a container is replaced; a
- *   real not-found or rate limit of ours carries the error body), or a 2xx that is not `{ result }`.
+ * - `ConnectionLostError`: `fetch` failed, no answer within the call's or else the port's
+ *   `timeoutMs` (default 15 s), a 5xx with no readable error body, a bare 404 or 429 (a proxy
+ *   answers them while a container is replaced; a real not-found or rate limit of ours carries the
+ *   error body), or a 2xx that is not `{ result }`.
  * - Any other 4xx with no readable error body gets the code of its status: 401 `unauthorized`, 403
  *   `forbidden`, 408 `timeout`, 409 `conflict`, else `bad_request`.
  *
@@ -151,6 +152,19 @@
  * and the server's `timeout`, `rate_limited` (it refused the call before running it) and `conflict`
  * with `details.code` `IN_PROGRESS`. Every other answer is final; `unauthorized` is never retried.
  *
+ * ### A slow call
+ *
+ * Every port gives up on a call after its own timeout: 15 s by default over HTTP and over the
+ * socket. A call that is slow by design, such as an AI answer, passes `timeoutMs`, which replaces
+ * that timeout for this one call on the HTTP, socket and composed ports. `sendQuery` and
+ * `sendCommand` pass it to every try; with `attempts: 1` the call is tried once:
+ *
+ * ```ts
+ * declare const calls: CallPort
+ *
+ * await sendQuery(calls, "report.summary", { month: 3 }, { attempts: 1, timeoutMs: 150_000 })
+ * ```
+ *
  * @module
  */
 
@@ -179,6 +193,12 @@ import {
 export interface CallPortOptions {
   /** Aborts the call. The call then rejects with the signal's reason, and is not retried. */
   signal?: AbortSignal
+  /**
+   * Milliseconds to wait for this call's answer, in place of the port's timeout (15 s by default)
+   * for this call only. For a call that is slow by design, such as an AI answer or a large export;
+   * every other call keeps the short timeout that notices a dead connection.
+   */
+  timeoutMs?: number
 }
 
 /** Options for one {@link CallPort.command}. */
@@ -258,16 +278,22 @@ export function createSocketCallPort(transport: SocketCallTransport): AvailableC
     isAvailable: () => transport.status === TransportStatus.Open,
     command: (name, payload, options = {}) =>
       raceAbort(
-        transport.command(
-          name,
-          payload,
-          options.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey },
-        ),
+        transport.command(name, payload, {
+          ...(options.idempotencyKey === undefined
+            ? {}
+            : { idempotencyKey: options.idempotencyKey }),
+          ...timeoutOf(options),
+        }),
         options.signal,
       ),
     query: (name, payload, options = {}) =>
-      raceAbort(transport.query(name, payload), options.signal),
+      raceAbort(transport.query(name, payload, timeoutOf(options)), options.signal),
   }
+}
+
+/** The call's own `timeoutMs` as an option to spread, or nothing when the caller set none. */
+function timeoutOf({ timeoutMs }: CallPortOptions): CallPortOptions {
+  return timeoutMs === undefined ? {} : { timeoutMs }
 }
 
 /** Options of {@link createHttpCallPort}. */
@@ -382,14 +408,14 @@ async function readJson(response: Response): Promise<unknown> {
  */
 export function createHttpCallPort(options: HttpCallPortOptions): CallPort {
   const baseUrl = options.baseUrl.replace(/\/+$/, "")
-  const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
+  const portTimeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
   const clock = options.clock ?? createSystemClock()
 
   async function send(
     name: string,
     payload: unknown,
     extraHeaders: Record<string, string>,
-    signal: AbortSignal | undefined,
+    { signal, timeoutMs = portTimeoutMs }: CallPortOptions,
   ): Promise<unknown> {
     if (signal?.aborted) throw signal.reason
     const controller = new AbortController()
@@ -460,9 +486,9 @@ export function createHttpCallPort(options: HttpCallPortOptions): CallPort {
         callOptions.idempotencyKey === undefined
           ? {}
           : { "Idempotency-Key": callOptions.idempotencyKey },
-        callOptions.signal,
+        callOptions,
       ),
-    query: (name, payload, callOptions = {}) => send(name, payload, {}, callOptions.signal),
+    query: (name, payload, callOptions = {}) => send(name, payload, {}, callOptions),
   }
   return options.onUnauthorized === undefined
     ? port
@@ -629,6 +655,8 @@ export interface RetryOptions {
   newKey?: () => string
   /** Aborts the call and any wait between tries. The call rejects with the signal's reason. */
   signal?: AbortSignal
+  /** Milliseconds each try waits for its answer; see {@link CallPortOptions.timeoutMs}. */
+  timeoutMs?: number
 }
 
 /** Waits `ms`; an abort of `signal` ends the wait at once and clears its timer. */
@@ -708,6 +736,7 @@ export function sendCommand<T>(
       await port.command(name, payload, {
         idempotencyKey,
         ...(options.signal === undefined ? {} : { signal: options.signal }),
+        ...timeoutOf(options),
       }) as T,
     options,
   )
@@ -722,11 +751,10 @@ export function sendQuery<T>(
 ): Promise<T> {
   return withRetry(
     async () =>
-      await port.query(
-        name,
-        payload,
-        options.signal === undefined ? {} : { signal: options.signal },
-      ) as T,
+      await port.query(name, payload, {
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+        ...timeoutOf(options),
+      }) as T,
     options,
   )
 }
