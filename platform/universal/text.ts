@@ -5,7 +5,8 @@
  * and a normalised similarity score (`levenshtein`, `similarity`), a forgiving ranked search over
  * labels and aliases that allows
  * any word order, prefixes, one typo, the wrong keyboard layout and Cyrillic or Latin spelling
- * (`searchEntries`, `matchEntry`), its two building blocks on their own, the wrong-layout swap
+ * (`searchEntries`, `matchEntry`) that also says which label characters matched and how the
+ * query was read, its two building blocks on their own, the wrong-layout swap
  * (`swapLayout`) and Cyrillic spelled in Latin letters (`cyrillicToLatin`), a UTF-8 byte-length
  * count (`utf8ByteLength`), a name's initials in any script (`initials`), a check for control and
  * invisible characters in typed text (`hasUnsafeTextCharacters`), and a check for the characters
@@ -629,6 +630,29 @@ export interface EntryMatch {
   how: SearchMatchKind
   /** Higher is better. Compare scores only between matches of the same query. */
   score: number
+  /**
+   * The entry's `label` split into runs, each marked matched or not, to highlight the match. The
+   * texts join back to the label exactly, no run is empty, and neighbours differ in `matched`.
+   * Matched runs are the original characters (accents and case kept) that the query covered: the
+   * start of each label word a query word starts, the start of the label up to the length of the
+   * query without its spaces for an `exact` or `prefix` match, and the whole word for a word with a
+   * typo or one in another script. Absent when an alias matched and for an empty query.
+   */
+  labelParts?: LabelPart[]
+  /**
+   * The query as it was read, set only when `how` is `layout` or `typo`: its words in lower case,
+   * one space apart, as typed or as meant in the other keyboard layout, with each word that needed
+   * a typo fixed replaced by the label or alias word it nearly matched, folded (no accents).
+   */
+  corrected?: string
+}
+
+/** One run of a label in {@link EntryMatch.labelParts}. */
+export interface LabelPart {
+  /** Characters of the label, as written there. */
+  text: string
+  /** Whether the query matched these characters. */
+  matched: boolean
 }
 
 /** One result of {@link searchEntries}. */
@@ -799,6 +823,8 @@ interface Spelling {
   latin: Prepared | undefined
   /** Whether this is the query read in the other keyboard layout. */
   layout?: boolean
+  /** The layout reading's words before folding, so `й` stays `й`; one per word of `plain`. */
+  shown?: string[]
 }
 
 function spell(prepared: Prepared): Spelling {
@@ -815,7 +841,8 @@ const MIN_LAYOUT_TRANSLIT_LETTERS = 3
  */
 function querySpellings(query: string): Spelling[] {
   const typed = prepare(fold(query), MAX_SEARCH_WORDS)
-  const swapped = prepare(fold(swapLayout(query)), MAX_SEARCH_WORDS)
+  const meant = swapLayout(query)
+  const swapped = prepare(fold(meant), MAX_SEARCH_WORDS)
   const spellings = typed.words.length > 0 ? [spell(typed)] : []
   if (swapped.words.length > 0 && swapped.compact !== typed.compact) {
     // A short query read in the other layout and then transliterated matches too much: "q" is
@@ -823,27 +850,84 @@ function querySpellings(query: string): Spelling[] {
     const latin = swapped.compact.length >= MIN_LAYOUT_TRANSLIT_LETTERS
       ? latinOf(swapped)
       : undefined
-    spellings.push({ plain: swapped, latin, layout: true })
+    const shown = prepare(meant, MAX_SEARCH_WORDS).words
+    spellings.push({
+      plain: swapped,
+      latin,
+      layout: true,
+      shown: shown.length === swapped.words.length ? shown : undefined,
+    })
   }
   return spellings
 }
 
 /** Each entry's names, prepared once and reused while its label and aliases stay the same. */
-const nameCache = new WeakMap<
-  SearchEntry,
-  { label: string; aliases: string[]; spellings: Spelling[] }
->()
+const nameCache = new WeakMap<SearchEntry, PreparedNames>()
 
-function nameSpellings(entry: SearchEntry): Spelling[] {
+interface PreparedNames {
+  label: string
+  aliases: string[]
+  /** The label's spelling first, then each alias's. */
+  spellings: Spelling[]
+  /** Where the label's words came from, built on the first match that needs it. */
+  labelMap?: LabelMap
+}
+
+function preparedNames(entry: SearchEntry): PreparedNames {
   const aliases = entry.aliases ?? []
   const cached = nameCache.get(entry)
   if (
     cached?.label === entry.label && cached.aliases.length === aliases.length &&
     cached.aliases.every((alias, i) => alias === aliases[i])
-  ) return cached.spellings
+  ) return cached
   const spellings = [entry.label, ...aliases].map((name) => spell(prepareName(name)))
-  nameCache.set(entry, { label: entry.label, aliases: [...aliases], spellings })
-  return spellings
+  const names = { label: entry.label, aliases: [...aliases], spellings }
+  nameCache.set(entry, names)
+  return names
+}
+
+/**
+ * A label's characters and, for each of its words as {@link prepareName} reads them, where each
+ * folded letter came from.
+ */
+interface LabelMap {
+  /** The label split into grapheme clusters (a letter with its accents, a whole emoji). */
+  graphemes: string[]
+  /** For each word (without the joined one), the index in `graphemes` of each folded letter. */
+  letters: number[][]
+}
+
+let graphemeSegmenter: Intl.Segmenter | undefined
+const WORD = /[\p{L}\p{M}\p{N}]+/gu
+const ENDS_LOWER = /\p{Ll}$/u
+const STARTS_UPPER = /^\p{Lu}/u
+
+/**
+ * Repeats {@link prepareName} one grapheme at a time, so every folded letter knows the grapheme it
+ * came from even when folding drops an accent or splits a camel-case word.
+ */
+function mapLabel(label: string): LabelMap {
+  graphemeSegmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" })
+  const graphemes = Array.from(graphemeSegmenter.segment(label), (part) => part.segment)
+  let folded = ""
+  const from: number[] = []
+  graphemes.forEach((grapheme, i) => {
+    // The space `prepareName` puts between a lower-case and an upper-case letter.
+    if (i > 0 && ENDS_LOWER.test(graphemes[i - 1]) && STARTS_UPPER.test(grapheme)) {
+      folded += " "
+      from.push(-1)
+    }
+    const letters = fold(grapheme)
+    folded += letters
+    for (let k = 0; k < letters.length; k++) from.push(i)
+  })
+  // Loose marks become separators of the same length, so indices still line up with `from`.
+  const spaced = folded.replace(LOOSE_MARKS, (marks) => " ".repeat(marks.length))
+  const letters = Array.from(
+    spaced.matchAll(WORD),
+    (word) => from.slice(word.index, word.index + word[0].length),
+  )
+  return { graphemes, letters }
 }
 
 /** The weakest of the steps a match needed. */
@@ -851,9 +935,85 @@ function weakest(a: SearchMatchKind, b: SearchMatchKind): SearchMatchKind {
   return KIND_SCORE[b] < KIND_SCORE[a] ? b : a
 }
 
+/** The query and the name, read one way, that gave a match. */
+interface Reading {
+  query: Spelling
+  name: Spelling
+  /** Whether both were compared in Latin letters. */
+  translit: boolean
+  shape: Shape
+  /** Set when the name is the label. */
+  label?: LabelMap
+}
+
+function same(word: string): string {
+  return word
+}
+
+/**
+ * Adds `labelParts` and `corrected` to the best match, redoing the comparison of {@link shapeOf}
+ * for its reading only, word by word, to learn which name word each query word met.
+ */
+function explain(match: EntryMatch, reading: Reading): EntryMatch {
+  const { query, name, shape, label } = reading
+  const queryWord = reading.translit && query.latin ? cyrillicToLatin : same
+  const nameWord = reading.translit && name.latin ? cyrillicToLatin : same
+  const words = name.plain.words.map(nameWord)
+  // `prepareName` adds the words joined together as a last word when there are several.
+  const count = words.length > 1 ? words.length - 1 : words.length
+  /** Letters matched from the start of each label word, `Infinity` for the whole word. */
+  const covered: number[] = Array(count).fill(0)
+  /** Marks `letters` letters from the start of word `w`; the joined word spans all of them. */
+  const mark = (w: number, letters: number, whole = false) => {
+    const [first, end] = w < count ? [w, w + 1] : [0, count]
+    for (let k = first; k < end && letters > 0; k++) {
+      if (words[k]) covered[k] = whole ? Infinity : Math.max(covered[k], letters)
+      letters -= words[k].length
+    }
+  }
+  const read = [...(query.shown ?? query.plain.words)]
+  if (shape === "exact" || shape === "prefix") {
+    mark(count, query.plain.words.map(queryWord).join("").length)
+  } else {
+    query.plain.words.forEach((typed, i) => {
+      const word = queryWord(typed)
+      if (!word) return
+      let started = false
+      words.forEach((candidate, w) => {
+        if (!candidate.startsWith(word)) return
+        mark(w, word.length)
+        started = true
+      })
+      if (started) return
+      // `shapeOf` found a typo, so some name word is one edit away.
+      const near = words.findIndex((candidate) => nearPrefix(word, candidate))
+      mark(near, word.length, true)
+      read[i] = name.plain.words[near]
+    })
+  }
+  if (match.how === "layout" || match.how === "typo") match.corrected = read.join(" ")
+  if (!label) return match
+  const matched: boolean[] = []
+  covered.forEach((letters, w) => {
+    // Transliteration changes how many letters a word has, so it marks whole words.
+    const end = nameWord === same || letters === 0 ? letters : Infinity
+    for (const g of (label.letters[w] ?? []).slice(0, end)) matched[g] = true
+  })
+  const parts: LabelPart[] = []
+  label.graphemes.forEach((text, g) => {
+    const last = parts.at(-1)
+    if (last?.matched === !!matched[g]) last.text += text
+    else parts.push({ text, matched: !!matched[g] })
+  })
+  match.labelParts = parts
+  return match
+}
+
 function bestMatch(queries: Spelling[], entry: SearchEntry): EntryMatch | null {
   let best: EntryMatch | null = null
-  const names = nameSpellings(entry)
+  let reading: Reading | undefined
+  const prepared = preparedNames(entry)
+  const names = prepared.spellings
   for (let n = 0; n < names.length; n++) {
     const name = names[n]
     for (let q = 0; q < queries.length; q++) {
@@ -870,11 +1030,16 @@ function bestMatch(queries: Spelling[], entry: SearchEntry): EntryMatch | null {
         if (query.layout) how = weakest(how, "layout")
         if (t > 0) how = weakest(how, "translit")
         const score = KIND_SCORE[how] + (how === shape ? 0 : SHAPE_BONUS[shape])
-        if (!best || score > best.score) best = { how, score }
+        if (!best || score > best.score) {
+          best = { how, score }
+          reading = { query, name, translit: t > 0, shape }
+        }
       }
     }
   }
-  return best
+  if (!best || !reading) return null
+  if (reading.name === names[0]) reading.label = prepared.labelMap ??= mapLabel(entry.label)
+  return explain(best, reading)
 }
 
 /**
@@ -889,7 +1054,19 @@ function bestMatch(queries: Spelling[], entry: SearchEntry): EntryMatch | null {
  * finds `"Тост"`. Cyrillic and Latin are compared through a Latin transliteration, so
  * `"GosUslugi"` finds `"ГосУслуги"`, and `"тост"` finds `"Toast"` through `"tost"` and one typo.
  *
- * An empty query matches every entry with score `0` and `how: "prefix"`.
+ * A label match also says which characters of the label matched (`labelParts`), and a match in
+ * the other layout or with a typo fixed says how the query was read (`corrected`), so a search box
+ * can highlight the match and show "Showing results for …".
+ *
+ * An empty query matches every entry with score `0` and `how: "prefix"`, with no `labelParts`.
+ *
+ * @example
+ * ```ts
+ * matchEntry("date pi", { label: "Date picker" })?.labelParts
+ * // [{ text: "Date", matched: true }, { text: " ", matched: false },
+ * //  { text: "pi", matched: true }, { text: "cker", matched: false }]
+ * matchEntry("ujcecke", { label: "ГосУслуги" })?.corrected // "госуслу"
+ * ```
  */
 export function matchEntry(query: string, entry: SearchEntry): EntryMatch | null {
   const queries = querySpellings(query)
@@ -904,7 +1081,8 @@ export function matchEntry(query: string, entry: SearchEntry): EntryMatch | null
  * script, then a typo; equal scores keep the order of `entries`. An empty query returns every
  * entry in its order. Only the first 16 query words count. Each entry's label and aliases are
  * prepared once and reused while they stay the same, so a list of a few hundred entries can be
- * ranked on every keystroke.
+ * ranked on every keystroke. Each result carries the same `labelParts` and `corrected` as
+ * {@link matchEntry} gives.
  *
  * @throws {RangeError} When `limit` is negative or not a number.
  *
@@ -913,6 +1091,7 @@ export function matchEntry(query: string, entry: SearchEntry): EntryMatch | null
  * const commands = [{ label: "Toast" }, { label: "Date picker", aliases: ["calendar"] }]
  * searchEntries("picker date", commands)[0].entry.label // "Date picker"
  * searchEntries("ещфые", commands)[0].how // "layout"
+ * searchEntries("ещфые", commands)[0].corrected // "toast"
  * ```
  */
 export function searchEntries<E extends SearchEntry>(
