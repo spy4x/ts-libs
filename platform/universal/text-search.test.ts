@@ -228,7 +228,7 @@ describe("matchEntry labelParts and corrected", () => {
     expect(matchEntry("vjq", { label: "Мой" })?.corrected).toBe("мой")
   })
 
-  it("replaces a word with a typo by the label word it nearly matched and marks the whole word", () => {
+  it("puts the label word a typo nearly matched into corrected and marks it whole", () => {
     // Mutation: mark only as many letters as the typo word has → `Combobo` and `x` split.
     const match = matchEntry("combobx", { label: "Combobox" })
     expect(match?.how).toBe("typo")
@@ -265,7 +265,7 @@ describe("matchEntry labelParts and corrected", () => {
     ])
   })
 
-  it("marks the whole label word for a transliterated match and corrects nothing", () => {
+  it("marks the whole label word for a transliterated match", () => {
     // Mutation: mark transliterated words by their Latin letter count → `ГосУсл` and `уги` split.
     const match = matchEntry("gosusl", { label: "ГосУслуги жалоба" })
     expect(match?.how).toBe("translit")
