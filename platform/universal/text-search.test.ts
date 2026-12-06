@@ -296,7 +296,7 @@ describe("matchEntry labelParts and corrected", () => {
       .toBe("calendar")
   })
 
-  it("leaves out labelParts and corrected for an empty query", () => {
+  it("gives the matches of an empty query no labelParts", () => {
     // Mutation: give every entry one unmatched run on an empty query → labelParts present.
     expect(matchEntry("", { label: "Toast" })).toEqual({ how: "prefix", score: 0 })
     expect(searchEntries(" ", [{ label: "Toast" }])[0]).not.toHaveProperty("labelParts")

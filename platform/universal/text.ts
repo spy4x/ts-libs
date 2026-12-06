@@ -979,13 +979,14 @@ function explain(match: EntryMatch, reading: Reading): EntryMatch {
       const word = queryWord(typed)
       if (!word) return
       let started = false
-      words.forEach((nameWord, w) => {
-        if (!nameWord.startsWith(word)) return
+      words.forEach((candidate, w) => {
+        if (!candidate.startsWith(word)) return
         mark(w, word.length)
         started = true
       })
       if (started) return
-      const near = words.findIndex((nameWord) => nearPrefix(word, nameWord))
+      // `shapeOf` found a typo, so some name word is one edit away.
+      const near = words.findIndex((candidate) => nearPrefix(word, candidate))
       mark(near, word.length, true)
       read[i] = name.plain.words[near]
     })
