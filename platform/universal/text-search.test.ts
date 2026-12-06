@@ -186,6 +186,179 @@ describe("searchEntries", () => {
   })
 })
 
+/** The label's runs as `[text, matched]` pairs, so a failure shows them at a glance. */
+function runs(query: string, entry: SearchEntry): [string, boolean][] | undefined {
+  return matchEntry(query, entry)?.labelParts?.map((part) => [part.text, part.matched])
+}
+
+describe("matchEntry labelParts and corrected", () => {
+  it("marks the compact prefix across words, never the space between them", () => {
+    // Mutation: join the query words with a space before measuring the prefix → `pic` marked.
+    const match = matchEntry("date pi", { label: "Date picker" })
+    expect(match?.how).toBe("prefix")
+    expect(runs("date pi", { label: "Date picker" })).toEqual([
+      ["Date", true],
+      [" ", false],
+      ["pi", true],
+      ["cker", false],
+    ])
+    expect(match).not.toHaveProperty("corrected")
+  })
+
+  it("marks the start of each label word a query word starts, in any order", () => {
+    // Mutation: mark only the first query word → `picker` stays unmarked.
+    expect(matchEntry("picker date", { label: "Date picker" })?.how).toBe("words")
+    expect(runs("picker date", { label: "Date picker" })).toEqual([
+      ["Date", true],
+      [" ", false],
+      ["picker", true],
+    ])
+  })
+
+  it("reads a query in the other layout and marks what it covers", () => {
+    // Mutation: set `corrected` only for a typo → no `corrected` for a layout match.
+    const match = matchEntry("ujcecke", { label: "ГосУслуги" })
+    expect(match?.how).toBe("layout")
+    expect(match?.corrected).toBe("госуслу")
+    expect(runs("ujcecke", { label: "ГосУслуги" })).toEqual([["ГосУслу", true], ["ги", false]])
+  })
+
+  it("keeps й in a query read in the other layout", () => {
+    // Mutation: build `corrected` from the folded words → "мои".
+    expect(matchEntry("vjq", { label: "Мой" })?.corrected).toBe("мой")
+  })
+
+  it("replaces a word with a typo by the label word it nearly matched and marks the whole word", () => {
+    // Mutation: mark only as many letters as the typo word has → `Combobo` and `x` split.
+    const match = matchEntry("combobx", { label: "Combobox" })
+    expect(match?.how).toBe("typo")
+    expect(match?.corrected).toBe("combobox")
+    expect(runs("combobx", { label: "Combobox" })).toEqual([["Combobox", true]])
+  })
+
+  it("applies both the other layout and a typo fix to the corrected query", () => {
+    // Mutation: leave the typo word as read → "toast test".
+    const match = matchEntry("ещфые еуые", { label: "Toast tesst" })
+    expect(match?.how).toBe("typo")
+    expect(match?.corrected).toBe("toast tesst")
+  })
+
+  it("keeps the label's original accents in the runs", () => {
+    // Mutation: map code points instead of graphemes → a lone accent splits `brûlée` in two.
+    expect(runs("creme", { label: "Crème brûlée" })).toEqual([
+      ["Crème", true],
+      [" brûlée", false],
+    ])
+    expect(runs("brule", { label: "Crème brûlée" })).toEqual([
+      ["Crème ", false],
+      ["brûlé", true],
+      ["e", false],
+    ])
+  })
+
+  it("maps a camel-case word back to its letters in the label", () => {
+    // Mutation: drop the space between camel-case words → nothing is marked.
+    expect(runs("pick", { label: "DatePicker" })).toEqual([
+      ["Date", false],
+      ["Pick", true],
+      ["er", false],
+    ])
+  })
+
+  it("marks the whole label word for a transliterated match and corrects nothing", () => {
+    // Mutation: mark transliterated words by their Latin letter count → `ГосУсл` and `уги` split.
+    const match = matchEntry("gosusl", { label: "ГосУслуги жалоба" })
+    expect(match?.how).toBe("translit")
+    expect(match).not.toHaveProperty("corrected")
+    expect(runs("gosusl", { label: "ГосУслуги жалоба" })).toEqual([
+      ["ГосУслуги", true],
+      [" жалоба", false],
+    ])
+    expect(matchEntry("gosuslugi", { label: "ГосУслуги" })?.how).toBe("translit")
+    expect(runs("gosuslugi", { label: "ГосУслуги" })).toEqual([["ГосУслуги", true]])
+  })
+
+  it("marks the letters of a Latin label a Cyrillic query covers", () => {
+    // Mutation: mark every transliterated match whole → `Gosuslugi` is marked.
+    expect(runs("гос", { label: "Gosuslugi" })).toEqual([["Gos", true], ["uslugi", false]])
+  })
+
+  it("leaves out labelParts when an alias matched", () => {
+    // Mutation: map the label for any name → an alias match carries labelParts.
+    const match = matchEntry("calendar", { label: "Date picker", aliases: ["calendar"] })
+    expect(match?.how).toBe("alias")
+    expect(match).not.toHaveProperty("labelParts")
+  })
+
+  it("corrects a typo against the alias it nearly matched", () => {
+    // Mutation: return before setting `corrected` when an alias matched → no `corrected`.
+    expect(matchEntry("calendr", { label: "Date picker", aliases: ["calendar"] })?.corrected)
+      .toBe("calendar")
+  })
+
+  it("leaves out labelParts and corrected for an empty query", () => {
+    // Mutation: give every entry one unmatched run on an empty query → labelParts present.
+    expect(matchEntry("", { label: "Toast" })).toEqual({ how: "prefix", score: 0 })
+    expect(searchEntries(" ", [{ label: "Toast" }])[0]).not.toHaveProperty("labelParts")
+  })
+
+  it("splits every label into runs that join back to it exactly", () => {
+    // Mutation: start a new run for every grapheme → two neighbours share `matched`.
+    const labels = [
+      "❤️ Favourites",
+      "C++ compiler",
+      "काम करो",
+      "ГосУслуги",
+      "Crème brûlée",
+      "👩‍👩‍👧 Family",
+      "iPhone XR",
+      "ΟΔΟΣ οδός",
+      "İstanbul",
+      "",
+      "a",
+    ]
+    const queries = ["c", "fav", "का", "gos", "creme b", "family", "phone", "οδος", "ist", "x"]
+    let described = 0
+    for (const label of labels) {
+      for (const query of queries) {
+        const parts = matchEntry(query, { label })?.labelParts
+        if (!parts) continue
+        described++
+        expect(parts.map((part) => part.text).join("")).toBe(label)
+        for (const [i, part] of parts.entries()) {
+          expect(part.text).not.toBe("")
+          if (i > 0) expect(part.matched).not.toBe(parts[i - 1].matched)
+        }
+        expect(parts.some((part) => part.matched)).toBe(true)
+      }
+    }
+    expect(described).toBeGreaterThan(10)
+  })
+})
+
+describe("searchEntries labelParts and corrected", () => {
+  it("returns the same labelParts and corrected as matchEntry", () => {
+    // Mutation: drop the extra members when copying a match into a result.
+    for (const query of ["date pi", "combobx", "ujcecke", "calendar", "gosuslugi"]) {
+      for (const result of searchEntries(query, entries)) {
+        expect(result).toEqual({ entry: result.entry, ...matchEntry(query, result.entry) })
+      }
+    }
+    expect(searchEntries("combobx", entries)[0].corrected).toBe("combobox")
+  })
+
+  it("explains a 16-word query against a 10 000-character label quickly", () => {
+    // Mutation: map the label again for every label word instead of once → seconds per match.
+    const label = "abcdefghij ".repeat(910).slice(0, 10_000)
+    const started = performance.now()
+    for (const query of ["abcdefghij ".repeat(16), "abcdefghjj ".repeat(16)]) {
+      const match = matchEntry(query, { label })
+      expect(match?.labelParts?.map((part) => part.text).join("")).toBe(label)
+    }
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+})
+
 describe("swapLayout", () => {
   it("reads QWERTY keys as the ЙЦУКЕН text meant", () => {
     expect(swapLayout("ujceckeub")).toBe("госуслуги")
