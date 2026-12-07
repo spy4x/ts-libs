@@ -434,9 +434,10 @@ Deno.test("applyInTransaction runs the body and the history insert in one transa
 })
 
 Deno.test("inside the lock the transaction is sent as statements on the pinned connection", async () => {
-  // `postgres@4.2.0` puts `begin` on the pool object only, so the reserved connection
-  // `withLock` pins has none and the transaction has to be sent as statements. That is
-  // safe here because every one of them goes to the one connection the run pinned.
+  // `postgres@4.2.0` puts `begin` on the pool and on a transaction handle (a savepoint), never
+  // on a reserved connection, so the one `withLock` pins has none and the transaction has to
+  // be sent as statements. That is safe here because every one of them goes to the one
+  // connection the run pinned.
   const fake = createFakeSql()
   const driver = new PostgresMigrationDriver({ sql: fake.sql })
 

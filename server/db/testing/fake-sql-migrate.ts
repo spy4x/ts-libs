@@ -139,7 +139,8 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
      * locked a session the run never used.
      *
      * **The reserved client has no `begin`.** `postgres@4.2.0` assigns `begin` to the pool
-     * object alone (`src/index.js:69-80`), and `ReservedSql` does not declare it, so calling
+     * and to a transaction handle (`src/index.js:69-80,283`), never to a reserved connection,
+     * and `ReservedSql` does not declare it, so calling
      * it there is a `TypeError`. The fake leaves it out for that reason: with `begin` on it,
      * a driver that reached for it would pass here and fail against the server.
      */
