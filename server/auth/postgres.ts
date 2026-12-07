@@ -18,7 +18,7 @@
  * @module
  */
 
-import type { Sql } from "../db/index.ts"
+import type { Sql, Transaction } from "../db/index.ts"
 import { runIsolated } from "./run-isolated.ts"
 import {
   cleanSessionDevice,
@@ -197,15 +197,15 @@ type KeyRow = AuthKey
 /**
  * Creates an {@link AuthStore} over the `AUTH_POSTGRES_SCHEMA` tables.
  *
- * `sql` is either a pool or a transaction handle — the `tx` a caller's `sql.begin` passes in, which
- * `postgres` types as a `Sql` already. The store tells them apart by shape, not by an option:
+ * `sql` is either a pool or a transaction handle — the `tx` a caller's `sql.begin` passes in. The
+ * store calls `begin` on either, and the driver decides what that opens, so no option is needed:
  *
  * - **A pool.** Each write that takes more than one statement (`createUserWithKey`, `addKey`,
  *   `proveKey`, `deleteKey`) runs in a transaction of its own and commits when it returns.
  * - **A transaction handle.** Those writes run in a savepoint of the caller's transaction instead,
- *   because the handle has no `begin`. They commit or roll back with the caller's transaction, so a
- *   sign-up that also writes app rows (a profile, a personal group) is atomic: an error after the
- *   store's write rolls the auth rows back too. A write the store refuses —
+ *   because the handle's `begin` opens a savepoint. They commit or roll back with the caller's
+ *   transaction, so a sign-up that also writes app rows (a profile, a personal group) is atomic:
+ *   an error after the store's write rolls the auth rows back too. A write the store refuses —
  *   `AuthConflictError("key-exists")` or `("email-owned")` — rolls back only its own savepoint, so
  *   the caller may catch it and still commit or roll back the rest of its transaction.
  *
@@ -217,10 +217,10 @@ type KeyRow = AuthKey
  * commits, not until the method returns, so keep such a transaction short. The store takes no
  * advisory lock and never calls `reserve`.
  *
- * A reserved connection (`sql.reserve()`) has neither `begin` nor `savepoint`; a multi-statement
- * write through one throws a `TypeError`.
+ * A reserved connection (`sql.reserve()`) has no `begin`; a multi-statement write through one
+ * throws a `TypeError`.
  */
-export function createPostgresAuthStore(sql: Sql): AuthStore {
+export function createPostgresAuthStore(sql: Sql | Transaction): AuthStore {
   return new PostgresAuthStore(sql)
 }
 
@@ -229,9 +229,9 @@ export function createPostgresAuthStore(sql: Sql): AuthStore {
  * methods on the prototype, no own enumerable keys. The contract suite checks both.
  */
 class PostgresAuthStore implements AuthStore {
-  readonly #sql: Sql
+  readonly #sql: Sql | Transaction
 
-  constructor(sql: Sql) {
+  constructor(sql: Sql | Transaction) {
     this.#sql = sql
   }
 
@@ -455,7 +455,9 @@ class PostgresAuthStore implements AuthStore {
  * device, names none of them and works on the earlier table as it did. Every statement of
  * `listForUser`, `deleteForUser`, `deleteOthers` and `touch` names the user.
  */
-export function createPostgresSessionStore(sql: Sql): Required<SessionStore<AuthSessionRecord>> {
+export function createPostgresSessionStore(
+  sql: Sql | Transaction,
+): Required<SessionStore<AuthSessionRecord>> {
   return {
     async create(
       session: Omit<AuthSessionRecord, "id">,
@@ -611,20 +613,22 @@ export function createPostgresSessionStore(sql: Sql): Required<SessionStore<Auth
  * Runs `body` in a transaction of its own and turns a unique violation on `(method, subject)` into
  * `AuthConflictError("key-exists")`. Anything `body` throws rolls that transaction back.
  *
- * Which transaction depends on the handle the store was given, detected from its shape
- * (`postgres@3.4.7`):
+ * Which transaction depends on the handle the store was given (`postgres@4.2.0`):
  *
- * - A pool (`postgres(...)`, `createSql`) has `begin`: `body` runs in a new transaction on one
- *   connection, and commits when it returns.
- * - A transaction handle (the `tx` inside the caller's `sql.begin`, or a savepoint's handle) has
- *   `savepoint` and no `begin`: `body` runs in a savepoint of the caller's transaction. Its writes
- *   commit or roll back with the caller's transaction. When `body` throws — a refused write such as
- *   `AuthConflictError`, or a failed statement — only the savepoint rolls back, so the caller can
- *   catch the error and keep using its transaction, which Postgres would otherwise refuse.
- * - A reserved connection (`sql.reserve()`) has neither, and is refused with a `TypeError` rather
- *   than written through without a transaction.
+ * - A pool (`postgres(...)`, `createSql`): `body` runs in a new transaction on one connection,
+ *   and commits when it returns.
+ * - A transaction handle (the `tx` inside the caller's `sql.begin`, or a savepoint's handle):
+ *   `body` runs in a savepoint of the caller's transaction. Its writes commit or roll back with
+ *   the caller's transaction. When `body` throws — a refused write such as `AuthConflictError`, or
+ *   a failed statement — only the savepoint rolls back, so the caller can catch the error and keep
+ *   using its transaction, which Postgres would otherwise refuse.
+ * - A reserved connection (`sql.reserve()`) has no `begin`, and is refused with a `TypeError`
+ *   rather than written through without a transaction.
  */
-async function inTransaction<T>(sql: Sql, body: (tx: Sql) => Promise<T>): Promise<T> {
+async function inTransaction<T>(
+  sql: Sql | Transaction,
+  body: (tx: Transaction) => Promise<T>,
+): Promise<T> {
   try {
     return await runIsolated(sql, body, "auth store")
   } catch (error) {
@@ -648,7 +652,7 @@ function isUniqueViolation(error: unknown, constraint: string): boolean {
  * taken after that (a proven key, or a key of the same user) is `key-exists`, and the whole
  * transaction, the claim included, rolls back.
  */
-async function insertKey(tx: Sql, userId: number, input: NewAuthKey): Promise<AuthKey> {
+async function insertKey(tx: Transaction, userId: number, input: NewAuthKey): Promise<AuthKey> {
   if (input.provenAt !== null && input.email !== null) await claimAddress(tx, userId, input.email)
   const [row] = await tx<KeyRow[]>`
     INSERT INTO auth_keys (user_id, method, subject, email, secret, proven_at)
@@ -666,7 +670,7 @@ async function insertKey(tx: Sql, userId: number, input: NewAuthKey): Promise<Au
  * The upsert takes the owner row's lock, so two users proving the same address at once are
  * serialised: the second one waits, then sees the first as the owner.
  */
-async function claimAddress(tx: Sql, userId: number, email: string): Promise<void> {
+async function claimAddress(tx: Transaction, userId: number, email: string): Promise<void> {
   const [owner] = await tx<{ userId: number }[]>`
     INSERT INTO auth_email_owners (email, user_id) VALUES (${email}, ${userId})
     ON CONFLICT (email) DO UPDATE SET user_id = auth_email_owners.user_id
@@ -679,7 +683,7 @@ async function claimAddress(tx: Sql, userId: number, email: string): Promise<voi
 }
 
 /** Drops the user's ownership of `email` once none of their keys carries it proven. */
-async function releaseIfUnproven(tx: Sql, userId: number, email: string): Promise<void> {
+async function releaseIfUnproven(tx: Transaction, userId: number, email: string): Promise<void> {
   await tx`
     DELETE FROM auth_email_owners
     WHERE email = ${email} AND user_id = ${userId}
@@ -689,18 +693,18 @@ async function releaseIfUnproven(tx: Sql, userId: number, email: string): Promis
   `
 }
 
-function userColumns(sql: Sql) {
+function userColumns(sql: Sql | Transaction) {
   return sql`id, created_at AS "createdAt", deleted_at AS "deletedAt"`
 }
 
-function keyColumns(sql: Sql) {
+function keyColumns(sql: Sql | Transaction) {
   return sql`
     id, user_id AS "userId", method, subject, email, secret, proven_at AS "provenAt",
     created_at AS "createdAt", updated_at AS "updatedAt"
   `
 }
 
-function sessionColumns(sql: Sql) {
+function sessionColumns(sql: Sql | Transaction) {
   return sql`
     id, user_id AS "userId", key_id AS "keyId", token_hash AS "tokenHash", status,
     second_factor AS "secondFactor", expires_at AS "expiresAt"

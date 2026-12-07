@@ -27,7 +27,7 @@
  */
 
 import { type AppliedMigration, type Migration, type MigrationDriver } from "./migrate.ts"
-import type { Sql } from "./ports.ts"
+import type { Sql, Transaction } from "./ports.ts"
 
 /** The default history table name, matching the template's `migrations` table. */
 export const DEFAULT_MIGRATIONS_TABLE = "migrations"
@@ -113,7 +113,7 @@ export class PostgresMigrationRunInProgressError extends Error {
  *
  * `sql(name)` — the identifier form every `CREATE TABLE`/`ALTER TABLE`/`INSERT`/`DROP TABLE`
  * in this driver and in {@link purgeDatabase} uses — runs the client's `transform.column.to`
- * on `name` first (`postgres@3.4.7/src/index.js:114`), the transform
+ * on `name` first (`postgres@4.2.0/src/index.js:123`), the transform
  * `PostgresOutboxRepository` also guards against on the read side. `postgres.camel`'s half
  * of it, `fromCamel`, turns a mixed-case name like `x_MixedHist` into `x__mixed_hist`, and
  * `"UserProfile"` into `_user_profile`.
@@ -165,10 +165,10 @@ export class PostgresIdentifierTransformError extends Error {
  * send it unchanged: the client has no `transform.column.to`, or the transform leaves this
  * name as it is.
  *
- * Read from what `sql(identifier)` builds, not from `sql.options`. `postgres@3.4.7` sets
- * `options` on the pool object alone (`src/index.js:69-81`), but the handle `sql.begin`
+ * Read from what `sql(identifier)` builds, not from `sql.options`. `postgres@4.2.0` sets
+ * `options` on the pool object alone (`src/index.js:69-80`), but the handle `sql.begin`
  * passes to its callback and the one `sql.reserve()` returns run the same transform in
- * `sql(name)` (`src/index.js:114`). The `Identifier` that call returns holds the quoted text
+ * `sql(name)` (`src/index.js:123`). The `Identifier` that call returns holds the quoted text
  * it will send in `value` (`src/types.js:44-48,216-218`), so comparing it with `identifier`
  * quoted the same way gives one answer on all three handles.
  *
@@ -176,7 +176,10 @@ export class PostgresIdentifierTransformError extends Error {
  * letter or a `-` is then treated as rewritten, to `"(unknown)"`: `postgres.camel`,
  * `postgres.pascal` and `postgres.kebab` leave every other name unchanged.
  */
-export function identifierRewrittenBy(sql: Sql, identifier: string): string | undefined {
+export function identifierRewrittenBy(
+  sql: Sql | Transaction,
+  identifier: string,
+): string | undefined {
   const sent: unknown = (sql(identifier) as unknown as { value?: unknown }).value
   if (typeof sent !== "string") return /[A-Z-]/.test(identifier) ? "(unknown)" : undefined
   const given = `"${identifier.replaceAll(`"`, `""`).replaceAll(".", `"."`)}"`
@@ -189,7 +192,7 @@ export function identifierRewrittenBy(sql: Sql, identifier: string): string | un
  * `identifier` — see that error for why a rewritten name cannot be used as given.
  */
 export function assertStableIdentifier(
-  sql: Sql,
+  sql: Sql | Transaction,
   kind: "table" | "schema",
   identifier: string,
 ): void {
@@ -272,10 +275,10 @@ function describeUnexpectedRow(value: unknown): string {
  * Read a `.values()` row of exactly `expectedLength` columns, or throw
  * {@link PostgresUnexpectedRowError} naming `context`.
  *
- * `.values()` is what makes this survive any column-name transform: `postgres@3.4.7` sets
- * `query.isRaw = 'values'` and then builds each row as `new Array(query.statement.columns.length)`
- * indexed by position, never as `row[column.name] = value` (`postgres@3.4.7/src/query.js:134-136`,
- * `src/connection.js:489,505-509`). A name-keyed object would break under `postgres.pascal` (every
+ * `.values()` is what makes this survive any column-name transform: `postgres@4.2.0` sets
+ * `query.isRaw = 'values'` and then builds each row as an array indexed by position, never as
+ * `row[column.name] = value` (`postgres@4.2.0/src/query.js:240`, `src/connection.js:1015-1050`).
+ * A name-keyed object would break under `postgres.pascal` (every
  * column's first letter rewritten) and silently drop a column under a transform that maps two
  * different names to the same one — a `.values()` row is never built from names at all, so
  * neither failure mode exists here: this is what "survives any column transform" means, built-in (`postgres.camel`,
@@ -349,7 +352,7 @@ export class PostgresMigrationDriver implements MigrationDriver {
     assertStableIdentifier(this.sql, "table", this.table)
     if (this.schema !== undefined) assertStableIdentifier(this.sql, "schema", this.schema)
     // `postgres` renders a dot inside an identifier as a quoted separator —
-    // `escapeIdentifier` in `postgres@3.4.7/src/types.js:216` turns `a.b` into `"a"."b"`
+    // `escapeIdentifier` in `postgres@4.2.0/src/build.js:350` turns `a.b` into `"a"."b"`
     // — so one splice carries a qualified name and both halves are still quoted.
     this.tableRef = this.schema === undefined ? this.table : `${this.schema}.${this.table}`
   }
@@ -387,12 +390,11 @@ export class PostgresMigrationDriver implements MigrationDriver {
    * {@link PostgresMigrationRunInProgressError}, rather than deadlocking against the
    * connection the first run pinned.
    *
-   * **A connection lost mid-run is not a catchable error, and cannot be made one here.**
-   * The server releases the advisory lock when the session ends, which is correct, and
-   * nothing is applied twice because the run does not continue. What the caller sees is an
-   * uncaught `TypeError: Cannot read properties of null (reading 'write')` raised from
-   * inside `postgres@3.4.7/src/connection.js:250` on a timer the driver owns, not a
-   * rejected promise this method could wrap. Written down rather than dressed up.
+   * **A connection lost mid-run rejects the run.** The server releases the advisory lock
+   * when the session ends, and nothing is applied twice because the run does not continue.
+   * With `postgres@4.2.0` the caller sees a rejection: the unlock sent after the failed
+   * statement fails with the driver's `CONNECTION_CLOSED`, and that error is the one
+   * thrown, in place of the server's own.
    */
   async withLock<T>(run: () => Promise<T>): Promise<T> {
     // Before the first `await`, so two runs started together cannot both pass it.
@@ -407,43 +409,8 @@ export class PostgresMigrationDriver implements MigrationDriver {
 
   /**
    * {@link withLock} with the one-run-per-object guard already passed.
-   *
-   * **The warm-up query before `reserve()` works around a `postgres@3.4.7` bug on a
-   * client built with `fetch_types: false`.** Measured: on a pool with no idle
-   * connection yet, `sql.reserve()` never resolves — confirmed against
-   * `postgres@3.4.7/src/connection.js:532-548`. `ReadyForQuery` only hands a freshly
-   * connected socket back to a pending `reserve()` by way of the `needsTypes` branch
-   * (`:539-541`, which clears `initial` and calls `fetchArrayTypes()`, whose own
-   * completion falls through to `onopen()` and matches the pool's queued reserve
-   * request). `fetch_types: false` sets `needsTypes` to `false`
-   * (`connection.js:359`), so that branch is skipped; the plain branch below it
-   * (`:545-548`) only re-executes a *non-reserve* `initial` and unconditionally clears
-   * `initial`, so the reserve marker is dropped, `onopen()` is never called, and the new
-   * connection is never moved to `open` or matched to the waiting `reserve()` call — it
-   * hangs forever, reproduced in `postgres-migrate.integration.test.ts`. Reported upstream
-   * as porsager/postgres#1219; a proposed fix is open in #1220 and in no release.
-   *
-   * An ordinary query on the pool does not hit this: a non-reserve `initial` runs on
-   * either branch (`:539-541` calls `fetchArrayTypes()` first but still executes it
-   * once `needsTypes` clears; `:545` executes it directly). So one such query, run here
-   * before `reserve()`, always completes and leaves its connection sitting in the
-   * pool's `open` list — at which point `reserve()` takes `open.length ? open.shift()`
-   * synchronously, the branch above never runs, and the bug never triggers. Removing
-   * this line brings the hang straight back; keep it paired with the integration test
-   * that reproduces the hang without it. Sending it *after* `reserve()` instead does not
-   * work: `await this.sql.reserve()` is itself the call that hangs, so a query placed
-   * after it never runs. Moving the line there turns the integration test red again.
-   *
-   * **One race is not closed by this.** If the warm-up connection's ready message
-   * arrives in a later chunk, or another caller on this pool takes the warmed connection
-   * before `reserve()` here runs, `reserve()` opens a second connection that stays stuck
-   * on the same bug until its `max_lifetime` ends it (30 to 60 minutes by default, or
-   * until the pool ends when `max_lifetime` is off). The run still finishes, but the pool
-   * is one connection short meanwhile; nothing this driver owns can close that window,
-   * only the upstream fix proposed in porsager/postgres#1220 does.
    */
   private async withReservedLock<T>(run: () => Promise<T>): Promise<T> {
-    await this.sql`SELECT 1`
     const reserved = await this.sql.reserve()
     const pooled = this.sql
     this.sql = reserved as unknown as Sql
@@ -481,7 +448,7 @@ export class PostgresMigrationDriver implements MigrationDriver {
       `.values()
       const locked = Array.isArray(rows[0]) && rows[0].length === 1 ? rows[0][0] : undefined
       // `.values()` sidesteps a column-name transform, but a client's `transform.value.from`
-      // still runs on the value itself (`postgres@3.4.7/src/connection.js:505-509`) — a
+      // still runs on the value itself (`postgres@4.2.0/src/connection.js:1050`) — a
       // custom bool parser, or a transform that stringifies every value, would otherwise turn
       // `locked` into `"true"` or `1`, which `=== true` never matches, and the driver would
       // wait out `lockWaitMs` and report a lock conflict that does not exist. Refusing loudly
@@ -638,9 +605,9 @@ export class PostgresMigrationDriver implements MigrationDriver {
    * Two ways of opening that transaction, and the second is a workaround for the driver
    * rather than a preference. On a pooled client it is `sql.begin`, which pins a
    * connection for the callback. On the connection {@link withLock} reserved it has to be
-   * the statements themselves: `postgres@3.4.7` puts `begin` on the pool object only
-   * (`src/index.js:68-81`), although `ReservedSql` claims to inherit it, so calling it
-   * there is a `TypeError`. Sending `BEGIN` by hand is safe in that branch and only in
+   * the statements themselves: `postgres@4.2.0` puts `begin` on the pool object and the
+   * transaction handle only (`src/index.js:69-80,283`), so calling it on a reserved
+   * connection is a `TypeError`. Sending `BEGIN` by hand is safe in that branch and only in
    * that branch — every statement is going to the one connection the run pinned, which is
    * the thing a pooled client cannot promise.
    */

@@ -50,30 +50,33 @@ class TestService extends DbServiceBase {
  * The transaction-handle surface {@link createFakeSql} offers, as the scope tests reach
  * for it.
  *
- * It lists what a `postgres@3.4.7` transaction handle actually carries. `begin`, `reserve`
- * and `listen` are absent because the driver's handle does not have them.
+ * It lists what a `postgres@4.2.0` transaction handle actually carries and a caller still
+ * writes (`array` is there but only throws). `reserve` and `listen` are absent because the
+ * driver's handle does not have them.
  */
 interface FakeExecutor {
   (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown>
   (identifier: string): unknown
   unsafe(text: string): Promise<unknown>
   file(path: string): Promise<unknown>
+  identifier(...parts: string[]): unknown
+  batch(queries: unknown[]): Promise<unknown>
   json(value: unknown): unknown
-  array(value: unknown[]): unknown
   notify(channel: string, payload: string): Promise<unknown>
   prepare(name: string): string
   savepoint<T>(callback: (transaction: Transaction) => Promise<T>): Promise<T>
+  begin<T>(callback: (transaction: Transaction) => Promise<T>): Promise<T>
   types: { (value: unknown): unknown; shout(value: string): unknown }
   typed: { (value: unknown): unknown; shout(value: string): unknown }
 }
 
 /**
- * The own keys of a `postgres@3.4.7` transaction handle, measured against a real server.
+ * The own keys of a `postgres@4.2.0` transaction handle, measured against a real server.
  *
  * `length`, `name` and `prototype` are what any ordinary function carries; the rest is what
- * `Sql(handler)` assigns plus the `savepoint` and `prepare` that `scope` adds
- * (`postgres@3.4.7/src/index.js:84-101,251-254`). `begin`, `reserve` and `listen` are not
- * here: they are assigned to the root client alone (`src/index.js:69-82`).
+ * `Sql(handler)` assigns plus the `savepoint`, `begin`, `rollback` and `prepare` that `scope`
+ * adds (`postgres@4.2.0/src/index.js:90-114,282-289`). `reserve` and `listen` are not
+ * here: they are assigned to the root client alone (`src/index.js:69-80`).
  *
  * `services.integration.test.ts` asserts this same list against the driver itself, so a
  * driver upgrade that changes the shape turns that test red instead of leaving this fake
@@ -81,13 +84,17 @@ interface FakeExecutor {
  */
 const TRANSACTION_HANDLE_KEYS: string[] = [
   "array",
+  "batch",
+  "begin",
   "file",
+  "identifier",
   "json",
   "length",
   "name",
   "notify",
   "prepare",
   "prototype",
+  "rollback",
   "savepoint",
   "types",
   "typed",
@@ -104,9 +111,9 @@ function fakeTemplate(text: string): TemplateStringsArray {
  *
  * {@link createFakeSql} answers every statement straight away, which is the shape the
  * assertions about rendered SQL want. It cannot express the thing these tests are about: a
- * `postgres@3.4.7` query sends nothing when it is built, and `then` is one of the five
+ * `postgres@4.2.0` query sends nothing when it is built, and `then` is one of the five
  * methods that reach its `handle()` and put the statement on the connection
- * (`postgres@3.4.7/src/query.js:123-161`).
+ * (`postgres@4.2.0/src/query.js:228-285`).
  *
  * `handle` is on the prototype here because it is on the prototype there. That matters:
  * the guard in `services.ts` shadows it with an own property, and a fake that carried its
@@ -205,10 +212,12 @@ function callForms(sql: FakeExecutor): Array<[string, () => unknown]> {
     ["unsafe", () => sql.unsafe("SELECT 1")],
     ["file", () => sql.file("/migrations/0001.sql")],
     ["json", () => sql.json({ a: 1 })],
-    ["array", () => sql.array([1, 2])],
+    ["identifier", () => sql.identifier("public", "users")],
+    ["batch", () => sql.batch([])],
     ["notify", () => sql.notify("channel", "payload")],
     ["prepare", () => sql.prepare("tx1")],
     ["savepoint", () => sql.savepoint(() => Promise.resolve(undefined))],
+    ["the handle's own begin", () => sql.begin(() => Promise.resolve(undefined))],
     ["a custom type helper", () => sql.types.shout("hello")],
     ["the typed alias of the same helper", () => sql.typed.shout("hello")],
     [
@@ -515,9 +524,9 @@ Deno.test("a nested begin that throws rolls back to the savepoint and leaves the
 
 Deno.test("the fake transaction handle carries the driver's own keys and no others", () => {
   // The fake is the shape a contributor reads to learn the driver's surface. It used to
-  // offer `begin` and `reserve` on the transaction handle, with a comment saying the
-  // driver does too, and that put two call forms nobody can write into the list of
-  // refusals `services.ts` documents.
+  // offer `reserve` on the transaction handle, with a comment saying the driver does too,
+  // and that put a call form nobody can write into the list of refusals `services.ts`
+  // documents.
   const fake = createFakeSql()
 
   assertEquals(
@@ -527,7 +536,7 @@ Deno.test("the fake transaction handle carries the driver's own keys and no othe
     ].sort(),
   )
 
-  for (const clientOnly of ["begin", "reserve", "listen", "end"]) {
+  for (const clientOnly of ["reserve", "listen", "end"]) {
     assertStrictEquals(
       clientOnly in fake.handle,
       false,

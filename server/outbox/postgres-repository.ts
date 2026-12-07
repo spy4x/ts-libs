@@ -39,7 +39,7 @@
  * index; it is not enforced here because this repository reads and updates rows but
  * never creates or migrates the table.
  */
-import type { Sql } from "../db/index.ts"
+import type { Sql, Transaction } from "../db/index.ts"
 import type { LostOutboxEvent, OutboxEvent, OutboxNextRun, OutboxRepository } from "./processor.ts"
 import { uuidV7 } from "@spy4x/platform/universal/uuid"
 
@@ -76,7 +76,10 @@ export class PostgresOutboxRepository implements OutboxRepository {
    *
    * @throws {RangeError} When `kinds` sets both keys or neither, or `kinds.only` is empty.
    */
-  constructor(private readonly sql: Sql, options: PostgresOutboxRepositoryOptions = {}) {
+  constructor(
+    private readonly sql: Sql | Transaction,
+    options: PostgresOutboxRepositoryOptions = {},
+  ) {
     // The type allows both keys (narrowing it would break 1.x callers), so the check is at runtime.
     const kinds = options.kinds as
       | { only?: readonly string[] | null; except?: readonly string[] | null }

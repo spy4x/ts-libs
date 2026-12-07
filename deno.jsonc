@@ -207,7 +207,7 @@
     "hono": "jsr:@hono/hono@4.13.8",
 
     // Postgres driver for `server/db` (#15).
-    "postgres": "npm:postgres@3.4.7",
+    "postgres": "npm:postgres@4.2.0",
 
     // Authenticator-app codes (TOTP) and their enrolment QR code for the sign-in set (#75).
     // Both are on the house "keep" list; the template uses the same two packages.

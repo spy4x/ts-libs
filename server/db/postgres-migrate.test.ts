@@ -152,7 +152,7 @@ Deno.test("createHistoryTable honours a custom table name", async () => {
 })
 
 /**
- * `postgres@3.4.7`'s `fromCamel` (`src/types.js:334`), the half of `postgres.camel` that
+ * `postgres@4.2.0`'s `fromCamel` (`src/types.js:521`), the half of `postgres.camel` that
  * `transform.column.to` carries. Reproduced here rather than imported, so these tests do
  * not depend on the driver's internals staying named the way they are today.
  */
@@ -244,8 +244,8 @@ Deno.test("the lock, the run and the unlock all go through the reserved connecti
     `ALTER TABLE "migrations" ADD COLUMN IF NOT EXISTS checksum TEXT`,
     "SELECT pg_advisory_unlock($1)",
   ])
-  // Only the warm-up query sent before `reserve()` goes through the pool.
-  assertEquals(fake.topLevel, ["SELECT 1"])
+  // Nothing goes through the pool.
+  assertEquals(fake.topLevel, [])
 })
 
 Deno.test("withLock unlocks and releases the connection when the run throws", async () => {
@@ -263,7 +263,7 @@ Deno.test("withLock unlocks and releases the connection when the run throws", as
     "SELECT pg_try_advisory_lock($1) AS locked",
     "SELECT pg_advisory_unlock($1)",
   ])
-  assertEquals(fake.topLevel, ["SELECT 1"])
+  assertEquals(fake.topLevel, [])
   assertEquals(fake.connections(), { reserves: 1, releases: 1 })
 })
 
@@ -434,16 +434,17 @@ Deno.test("applyInTransaction runs the body and the history insert in one transa
 })
 
 Deno.test("inside the lock the transaction is sent as statements on the pinned connection", async () => {
-  // `postgres@3.4.7` puts `begin` on the pool object only, so the reserved connection
-  // `withLock` pins has none and the transaction has to be sent as statements. That is
-  // safe here because every one of them goes to the one connection the run pinned.
+  // `postgres@4.2.0` puts `begin` on the pool and on a transaction handle (a savepoint), never
+  // on a reserved connection, so the one `withLock` pins has none and the transaction has to
+  // be sent as statements. That is safe here because every one of them goes to the one
+  // connection the run pinned.
   const fake = createFakeSql()
   const driver = new PostgresMigrationDriver({ sql: fake.sql })
 
   await driver.withLock(() => driver.applyInTransaction(migration()))
 
   assertEquals(fake.inner, [])
-  assertEquals(fake.topLevel, ["SELECT 1"])
+  assertEquals(fake.topLevel, [])
   assertEquals(fake.reserved, [
     RESOLVED_SCHEMA_PROBE,
     "SELECT pg_try_advisory_lock($1) AS locked",
@@ -470,7 +471,7 @@ Deno.test("a migration that fails inside the lock is rolled back and never recor
     "fake sql rejects",
   )
 
-  assertEquals(fake.topLevel, ["SELECT 1"])
+  assertEquals(fake.topLevel, [])
   assertEquals(fake.reserved, [
     RESOLVED_SCHEMA_PROBE,
     "SELECT pg_try_advisory_lock($1) AS locked",

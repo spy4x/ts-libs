@@ -45,7 +45,7 @@
  */
 
 import { type } from "arktype"
-import type { Sql } from "../db/index.ts"
+import type { Sql, Transaction } from "../db/index.ts"
 import { expectRowShape, identifierRewrittenBy } from "../db/postgres-migrate.ts"
 import type { LockoutState, LockoutStore } from "./mod.ts"
 import { runIsolated } from "../auth/run-isolated.ts"
@@ -81,7 +81,7 @@ export interface PostgresLockoutStoreOptions {
    * transaction is never locked out. Pass a handle only when that transaction commits whatever the
    * guess was. A `sql.reserve()` connection is refused.
    */
-  sql: Sql
+  sql: Sql | Transaction
   /** The table holding the counters. */
   table: string
   /** The table's schema. Defaults to the connection's `search_path`. */
@@ -100,7 +100,7 @@ export interface PostgresLockoutStoreOptions {
 
 const identifier = type(/^[a-z_][a-z0-9_]{0,62}$/)
 
-function checkIdentifier(sql: Sql, role: string, name: string): string {
+function checkIdentifier(sql: Sql | Transaction, role: string, name: string): string {
   const out = identifier(name)
   if (out instanceof type.errors) {
     throw new TypeError(
@@ -143,10 +143,11 @@ function toDate(ms: number | null): Date | null {
  */
 export function createPostgresLockoutStore(options: PostgresLockoutStoreOptions): LockoutStore {
   const { sql, createMissing = true } = options
-  if (options.poolOnly === true && typeof (sql as { begin?: unknown }).begin !== "function") {
+  // Only the pool has `reserve`: in `postgres@4.2.0` a transaction handle has a `begin` too.
+  if (options.poolOnly === true && typeof (sql as { reserve?: unknown }).reserve !== "function") {
     throw new TypeError(
       "the Postgres lockout store was built with poolOnly and needs a pool; this handle has no " +
-        "`begin` (a transaction handle or a `sql.reserve()` connection)",
+        "`reserve` (a transaction handle or a `sql.reserve()` connection)",
     )
   }
   const columns = { ...DEFAULT_LOCKOUT_COLUMNS, ...options.columns }

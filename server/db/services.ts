@@ -4,11 +4,11 @@
  * The client lives in a `protected sql` field, set through `setSql`, and a transaction is a
  * clone of the service made with `Object.create(this)`.
  *
- *  - `begin` nests correctly. `sql.begin` inside an open transaction takes a *second
- *    connection* out of the pool and opens a *second, independent* transaction there, which
- *    commits on its own and survives the outer rollback (measured against `postgres@3.4.7`).
- *    A nested `begin` here calls `savepoint` on the transaction handle instead, which is the
- *    only nesting `postgres` has.
+ *  - `begin` nests correctly. The pool's `sql.begin` inside an open transaction takes a
+ *    *second connection* out of the pool and opens a *second, independent* transaction there,
+ *    which commits on its own and survives the outer rollback (`postgres@4.2.0` leases a
+ *    connection for every pool `begin`, `src/index.js:240`). A nested `begin` here calls
+ *    `savepoint` on the transaction handle instead, which is the only nesting `postgres` has.
  *  - the clone's prototype is the instance it was made from, so every field of that instance
  *    is *readable* through the prototype chain. What does not carry is a *write*: assigning
  *    to a field on the clone creates an own property on the clone and leaves the original's
@@ -56,12 +56,13 @@
  * because several comments below depend on it. A clone kept past `begin()` or past a
  * nested `begin()` refuses, with {@link PostgresScopeEndedError}, every call form a person
  * would write through it — the tagged template, the `sql(...)` helper forms, `unsafe`,
- * `file`, `json`, `array`, `types` and `typed`, `savepoint`, `notify`, `prepare`, `new`,
- * the service's own nested `begin()` (which rejects, being `async`), and anything read off
- * the handle at any depth. A transaction handle has no `begin`, `reserve` or `listen` of its
- * own; those throw a `TypeError`, live and retired alike. A query *built* through the clone
- * and awaited after the transaction is refused when it is sent, and a handle the driver
- * hands to a `savepoint` callback is retired when that savepoint returns. It is a guard against
+ * `file`, `json`, `types` and `typed`, `savepoint`, the handle's own `begin` and `rollback`,
+ * `notify`, `prepare`, `new`, the service's own nested `begin()` (which rejects, being
+ * `async`), and anything read off the handle at any depth. A transaction handle has no
+ * `reserve` or `listen` of its own; those throw a `TypeError`, live and retired alike. A query
+ * *built* through the clone and awaited after the transaction is refused when it is sent, and
+ * a handle the driver hands to a `savepoint` or `begin` callback is retired when that
+ * savepoint returns. It is a guard against
  * one mistake, a service that stores the clone and writes through it later, and **not a
  * security boundary**: code that deliberately reaches into the driver's internals is not
  * making that mistake, and could in any case import `postgres` and open a connection of
@@ -194,17 +195,19 @@ function scopeExecutor(executor: Transaction): ScopedExecutor {
   const wrappers = new WeakMap<object, unknown>()
 
   /**
-   * The driver's own `savepoint`, read once so {@link ProxyHandler.apply} can recognise it.
+   * The driver's own `savepoint` and `begin`, read once so {@link ProxyHandler.apply} can
+   * recognise them. In `postgres@4.2.0` both open a savepoint and hand its callback a handle.
    *
-   * Read now rather than per call: it is a configurable data property on the handle, so
-   * reading it costs nothing and cannot execute a statement.
+   * Read now rather than per call: they are configurable data properties on the handle, so
+   * reading them costs nothing and cannot execute a statement.
    */
-  const rawSavepoint: unknown = (executor as unknown as Record<string, unknown>)["savepoint"]
+  const own = executor as unknown as Record<string, unknown>
+  const opensSavepoint = new Set<unknown>([own["savepoint"], own["begin"]])
 
   const handler: ProxyHandler<(...parameters: unknown[]) => unknown> = {
     apply(inner, thisArg, parameters: unknown[]) {
       assertUsable()
-      const scoped = inner === rawSavepoint ? scopeSavepointCallback(parameters) : parameters
+      const scoped = opensSavepoint.has(inner) ? scopeSavepointCallback(parameters) : parameters
       return armQuery(Reflect.apply(inner, thisArg, scoped))
     },
 
@@ -325,13 +328,13 @@ function scopeExecutor(executor: Transaction): ScopedExecutor {
   /**
    * Make a query the driver just built refuse to be *sent* once the scope has ended.
    *
-   * A `postgres@3.4.7` query is lazy. Nothing reaches the server when the query is built;
+   * A `postgres@4.2.0` query is lazy. Nothing reaches the server when the query is built;
    * `then`, `catch`, `finally`, `execute` and `forEach` all go through the query's
    * `handle()` method, and that is where the statement is put on the transaction's
-   * connection (`postgres@3.4.7/src/query.js:123-161`). So a query built through a live
-   * clone and awaited after `begin()` has returned would run inside whatever transaction
-   * that connection held by then. A forgotten `await` is enough to write it, which is why
-   * it is refused here rather than only written down.
+   * connection (`postgres@4.2.0/src/query.js:228-285`). 4.2.0 itself rejects a query sent
+   * on a transaction handle after its transaction has ended (`UNSAFE_TRANSACTION`), but the
+   * check here refuses it first, with {@link PostgresScopeEndedError}, and keeps doing so
+   * for any driver version. A forgotten `await` is enough to write such a query.
    *
    * The check goes on the query's own `handle`, shadowing the one it inherits, and only the
    * **first** send is checked: awaiting a query a second time sends nothing, so a result
@@ -368,7 +371,8 @@ function scopeExecutor(executor: Transaction): ScopedExecutor {
   /**
    * Give a `savepoint` callback a scoped handle instead of the driver's own.
    *
-   * `sql.savepoint(fn)` calls `fn` with a handle the driver built, so that handle never
+   * `sql.savepoint(fn)`, and the transaction handle's own `sql.begin(fn)`, call `fn` with a
+   * handle the driver built, so that handle never
    * passed through this wrapper and a caller who kept it held an open door onto the
    * connection for the rest of the process. Replacing the callback is the only
    * place it can be caught, because the driver hands the handle over rather than returning
@@ -378,9 +382,9 @@ function scopeExecutor(executor: Transaction): ScopedExecutor {
    * DbServiceBase.begin} retires its own clone, and on the failure path as well.
    *
    * The callback is the last function argument, which covers both of the driver's forms,
-   * `savepoint(fn)` and `savepoint(name, fn)`. An array the callback returns is awaited
-   * here, because the driver awaits one itself and would not once the callback's result is
-   * a promise.
+   * `savepoint(fn)` and `savepoint(name, fn)`, and `begin(fn)` and `begin(mode, fn)`. An array
+   * the callback returns is awaited here, because the driver awaits one itself and would not
+   * once the callback's result is a promise.
    */
   function scopeSavepointCallback(parameters: unknown[]): unknown[] {
     let index = -1

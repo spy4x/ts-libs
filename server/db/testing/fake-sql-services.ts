@@ -107,16 +107,17 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
    *
    * `sql` is a single callable used two ways: as a tag, and as `sql("users")` /
    * `sql({ name })`, which render a value for a later template. Measured against
-   * `postgres@3.4.7`: `sql("users")` returns an `Identifier`, not a promise and not the
+   * `postgres@4.2.0`: `sql("users")` returns an `Identifier`, not a promise and not the
    * string, so the fake has to make the same distinction by looking for a template
    * strings array.
    *
    * **Written as a `function`, not an arrow**, and so is every callable this fake hands
-   * out except `prepare`. `postgres` declares them the same way, which makes them
-   * constructible, and `new sql.unsafe(...)` was a live route past the scope check for
+   * out except the driver's own arrows, below. `postgres` declares them the same way, which makes
+   * them constructible, and `new sql.unsafe(...)` was a live route past the scope check for
    * exactly that reason. An arrow-function fake cannot be constructed at all, so it
-   * reported the route closed while the driver's own shape left it open. `prepare` is an
-   * arrow in the driver (`postgres@3.4.7/src/index.js:253`), so it is one here too.
+   * reported the route closed while the driver's own shape left it open. `prepare`,
+   * `rollback` and `identifier` are arrows in the driver (`postgres@4.2.0/src/index.js`), so
+   * they are here too.
    *
    * A fresh function per handle, because `postgres` builds one per `Sql(handler)` call:
    * the root client's tag and a transaction's tag are two different function objects.
@@ -141,7 +142,7 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
    * `sql.types` / `sql.typed`, as `postgres` builds them.
    *
    * A function that also carries one named helper per custom type the caller registered
-   * (`postgres@3.4.7/src/index.js:86-102`). `shout` stands in for such a helper. Built
+   * (`postgres@4.2.0/src/index.js:95-97`). `shout` stands in for such a helper. Built
    * per handle, because `typed` is declared inside `Sql(handler)` and is therefore a
    * different function on the client and on a transaction handle.
    */
@@ -160,24 +161,35 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
   /**
    * The helpers `Sql(handler)` puts on every handle, client and transaction alike.
    *
-   * `unsafe`, `file` and the type helpers are declared inside `Sql` in the driver, so each
-   * handle gets its own; `json`, `array` and `notify` are declared once in the enclosing
-   * `Postgres()` scope and are therefore literally shared between the client and every
-   * transaction handle (`postgres@3.4.7/src/index.js:84-101,199,318-326`). The fake copies
-   * that split, because the graph-walk test asks which values a handle owns.
+   * `unsafe`, `file`, `identifier`, `batch`, `notify` and the type helpers are declared
+   * inside `Sql` in the driver, so each handle gets its own; `json` and `array` are declared
+   * once in the enclosing `Postgres()` scope and are therefore literally shared between the
+   * client and every transaction handle (`postgres@4.2.0/src/index.js:90-194`). The fake
+   * copies that split, because the graph-walk test asks which values a handle owns.
    */
   const makeSqlHelpers = () => {
     const customTypes = makeCustomTypes()
+    const record = (it: string) => (inTransaction ? inner : topLevel).push(it)
     return {
       unsafe: function (text: string): Promise<unknown> {
-        return execute(text, (it) => (inTransaction ? inner : topLevel).push(it))
+        return execute(text, record)
       },
       file: function (path: string): Promise<unknown> {
-        return execute(`file(${path})`, (it) => (inTransaction ? inner : topLevel).push(it))
+        return execute(`file(${path})`, record)
+      },
+      // An arrow in the driver, so it is one here too.
+      identifier: (...parts: string[]): unknown => ({
+        __identifier: parts.join("."),
+        then: notTaggedCall,
+      }),
+      batch: function (queries: unknown[]): Promise<unknown> {
+        return execute(`batch(${queries.length})`, record)
+      },
+      notify: async function (channel: string, payload: string): Promise<unknown> {
+        return await execute(`pg_notify(${channel}, ${payload})`, record)
       },
       json: sharedJson,
       array: sharedArray,
-      notify: sharedNotify,
       // `types` and `typed` are the driver's own shape: a *function* carrying one helper
       // per custom type the caller registered. A wrapper that replaced functions with
       // plain arrows lost `shout` here, and `sql.types.shout(...)` became a TypeError
@@ -190,44 +202,53 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
   const sharedJson = function (value: unknown): unknown {
     return { __json: value }
   }
-  const sharedArray = function (value: unknown[]): unknown {
-    return { __array: value }
+  // `sql.array()` is removed in `postgres@4.2.0`: the driver keeps the name and throws.
+  const sharedArray = function (): never {
+    throw new Error("ARRAY_REMOVED: sql.array() is removed in v4, pass the array as it is")
   }
-  const sharedNotify = async function (channel: string, payload: string): Promise<unknown> {
-    return await execute(
-      `pg_notify(${channel}, ${payload})`,
-      (it) => (inTransaction ? inner : topLevel).push(it),
-    )
+
+  /** A savepoint on the transaction's connection, as both `savepoint` and `begin` open one. */
+  const openSavepoint = function <T>(
+    callback: (transaction: Transaction) => Promise<T>,
+  ): Promise<T> {
+    inner.push("SAVEPOINT")
+    return Promise.resolve()
+      .then(() => callback(transaction as unknown as Transaction))
+      .then((result) => {
+        inner.push("RELEASE SAVEPOINT")
+        return result
+      })
+      .catch((error: unknown) => {
+        inner.push("ROLLBACK TO SAVEPOINT")
+        throw error
+      })
   }
 
   /**
    * The transaction handle, carrying the properties the real one carries and no others.
    *
-   * Measured against `postgres@3.4.7` and a real server, a transaction handle's own
-   * keys are `length`, `name`, `prototype`, `types`, `typed`, `unsafe`, `notify`, `array`,
-   * `json`, `file`, `savepoint` and `prepare`. It has **no `begin`, no `reserve` and no
-   * `listen`** — those are assigned to the root client alone (`src/index.js:69-82`), and
+   * Measured against `postgres@4.2.0` and a real server, a transaction handle's own keys are
+   * `length`, `name`, `prototype`, `types`, `typed`, `unsafe`, `identifier`, `batch`,
+   * `notify`, `array`, `json`, `file`, `savepoint`, `begin`, `rollback` and `prepare`. Its
+   * `begin` opens a savepoint, like `savepoint` does. It has **no `reserve` and no
+   * `listen`**: those are assigned to the root client alone (`src/index.js:69-80`), and
    * calling one on a transaction handle is a plain `TypeError`.
    *
-   * `savepoint` is recorded in `inner`, because a savepoint is a statement on the
-   * connection the transaction already holds.
+   * `savepoint` and `begin` are recorded in `inner`, because a savepoint is a statement on
+   * the connection the transaction already holds.
    */
   const transaction = Object.assign(makeTag(), {
     savepoint: function <T>(callback: (transaction: Transaction) => Promise<T>): Promise<T> {
-      inner.push("SAVEPOINT")
-      return Promise.resolve()
-        .then(() => callback(transaction as unknown as Transaction))
-        .then((result) => {
-          inner.push("RELEASE SAVEPOINT")
-          return result
-        })
-        .catch((error: unknown) => {
-          inner.push("ROLLBACK TO SAVEPOINT")
-          throw error
-        })
+      return openSavepoint(callback)
     },
-    // An arrow, as in the driver, which is why it is the one callable here that cannot be
-    // constructed and carries no `prototype`.
+    begin: function <T>(callback: (transaction: Transaction) => Promise<T>): Promise<T> {
+      return openSavepoint(callback)
+    },
+    // Arrows, as in the driver.
+    rollback: (): Promise<void> => {
+      inner.push("ROLLBACK")
+      return Promise.resolve()
+    },
     prepare: (name: string): string => {
       inner.push(`prepare(${name})`)
       return name
@@ -238,8 +259,8 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
   /**
    * The root client: the same `Sql(handler)` helpers plus the four the pool alone carries.
    *
-   * `begin`, `reserve`, `listen` and `end` live here and nowhere else, which is what makes
-   * `tx.begin(...)` a `TypeError` against the real driver.
+   * `reserve`, `listen` and `end` live here and nowhere else, which is what makes
+   * `tx.reserve()` a `TypeError` against the real driver. Its `begin` opens a transaction.
    */
   const client = Object.assign(makeTag(), {
     begin: function <T>(callback: (transaction: Transaction) => Promise<T>): Promise<T> {
