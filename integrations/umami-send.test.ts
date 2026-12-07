@@ -40,6 +40,7 @@ Deno.test(`posts the event as JSON with keepalive to /api/send`, async () => {
   assertEquals(init.method, `POST`)
   assertEquals(new Headers(init.headers).get(`content-type`), `application/json`)
   assertEquals(init.keepalive, true)
+  assertEquals(init.credentials, `omit`)
   assertEquals(JSON.parse(String(init.body)), {
     type: `event`,
     payload: {

@@ -53,8 +53,8 @@ export type UmamiSendResult = UmamiReadResult<null>
  *
  * The website id (a UUID), the base URL (`http`/`https`) and the name (1 to 50 characters) are
  * checked before any request. A 2xx answer is a success; Umami's body is not read. Umami also
- * answers 200 to a request it takes for a bot and drops the event, and answers 400 to a name or
- * property value that starts with `=`, `+`, `-` or `@`.
+ * answers 200 to a request it takes for a bot and drops the event, and answers 400 to a name that
+ * starts with `=`, `+`, `-`, `@`, a tab or a carriage return. It never checks the values in `data`.
  *
  * Shape checked against Umami's source, `src/app/api/send/route.ts` and `request-schema.ts`, and
  * the name limit against `FIELD_LENGTH.eventName` in `src/lib/constants.ts` (v3.5.1).
@@ -90,6 +90,8 @@ export const sendUmamiEvent = async (options: UmamiEventOptions): Promise<UmamiS
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ type: "event", payload }),
       keepalive: true,
+      // Like Umami's own tracker: a same-origin Umami must not receive the app's cookies.
+      credentials: "omit",
       signal: AbortSignal.timeout(requestTimeoutMs),
     })
     await releaseResponseBody(response).catch(() => {})
