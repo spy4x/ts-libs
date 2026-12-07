@@ -23,6 +23,7 @@
     "./telegram": "./telegram.ts",
     "./llm": "./llm.ts",
     "./exchange-rates": "./exchange-rates.ts",
+    "./security-prices": "./security-prices.ts",
     "./victorialogs": "./victorialogs.ts",
     "./victoriametrics": "./victoriametrics.ts",
     "./glitchtip": "./glitchtip.ts",

@@ -50,6 +50,8 @@ const { HealthchecksClient: HealthchecksClientValue, HealthchecksOutcome } = awa
   "./healthchecks.ts"
 )
 
+const { createTwelveDataPrices } = await import("./security-prices.ts")
+
 const NtfyClient = NtfyClientValue as typeof NtfyClientType
 const HealthchecksClient = HealthchecksClientValue as typeof HealthchecksClientType
 
@@ -188,6 +190,30 @@ describe("console silence on every client path", () => {
         },
       )
       await retried.ping({ outcome: HealthchecksOutcome.Success })
+    })
+    expect(messages).toEqual([])
+  })
+
+  it("logs nothing for Twelve Data: found, refused, error body, 5xx, non-JSON, throw", async () => {
+    const eod = JSON.stringify({
+      symbol: "AAPL",
+      exchange: "NASDAQ",
+      mic_code: "XNGS",
+      currency: "USD",
+      datetime: "2026-12-04",
+      close: "345.87000",
+    })
+    const messages = await logged(async () => {
+      const prices = (fetcher: typeof fetch) =>
+        createTwelveDataPrices({ apiKey: "test-key-not-real", fetch: fetcher })
+      await prices(replay([[200, eod]])).endOfDay("AAPL")
+      await prices(replay([[200, eod]])).endOfDay("not a symbol")
+      await prices(replay([[200, `{"status":"error","code":404}`]])).endOfDay("AAPL")
+      await prices(replay([[503, ""]])).endOfDay("AAPL")
+      await prices(replay([[200, "<html>"]])).endOfDay("AAPL")
+      await prices(
+        (() => Promise.reject(new TypeError("Invalid URL: 'https://x/'"))) as typeof fetch,
+      ).endOfDay("AAPL")
     })
     expect(messages).toEqual([])
   })
