@@ -171,6 +171,26 @@ describe("Postgres lockout store on a table of its caller's", () => {
     }
   })
 
+  it("with poolOnly, accepts the real pool and refuses its transaction handle and reserved connection", async () => {
+    // postgres.js 4 gives a transaction handle a `begin` of its own (it opens a savepoint), so the
+    // handle's shape, not the presence of `begin`, has to tell it from the pool.
+    const db = await openDatabase()
+    const reserved = await db.sql.reserve()
+    try {
+      const build = (sql: Sql) => () =>
+        createPostgresLockoutStore({ sql, table: "lockouts", poolOnly: true })
+      expect(build(db.sql)).not.toThrow()
+      expect(build(reserved as unknown as Sql)).toThrow(/poolOnly and needs a pool/)
+      await db.sql.begin((tx) => {
+        expect(build(tx as unknown as Sql)).toThrow(/poolOnly and needs a pool/)
+        return Promise.resolve()
+      })
+    } finally {
+      reserved.release()
+      await db.close()
+    }
+  })
+
   it("runs only the free checks and one more when far more guesses than connections race", async () => {
     const db = await openDatabase()
     try {
