@@ -77,7 +77,7 @@ const failed = (result: SecurityPriceResult, code: PriceErrorCode, status?: numb
 }
 
 describe("createTwelveDataPrices", () => {
-  it("asks /eod with the key only in the Authorization header and returns the close as sent", async () => {
+  it("sends the key only in the Authorization header and returns the close as sent", async () => {
     const { calls, prices } = client(() => json({ ...AAPL, currency: "usd" }))
 
     const price = output(await prices.endOfDay("AAPL"))
@@ -145,7 +145,7 @@ describe("createTwelveDataPrices", () => {
     output(await client(() => json({ ...AAPL, symbol })).prices.endOfDay(symbol))
   })
 
-  it("rejects a close for another date than the one asked, or a reply date that is no date", async () => {
+  it("rejects a close for another date than asked, or a reply date that is no date", async () => {
     failed(
       await client(() => json(AAPL)).prices.endOfDay("AAPL", { date: "2026-12-03" }),
       "invalid-reply",
@@ -169,7 +169,7 @@ describe("createTwelveDataPrices", () => {
     }
   })
 
-  it("turns a close in pence, cents or agorot into the major currency by moving the point", async () => {
+  it("turns pence, cents or agorot into the major currency by moving the point", async () => {
     const cases: Array<[string, string, string, string]> = [
       ["GBp", "1234.5", "GBP", "12.345"],
       ["GBX", "5", "GBP", "0.05"],
@@ -225,7 +225,7 @@ describe("createTwelveDataPrices", () => {
     )
   })
 
-  it("reports a redirect, an oversized or non-JSON reply, a timeout and a network throw", async () => {
+  it("reports a redirect, an oversized or non-JSON reply, a timeout, a network throw", async () => {
     failed(
       await client(() =>
         new Response(null, {

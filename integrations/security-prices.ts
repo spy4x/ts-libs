@@ -126,7 +126,7 @@ const TwelveDataEod = type({
 })
 const TwelveDataError = type({ status: "'error'", code: "number.integer" })
 
-/** `close` divided by 100, by moving its decimal point: `"1234.5"` → `"12.345"`, `"5"` → `"0.05"`. */
+/** `close` / 100, by moving its decimal point: `"1234.5"` → `"12.345"`, `"5"` → `"0.05"`. */
 const hundredth = (close: string): string => {
   const [whole, fraction = ""] = close.split(".")
   const digits = whole.padStart(3, "0")

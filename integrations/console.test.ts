@@ -194,7 +194,7 @@ describe("console silence on every client path", () => {
     expect(messages).toEqual([])
   })
 
-  it("logs nothing for a Twelve Data price: found, refused, error body, 5xx, non-JSON and a throw", async () => {
+  it("logs nothing for Twelve Data: found, refused, error body, 5xx, non-JSON, throw", async () => {
     const eod = JSON.stringify({
       symbol: "AAPL",
       exchange: "NASDAQ",
