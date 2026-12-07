@@ -135,6 +135,7 @@ export class InFlightLimit {
   readonly #counts = new Map<string, number>()
   #size = 0
 
+  /** Throws a `RangeError` when `perKey` or `total` is not a positive integer. */
   constructor({ perKey, total }: InFlightLimitOptions) {
     for (const [name, value] of [["perKey", perKey], ["total", total]] as const) {
       if (!Number.isInteger(value) || value < 1) {
