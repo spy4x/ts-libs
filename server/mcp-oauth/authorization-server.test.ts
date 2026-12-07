@@ -1609,6 +1609,27 @@ describe("createAuthorizationServer", () => {
       expect(t.calls).toHaveLength(1)
     })
 
+    it("refuses a form over 4 KiB or repeating a field before approveSubject", async () => {
+      const t = withSubject(() => "s1")
+      const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      const approval = { consent_id: id, decision: "approve" }
+      const large = await t.postConsent({ ...approval, group: "g".repeat(4 * 1024) })
+      expect(large.status).toBe(400)
+      const repeated = await t.app.request(`${ISSUER}/authorize`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "remote-user": "owner",
+          origin: ISSUER,
+          "sec-fetch-site": "same-origin",
+        },
+        body: `consent_id=${id}&decision=approve&group=g1&group=g2`,
+      })
+      expect(repeated.status).toBe(400)
+      expect(t.calls).toEqual([])
+      expect((await t.postConsent(approval)).status).toBe(302)
+    })
+
     it("hands approveSubject the consent and the app's form fields, not the password", async () => {
       const t = withSubject(() => "s1", { ownerPassword })
       const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
