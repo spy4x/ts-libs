@@ -619,21 +619,19 @@ Deno.test("reports a thrown non-Error without leaking the credentials", async ()
   assertStringIncludes(failed.error, "string failure")
 })
 
-/**
- * The error raised *before* anything is sent goes through the same scrubber.
- *
- * That path had no test, so deleting its `redact` call left the suite green.
- * It is reachable with the arguments in the wrong order — `send({ to:
- * password })` is a one-character slip — and the address parser quotes the value
- * it could not parse into the message, so the credential lands in whatever logs
- * the returned error.
- */
-Deno.test("keeps a credential that a bad recipient carried out of the error", async () => {
-  const { sender } = makeSender()
-  const failed = failure(await sender.send({ ...MESSAGE, to: `<${PASSWORD}` }))
+// A missing content type makes validation report the filename before SMTP is called.
+Deno.test("redacts a credential in the attachment validation error (#1079)", async () => {
+  const { sender, recorded } = makeSender()
+  const failed = failure(
+    await sender.send({
+      ...MESSAGE,
+      attachments: [{ filename: PASSWORD, contentType: "", content: "fixture" }],
+    }),
+  )
 
-  assertFalse(failed.error.includes(PASSWORD), "the password must not survive a parse failure")
+  assertEquals(failed.error, `Attachment ${REDACTED_CREDENTIAL} has no contentType`)
   assertEquals(failed.accepted, [])
+  assertEquals(recorded.configs, [])
 })
 
 Deno.test("leaves the error readable when the password is shorter than four characters", async () => {
@@ -686,6 +684,49 @@ Deno.test("redacts a whole password that holds an address-shaped part", async ()
 
   assertFalse(failed.error.includes("wordnotreal"), failed.error)
   assertStringIncludes(failed.error, `535 auth failed: ${REDACTED_CREDENTIAL}`)
+})
+
+Deno.test("redacts a short credential pair before masking the SMTP recipient (#1079)", async () => {
+  const pass = "pw"
+  const { sender } = makeSender({ pass }, {
+    fail: new Error(`535 auth failed for ${USER}:${pass}, then for guest@example.com`),
+  })
+  const failed = failure(await sender.send({ ...MESSAGE, to: [USER, "guest@example.com"] }))
+
+  assertStringIncludes(
+    failed.error,
+    `535 auth failed for ${REDACTED_CREDENTIAL}, then for <REDACTED:EMAIL>`,
+  )
+})
+
+Deno.test("omits an oversized SMTP diagnostic in full (#1079)", async () => {
+  const summary = "SMTP send failed (smtp.example.com, 1 recipient(s)): "
+  const diagnostic = "550 " + "x".repeat(4096 - summary.length - 4)
+  const { sender: atLimit } = makeSender({}, { fail: new Error(diagnostic) })
+  const { sender: overLimit } = makeSender({}, { fail: new Error(`${diagnostic}x`) })
+
+  assert(
+    failure(await atLimit.send(MESSAGE)).error === summary + diagnostic,
+    "a diagnostic at the limit must be retained",
+  )
+  assert(
+    failure(await overLimit.send(MESSAGE)).error ===
+      "SMTP send failed (1 recipient(s)): server diagnostic omitted (too long)",
+    "a diagnostic over the limit must be omitted in full",
+  )
+})
+
+Deno.test("omits an SMTP diagnostic if redaction grows it beyond the limit (#1079)", async () => {
+  const prefix = "SMTP send failed (smtp.example.com, 1 recipient(s)): "
+  const pass = "pass"
+  const detail = "x".repeat(4096 - prefix.length - pass.length - 1) + " " + pass
+  const { sender } = makeSender({ pass }, { fail: new Error(detail) })
+
+  assert(
+    failure(await sender.send(MESSAGE)).error ===
+      "SMTP send failed (1 recipient(s)): server diagnostic omitted (too long)",
+    "the address scan must also skip a diagnostic that grew past the limit",
+  )
 })
 
 Deno.test("masks an address the server echoes in a form the envelope does not hold", async () => {
