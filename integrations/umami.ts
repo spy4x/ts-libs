@@ -1,7 +1,7 @@
 /**
- * A small client for a self-hosted Umami (v3): short links, a reachability check, reads of a
- * website's numbers (totals, breakdowns, series and event properties), and its saved goals and
- * funnels kept as code.
+ * A small client for a self-hosted Umami (v3): short links, a reachability check, sending a custom
+ * event, reads of a website's numbers (totals, breakdowns, series and event properties), and its
+ * saved goals and funnels kept as code.
  *
  * Umami's Links (`POST /api/links`) count every visit to `<umami>/q/<slug>` and then redirect to
  * the link's `url`. A product makes one link per place it shares an address in (a group, a social
@@ -47,6 +47,22 @@
  *   (control characters removed, the token replaced by `<REDACTED:TOKEN>`, cut to 200 characters),
  *   and a transport failure names only the error class. Answers are read under a 64 KiB cap.
  * - **Timeout.** Each request runs under `AbortSignal.timeout(requestTimeoutMs)`, 10 s by default.
+ *
+ * ## `sendUmamiEvent` — a custom event
+ *
+ * **`sendUmamiEvent(options)`** takes `{ baseUrl, websiteId, name, data?, url, hostname, language?,
+ * screen?, title?, referrer?, fetch?, requestTimeoutMs? }` and posts
+ * `{ type: "event", payload: { website, name, data, url, hostname, … } }` to `/api/send`, Umami's
+ * public collect endpoint, with no token and `keepalive: true`, so it runs in a browser and
+ * survives the page closing. Absent optional fields are left out. It returns
+ * `{ success, output: null, error }`, plus the HTTP `status` on a failure, and never throws.
+ *
+ * - **Checked first, no request on a refusal:** a UUID `websiteId`, an `http`/`https` `baseUrl` and
+ *   a `name` of 1 to 50 characters (`UMAMI_EVENT_NAME_MAX`; Umami cuts a longer one silently).
+ * - **A 2xx answer is a success**; Umami's body is not read. Umami also answers 200 to a request it
+ *   takes for a bot, and drops that event.
+ * - Shape checked against `src/app/api/send/route.ts`, its `request-schema.ts` and
+ *   `FIELD_LENGTH.eventName` in `src/lib/constants.ts` (v3.5.1).
  *
  * ## `readUmamiStats`, `readUmamiMetrics`, `readUmamiPageviews`, `readUmamiEventValues`, `checkUmamiWebsite` — a website's numbers
  *
@@ -105,3 +121,4 @@ export type { UmamiConnection, UmamiReadResult } from "./_umami-shared.ts"
 export * from "./umami-links.ts"
 export * from "./umami-read.ts"
 export * from "./umami-reports.ts"
+export * from "./umami-send.ts"
