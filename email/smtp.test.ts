@@ -699,6 +699,40 @@ Deno.test("redacts a short credential pair before masking the SMTP recipient (#1
   )
 })
 
+Deno.test("masks SMTP recipients whose addresses overlap credentials (#1079)", async () => {
+  for (
+    const { pass, echoed, to } of [
+      { pass: "fixture-person", echoed: "fixture-person@private.example", to: undefined },
+      { pass: "private.example", echoed: "fixture-person@private.example", to: undefined },
+      { pass: "private", echoed: "fixture-private@tenant.private.example", to: undefined },
+      { pass: "person@private", echoed: "fixture-person@private.example", to: undefined },
+      {
+        pass: "Person@Private",
+        echoed: "Fixture-Person@Private.Example",
+        to: "fixture-person@private.example",
+      },
+      {
+        pass: "fixture-person@private.example",
+        echoed: "fixture-person@private.example",
+      },
+      { pass: "fixture", echoed: '"A fixture"@private.example', to: "other@example.com" },
+      { pass: "private", echoed: "other@private.example", to: "other@example.com" },
+    ]
+  ) {
+    const { sender } = makeSender({ pass }, {
+      fail: new Error(`550 <${echoed}>: mailbox unavailable`),
+    })
+    const failed = failure(await sender.send({ ...MESSAGE, to: to ?? echoed }))
+
+    assertEquals(
+      failed.error,
+      "SMTP send failed (smtp.example.com, 1 recipient(s)): " +
+        `550 <${REDACTED_CREDENTIAL}>: mailbox unavailable`,
+      `an echoed mailbox with a redacted credential must be fully masked: ${echoed}`,
+    )
+  }
+})
+
 Deno.test("omits an oversized SMTP diagnostic in full (#1079)", async () => {
   const summary = "SMTP send failed (smtp.example.com, 1 recipient(s)): "
   const diagnostic = "550 " + "x".repeat(4096 - summary.length - 4)

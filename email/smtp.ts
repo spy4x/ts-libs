@@ -255,9 +255,8 @@ export function createSmtpSender(
       } catch (error) {
         const detail = describeError(error)
         const summary = `SMTP send failed (${options.host}, ${envelope.length} recipient(s)): `
-        // An address can be part of a credential. Scrub credentials before either address pass.
         const scrubbed = summary.length + detail.length <= MAX_SMTP_DIAGNOSTIC_LENGTH
-          ? hideAddresses(redact(summary + detail, matcher), envelope)
+          ? hideCredentialsAndRecipients(summary + detail, matcher, envelope)
           : undefined
         return {
           ok: false,
@@ -565,28 +564,50 @@ const REDACTED_EMAIL = "<REDACTED:EMAIL>"
 const MAX_SMTP_DIAGNOSTIC_LENGTH = 4096
 
 /**
- * Anything shaped like an address: a quoted or unquoted local part, `@`, a domain.
- * A server may echo a recipient in a form the envelope does not hold (the domain in
- * punycode, the local part quoted), so the exact match cannot be the only one. Each part is
- * capped at 254 characters, the longest addr-spec, so a long error without an `@` costs a
- * bounded scan from every position rather than one to the end of the text.
+ * An unquoted address part can include a credential marker inserted by the earlier scrub.
+ * Its opening bracket is excluded by the ordinary character class, so each unit has one match.
  */
-const ADDRESS_SHAPE_PATTERN =
-  /(?:"(?:[^"\\\r\n]|\\.){0,254}"|[^\s<>()[\]\\,;:"']{1,254})@[^\s<>()[\]\\,;:"']{1,254}/g
+const ADDRESS_PART_PATTERN = `(?:${REDACTED_CREDENTIAL}|${/[^\s<>()[\]\\,;:"']/.source}){1,254}`
 
-/** `text` with every address of `addresses` replaced, in any letter case, as a server echoes it. */
-function hideAddresses(text: string, addresses: readonly string[]): string {
-  let hidden = text
+/**
+ * A server may echo an address in a different form (a quoted local part or punycode), or
+ * redaction may have replaced part of it with a marker. Mask both sides of the `@` in
+ * those cases. Each part uses at most 254 matching units to bound work at each position.
+ */
+const ADDRESS_SHAPE_PATTERN = new RegExp(
+  `(?:${/"(?:[^"\\\r\n]|\\.){0,254}"/.source}|${ADDRESS_PART_PATTERN})@${ADDRESS_PART_PATTERN}`,
+  "g",
+)
+
+/** Mask credentials first as a recipient address can be part of a credential. */
+function hideCredentialsAndRecipients(
+  text: string,
+  matcher: CredentialMatcher,
+  addresses: readonly string[],
+): string {
+  let hidden = redact(text, matcher)
+  const hasCredential = hidden.includes(REDACTED_CREDENTIAL)
   for (const address of addresses) {
     const pattern = new RegExp(address.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi")
     hidden = hidden.replace(pattern, REDACTED_EMAIL)
+    if (!hasCredential) continue
+    // If a credential consumed the `@` of a known recipient, the shape scan cannot find it.
+    for (const [echoed] of text.matchAll(pattern)) {
+      const scrubbed = redact(echoed, matcher)
+      if (!scrubbed.includes("@")) {
+        hidden = hidden.replaceAll(scrubbed, REDACTED_CREDENTIAL)
+      }
+    }
   }
   return hidden
 }
 
 /** `text` with every address-shaped token replaced. Over-masking is the safe direction. */
 function hideAddressShapes(text: string): string {
-  return text.replace(ADDRESS_SHAPE_PATTERN, REDACTED_EMAIL)
+  return text.replace(
+    ADDRESS_SHAPE_PATTERN,
+    (address) => address.includes(REDACTED_CREDENTIAL) ? REDACTED_CREDENTIAL : REDACTED_EMAIL,
+  )
 }
 
 /** A message for a thrown value that may not be an `Error`. */
