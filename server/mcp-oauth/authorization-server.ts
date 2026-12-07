@@ -1,9 +1,10 @@
 /**
- * A single-user OAuth 2.1 authorization server for remote MCP connectors (claude.ai, the Claude
- * apps and Claude Code). Public clients only, identified by Client ID Metadata Documents; S256
- * PKCE only; tokens bound to one resource; codes single-use; refresh tokens rotated, and a reused
- * one revokes its whole grant. The app decides who the owner is through `confirmOwner`, an owner
- * password asked on the consent page (`ownerPassword`), or both.
+ * An OAuth 2.1 authorization server for remote MCP connectors (claude.ai, the Claude apps and
+ * Claude Code), single-user unless the app sets `approveSubject`. Public clients only, identified
+ * by Client ID Metadata Documents; S256 PKCE only; tokens bound to one resource; codes single-use;
+ * refresh tokens rotated, and a reused one revokes its whole grant. The app decides who the owner
+ * is through `confirmOwner`, an owner password asked on the consent page (`ownerPassword`), or
+ * both, and with `approveSubject` whose grant an approval is.
  * @module
  */
 

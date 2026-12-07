@@ -2005,7 +2005,7 @@ createMcpHttpHandler	function	@spy4x/server/mcp	Serve an MCP endpoint over Strea
 createMcpServer	function	@spy4x/server/mcp	Create an MCP server that speaks 2026-07-28 statelessly and the `initialize` handshake of the older revisions.
 registerCqrsTools	function	@spy4x/server/mcp	Expose chosen commands and queries of the CQRS buses as tools of `server`.
 serveMcpStdio	function	@spy4x/server/mcp	Serve an MCP server over newline-delimited stdio.
-@spy4x/server/mcp-oauth	module	@spy4x/server/mcp-oauth	Single-user OAuth 2.1 for remote MCP connectors: the authorization server, the resource-server guard, and the pieces they are built from.
+@spy4x/server/mcp-oauth	module	@spy4x/server/mcp-oauth	OAuth 2.1 for remote MCP connectors, single-user by default: the authorization server, the resource-server guard, and the pieces they are built from.
 APPROVAL_CODE_PREFIX	constant	@spy4x/server/mcp-oauth	What every approval code starts with, so a typed password is never taken for one.
 APPROVAL_CODE_SHAPE	constant	@spy4x/server/mcp-oauth	The shape of every approval code: APPROVAL_CODE_PREFIX and 43 base64url characters (256 random bits).
 AUTHORIZATION_SERVER_METADATA_PATH	constant	@spy4x/server/mcp-oauth	Path of the authorization server metadata document (RFC 8414).
@@ -2656,4 +2656,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 5dcf1cf561652856e94041f679e6533dc3d4f264179d969e0ee17b1500e44153
+# export surface: sha256 f970442a8c33695569dc05dc0404ccbff8d3d13028ceafe017f25036345aa1bb

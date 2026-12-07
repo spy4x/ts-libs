@@ -1524,7 +1524,7 @@ describe("createAuthorizationServer", () => {
       expect(verified).not.toHaveProperty("subject")
     })
 
-    it("puts the returned subject on the code, both tokens, the grant and the verified token", async () => {
+    it("puts the subject on the code, both tokens, the grant and the verified token", async () => {
       const t = withSubject(() => "s1")
       const tokens = await signIn(t)
       expect(t.codes.map((record) => record.subject)).toEqual(["s1"])
@@ -1550,7 +1550,7 @@ describe("createAuthorizationServer", () => {
       expect(stored?.subject).toBe("s1")
     })
 
-    it("sends a Response from approveSubject as it is, issues no code, and keeps the consent", async () => {
+    it("sends approveSubject's Response as it is, issues no code, keeps the consent", async () => {
       const answers = [new Response("Pick a group.", { status: 422 }), "s1"]
       const t = withSubject(() => answers.shift()!)
       const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
@@ -1609,7 +1609,7 @@ describe("createAuthorizationServer", () => {
       expect(t.calls).toHaveLength(1)
     })
 
-    it("hands the consent and the app's own form fields to approveSubject, not the password", async () => {
+    it("hands approveSubject the consent and the app's form fields, not the password", async () => {
       const t = withSubject(() => "s1", { ownerPassword })
       const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
       const approved = await t.postConsent({
@@ -1638,7 +1638,7 @@ describe("createAuthorizationServer", () => {
       expect(page.headers.get("location")).toBe("/sign-in")
     })
 
-    it("sends its Response on the approval, issuing no code and not calling approveSubject", async () => {
+    it("sends its Response on the approval, with no code and no approveSubject call", async () => {
       let signedIn = true
       const calls: string[] = []
       const t = setup({

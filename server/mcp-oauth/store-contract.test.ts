@@ -247,7 +247,7 @@ export function describeOAuthStoreContract(
       expect(waits.filter((wait) => wait === 500)).toHaveLength(3)
     })
 
-    it("keeps the app's subject on codes, access and refresh tokens and grant records", async () => {
+    it("keeps the app's subject on codes, access and refresh tokens and grants", async () => {
       const store = open(manualClock())
       await store.saveCode("c", { ...code, subject: "s1" })
       expect((await store.consumeCode("c"))?.subject).toBe("s1")
