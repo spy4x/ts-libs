@@ -527,7 +527,8 @@ TelegramWebhookOptions	interface	@spy4x/integrations/telegram	Options of createT
 createTelegramWebhookHandler	function	@spy4x/integrations/telegram	Builds a webhook endpoint: `(request) => response`, for any server that speaks `Request`.
 parseTelegramUpdate	function	@spy4x/integrations/telegram	Checks an untrusted value against TelegramUpdate.
 pollTelegramUpdates	function	@spy4x/integrations/telegram	Long polling for development, where Telegram cannot reach a webhook.
-@spy4x/integrations/umami	module	@spy4x/integrations/umami	A small client for a self-hosted Umami (v3): short links, a reachability check, reads of a website's numbers (totals, breakdowns, series and event properties), and its saved goals and funnels kept as code.
+@spy4x/integrations/umami	module	@spy4x/integrations/umami	A small client for a self-hosted Umami (v3): short links, a reachability check, sending a custom event, reads of a website's numbers (totals, breakdowns, series and event properties), and its saved goals and funnels kept as code.
+UMAMI_EVENT_NAME_MAX	constant	@spy4x/integrations/umami	The longest event name Umami stores: 50 characters.
 UMAMI_FILTER_NAMES	constant	@spy4x/integrations/umami	The filters Umami's website reports take.
 UMAMI_LINK_NAME_MAX	constant	@spy4x/integrations/umami	Umami's limits for a link: a name of 100 characters, a url of 500, a slug of 8 to 100.
 UMAMI_LINK_URL_MAX	constant	@spy4x/integrations/umami	The longest destination URL Umami accepts for a short link: 500 characters.
@@ -536,6 +537,7 @@ UMAMI_SERIES_UNITS	constant	@spy4x/integrations/umami	The units a series can ste
 UMAMI_SLUG_PATTERN	constant	@spy4x/integrations/umami	A slug this client sends: 8 to 100 letters, digits, `-` and `_`, so it is safe in a path.
 UmamiCheckResult	interface	@spy4x/integrations/umami	Outcome of checkUmami: `output` says what was seen on success, `error` on failure.
 UmamiConnection	interface	@spy4x/integrations/umami	Where an Umami instance is, and how to reach it.
+UmamiEventOptions	interface	@spy4x/integrations/umami	Options for sendUmamiEvent.
 UmamiFilterName	type	@spy4x/integrations/umami	One of UMAMI_FILTER_NAMES.
 UmamiFunnelReport	interface	@spy4x/integrations/umami	A saved Funnel report: of the visitors who did the first step, how many went on to each next.
 UmamiGoalReport	interface	@spy4x/integrations/umami	A saved Goal report: how many visitors did one thing.
@@ -552,6 +554,7 @@ UmamiReport	type	@spy4x/integrations/umami	A Goal or Funnel report as code wants
 UmamiReportChange	interface	@spy4x/integrations/umami	What syncUmamiReports did, or would do in a dry run, to one report.
 UmamiReportsResult	type	@spy4x/integrations/umami	Outcome of syncUmamiReports: the changes in order, or why not, with the HTTP status.
 UmamiReportsSync	interface	@spy4x/integrations/umami	Options for syncUmamiReports.
+UmamiSendResult	type	@spy4x/integrations/umami	Outcome of sendUmamiEvent: `output` is `null` either way; a failure carries the HTTP `status` Umami answered, or `null` when it did not answer or the options were wrong.
 UmamiSeries	interface	@spy4x/integrations/umami	Page views and visitors per unit of time.
 UmamiStats	interface	@spy4x/integrations/umami	UmamiTotals of the period and of the period of the same length just before it.
 UmamiStep	interface	@spy4x/integrations/umami	One thing a visitor does: views a page (`path`; a leading or trailing `*` matches any text there, so `/docs/*` is every docs page) or sends a custom event (`event`, by its name).
@@ -566,6 +569,7 @@ readUmamiEventValues	function	@spy4x/integrations/umami	Reads how many custom ev
 readUmamiMetrics	function	@spy4x/integrations/umami	Reads a breakdown of a website's period by `type`, largest first (Umami's `GET /api/websites/<id>/metrics`).
 readUmamiPageviews	function	@spy4x/integrations/umami	Reads page views and visitors per `unit` of a period, in `timezone` (Umami's `GET /api/websites/<id>/pageviews`).
 readUmamiStats	function	@spy4x/integrations/umami	Reads a website's totals over a period, and the same totals over the period of the same length just before it (Umami's `GET /api/websites/<id>/stats`).
+sendUmamiEvent	function	@spy4x/integrations/umami	Sends one custom event to `POST <baseUrl>/api/send`, Umami's public collect endpoint, with no token and `keepalive`, so the request survives the page closing.
 syncUmamiReports	function	@spy4x/integrations/umami	Makes a website's saved Goal and Funnel reports match `reports`, and returns what it changed.
 umamiLinkUrl	function	@spy4x/integrations/umami	The public address of a link: `<baseUrl>/q/<slug>`, which counts the visit and redirects.
 @spy4x/integrations/victorialogs	module	@spy4x/integrations/victorialogs	VictoriaLogs: read the log lines a LogsQL query matches, and count them grouped by a field.
@@ -2656,4 +2660,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 f970442a8c33695569dc05dc0404ccbff8d3d13028ceafe017f25036345aa1bb
+# export surface: sha256 8b22438763862f19fdf1ee25b6f8576f23d16edde98723fc556f3a9ec509336a
