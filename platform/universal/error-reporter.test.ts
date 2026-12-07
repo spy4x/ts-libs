@@ -893,7 +893,7 @@ describe("scrubText", () => {
     expect(scrubText(line)).toBe(line)
   })
 
-  // What follows the `?` or `#` decides: only what can start a query or fragment is cut.
+  // What follows the `?` or `#` decides: only a space, the end or regular-expression syntax keeps it.
   const queries: [string, string, string][] = [
     ["a letter", "GET /reset?code=x", "GET /reset"],
     ["a letter after a hash", "GET /cb#state=x", "GET /cb"],
@@ -901,11 +901,16 @@ describe("scrubText", () => {
     ["a percent sign", "GET /a?%41=x", "GET /a"],
     ["an ampersand", "GET /a?&page=x", "GET /a"],
     ["an equals sign", "GET /a?=x", "GET /a"],
+    ["a slash: a hash route", "GET /#/reset?code=x", "GET /"],
+    ["an exclamation mark: a hash route", "GET /app#!/verify?code=x", "GET /app"],
+    ["a bracket", "GET /a?[0]=x", "GET /a"],
+    ["a non-ASCII letter", "GET /a?é=x", "GET /a"],
     ["a caret", "/[.*+?^x", "/[.*+?^x"],
     ["a dollar sign", "/a?$x", "/a?$x"],
     ["an opening parenthesis", "/a?(x", "/a?(x"],
     ["an opening brace", "/a?{x", "/a?{x"],
     ["a space", "GET /a? now", "GET /a? now"],
+    ["the end of the text", "/a?", "/a?"],
   ]
 
   for (const [name, text, scrubbed] of queries) {
