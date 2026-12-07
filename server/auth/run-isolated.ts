@@ -5,33 +5,30 @@ import type { Sql, Transaction } from "../db/index.ts"
 
 /**
  * Runs `body` isolated from the rest of the caller's work, on the handle a store was given
- * (`postgres@3.4.7`):
+ * (`postgres@4.2.0`):
  *
- * - A pool (`postgres(...)`, `createSql`) has `begin`: `body` runs in a new transaction on one
+ * - A pool (`postgres(...)`, `createSql`): `begin` runs `body` in a new transaction on one
  *   connection, and commits when it returns.
- * - A transaction handle (the `tx` inside the caller's `sql.begin`, or a savepoint's handle) has
- *   `savepoint` and no `begin`: `body` runs in a savepoint of the caller's transaction. Its writes
- *   commit or roll back with the caller's transaction; when `body` throws, only the savepoint rolls
- *   back, so the caller can catch the error and keep using its transaction.
- * - A reserved connection (`sql.reserve()`) has neither, and is refused with a `TypeError` rather
- *   than written through without a transaction.
+ * - A transaction handle (the `tx` inside the caller's `sql.begin`, or a savepoint's handle):
+ *   `begin` runs `body` in a savepoint of the caller's transaction. Its writes commit or roll back
+ *   with the caller's transaction; when `body` throws, only the savepoint rolls back, so the caller
+ *   can catch the error and keep using its transaction.
+ * - A reserved connection (`sql.reserve()`) has no `begin`, and is refused with a `TypeError`
+ *   rather than written through without a transaction.
  *
  * @param store Names the store in the `TypeError`, such as `"auth store"`.
  */
 export async function runIsolated<T>(
-  sql: Sql,
-  body: (tx: Sql) => Promise<T>,
+  sql: Sql | Transaction,
+  body: (tx: Transaction) => Promise<T>,
   store: string,
 ): Promise<T> {
-  if (typeof (sql as { begin?: unknown }).begin === "function") {
-    return (await sql.begin((tx) => body(tx))) as T
+  if (typeof (sql as { begin?: unknown }).begin !== "function") {
+    throw new TypeError(
+      `the Postgres ${store} needs a pool or a transaction handle, to open a transaction or a ` +
+        "savepoint; this handle has no `begin` (a `sql.reserve()` connection has none)",
+    )
   }
-  const handle = sql as Partial<Transaction>
-  if (typeof handle.savepoint === "function") {
-    return (await handle.savepoint((tx) => body(tx))) as T
-  }
-  throw new TypeError(
-    `the Postgres ${store} needs a pool or a transaction handle; this handle has neither ` +
-      "`begin` nor `savepoint` (a `sql.reserve()` connection has neither)",
-  )
+  // Both overloads take the same callback; the pool's returns a `Leasing`, which is a promise.
+  return (await (sql as Transaction).begin((tx) => body(tx))) as T
 }
