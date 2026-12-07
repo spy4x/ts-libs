@@ -86,6 +86,22 @@ Deno.test("names the allowed schemes in full when it refuses one", () => {
   assertEquals(error.message, `button href must use https:, http:, mailto:, got "javascript:"`)
 })
 
+Deno.test("keeps the address out of a malformed mailto link error (#1079)", () => {
+  const href = "mailto://mailbox@example.com:bad"
+  const error = assertThrows(() => button(href, "Go"), TypeError)
+  assertEquals(error.message, "button href must be an absolute URL")
+})
+
+Deno.test("refuses a mailto header containing only percent-encoded DEL (#1079)", () => {
+  for (const del of ["%7F", "%7f"]) {
+    assertThrows(
+      () => button(`mailto:a@example.com?subject=${del}`, "Go"),
+      TypeError,
+      "must not percent-encode a control character",
+    )
+  }
+})
+
 // The mail client decodes a mailto: link's query into headers, so an encoded line break adds one.
 Deno.test("refuses a mailto link with a percent-encoded line break or control character", () => {
   for (

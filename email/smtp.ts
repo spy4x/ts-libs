@@ -23,7 +23,8 @@
  *    module through `error` is scrubbed of the password, the `user:pass` pair,
  *    and their base64 AUTH-LOGIN encodings. A send error counts the recipients
  *    and masks any address of theirs the server echoes; the addresses
- *    themselves come back only in `accepted` and `rejected`.
+ *    themselves come back only in `accepted` and `rejected`. Oversized transport
+ *    diagnostics are omitted in full.
  *
  * The repo dependency policy is _own the small, keep the huge_ — and it names an
  * SMTP lib among the things to keep rather than write, because SMTP is a tarpit:
@@ -85,9 +86,9 @@
  * }))
  * ```
  *
- * `createConsoleSender()` implements the port by logging instead: envelope, subject,
- * body preview, attachment count. Local and test flows need no mail server. Pass
- * `log` to capture the output somewhere else.
+ * `createConsoleSender()` implements the port by logging the envelope, a body preview
+ * and the attachment count. Local and test flows need no mail server. Pass `log` to
+ * capture the output somewhere else.
  *
  * @module
  */
@@ -252,20 +253,20 @@ export function createSmtpSender(
           messageId: info.messageId,
         }
       } catch (error) {
+        const detail = describeError(error)
+        const summary = `SMTP send failed (${options.host}, ${envelope.length} recipient(s)): `
+        const scrubbed = summary.length + detail.length <= MAX_SMTP_DIAGNOSTIC_LENGTH
+          ? hideCredentialsAndRecipients(summary + detail, matcher, envelope)
+          : undefined
         return {
           ok: false,
           accepted: [],
           rejected: [],
           duplicates: recipients.duplicates,
-          // The address-shape scan runs after the credential pass: masking an address-shaped
-          // part of a password first would leave the rest of it for that pass to miss.
-          error: hideAddressShapes(
-            redact(
-              `SMTP send failed (${options.host}, ${envelope.length} recipient(s)): ` +
-                hideAddresses(describeError(error), envelope),
-              matcher,
-            ),
-          ),
+          error: scrubbed !== undefined && scrubbed.length <= MAX_SMTP_DIAGNOSTIC_LENGTH
+            ? hideAddressShapes(scrubbed)
+            : `SMTP send failed (${envelope.length} recipient(s)): server diagnostic omitted ` +
+              "(too long)",
         }
       }
     },
@@ -402,8 +403,7 @@ interface CredentialMatcher {
  * hiding what went wrong. A password that short is guessable anyway, and every blob
  * nodemailer sends for it is still matched: padded base64 is at least four characters, and
  * the PLAIN and `user:pass` blobs carry the user name. {@link CredentialMatcher.plainSentinel}
- * keeps the PLAIN
- * case covered at any password length.
+ * keeps the PLAIN case covered at any password length.
  */
 const MIN_SCANNABLE_CREDENTIAL = 4
 
@@ -560,29 +560,54 @@ function tryDecodePercent(value: string): string | undefined {
 /** Placeholder for a recipient address in an error: callers log that text. */
 const REDACTED_EMAIL = "<REDACTED:EMAIL>"
 
-/**
- * Anything shaped like an address: a quoted or unquoted local part, `@`, a domain.
- * A server may echo a recipient in a form the envelope does not hold (the domain in
- * punycode, the local part quoted), so the exact match cannot be the only one. Each part is
- * capped at 254 characters, the longest addr-spec, so a long error without an `@` costs a
- * bounded scan from every position rather than one to the end of the text.
- */
-const ADDRESS_SHAPE_PATTERN =
-  /(?:"(?:[^"\\\r\n]|\\.){0,254}"|[^\s<>()[\]\\,;:"']{1,254})@[^\s<>()[\]\\,;:"']{1,254}/g
+/** UTF-16 code units of diagnostic to scan, including the prefix and redaction markers. */
+const MAX_SMTP_DIAGNOSTIC_LENGTH = 4096
 
-/** `text` with every address of `addresses` replaced, in any letter case, as a server echoes it. */
-function hideAddresses(text: string, addresses: readonly string[]): string {
-  let hidden = text
+/**
+ * An unquoted address part can include a credential marker inserted by the earlier scrub.
+ * Its opening bracket is excluded by the ordinary character class, so each unit has one match.
+ */
+const ADDRESS_PART_PATTERN = `(?:${REDACTED_CREDENTIAL}|${/[^\s<>()[\]\\,;:"']/.source}){1,254}`
+
+/**
+ * A server may echo an address in a different form (a quoted local part or punycode), or
+ * redaction may have replaced part of it with a marker. Mask both sides of the `@` in
+ * those cases. Each part uses at most 254 matching units to bound work at each position.
+ */
+const ADDRESS_SHAPE_PATTERN = new RegExp(
+  `(?:${/"(?:[^"\\\r\n]|\\.){0,254}"/.source}|${ADDRESS_PART_PATTERN})@${ADDRESS_PART_PATTERN}`,
+  "g",
+)
+
+/** Mask credentials first as a recipient address can be part of a credential. */
+function hideCredentialsAndRecipients(
+  text: string,
+  matcher: CredentialMatcher,
+  addresses: readonly string[],
+): string {
+  let hidden = redact(text, matcher)
+  const hasCredential = hidden.includes(REDACTED_CREDENTIAL)
   for (const address of addresses) {
     const pattern = new RegExp(address.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi")
     hidden = hidden.replace(pattern, REDACTED_EMAIL)
+    if (!hasCredential) continue
+    // If a credential consumed the `@` of a known recipient, the shape scan cannot find it.
+    for (const [echoed] of text.matchAll(pattern)) {
+      const scrubbed = redact(echoed, matcher)
+      if (!scrubbed.includes("@")) {
+        hidden = hidden.replaceAll(scrubbed, REDACTED_CREDENTIAL)
+      }
+    }
   }
   return hidden
 }
 
 /** `text` with every address-shaped token replaced. Over-masking is the safe direction. */
 function hideAddressShapes(text: string): string {
-  return text.replace(ADDRESS_SHAPE_PATTERN, REDACTED_EMAIL)
+  return text.replace(
+    ADDRESS_SHAPE_PATTERN,
+    (address) => address.includes(REDACTED_CREDENTIAL) ? REDACTED_CREDENTIAL : REDACTED_EMAIL,
+  )
 }
 
 /** A message for a thrown value that may not be an `Error`. */

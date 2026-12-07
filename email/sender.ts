@@ -128,9 +128,7 @@ export interface ConsoleSenderOptions {
  * A sender that logs instead of sending, for local runs and for tests that need a
  * port implementation without a mail server.
  *
- * It logs the envelope, the subject, an attachment count and a body preview, never
- * the whole message, so bodies and recipients stay out of the log, and has no
- * credential in scope to log.
+ * It logs the envelope, the attachment count and a bounded body preview.
  */
 export function createConsoleSender(options: ConsoleSenderOptions = {}): EmailSender {
   const log = options.log ?? ((line: string) => console.log(line))
@@ -162,7 +160,6 @@ export function createConsoleSender(options: ConsoleSenderOptions = {}): EmailSe
 
       log(
         `[email:console] to=${addresses.join(",")}${replyToPart} ` +
-          `subject=${JSON.stringify(message.subject)} ` +
           `text=${body.length}B attachments=${message.attachments?.length ?? 0}`,
       )
       log(preview(body, previewChars))
