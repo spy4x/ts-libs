@@ -886,6 +886,40 @@ describe("scrubText", () => {
       "import https://<REDACTED> failed",
     )
   })
+
+  it("keeps a regular expression whose slash and question mark look like a path's query", () => {
+    // The source line `/\\/${name.replace(/[.*+?^${}()|[\]\\/]/g, `\\$&`)}$/` in backticks.
+    const line = "`/\\\\/${name.replace(/[.*+?^${}()|[\\]\\\\/]/g, `\\\\$&`)}$/`"
+    expect(scrubText(line)).toBe(line)
+  })
+
+  // What follows the `?` or `#` decides: only what can start a query or fragment is cut.
+  const queries: [string, string, string][] = [
+    ["a letter", "GET /reset?code=x", "GET /reset"],
+    ["a letter after a hash", "GET /cb#state=x", "GET /cb"],
+    ["a digit", "GET /a?1=x", "GET /a"],
+    ["a percent sign", "GET /a?%41=x", "GET /a"],
+    ["an ampersand", "GET /a?&page=x", "GET /a"],
+    ["an equals sign", "GET /a?=x", "GET /a"],
+    ["a caret", "/[.*+?^x", "/[.*+?^x"],
+    ["a dollar sign", "/a?$x", "/a?$x"],
+    ["an opening parenthesis", "/a?(x", "/a?(x"],
+    ["an opening brace", "/a?{x", "/a?{x"],
+    ["a space", "GET /a? now", "GET /a? now"],
+  ]
+
+  for (const [name, text, scrubbed] of queries) {
+    const verb = scrubbed === text ? `keeps` : `cuts`
+    it(`${verb} a path's question mark or hash before ${name}`, () => {
+      expect(scrubText(text)).toBe(scrubbed)
+    })
+  }
+
+  // The name of a secret masks these first; the query goes all the same.
+  it("drops a path's query or fragment that names a secret", () => {
+    expect(scrubText("GET /cb#access_token=x")).toBe("GET /cb<REDACTED>")
+    expect(scrubText("GET /a?&token=x")).toBe("GET /a<REDACTED>")
+  })
 })
 
 describe("scrubText on generated messages", () => {
