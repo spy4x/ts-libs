@@ -402,6 +402,10 @@ export function scrubCommand(command: string): string {
  * Secrets known by their shape go whatever names them: a PEM private key block to its end line
  * (or the end of the text), an age secret key, and tokens known by their prefix
  * ({@link PREFIXED_TOKEN}). Text longer than 4,000 characters is cut there ({@link cutAtWord}).
+ *
+ * A relative path (`/reset?code=…`, `/#/reset?code=…`) loses its query or fragment, except where
+ * its `?` or `#` ends the text or stands before a space, `^`, `$`, `(`, `)`, `{`, `}`, `|`, `*`,
+ * `+` or `\`: there it is regular-expression syntax, as in `/a?(b)/`.
  */
 export function scrubText(text: string, redactPathAfter: string[] = []): string {
   return cutAtWord(text)
@@ -432,9 +436,10 @@ export function scrubText(text: string, redactPathAfter: string[] = []): string 
     // After the names: masked earlier, an unsure address would take the name of a secret out of
     // the text before the step above masks the value in the next word.
     .replace(UNSURE_TO_END, `://${MASK}`)
-    // A relative path loses its query and fragment: `GET /reset?code=…`. After the unsure
-    // addresses: a query ends at a quote, which would cut their marker off.
-    .replace(/(^|[\s"'(=:[])(\/[^\s"'<>)?#]*)[?#][^\s"'<>)]*/g, "$1$2")
+    // A relative path loses its query and fragment: `GET /reset?code=…`. A `?` or `#` before a space or
+    // regular-expression syntax is no query, so a regular expression such as `/[.*+?^${}()|]/` stays. After
+    // the unsure addresses: a query ends at a quote, which would cut their marker off.
+    .replace(/(^|[\s"'(=:[])(\/[^\s"'<>)?#]*)[?#](?![\s^$(){}|*+\\]|$)[^\s"'<>)]*/g, "$1$2")
 }
 
 /** One frame of Sentry's stack trace. */
