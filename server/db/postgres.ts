@@ -21,18 +21,18 @@
  * on the executor, which the driver also calls synchronously (`sql(table)`); a method declared `async`
  * turns it into the rejection its caller expects.
  *
- * **What the Postgres guard promises.** A clone kept past `begin()` or past a nested `begin()` refuses,
- * with `PostgresScopeEndedError`, every call form a person would write through it: the tagged template,
- * the `sql(...)` helper forms, `unsafe`, `file`, `json`, `types` and `typed`, `savepoint`, the
- * handle's own `begin` and `rollback`, `notify`, `prepare`, `new`, the service's own nested `begin()`,
- * and anything read off the handle at any depth. A transaction handle has no `reserve` or `listen` of
- * its own; those throw a `TypeError`, live and retired alike. The executor is a
- * `Proxy` and everything it hands out on a _read_ is itself a wrapper — functions and objects alike,
- * recursively — which is why the refusal covers helpers nobody listed. `prototype.constructor` was the
- * spelling that showed why a list is not enough, since every ordinary function carries a `prototype`
- * object whose `constructor` is that function. What a _call_ returns is handed back untouched, because
- * the driver recognises a fragment, a `json` value or a query object by its class, and a
- * wrapper would not be one.
+ * **What the Postgres guard promises.** A clone kept past `begin()` or past a nested `begin()`
+ * refuses, with `PostgresScopeEndedError`, every call form a person would write through it: the
+ * tagged template, the `sql(...)` helper forms, `unsafe`, `file`, `json`, `types` and `typed`,
+ * `savepoint`, the handle's own `begin` and `rollback`, `notify`, `prepare`, `new`, the service's
+ * own nested `begin()`, and anything read off the handle at any depth. A transaction handle has
+ * no `reserve` or `listen` of its own; those throw a `TypeError`, live and retired alike. The
+ * executor is a `Proxy` and everything it hands out on a _read_ is itself a wrapper — functions
+ * and objects alike, recursively — which is why the refusal covers helpers nobody listed.
+ * `prototype.constructor` was the spelling that showed why a list is not enough, since every
+ * ordinary function carries a `prototype` object whose `constructor` is that function. What a
+ * _call_ returns is handed back untouched, because the driver recognises a fragment, a `json`
+ * value or a query object by its class, and a wrapper would not be one.
  *
  * **Two moments other than a call through the clone are checked too**, because a call through
  * the clone is not the only way a statement reaches the transaction's connection.

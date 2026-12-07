@@ -382,9 +382,9 @@ function scopeExecutor(executor: Transaction): ScopedExecutor {
    * DbServiceBase.begin} retires its own clone, and on the failure path as well.
    *
    * The callback is the last function argument, which covers both of the driver's forms,
-   * `savepoint(fn)` and `savepoint(name, fn)`, and `begin(fn)` and `begin(mode, fn)`. An array the callback returns is awaited
-   * here, because the driver awaits one itself and would not once the callback's result is
-   * a promise.
+   * `savepoint(fn)` and `savepoint(name, fn)`, and `begin(fn)` and `begin(mode, fn)`. An array
+   * the callback returns is awaited here, because the driver awaits one itself and would not
+   * once the callback's result is a promise.
    */
   function scopeSavepointCallback(parameters: unknown[]): unknown[] {
     let index = -1

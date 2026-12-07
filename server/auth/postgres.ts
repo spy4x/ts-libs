@@ -203,9 +203,9 @@ type KeyRow = AuthKey
  * - **A pool.** Each write that takes more than one statement (`createUserWithKey`, `addKey`,
  *   `proveKey`, `deleteKey`) runs in a transaction of its own and commits when it returns.
  * - **A transaction handle.** Those writes run in a savepoint of the caller's transaction instead,
- *   because the handle's `begin` opens a savepoint. They commit or roll back with the caller's transaction, so a
- *   sign-up that also writes app rows (a profile, a personal group) is atomic: an error after the
- *   store's write rolls the auth rows back too. A write the store refuses —
+ *   because the handle's `begin` opens a savepoint. They commit or roll back with the caller's
+ *   transaction, so a sign-up that also writes app rows (a profile, a personal group) is atomic:
+ *   an error after the store's write rolls the auth rows back too. A write the store refuses —
  *   `AuthConflictError("key-exists")` or `("email-owned")` — rolls back only its own savepoint, so
  *   the caller may catch it and still commit or roll back the rest of its transaction.
  *

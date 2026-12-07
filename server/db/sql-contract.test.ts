@@ -177,7 +177,7 @@ export function describeSqlHandleContract(
       })
     })
 
-    it("a transaction handle has savepoint, begin, rollback, prepare and the shared helpers but no listen", async () => {
+    it("a transaction handle has savepoint, begin, rollback, prepare, no listen", async () => {
       await withFixture(open, async ({ sql }) => {
         await sql.begin((tx) => {
           for (const key of ["savepoint", "begin", "rollback", "prepare", ...SHARED_HELPERS]) {
@@ -189,7 +189,7 @@ export function describeSqlHandleContract(
       })
     })
 
-    it("json and array are the pool's own functions on a transaction, unsafe, file and notify are not", async () => {
+    it("a transaction shares the pool's json and array, not unsafe, file or notify", async () => {
       await withFixture(open, async ({ sql }) => {
         await sql.begin((tx) => {
           for (const shared of ["json", "array"]) {

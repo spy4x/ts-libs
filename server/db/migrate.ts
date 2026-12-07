@@ -96,14 +96,16 @@
  * connection and deadlock on the lock both hold. Two concurrent runs are two
  * driver objects, which is also what two application instances are.
  *
- * **A client built with `fetch_types: false` works.** `postgres@3` left `sql.reserve()` on such a
- * client unresolved forever ([porsager/postgres#1219](https://github.com/porsager/postgres/issues/1219));
- * `postgres@4.2.0` does not, and `postgres-migrate.integration.test.ts`'s "against a client built with
+ * **A client built with `fetch_types: false` works.** `postgres@3` left `sql.reserve()` on such
+ * a client unresolved forever
+ * ([porsager/postgres#1219](https://github.com/porsager/postgres/issues/1219)); `postgres@4.2.0`
+ * does not, and `postgres-migrate.integration.test.ts`'s "against a client built with
  * fetch_types: false" test keeps it that way.
  *
- * **A connection lost mid-run rejects the run.** The server releases the advisory lock when the session
- * ends and the run does not continue, so nothing is applied twice. The rejection is the driver's
- * `CONNECTION_CLOSED` from the unlock sent after the failed statement, not the server's own error.
+ * **A connection lost mid-run rejects the run.** The server releases the advisory lock when the
+ * session ends and the run does not continue, so nothing is applied twice. The rejection is the
+ * driver's `CONNECTION_CLOSED` from the unlock sent after the failed statement, not the server's
+ * own error.
  *
  * **Every runner of one history table must share a `search_path` or pass the same `schema`.** The key
  * is resolved before the lock is taken, and on a first run there is no table to resolve, so each runner

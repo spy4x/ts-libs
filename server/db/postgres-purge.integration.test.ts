@@ -181,8 +181,8 @@ describe("purgeDatabase against a camelCase client", () => {
 describe("purgeDatabase through a transaction handle", () => {
   it("drops the schema's tables when handed the handle `sql.begin` passes in", async () => {
     // `postgres@4.2.0` sets `options` on the pool object alone (`src/index.js:69-80`); the
-    // handle `sql.begin` passes to its callback has none. A purge run inside a transaction, so that a failed `DROP`
-    // rolls every other one back, has to keep working on such a handle.
+    // handle `sql.begin` passes to its callback has none. A purge run inside a transaction, so
+    // that a failed `DROP` rolls every other one back, has to keep working on such a handle.
     const settings = postgresSettings()
     await requireReachable(settings.address)
 

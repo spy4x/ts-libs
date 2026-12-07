@@ -112,8 +112,8 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
    * strings array.
    *
    * **Written as a `function`, not an arrow**, and so is every callable this fake hands
-   * out except the driver's own arrows, below. `postgres` declares them the same way, which makes them
-   * constructible, and `new sql.unsafe(...)` was a live route past the scope check for
+   * out except the driver's own arrows, below. `postgres` declares them the same way, which makes
+   * them constructible, and `new sql.unsafe(...)` was a live route past the scope check for
    * exactly that reason. An arrow-function fake cannot be constructed at all, so it
    * reported the route closed while the driver's own shape left it open. `prepare`,
    * `rollback` and `identifier` are arrows in the driver (`postgres@4.2.0/src/index.js`), so

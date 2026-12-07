@@ -277,7 +277,8 @@ function describeUnexpectedRow(value: unknown): string {
  *
  * `.values()` is what makes this survive any column-name transform: `postgres@4.2.0` sets
  * `query.isRaw = 'values'` and then builds each row as an array indexed by position, never as
- * `row[column.name] = value` (`postgres@4.2.0/src/query.js:240`, `src/connection.js:1015-1050`). A name-keyed object would break under `postgres.pascal` (every
+ * `row[column.name] = value` (`postgres@4.2.0/src/query.js:240`, `src/connection.js:1015-1050`).
+ * A name-keyed object would break under `postgres.pascal` (every
  * column's first letter rewritten) and silently drop a column under a transform that maps two
  * different names to the same one — a `.values()` row is never built from names at all, so
  * neither failure mode exists here: this is what "survives any column transform" means, built-in (`postgres.camel`,
