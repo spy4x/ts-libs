@@ -10,37 +10,6 @@
  * driver's option names, so a reader can diff this file against `postgres`'s
  * documentation without a translation step.
  *
- * ## A deferred constraint's failure at implicit commit is not reported on a single statement
- *
- * **Do not declare a `DEFERRABLE INITIALLY DEFERRED` constraint and write to it through anything but
- * `sql.begin`**. The pinned driver, `postgres@3.4.7`, resolves a single statement's promise
- * from the server's `CommandComplete` message, which arrives _before_ the implicit commit that
- * actually checks a deferred constraint. When that commit then fails, the `ErrorResponse` it carries
- * arrives on a query the driver has already resolved and cleared, so it has nothing left to reject —
- * the promise reports success (`count: 1`, any `RETURNING` row returned) and the write is not there.
- * No exception is thrown and no `unhandledrejection` fires: this is not a caught-and-swallowed error,
- * the failure never reaches a handler at all.
- *
- * This is not only the tagged-template path. `sql.unsafe(text, params)` — any call that passes a
- * non-empty parameter list — takes the same extended-protocol route and loses the failure the same
- * way; only a _parameterless_ `sql.unsafe(text)` (no second argument, or `sql.unsafe(text, [])`) is
- * safe, because the driver takes the simple-protocol path (which resolves after the server's own
- * commit) only when it is not asked to bind parameters (`postgres@3.4.7/src/index.js`, `unsafe`:
- * `simple: 'simple' in options ? options.simple : args.length === 0`). `sql.begin` is the one path
- * that is always safe, parameters or not — not because a statement _inside_ it resolves any
- * differently (it still resolves early, the same way a bare tagged-template statement does), but
- * because `sql.begin` sends an explicit `COMMIT` as its own statement and rejects its own returned
- * promise when that commit fails; a caller awaits `sql.begin`'s promise, not the inner statement's,
- * so the inner statement resolving on its own does not matter — use it for a write against a
- * deferred constraint instead of a bare statement, parameterised or not.
- *
- * Nothing shipped in this repository declares a deferred constraint today, so no module here is
- * affected; it is documented and pinned because a caller of `@spy4x/server/db` might add one.
- * Reproduced and pinned to `postgres@3.4.7` by
- * `server/db/postgres.integration.test.ts`, which fails loudly — not silently skips — the day an
- * upstream fix changes this. Reported upstream:
- * [porsager/postgres#1117](https://github.com/porsager/postgres/issues/1117).
- *
  * ## A transaction handle stops working when its transaction ends
  *
  * Both adapters hand a callback a handle scoped to the transaction — a `SqliteDb` on one side, a
@@ -54,15 +23,15 @@
  *
  * **What the Postgres guard promises.** A clone kept past `begin()` or past a nested `begin()` refuses,
  * with `PostgresScopeEndedError`, every call form a person would write through it: the tagged template,
- * the `sql(...)` helper forms, `unsafe`, `file`, `json`, `array`, `types` and `typed`, `savepoint`,
- * `notify`, `prepare`, `new`, the service's own nested `begin()`, and anything read off the handle at
- * any depth. A transaction handle has no `begin`, `reserve` or `listen` of its own; those throw a
- * `TypeError`, live and retired alike. The executor is a
+ * the `sql(...)` helper forms, `unsafe`, `file`, `json`, `types` and `typed`, `savepoint`, the
+ * handle's own `begin` and `rollback`, `notify`, `prepare`, `new`, the service's own nested `begin()`,
+ * and anything read off the handle at any depth. A transaction handle has no `reserve` or `listen` of
+ * its own; those throw a `TypeError`, live and retired alike. The executor is a
  * `Proxy` and everything it hands out on a _read_ is itself a wrapper — functions and objects alike,
  * recursively — which is why the refusal covers helpers nobody listed. `prototype.constructor` was the
  * spelling that showed why a list is not enough, since every ordinary function carries a `prototype`
  * object whose `constructor` is that function. What a _call_ returns is handed back untouched, because
- * the driver recognises a fragment, a `json` or `array` value or a query object by its class, and a
+ * the driver recognises a fragment, a `json` value or a query object by its class, and a
  * wrapper would not be one.
  *
  * **Two moments other than a call through the clone are checked too**, because a call through
@@ -120,7 +89,7 @@ export interface PoolOptions {
    * `postgres.camel`, so `snake_case` columns read as `camelCase` fields.
    *
    * Typed as the driver's own helper rather than as the driver's `Transform` interface:
-   * those two disagree in `postgres@3.4.7` (`camel` carries `column.from`,
+   * those two disagree in `postgres@4.2.0` (`camel` carries `column.from`,
    * `column.to` and `value.from`, while `Transform` also demands `undefined`, `value.to`
    * and a whole `row` transform), so the interface would reject the only value anyone
    * passes and accept hand-built objects the driver does not support.
@@ -292,28 +261,6 @@ export function buildPostgresOptions(
  * Nothing here connects. `postgres` opens its first connection on the first query, so
  * a bad host surfaces at `connect()` rather than at this call, which is why
  * `DbServiceBase.connect` exists.
- *
- * **Do not declare a `DEFERRABLE INITIALLY DEFERRED` constraint and write to it through
- * anything but `sql.begin`**. The pinned driver, `postgres@3.4.7`, resolves a
- * single statement's promise from the server's `CommandComplete`, which arrives before
- * the implicit commit that actually checks a deferred constraint; when that commit then
- * fails, the error has no query left to reject and the promise reports success —
- * `count: 1`, any `RETURNING` row returned — while the write is not there, with no
- * exception thrown and no `unhandledrejection` fired. This is not only the tagged-template
- * path: `sql.unsafe(text, params)` — any call with a non-empty parameters argument — takes
- * the same extended-protocol route and loses the failure the same way. Only a
- * *parameterless* `sql.unsafe(text)` (no second argument, or an explicit empty array) is
- * safe outside `sql.begin`, because the driver only takes the simple-protocol path (which
- * resolves after the server's own commit) when it is not asked to bind parameters
- * (`postgres@3.4.7/src/index.js`, `unsafe`: `simple: 'simple' in options ? options.simple :
- * args.length === 0`). `sql.begin` is the one path that is always safe, parameters or not —
- * not because a statement *inside* it resolves any differently (it still resolves early,
- * the same way a bare tagged-template statement does), but because `sql.begin` sends an
- * explicit `COMMIT` as its own statement and rejects its own returned promise when that
- * commit fails; a caller awaits `sql.begin`'s promise, not the inner statement's, so the
- * inner statement resolving on its own does not matter. Reproduced and pinned to this
- * driver version in `server/db/postgres.integration.test.ts`. Reported upstream:
- * https://github.com/porsager/postgres/issues/1117.
  */
 export function createSql(options: CreateSqlOptions): Sql {
   return postgres(buildPostgresOptions(options)) as Sql

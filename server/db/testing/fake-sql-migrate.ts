@@ -38,7 +38,7 @@ export interface FakeSqlOptions {
  * `sql(value)` call form returns, so the rendering does not depend on the statement text.
  *
  * A dot inside an identifier becomes a quoted separator, which is what the driver's own
- * `escapeIdentifier` does (`postgres@3.4.7/src/types.js:216`): `sql("public.migrations")`
+ * `escapeIdentifier` does (`postgres@4.2.0/src/build.js:350`): `sql("public.migrations")`
  * is `"public"."migrations"`, not one identifier with a dot in its name. The driver is the
  * schema-qualified form's only implementation, so a fake that quoted the whole string
  * would assert SQL the driver never produces.
@@ -97,11 +97,10 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
       }
       const query = render(strings as unknown as TemplateStringsArray, values)
       record(query, handle)
-      // `withLock`'s own statements — the warm-up query included — answer
-      // themselves and do not draw on the queue. A test scripts what its *driver
-      // method* reads; padding the queue for statements the lock sends is a trap that
-      // moves every answer along by one the moment the lock changes shape.
-      if (query === "SELECT 1") return withValues(Promise.resolve([{ "?column?": 1 }]))
+      // `withLock`'s own statements answer themselves and do not draw on the queue. A
+      // test scripts what its *driver method* reads; padding the queue for statements
+      // the lock sends is a trap that moves every answer along by one the moment the
+      // lock changes shape.
       if (query.includes("current_schema()")) {
         return withValues(Promise.resolve([{ schema: options.currentSchema ?? "public" }]))
       }
@@ -133,17 +132,16 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
 
   const client = Object.assign(asTag, {
     /**
-     * `sql.reserve()`, as `postgres@3.4.7` really has it.
+     * `sql.reserve()`, as `postgres@4.2.0` really has it.
      *
      * The lock is a session lock, so the run has to happen on the connection the lock was
      * taken on — a fake without `reserve` would let `withLock` pass while the real driver
      * locked a session the run never used.
      *
-     * **The reserved client has no `begin`.** `postgres@3.4.7` assigns `begin` to the pool
-     * object alone (`src/index.js:68-81`) although `ReservedSql` is typed as inheriting
-     * it, so calling it there is a `TypeError` at runtime and nothing at compile time. The
-     * fake leaves it out for that reason: with `begin` on it, a driver that reached for it
-     * would pass here and fail against the server.
+     * **The reserved client has no `begin`.** `postgres@4.2.0` assigns `begin` to the pool
+     * object alone (`src/index.js:69-80`), and `ReservedSql` does not declare it, so calling
+     * it there is a `TypeError`. The fake leaves it out for that reason: with `begin` on it,
+     * a driver that reached for it would pass here and fail against the server.
      */
     reserve: () => {
       reserves += 1
@@ -192,11 +190,11 @@ function identifierOf(value: unknown): string | undefined {
 }
 
 /**
- * Attach `.values()` to a fake query's result promise, the way `postgres@3.4.7` attaches it
+ * Attach `.values()` to a fake query's result promise, the way `postgres@4.2.0` attaches it
  * to a real one — `.values()` resolves to each row rendered as a plain array of its values,
  * in the order the row's own keys were set, rather than as the name-keyed object the rest of
  * this fake builds for convenience. The driver builds a `.values()` row positionally from the
- * wire in the first place and never consults a name at all (`src/connection.js:489,505-509`);
+ * wire in the first place and never consults a name at all (`src/connection.js:1015-1050`);
  * building it from a plain object's key order here is a faithful enough stand-in, because
  * every row this fake hands out is built with `{ ... }` object literals whose keys are written
  * in the query's own `SELECT` order.
@@ -212,7 +210,7 @@ function withValues<T extends Promise<unknown[]>>(
   })
 }
 
-/** `postgres@3.4.7`'s `Identifier` (`src/types.js:44-48`): the quoted text, in `value`. */
+/** `postgres@4.2.0`'s `Identifier` (`src/build.js:12-17`): the quoted text, in `value`. */
 class FakeIdentifier {
   constructor(readonly value: string) {}
 
