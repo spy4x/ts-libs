@@ -53,8 +53,8 @@ export type UmamiSendResult = UmamiReadResult<null>
  *
  * The website id (a UUID), the base URL (`http`/`https`) and the name (1 to 50 characters) are
  * checked before any request. A 2xx answer is a success; Umami's body is not read. Umami also
- * answers 200 to a request it takes for a bot and drops the event, and answers 400 to a name that
- * starts with `=`, `+`, `-`, `@`, a tab or a carriage return. It never checks the values in `data`.
+ * answers 200 to a request it takes for a bot and drops the event, and 400 to a payload its schema
+ * refuses, such as a name that starts with `=`, `+`, `-` or `@`, or a `data` number of 1e15 or more.
  *
  * Shape checked against Umami's source, `src/app/api/send/route.ts` and `request-schema.ts`, and
  * the name limit against `FIELD_LENGTH.eventName` in `src/lib/constants.ts` (v3.5.1).
