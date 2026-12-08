@@ -115,6 +115,36 @@ describe("checkCatalogs", () => {
     expect(problems[0].message).toContain("has no lock line")
   })
 
+  it("reports a lock line for a key the English dropped", async () => {
+    const { "notes.empty": _, ...newEnglish } = en
+    const { "notes.empty": __, ...de } = languages.de
+    const locks = await stampLocks(en, { de: languages.de })
+    expect(await checkCatalogs({ source: newEnglish, languages: { de }, locks })).toEqual([{
+      kind: "orphan",
+      language: "de",
+      key: "notes.empty",
+      message: `de "notes.empty" has a lock line, but the English catalog no longer has the key. ` +
+        "Run `deno task i18n:stamp` to drop the line.",
+    }])
+  })
+
+  it("reports a dropped key the catalog still has only as extra", async () => {
+    const { "notes.empty": _, ...newEnglish } = en
+    const problems = await checkGerman(languages.de, newEnglish, en)
+    expect(problems.map((problem) => [problem.kind, problem.key])).toEqual([
+      ["extra", "notes.empty"],
+    ])
+  })
+
+  it("reads blank lines, lines without a tab and CRLF endings in a lock", async () => {
+    const lock = (await stampLocks(en, { de: languages.de })).de
+    const messy = `\n${lock.replaceAll("\n", "\r\n")}no-tab-here\r\n`
+    expect(
+      await checkCatalogs({ source: en, languages: { de: languages.de }, locks: { de: messy } }),
+    )
+      .toEqual([])
+  })
+
   it("reports placeholders that differ from the English", async () => {
     const problems = await checkGerman({
       ...languages.de,
