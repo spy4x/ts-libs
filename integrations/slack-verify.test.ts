@@ -112,6 +112,11 @@ Deno.test("honours a narrower toleranceSec and refuses an unusable one", async (
     })
     assertEquals(result, { ok: false, reason: "invalid_options" }, String(toleranceSec))
   }
+  const noClock = await verifySlackRequest(SLACK_BODY, headers, {
+    signingSecret: SLACK_SECRET,
+    now: 1_531_420_618_000 as unknown as () => number,
+  })
+  assertEquals(noClock, { ok: false, reason: "invalid_options" })
 })
 
 Deno.test("refuses an empty, blank or non-string secret without throwing", async () => {
