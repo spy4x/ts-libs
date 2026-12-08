@@ -93,7 +93,15 @@ export const verifySlackRequest = async (
   if (timestamp === null) return refuse("missing_timestamp")
   if (!TIMESTAMP.test(timestamp)) return refuse("malformed_timestamp")
 
-  const ageSec = Math.floor(now() / 1000) - Number(timestamp)
+  // A clock that throws or answers NaN would skip the window below, so it fails closed.
+  let nowMs: number
+  try {
+    nowMs = now()
+  } catch {
+    return refuse("invalid_options")
+  }
+  if (!Number.isFinite(nowMs)) return refuse("invalid_options")
+  const ageSec = Math.floor(nowMs / 1000) - Number(timestamp)
   if (ageSec > tolerance) return refuse("stale_timestamp")
   if (ageSec < -tolerance) return refuse("future_timestamp")
 

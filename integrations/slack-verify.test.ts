@@ -117,6 +117,17 @@ Deno.test("honours a narrower toleranceSec and refuses an unusable one", async (
     now: 1_531_420_618_000 as unknown as () => number,
   })
   assertEquals(noClock, { ok: false, reason: "invalid_options" })
+  // A clock that answers NaN would skip the window and accept a replay from any time.
+  const clocks = [() => Number.NaN, () => Infinity, () => {
+    throw new Error(`clock`)
+  }]
+  for (const bad of clocks) {
+    const result = await verifySlackRequest(SLACK_BODY, headers, {
+      signingSecret: SLACK_SECRET,
+      now: bad,
+    })
+    assertEquals(result, { ok: false, reason: "invalid_options" })
+  }
 })
 
 Deno.test("refuses an empty, blank or non-string secret without throwing", async () => {
