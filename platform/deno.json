@@ -69,7 +69,7 @@
     "./universal/is-record": "./universal/is-record.ts",
     "./universal/key-value-store": "./universal/key-value-store.ts",
     "./universal/logger": "./universal/logger.ts",
-    "./universal/markdown":"./universal/markdown.ts",
+    "./universal/markdown": "./universal/markdown.ts",
     "./universal/metrics": "./universal/metrics.ts",
     "./universal/money": "./universal/money.ts",
     "./universal/money-core": "./universal/money-core.ts",

@@ -77,7 +77,7 @@ describe("createLogger", () => {
     })
   })
 
-  it("keeps the bound fields of every ancestor in a child of a child, the inner one winning", () => {
+  it("keeps both bound field sets in a child of a child, the inner one winning", () => {
     const { log, lines } = capture({ fields: { service: "api", who: "root" } })
     log.child({ requestId: "r1", who: "child" }).child({ job: "j1", who: "grandchild" }).info("x")
     log.info("y")
@@ -123,7 +123,7 @@ describe("createLogger", () => {
     expect(lines()[0]).toEqual({ time: TIME, level: "info", msg: "x", a: 1 })
   })
 
-  it("writes an Error, in a field or nested in an object, as name, message, stack and cause", () => {
+  it("writes an Error, in a field or nested deeper, as name, message, stack and cause", () => {
     const cause = new TypeError("socket")
     const error = new Error("db down", { cause })
     const { log, lines } = capture()
@@ -144,7 +144,7 @@ describe("createLogger", () => {
     expect(lines()[0].amount).toBe("12345678901234567890")
   })
 
-  it("writes a cycle as [Circular], also through an Error's cause, and keeps shared objects", () => {
+  it("writes a cycle as [Circular], also via an Error's cause, and a shared object twice", () => {
     const loop: Record<string, unknown> = { name: "loop" }
     loop.self = loop
     const error = new Error("again")
@@ -171,7 +171,7 @@ describe("createLogger", () => {
     expect(lines()[0]).toMatchObject({ msg: "one\ntwo", text: "a\r\nb" })
   })
 
-  it("writes time, level, msg and logError, without throwing, when the fields cannot be serialised", () => {
+  it("writes only time, level, msg and logError when the fields cannot be serialised", () => {
     let deep: Record<string, unknown> = {}
     for (let i = 0; i < 1_000_000; i++) deep = { deep }
     const { log, lines } = capture()
