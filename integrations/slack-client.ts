@@ -470,7 +470,7 @@ export class SlackClient {
    * or a dropped connection it is not sent again, and the failure says it may have been posted.
    */
   chatPostMessage(params: SlackPostMessage): Promise<SlackResult<SlackPostedMessage>> {
-    return this.#send(`chat.postMessage`, JSON.stringify(params), {
+    return this.#send("chat.postMessage", JSON.stringify(params), {
       json: true,
       idempotent: false,
       check: accepts(PostedAnswer),
@@ -480,7 +480,7 @@ export class SlackClient {
 
   /** Replaces a message's text or blocks (`chat.update`), sent as JSON. Safe to repeat. */
   chatUpdate(params: SlackUpdateMessage): Promise<SlackResult<SlackUpdatedMessage>> {
-    return this.#send(`chat.update`, JSON.stringify(params), {
+    return this.#send("chat.update", JSON.stringify(params), {
       json: true,
       idempotent: true,
       check: accepts(PostedAnswer),
@@ -494,7 +494,7 @@ export class SlackClient {
   conversationsList(
     params: SlackConversationsListParams = {},
   ): Promise<SlackResult<SlackConversationsList>> {
-    return this.#send(`conversations.list`, formBody({ ...params }), {
+    return this.#send("conversations.list", formBody({ ...params }), {
       json: false,
       idempotent: true,
       check: accepts(ListAnswer),
@@ -507,7 +507,7 @@ export class SlackClient {
    * would fail on the revoked token.
    */
   authRevoke(params: { test?: boolean } = {}): Promise<SlackResult<SlackRevoked>> {
-    return this.#send(`auth.revoke`, formBody({ ...params }), {
+    return this.#send("auth.revoke", formBody({ ...params }), {
       json: false,
       idempotent: false,
       check: accepts(RevokedAnswer),
@@ -516,7 +516,7 @@ export class SlackClient {
 
   /** Reads who the token belongs to (`auth.test`). */
   authTest(): Promise<SlackResult<SlackAuthTest>> {
-    return this.#send(`auth.test`, "", {
+    return this.#send("auth.test", "", {
       json: false,
       idempotent: true,
       check: accepts(AuthTestAnswer),
