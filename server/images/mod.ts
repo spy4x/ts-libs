@@ -49,7 +49,8 @@
  * - **What it needs.** libvips 8.15 or newer with its command-line tools and libheif. On Debian 13:
  *   `libvips-tools`, `libheif-plugin-libde265` (reads HEIC), `libheif-plugin-aomenc` (writes AVIF).
  *   Every call sets `VIPS_BLOCK_UNTRUSTED=1`, which blocks libvips's loaders that are not meant
- *   for untrusted files, and refuses a path that `vips` would read as an option (a leading `-` or
+ *   for untrusted files, and runs `vips` with no other variable than `PATH` and `TMPDIR`, so a
+ *   decoder bug cannot read the caller's secrets from its environment. It refuses a path that `vips` would read as an option (a leading `-` or
  *   a `[`). A HEIC is read with libheif's limits lifted (`[unlimited]`), since libvips 8.17+
  *   refuses an iPhone's tiled HEIC otherwise: `maxPixels`, checked before decoding, and the
  *   caller's `signal` are the guards.
@@ -57,6 +58,7 @@
  * @module
  */
 
+import { processEnv } from "@spy4x/platform/server/process"
 import { type CommandSpawner, runCommand } from "@spy4x/platform/server/run-command"
 
 /** The widths made unless the caller names others. */
@@ -152,9 +154,11 @@ export async function processImage(
   if (widths.length === 0 || !widths.every((w) => Number.isSafeInteger(w) && w > 0)) {
     throw new Error(`Image widths must be positive whole numbers: ${widths.join(", ")}`)
   }
+  const env = vipsEnv()
   const vips = (args: string[]) =>
     runCommand(args, {
-      env: { VIPS_BLOCK_UNTRUSTED: "1" },
+      clearEnv: true,
+      env,
       signal: options.signal,
       spawn: options.spawn,
     })
@@ -234,6 +238,24 @@ export async function processImage(
       !output.some((o, j) => j < i && o.type === v.type && o.width === v.width)
     ),
   }
+}
+
+/**
+ * The whole environment `vips` runs with: the untrusted-loader block, plus the caller's `PATH` and
+ * `TMPDIR` when set. A variable the caller may not read (Deno without `--allow-env` for it) is left
+ * out.
+ */
+function vipsEnv(): Record<string, string> {
+  const env: Record<string, string> = { VIPS_BLOCK_UNTRUSTED: "1" }
+  for (const name of ["PATH", "TMPDIR"]) {
+    try {
+      const value = processEnv.get(name)
+      if (value !== undefined) env[name] = value
+    } catch {
+      // No permission to read it: vips runs without it.
+    }
+  }
+  return env
 }
 
 function vipsFailure(result: { code: number; stderr: string; signal?: string }): Error {
