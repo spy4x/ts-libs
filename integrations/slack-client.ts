@@ -280,7 +280,10 @@ const invalidOptions = (message: string): SlackFailure => ({
   message: `invalid options: ${message}`,
 })
 
-/** Slack's form encoding: strings as they are, objects as JSON text, `undefined` and `null` left out. */
+/**
+ * Slack's form encoding: strings as they are, objects as JSON text, `undefined` and `null` left
+ * out.
+ */
 const formBody = (params: Record<string, unknown>): string => {
   const form = new URLSearchParams()
   for (const [name, value] of Object.entries(params)) {

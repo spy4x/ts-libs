@@ -76,7 +76,7 @@ Deno.test("refuses a signature replayed with another timestamp", async () => {
   assertEquals(result, { ok: false, reason: "signature_mismatch" })
 })
 
-Deno.test("accepts a timestamp exactly 5 minutes old or ahead, refuses one second more", async () => {
+Deno.test("accepts a timestamp 5 minutes old or ahead, refuses one second more", async () => {
   const cases: Array<[number, string]> = [
     [300, "ok"],
     [-300, "ok"],
@@ -157,7 +157,7 @@ Deno.test("refuses missing or malformed headers", async () => {
   }
 })
 
-Deno.test("refuses a body that is neither text nor bytes, or bytes that are not UTF-8", async () => {
+Deno.test("refuses a body that is neither text nor bytes, or is not UTF-8", async () => {
   const notBody = await verifySlackRequest(42 as unknown as string, slackHeaders(), {
     signingSecret: SLACK_SECRET,
     now,

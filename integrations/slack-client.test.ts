@@ -138,7 +138,7 @@ Deno.test("throws on an install address without state, with an http redirect or 
   }
 })
 
-Deno.test("exchanges the code with HTTP Basic auth and returns Slack's documented answer", async () => {
+Deno.test("exchanges the code with HTTP Basic auth and returns Slack's answer", async () => {
   const { calls, fetch } = stub(() => json(OAUTH_SUCCESS))
   const result = await exchange(fetch)
   assertEquals(result, { ok: true, result: OAUTH_SUCCESS })
