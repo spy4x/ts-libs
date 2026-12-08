@@ -1,5 +1,6 @@
 import { assertEquals, assertRejects } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import type { CommandSpawner, SpawnOptions } from "@spy4x/platform/server/run-command"
 import { ImageRefusal, processImage } from "./mod.ts"
 
@@ -269,4 +270,58 @@ describe("processImage", () => {
     }
     assertEquals(vips.calls.length, 0)
   })
+
+  it("gives every vips call only PATH, TMPDIR and the loader block, never the caller's secrets", async () => {
+    await withEnv({ PATH: "/usr/bin", TMPDIR: "/scratch", DB_PASSWORD: "secret" }, async () => {
+      const vips = fakeVips(header(1000, 750))
+      await processImage("/in", "/out", { widths: [480], spawn: vips.spawn })
+      for (const { options } of vips.calls) {
+        assertEquals(options.clearEnv, true)
+        assertEquals(options.env, {
+          VIPS_BLOCK_UNTRUSTED: "1",
+          PATH: "/usr/bin",
+          TMPDIR: "/scratch",
+        })
+      }
+    })
+  })
+
+  it("passes no TMPDIR to vips when the caller has none", async () => {
+    await withEnv({ PATH: "/usr/bin", TMPDIR: undefined }, async () => {
+      const vips = fakeVips(header(1000, 750))
+      await processImage("/in", "/out", { widths: [480], spawn: vips.spawn })
+      for (const { options } of vips.calls) {
+        assertEquals(options.env, { VIPS_BLOCK_UNTRUSTED: "1", PATH: "/usr/bin" })
+      }
+    })
+  })
+
+  it("leaves out a variable it may not read and still runs vips", async () => {
+    const notCapable = () => {
+      throw Object.assign(new Error("Requires env access"), { name: "NotCapable" })
+    }
+    const vips = fakeVips(header(1000, 750))
+    const result = await withProperties(
+      Deno.env,
+      { get: notCapable },
+      () => processImage("/in", "/out", { widths: [480], spawn: vips.spawn }),
+    )
+    assertEquals(result.success, true)
+    for (const { options } of vips.calls) {
+      assertEquals(options.env, { VIPS_BLOCK_UNTRUSTED: "1" })
+    }
+  })
 })
+
+/** Runs `fn` with `values` set in the environment (`undefined` unsets), then restores it. */
+async function withEnv(values: Record<string, string | undefined>, fn: () => Promise<void>) {
+  const saved = Object.keys(values).map((name) => [name, Deno.env.get(name)] as const)
+  const apply = (name: string, value: string | undefined) =>
+    value === undefined ? Deno.env.delete(name) : Deno.env.set(name, value)
+  try {
+    for (const [name, value] of Object.entries(values)) apply(name, value)
+    await fn()
+  } finally {
+    for (const [name, value] of saved) apply(name, value)
+  }
+}

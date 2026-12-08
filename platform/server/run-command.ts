@@ -29,6 +29,10 @@
  * group kill needs the whole `--allow-run`; under a scoped one the abort kills only the child, as
  * without `killGroup`.
  *
+ * `env` adds to the caller's environment. Pass `clearEnv: true` to give the child only `env`, so a
+ * tool that reads untrusted input cannot see the caller's secrets; the child then gets no `PATH`
+ * or `HOME` unless `env` names them.
+ *
  * The spawner is injected. The root `test` task grants no `--allow-run`, so the tests pass a fake
  * shaped like `Deno.Command`. The default spawner is `new Deno.Command(...)` on Deno and
  * {@link nodeSpawner} (`node:child_process`) on Node and Bun.
@@ -58,8 +62,10 @@ export interface SpawnOptions {
   args: string[]
   /** The directory the child runs in; the parent's when unset. */
   cwd?: string
-  /** Variables added to the parent's environment. */
+  /** Variables added to the parent's environment, or the whole environment with `clearEnv`. */
   env?: Record<string, string>
+  /** The child inherits nothing and gets only `env`; passed only when the caller asked. */
+  clearEnv?: true
   /** Standard output is always captured. */
   stdout: "piped"
   /** Standard error is always captured. */
@@ -88,8 +94,14 @@ export type CommandSpawner = (
 export interface RunCommandOptions {
   /** Working directory of the child. Defaults to the caller's. */
   cwd?: string
-  /** Extra environment variables, added to the inherited ones. */
+  /** Extra environment variables, added to the inherited ones; the only ones with `clearEnv`. */
   env?: Record<string, string>
+  /**
+   * The child inherits none of the caller's environment and gets only `env` (nothing when `env`
+   * is unset): no secret of the caller reaches it, and no `PATH` either unless `env` passes one.
+   * Off by default.
+   */
+  clearEnv?: boolean
   /**
    * Standard input of the child. Defaults to `"null"`: a read gets end-of-file at once, which is
    * what the child got before this option existed. `"inherit"` hands it the caller's own input.
@@ -221,7 +233,8 @@ function killGroupOnAbort(
 
 /**
  * A {@link CommandSpawner} over `node:child_process`, for Node and Bun. It behaves like
- * `Deno.Command`: `env` adds to the inherited environment, a child killed by a signal reports
+ * `Deno.Command`: `env` adds to the inherited environment (with `clearEnv`, it is the whole
+ * environment), a child killed by a signal reports
  * `128 +` the signal's number as its code, and a start-up failure (a missing binary) rejects.
  */
 export function nodeSpawner(load = loadNodeChildProcess): CommandSpawner {
@@ -235,7 +248,7 @@ export function nodeSpawner(load = loadNodeChildProcess): CommandSpawner {
       const output = new Promise<RunCommandOutput>((resolve, reject) => {
         const child = node.spawn(command, options.args, {
           ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-          env: { ...env, ...options.env },
+          env: options.clearEnv ? options.env ?? {} : { ...env, ...options.env },
           stdio: [options.stdin === "inherit" ? "inherit" : "ignore", "pipe", "pipe"],
           // With `killGroup` the group kill takes the signal, and node's own kill would reach only
           // the child.
@@ -348,6 +361,7 @@ export async function runCommand(
       stdin: options.stdin ?? "null",
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.killGroup ? { killGroup: true as const } : {}),
+      ...(options.clearEnv ? { clearEnv: true as const } : {}),
       stdout: "piped",
       stderr: "piped",
     }).output()
