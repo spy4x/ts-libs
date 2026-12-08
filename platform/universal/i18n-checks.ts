@@ -29,6 +29,7 @@ export type CatalogProblemKind =
   | "placeholder"
   | "tag"
   | "plural"
+  | "orphan"
 
 /** One problem {@link checkCatalogs} found. */
 export interface CatalogProblem {
@@ -60,8 +61,9 @@ const LOCK_HASH_LENGTH = 16
  * key, a missing, extra or empty message; a stale one, whose English changed after its lock line
  * was stamped; placeholders or tags that differ from the English; and plural categories that
  * differ from those `Intl.PluralRules` lists for the language, or that are no CLDR category at all,
- * such as a misspelt `otehr`, named as such. The source itself is checked for empty messages and
- * for its own plural categories.
+ * such as a misspelt `otehr`, named as such. A lock line whose key neither the English nor the
+ * translation has any more is an orphan; a key the translation still has is reported as extra
+ * instead. The source itself is checked for empty messages and for its own plural categories.
  *
  * The source is English (`en`), and every problem ends with the command that fixes it, which is
  * `deno task i18n:stamp`, the task that writes {@link stampLocks}' output to the lock files.
@@ -113,8 +115,18 @@ export async function checkCatalogs(options: CheckCatalogsOptions): Promise<Cata
     const add = (kind: CatalogProblemKind, key: string, text: string, fix = translate) =>
       problems.push({ kind, language, key, message: `${language} "${key}" ${text}. ${fix}` })
 
-    const keys = [...new Set([...Object.keys(source), ...Object.keys(catalog)])].sort()
+    const keys = [...new Set([...Object.keys(source), ...Object.keys(catalog), ...lock.keys()])]
+      .sort()
     for (const key of keys) {
+      if (!Object.hasOwn(source, key) && !Object.hasOwn(catalog, key)) {
+        add(
+          "orphan",
+          key,
+          "has a lock line, but the English catalog no longer has the key",
+          `Run ${stamp} to drop the line.`,
+        )
+        continue
+      }
       if (!Object.hasOwn(catalog, key)) {
         add("missing", key, "is missing")
         continue
