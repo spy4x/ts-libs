@@ -128,7 +128,7 @@ describe("checkCatalogs", () => {
     }])
   })
 
-  it("reports a dropped key the catalog still has only as extra, whose fix clears the lock too", async () => {
+  it("reports a dropped key the catalog still has only as extra", async () => {
     const { "notes.empty": _, ...newEnglish } = en
     const problems = await checkGerman(languages.de, newEnglish, en)
     expect(problems.map((problem) => [problem.kind, problem.key])).toEqual([
@@ -136,7 +136,7 @@ describe("checkCatalogs", () => {
     ])
   })
 
-  it("reads a lock with a blank line, a line without a tab and CRLF endings without a report", async () => {
+  it("reads blank lines, lines without a tab and CRLF endings in a lock", async () => {
     const lock = (await stampLocks(en, { de: languages.de })).de
     const messy = `\n${lock.replaceAll("\n", "\r\n")}no-tab-here\r\n`
     expect(
