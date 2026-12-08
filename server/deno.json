@@ -46,6 +46,7 @@
     "./crypto": "./crypto.ts",
     "./user-secrets": "./user-secrets.ts",
     "./quota": "./quota.ts",
+    "./quota/postgres": "./quota-postgres.ts",
     "./db": "./db/index.ts",
     "./db/migrate": "./db/migrate.ts",
     "./db/postgres": "./db/postgres.ts",

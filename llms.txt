@@ -2104,6 +2104,8 @@ quotaKey	function	@spy4x/server/quota	Derive the counter identity for a principa
 quotaStatusCode	function	@spy4x/server/quota	200 for Allowed, 429 for Exhausted, 503 for Unavailable — the status a caller answers with, as a value.
 resolveQuotaPrincipal	function	@spy4x/server/quota	Resolve the principal a counter is billed to.
 sessionPoolKey	function	@spy4x/server/quota	The key of the shared session pool inside the window containing `nowMs`.
+@spy4x/server/quota/postgres	module	@spy4x/server/quota/postgres	The Postgres QuotaStore: the counters of `@spy4x/server/quota`'s meter in one table, shared by every server instance on the database and kept across a restart.
+createPostgresQuotaStore	function	@spy4x/server/quota/postgres	Builds a `QuotaStore` over the counters table the module doc shows.
 @spy4x/server/request-log	module	@spy4x/server/request-log	Request-logging middleware for Hono: one line when a request comes in, one line when the response goes out.
 RequestLogWriter	type	@spy4x/server/request-log	Called once per logged line.
 requestLog	function	@spy4x/server/request-log	Build the request-log middleware.
@@ -2656,4 +2658,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 f970442a8c33695569dc05dc0404ccbff8d3d13028ceafe017f25036345aa1bb
+# export surface: sha256 09cfb43a13a041b310a2c9f8ae1df50fe60c064759ecb8e11087720c438c1ae6
