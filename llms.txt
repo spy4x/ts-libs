@@ -493,6 +493,37 @@ findRedditPostsByUrl	function	@spy4x/integrations/reddit	Lists the Reddit submis
 readRedditPostResults	function	@spy4x/integrations/reddit	Reads a Reddit post's comments, score and upvote ratio.
 @spy4x/integrations/share-results	module	@spy4x/integrations/share-results	The numbers a channel reports for one shared copy of a post, in one shape for every channel.
 ShareResults	interface	@spy4x/integrations/share-results	How one shared copy did.
+@spy4x/integrations/slack	module	@spy4x/integrations/slack	Slack apps: the install link and OAuth v2 code exchange, a Web API client for the bot token, the request signature check, and readers for button presses and the Events API.
+SLACK_API_BASE_URL	constant	@spy4x/integrations/slack	Where every Web API method lives: `https://slack.com/api/<method>`.
+SLACK_MAX_INTERACTION_CHARS	constant	@spy4x/integrations/slack	The largest form body parseSlackInteraction reads, in UTF-16 code units: 1 MiB.
+SlackAction	interface	@spy4x/integrations/slack	One element a person used, such as a button.
+SlackAuthTest	interface	@spy4x/integrations/slack	`auth.test`'s answer.
+SlackBlockActions	interface	@spy4x/integrations/slack	A button press or another interactive element used in a message, modal or Home tab.
+SlackClient	class	@spy4x/integrations/slack	Slack Web API client acting as one bot.
+SlackConversation	interface	@spy4x/integrations/slack	One conversation, with the fields a channel picker needs.
+SlackConversationsList	interface	@spy4x/integrations/slack	`conversations.list`'s answer.
+SlackConversationsListParams	interface	@spy4x/integrations/slack	Parameters of `conversations.list`, named as in Slack's docs.
+SlackEvent	type	@spy4x/integrations/slack	An Events API delivery this module reads, or one it saw and leaves alone.
+SlackEventResult	type	@spy4x/integrations/slack	What parseSlackEvent answers.
+SlackFailure	interface	@spy4x/integrations/slack	The call failed.
+SlackInteractionReason	type	@spy4x/integrations/slack	Why parseSlackInteraction refused a body.
+SlackInteractionResult	type	@spy4x/integrations/slack	What parseSlackInteraction answers.
+SlackOAuthV2Access	interface	@spy4x/integrations/slack	`oauth.v2.access` for a bot install.
+SlackOAuthV2AccessOptions	interface	@spy4x/integrations/slack	Options for SlackClient.oauthV2Access.
+SlackPostMessage	interface	@spy4x/integrations/slack	Parameters of `chat.postMessage`, named as in Slack's docs.
+SlackPostedMessage	interface	@spy4x/integrations/slack	`chat.postMessage`'s answer.
+SlackResult	type	@spy4x/integrations/slack	What every SlackClient call resolves with.
+SlackRevoked	interface	@spy4x/integrations/slack	`auth.revoke`'s answer.
+SlackSuccess	interface	@spy4x/integrations/slack	Slack accepted the call.
+SlackUpdateMessage	interface	@spy4x/integrations/slack	Parameters of `chat.update`, named as in Slack's docs.
+SlackUpdatedMessage	interface	@spy4x/integrations/slack	`chat.update`'s answer.
+SlackVerifyOptions	interface	@spy4x/integrations/slack	Options for verifySlackRequest.
+SlackVerifyReason	type	@spy4x/integrations/slack	Why a request was refused.
+SlackVerifyResult	type	@spy4x/integrations/slack	What verifySlackRequest answers: the body as text, or why it was refused.
+parseSlackEvent	function	@spy4x/integrations/slack	Reads an Events API delivery, already parsed from JSON: the URL check, and an `event_callback` carrying `app_uninstalled` or `tokens_revoked`.
+parseSlackInteraction	function	@spy4x/integrations/slack	Reads a button press from the form Slack posts to the Interactivity Request URL: one `payload` field holding JSON.
+slackInstallUrl	function	@spy4x/integrations/slack	Builds the "Add to Slack" address that asks a workspace to install the app with `scopes`.
+verifySlackRequest	function	@spy4x/integrations/slack	Checks that a request came from Slack, and returns its body as text only then, so nothing unverified gets parsed.
 @spy4x/integrations/telegram	module	@spy4x/integrations/telegram	Telegram bots: the Bot API client, a router for commands and button presses, conversations kept in a store the caller passes in, a webhook handler and a long-polling loop.
 TELEGRAM_API_BASE_URL	constant	@spy4x/integrations/telegram	Where the Bot API lives unless a config names a local Bot API server.
 TELEGRAM_RETRY_POLICY	constant	@spy4x/integrations/telegram	Default retry policy: 3 attempts, 1s doubling, at most 30s per wait (Telegram's `retry_after` on a 429 is honoured up to that), 60s for the whole call, +/-20% jitter.
@@ -2656,4 +2687,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 f970442a8c33695569dc05dc0404ccbff8d3d13028ceafe017f25036345aa1bb
+# export surface: sha256 4f9faca71f6c1566e37de7f118b444850f890637cb366c1c4ed2827b43de2205

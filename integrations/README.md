@@ -17,7 +17,7 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 
 - [`@spy4x/integrations`](mod.ts): Outbound integration clients and inbound webhook verification.
   It leaves out the Web Push modules (`push`, `push-file-store`, `push-reminders`), which load
-  `@negrel/webpush` and a file store, and `telegram`: import those by their own path.
+  `@negrel/webpush` and a file store, `telegram` and `slack`: import those by their own path.
 - [`@spy4x/integrations/webhooks`](webhooks.ts): Inbound webhook verification.
 - [`@spy4x/integrations/ntfy`](ntfy.ts): Ntfy push client — failure-only, retrying, header-safe.
 - [`@spy4x/integrations/healthchecks`](healthchecks.ts): Healthchecks.io dead-man's-switch client.
@@ -36,6 +36,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/integrations/push-file-store`](push-file-store.ts): A push subscription store for an app with no database.
 - [`@spy4x/integrations/push-reminders`](push-reminders.ts): The glue between a reminder runner and a Web Push sender.
 - [`@spy4x/integrations/telegram`](telegram.ts): Telegram bots.
+- [`@spy4x/integrations/slack`](slack.ts): Slack apps: install with OAuth v2, post as the bot,
+  verify Slack's signed requests, and read button presses and uninstall events.
 - [`@spy4x/integrations/llm`](llm.ts): A JSON chat client for any OpenAI-compatible model API.
 - [`@spy4x/integrations/exchange-rates`](exchange-rates.ts): Daily exchange rates from Frankfurter, exchangerate-api.com and CoinGecko behind one interface, `ExchangeRateSource`, and `withFallback`, which asks the next source only for the quotes the sources before it lacked.
 - [`@spy4x/integrations/victorialogs`](victorialogs.ts): VictoriaLogs: read the log lines a LogsQL

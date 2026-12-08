@@ -21,6 +21,7 @@
     "./push-file-store": "./push-file-store.ts",
     "./push-reminders": "./push-reminders.ts",
     "./telegram": "./telegram.ts",
+    "./slack": "./slack.ts",
     "./llm": "./llm.ts",
     "./exchange-rates": "./exchange-rates.ts",
     "./victorialogs": "./victorialogs.ts",
