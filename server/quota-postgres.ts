@@ -1,6 +1,6 @@
 /**
- * The Postgres {@link QuotaStore}: the counters of `@spy4x/server/quota`'s meter in one table, shared
- * by every server instance on the database and kept across a restart.
+ * The Postgres {@link QuotaStore}: the counters of `@spy4x/server/quota`'s meter in one table,
+ * shared by every server instance on the database and kept across a restart.
  *
  * The table, with these exact column names (`period` holds `QuotaKey.window`, a reserved word in
  * SQL):
@@ -84,9 +84,10 @@ function readUsed(rows: unknown[][]): number | undefined {
 }
 
 /**
- * Builds a `QuotaStore` over the counters table the module doc shows. Throws a `TypeError` for a table or schema name that is not a plain lower-case
- * identifier, or that the client's column transform would rewrite. A counter the database returns
- * that is not a safe non-negative integer rejects the call with a `TypeError`.
+ * Builds a `QuotaStore` over the counters table the module doc shows. Throws a `TypeError` for a
+ * table or schema name that is not a plain lower-case identifier, or that the client's column
+ * transform would rewrite. A counter the database returns that is not a safe non-negative integer
+ * rejects the call with a `TypeError`.
  */
 export function createPostgresQuotaStore(options: PostgresQuotaStoreOptions): QuotaStore {
   const { sql } = options

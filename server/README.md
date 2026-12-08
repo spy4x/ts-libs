@@ -58,7 +58,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/server/crypto`](crypto.ts): AES-256-GCM at-rest encryption for secrets (OAuth tokens, provider API keys).
 - [`@spy4x/server/user-secrets`](user-secrets.ts): BYOK (bring-your-own-key) secret store.
 - [`@spy4x/server/quota`](quota.ts): Usage quota metering — a countable budget per principal over a long window, decremented by units of business work (one analysis, one export, one document).
-- [`@spy4x/server/quota/postgres`](quota-postgres.ts): The Postgres `QuotaStore`: the meter's counters in one table, one statement per call.
+- [`@spy4x/server/quota/postgres`](quota-postgres.ts): The Postgres `QuotaStore`: the meter's
+  counters in one table, one statement per call.
 - [`@spy4x/server/db`](db/index.ts): The Postgres and SQLite layers, plus the migration runner they share.
 - [`@spy4x/server/db/migrate`](db/migrate.ts): The migration runner both adapters share.
 - [`@spy4x/server/db/postgres`](db/postgres.ts): Postgres pool tuning.

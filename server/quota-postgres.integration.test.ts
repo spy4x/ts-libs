@@ -25,7 +25,7 @@ interface Database {
   close(): Promise<void>
 }
 
-/** A pool on a fresh schema with the documented table. `close` ends the pool and drops the schema. */
+/** A pool on a fresh schema holding the documented table. `close` ends it and drops the schema. */
 async function openDatabase(): Promise<Database> {
   const settings = postgresSettings()
   await requireReachable(settings.address)
@@ -108,7 +108,7 @@ describe("Postgres quota store", () => {
     }
   })
 
-  it("refuses a reservation on a missing key larger than the limit and creates no row", async () => {
+  it("refuses a count above the limit on a missing key and creates no row", async () => {
     const db = await openDatabase()
     try {
       expect(await db.store.reserve(KEY, 11, 10)).toEqual({ granted: false, used: 0 })
@@ -128,7 +128,7 @@ describe("Postgres quota store", () => {
     }
   })
 
-  it("refuses a reservation that would pass the limit and leaves the counter unchanged", async () => {
+  it("refuses a reservation past the limit and leaves the counter unchanged", async () => {
     const db = await openDatabase()
     try {
       await db.store.increment(KEY, 7)
@@ -152,7 +152,7 @@ describe("Postgres quota store", () => {
     }
   })
 
-  it("releases down to the difference, stops at zero, and creates no row for a missing key", async () => {
+  it("releases to the difference, stops at zero, creates no row for a missing key", async () => {
     const db = await openDatabase()
     try {
       await db.store.increment(KEY, 5)

@@ -56,7 +56,7 @@ describe("createPostgresQuotaStore", () => {
     expect(() => createPostgresQuotaStore({ sql, table: "quota" })).toThrow(/transform\.column\.to/)
   })
 
-  it("throws a TypeError when the driver returns a used value that is not a safe count", async () => {
+  it("throws a TypeError when the driver's used value is not a safe count", async () => {
     for (const used of ["1.5", "-1", "abc", "9007199254740993", null]) {
       const store = createPostgresQuotaStore({ sql: answering([[used]]), table: "quota" })
       await expect(store.read(KEY)).rejects.toThrow(TypeError)
