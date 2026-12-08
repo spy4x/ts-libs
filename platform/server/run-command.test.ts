@@ -165,6 +165,22 @@ describe("runCommand", () => {
     expect(seen.map((options) => options.killGroup)).toEqual([true, undefined])
   })
 
+  it("asks the spawner to clear the environment only when clearEnv is set", async () => {
+    const seen: SpawnOptions[] = []
+    const spawn: CommandSpawner = (_command, options) => {
+      seen.push(options)
+      return { output: () => Promise.resolve({ success: true, code: 0, ...bytes("", "") }) }
+    }
+    await runCommand(["cat"], { spawn, clearEnv: true, env: { A: "1" } })
+    await runCommand(["cat"], { spawn, clearEnv: false, env: { A: "1" } })
+    await runCommand(["cat"], { spawn, env: { A: "1" } })
+    expect(seen.map(({ clearEnv, env }) => ({ clearEnv, env }))).toEqual([
+      { clearEnv: true, env: { A: "1" } },
+      { clearEnv: undefined, env: { A: "1" } },
+      { clearEnv: undefined, env: { A: "1" } },
+    ])
+  })
+
   it("passes stdin and the abort signal to the spawner when given", async () => {
     const seen: SpawnOptions[] = []
     const spawn: CommandSpawner = (_command, options) => {
@@ -276,6 +292,14 @@ describe("killGroup", () => {
     expect(spawned[0].signal).toBeUndefined()
     // The last SIGKILL reaches any member that ignored SIGTERM and closed its pipes.
     expect(kills).toEqual([[-42, "SIGTERM"], [-42, "SIGKILL"]])
+  })
+
+  it("clears the environment of the detached child on Deno when clearEnv is set", async () => {
+    const { spawned, run, finish } = fakeDeno([])
+    const pending = run(["tool"], { clearEnv: true, env: { A: "1" } })
+    finish()
+    await pending
+    expect(spawned[0]).toMatchObject({ clearEnv: true, env: { A: "1" }, detached: true })
   })
 
   it("sends SIGKILL to a group that ignores SIGTERM once the grace period ends", async () => {
@@ -398,6 +422,18 @@ describe("nodeSpawner", () => {
     const env = call.options.env as Record<string, string>
     expect(env.EXTRA).toBe("1")
     expect(env.PATH).toBe(Deno.env.get("PATH"))
+  })
+
+  it("gives the child exactly env, nothing inherited, when clearEnv is set", async () => {
+    const { calls, spawn } = fakeNode((child) => child.emit("close", 0, null))
+    await runCommand(["tool"], { spawn, clearEnv: true, env: { EXTRA: "1" } })
+    expect(calls[0].options.env).toEqual({ EXTRA: "1" })
+  })
+
+  it("gives the child an empty environment when clearEnv is set without env", async () => {
+    const { calls, spawn } = fakeNode((child) => child.emit("close", 0, null))
+    await runCommand(["tool"], { spawn, clearEnv: true })
+    expect(calls[0].options.env).toEqual({})
   })
 
   it("gives the child no standard input by default", async () => {
