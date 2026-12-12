@@ -742,7 +742,7 @@ export function cyrillicToLatin(value: string): string {
 /** A query or a name, folded and split into words. */
 interface Prepared {
   words: string[]
-  /** The words joined with nothing between them. */
+  /** The original words joined, before adding the joined form as a word for matching. */
   compact: string
 }
 
@@ -766,7 +766,7 @@ function latinOf(prepared: Prepared): Prepared | undefined {
   if (!/[а-яґєі]/.test(prepared.compact)) return undefined
   // `ь` and `ъ` have no Latin spelling, so a word of only those letters disappears.
   const words = prepared.words.map(cyrillicToLatin).filter(Boolean)
-  return { words, compact: words.join("") }
+  return { words, compact: cyrillicToLatin(prepared.compact) }
 }
 
 /** A name ready to match: `"DatePicker"` gives the words `date`, `picker` and `datepicker`. */
