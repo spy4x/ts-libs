@@ -66,6 +66,7 @@
     "./universal/honeypot": "./universal/honeypot.ts",
     "./universal/i18n": "./universal/i18n.ts",
     "./universal/ical-tasks-view": "./universal/ical-tasks-view.ts",
+    "./universal/image-size": "./universal/image-size.ts",
     "./universal/is-record": "./universal/is-record.ts",
     "./universal/key-value-store": "./universal/key-value-store.ts",
     "./universal/markdown": "./universal/markdown.ts",
