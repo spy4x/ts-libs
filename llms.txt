@@ -2623,7 +2623,7 @@ todayInTz	function	@spy4x/time/tz	`YYYY-MM-DD` for today in `tz`.
 tzOffsetMinutes	function	@spy4x/time/tz	Minutes east of UTC for `tz` at the instant `instant`.
 validTimeZoneOr	function	@spy4x/time/tz	`tz` when it is a real IANA zone, `fallback` otherwise.
 zoneCity	function	@spy4x/time/tz	The last path segment of an IANA zone name with underscores as spaces: `America/New_York` is `New York`, `Asia/Ho_Chi_Minh` is `Ho Chi Minh`, `UTC` is `UTC`.
-zoneLabel	function	@spy4x/time/tz	A zone as a person reads it, with the offset it has at `at`: `Berlin, Europe · GMT+2`.
+zoneLabel	function	@spy4x/time/tz	A zone as a person reads it, with the offset it has at `at`: `"Berlin, Europe\u00a0· GMT+2"`.
 zoneOffsetLabel	function	@spy4x/time/tz	The offset of `tz` at `at` as `UTC+7`, `UTC-4`, `UTC+5:30` or `UTC+0`.
 zonedDateTime	function	@spy4x/time/tz	The instant at which `tz`'s wall clock reads `date` + `time`.
 @spy4x/validation	module	@spy4x/validation	`@spy4x/validation` — arktype parsing and form-validation state, framework-agnostic.
@@ -2659,4 +2659,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 19e1d87e46f950abfbfe2223a9d962a5f8a7e6e196099a13afc0eb6013a9964d
+# export surface: sha256 28549e7140fc2357203893be69d5a73658b9d8bfed56b86d7e25999f4fc06b5d
