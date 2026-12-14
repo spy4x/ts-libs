@@ -310,9 +310,8 @@ const FIRST_PAYMENT_PAGES = 20
 
 const creditBalanceRequestSchema = type({
   customerId: STRIPE_ID,
-  amount: type("number.integer > 0").narrow((amount, ctx) =>
-    Number.isSafeInteger(amount) || ctx.mustBe("a safe integer")
-  ),
+  // A positive safe integer: 9007199254740991 is Number.MAX_SAFE_INTEGER.
+  amount: "0 < number.integer <= 9007199254740991",
   currency: /^[A-Za-z]{3}$/,
   "description?": "0 < string <= 350",
   idempotencyKey: IDEMPOTENCY_KEY,
