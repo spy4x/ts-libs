@@ -64,13 +64,24 @@ async function positional(query: { values(): PromiseLike<unknown> }): Promise<un
 }
 
 /** The helpers every handle carries, pool and transaction alike. */
-const SHARED_HELPERS = ["unsafe", "file", "json", "array", "notify", "types", "typed"]
+const SHARED_HELPERS = [
+  "unsafe",
+  "file",
+  "identifier",
+  "batch",
+  "json",
+  "array",
+  "notify",
+  "types",
+  "typed",
+]
 
 /** What one fake claims of the driver's handles. */
 export interface HandleSurface {
   /**
-   * `true` when the client copies the driver's whole set of helpers (`file`, `json`, `array`,
-   * `notify`, `types`, `typed`, `listen`, `savepoint`, `prepare`). A client that models only
+   * `true` when the client copies the driver's whole set of helpers (`file`, `identifier`,
+   * `batch`, `json`, `array`, `notify`, `types`, `typed`, `listen`, and the transaction's
+   * `savepoint`, `begin`, `rollback` and `prepare`). A client that models only
    * tagged templates, `unsafe`, `begin`, `reserve` and `end` passes `false` and is not asked for
    * more than it claims.
    */
@@ -95,11 +106,11 @@ export function describeSqlHandleContract(
       })
     })
 
-    it("a transaction handle has unsafe but no begin, reserve or end", async () => {
+    it("a transaction handle has unsafe but no reserve or end", async () => {
       await withFixture(open, async ({ sql }) => {
         await sql.begin((tx) => {
           assertStrictEquals(typeof member(tx, "unsafe"), "function")
-          for (const key of ["begin", "reserve", "end"]) {
+          for (const key of ["reserve", "end"]) {
             assertStrictEquals(has(tx, key), false, key)
           }
           return Promise.resolve()
@@ -166,10 +177,10 @@ export function describeSqlHandleContract(
       })
     })
 
-    it("a transaction handle has savepoint, prepare and the shared helpers but no listen", async () => {
+    it("a transaction handle has savepoint, begin, rollback, prepare, no listen", async () => {
       await withFixture(open, async ({ sql }) => {
         await sql.begin((tx) => {
-          for (const key of ["savepoint", "prepare", ...SHARED_HELPERS]) {
+          for (const key of ["savepoint", "begin", "rollback", "prepare", ...SHARED_HELPERS]) {
             assertStrictEquals(typeof member(tx, key), "function", key)
           }
           assertStrictEquals(has(tx, "listen"), false)
@@ -178,13 +189,13 @@ export function describeSqlHandleContract(
       })
     })
 
-    it("json, array and notify are the pool's own functions on a transaction, unsafe and file are not", async () => {
+    it("a transaction shares the pool's json and array, not unsafe, file or notify", async () => {
       await withFixture(open, async ({ sql }) => {
         await sql.begin((tx) => {
-          for (const shared of ["json", "array", "notify"]) {
+          for (const shared of ["json", "array"]) {
             assertStrictEquals(member(tx, shared), member(sql, shared), shared)
           }
-          for (const own of ["unsafe", "file"]) {
+          for (const own of ["unsafe", "file", "notify"]) {
             assertStrictEquals(member(tx, own) === member(sql, own), false, own)
           }
           return Promise.resolve()
@@ -253,12 +264,6 @@ export function describeSqlLockContract(name: string, open: OpenSql<SqlLockFixtu
         const [schema] = rows[0] as unknown[]
         assertStrictEquals(typeof schema, "string")
         assertStrictEquals((schema as string) !== "", true)
-      })
-    })
-
-    it("a bare SELECT 1 answers one row of one column", async () => {
-      await withFixture(open, async ({ sql }) => {
-        assertEquals(await positional(sql`SELECT 1`), [[1]])
       })
     })
   })

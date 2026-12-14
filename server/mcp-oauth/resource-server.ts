@@ -64,6 +64,16 @@ export interface VerifiedAccessToken {
   scope: string
   /** Epoch milliseconds when the token stops working. */
   expiresAt: number
+  /**
+   * The grant the token was minted from, the id `listGrants` and `revokeGrant` use. Always set by
+   * {@link createAccessTokenVerifier}; optional only so a verifier written before it still fits.
+   */
+  grantId?: string
+  /**
+   * Whose grant it is: the subject the app's `approveSubject` returned at approval. Unset when the
+   * app sets no `approveSubject`, as a single-user server does.
+   */
+  subject?: string
 }
 
 /** Looks up an access token. */
@@ -90,6 +100,8 @@ export function createAccessTokenVerifier(
         resource: record.resource,
         scope: record.scope,
         expiresAt: record.expiresAt,
+        grantId: record.grantId,
+        ...(record.subject === undefined ? {} : { subject: record.subject }),
       }
     },
   }

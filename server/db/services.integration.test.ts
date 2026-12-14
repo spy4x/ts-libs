@@ -308,7 +308,7 @@ async function withSchema(
 }
 
 /**
- * The own keys of a `postgres@3.4.7` transaction handle.
+ * The own keys of a `postgres@4.2.0` transaction handle.
  *
  * The same list is written down in `services.test.ts`, where the fake has to match it.
  * Keeping it in both files is deliberate: this one is measured against the driver, so a
@@ -317,13 +317,17 @@ async function withSchema(
  */
 const TRANSACTION_HANDLE_KEYS: string[] = [
   "array",
+  "batch",
+  "begin",
   "file",
+  "identifier",
   "json",
   "length",
   "name",
   "notify",
   "prepare",
   "prototype",
+  "rollback",
   "savepoint",
   "types",
   "typed",
@@ -331,19 +335,18 @@ const TRANSACTION_HANDLE_KEYS: string[] = [
 ]
 
 describe("DbServiceBase against a real server", () => {
-  it("gives a transaction callback a handle with no begin, reserve or listen", async () => {
-    // What `services.test.ts`'s fake has to copy. `postgres` assigns `begin`, `reserve`
-    // and `listen` to the root client alone (`src/index.js:69-82`), and `scope` builds the
-    // handle with `Sql(handler)` plus `savepoint` and `prepare` (`src/index.js:251-254`).
-    // The fake used to offer `begin` and `reserve` here, which is how two call forms
-    // nobody can write reached the documentation.
+  it("gives a transaction callback a handle with no reserve or listen", async () => {
+    // What `services.test.ts`'s fake has to copy. `postgres@4.2.0` assigns `reserve` and
+    // `listen` to the root client alone, and `scope` builds the handle with `Sql(handler)`
+    // plus `savepoint`, `begin` (a savepoint too), `rollback` and `prepare`
+    // (`src/index.js:269-289`).
     await withSchema({ max: 1 }, async (sql) => {
       let keys: string[] = []
       let callable: string[] = []
       await sql.begin((tx) => {
         const handle = tx as unknown as Record<string, unknown>
         keys = [...Reflect.ownKeys(tx as unknown as object)].map(String).sort()
-        callable = ["begin", "reserve", "listen"].filter(
+        callable = ["reserve", "listen"].filter(
           (name) => typeof handle[name] === "function",
         )
         return Promise.resolve()
@@ -494,7 +497,7 @@ describe("DbServiceBase against a real server", () => {
   it("hands back what a call returns untouched, so the driver still recognises it", async () => {
     // The other side of wrapping everything a *read* hands out. A value a *call* returns
     // must not be wrapped: the driver recognises what it is given back by class — a
-    // fragment, a `Parameter` from `json` or `array`, an `Identifier`, a `Query` — and a
+    // fragment, a `Parameter` from `json`, an `Identifier`, a `Query` — and a
     // wrapper would not be that class, so nested fragments would stop composing. It also
     // has to stay a real query object, with the five methods a caller reaches for.
     await withSchema({ max: 1 }, async (sql, schema) => {
@@ -513,7 +516,7 @@ describe("DbServiceBase against a real server", () => {
         // The value helpers, each recognised by its class on the way back in.
         const asJson = await q`SELECT ${q.json({ a: 1 })}::jsonb AS v`
         assertEquals(asJson[0].v, { a: 1 })
-        const asArray = await q`SELECT ${q.array([1, 2, 3])}::int[] AS v`
+        const asArray = await q`SELECT ${[1, 2, 3]}::int[] AS v`
         assertEquals(asArray[0].v, [1, 2, 3])
         const byIdentifier = await q`SELECT id FROM ${q(schema)}.${q("note")} ORDER BY id`
         assertEquals(byIdentifier.map((row: { id: number }) => row.id), [1, 2])
@@ -694,6 +697,35 @@ describe("DbServiceBase against a real server", () => {
           await sp`INSERT INTO ${sp(schema)}.note (id, body) VALUES (1, 'inside')`
         })
         await tx.insert(schema, 2, "after the savepoint")
+      })
+
+      assertExists(raw)
+      assertThrows(
+        () => raw`INSERT INTO ${raw(schema)}.note (id, body) VALUES (3, 'kept')`,
+        PostgresScopeEndedError,
+      )
+      assertEquals(await service.ids(schema), [1, 2])
+    })
+  })
+
+  it("retires a handle taken from the transaction handle's own begin when it returns", async () => {
+    // In `postgres@4.2.0` a transaction handle has a `begin` of its own, which opens a savepoint
+    // and hands its callback the driver's own handle, the same way `savepoint` does.
+    await withSchema({ max: 1 }, async (sql, schema) => {
+      const service = new NoteService({ sql })
+
+      // deno-lint-ignore no-explicit-any
+      let raw: any
+      await service.begin(async (tx) => {
+        // deno-lint-ignore no-explicit-any
+        const q = tx.executor() as any
+        await q.begin(async (inside: unknown) => {
+          raw = inside
+          // deno-lint-ignore no-explicit-any
+          const sp = inside as any
+          await sp`INSERT INTO ${sp(schema)}.note (id, body) VALUES (1, 'inside')`
+        })
+        await tx.insert(schema, 2, "after the nested begin")
       })
 
       assertExists(raw)
@@ -904,4 +936,70 @@ describe("DbServiceBase against a real server", () => {
       })
     })
   }
+})
+
+/** Queries queued on the two connections of a `max: 2` pool before the transaction starts. */
+const BURST_QUERIES = 200
+
+describe("DbServiceBase.begin on a busy pool", () => {
+  // https://github.com/spy4x/ts-libs/issues/1127: postgres.js 3 could reject a `BEGIN` that
+  // arrived behind queued queries with `UNSAFE_TRANSACTION` and still hand the connection
+  // back to the pool with its transaction open, so a later write on it was answered and lost.
+  // In 3.4.7 that happened to the `BEGIN` that filled a connection's pipeline to 100 queries
+  // (`max_pipeline`), which with two connections is the 201st query: it then never reserved
+  // the connection, so its answer was taken for a stray `BEGIN`.
+  it("commits a transaction that starts behind 200 queued queries", async () => {
+    const settings = postgresSettings()
+    await requireReachable(settings.address)
+    const schema = uniqueIdentifier("it_services")
+    // A connection of its own: it reads what the pool committed, and it cleans up after a pool
+    // whose connection may still hold a transaction and a lock on `note`.
+    const observer = postgres({
+      host: settings.connection.host,
+      port: settings.connection.port,
+      user: settings.connection.user,
+      pass: settings.connection.password,
+      db: settings.connection.database,
+      max: 1,
+    })
+    const sql = createSql({ connection: settings.connection, applicationName: schema, max: 2 })
+    try {
+      await observer`SET client_min_messages = warning`
+      await observer`CREATE SCHEMA ${observer(schema)}`
+      await observer`CREATE TABLE ${observer(schema)}.note (id integer PRIMARY KEY, body text)`
+      const service = new NoteService({ sql })
+      // Both connections open first, so the burst is spread over both of them.
+      await Promise.all([sql`SELECT pg_sleep(0.1)`, sql`SELECT pg_sleep(0.1)`])
+      // A query is sent only once it is awaited or executed, so each is executed here:
+      // the `BEGIN` below then queues behind all of them.
+      const burst = Array.from(
+        { length: BURST_QUERIES },
+        () => sql`SELECT pg_sleep(0)`.execute(),
+      )
+      const outcome = await service
+        .begin((tx) => tx.insert(schema, 1, "written behind a burst"))
+        .then(() => "committed", (error: unknown) => error)
+      await Promise.all(burst)
+
+      const open = await observer<{ pid: number }[]>`
+        SELECT pid FROM pg_stat_activity
+        WHERE application_name = ${schema} AND state = 'idle in transaction'
+      `
+      const rows = await observer<{ id: number }[]>`SELECT id FROM ${observer(schema)}.note`
+
+      assertEquals(
+        {
+          outcome: outcome instanceof Error ? outcome.message : outcome,
+          idleInTransaction: open.length,
+          committedIds: rows.map((row) => row.id),
+        },
+        { outcome: "committed", idleInTransaction: 0, committedIds: [1] },
+      )
+    } finally {
+      // Ending the pool closes a connection left in a transaction, so the drop cannot wait on it.
+      await sql.end({ timeout: 5 })
+      await observer`DROP SCHEMA IF EXISTS ${observer(schema)} CASCADE`
+      await observer.end()
+    }
+  })
 })

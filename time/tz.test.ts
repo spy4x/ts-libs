@@ -921,19 +921,28 @@ describe("zoneLabel", () => {
   const summer = new Date("2026-07-15T12:00:00Z")
 
   it("names the city, its area and the offset at the given instant", () => {
-    expect(zoneLabel("Europe/Berlin", summer)).toBe("Berlin, Europe · GMT+2")
-    expect(zoneLabel("Europe/Berlin", winter)).toBe("Berlin, Europe · GMT+1")
+    expect(zoneLabel("Europe/Berlin", summer)).toBe("Berlin, Europe\u00a0· GMT+2")
+    expect(zoneLabel("Europe/Berlin", winter)).toBe("Berlin, Europe\u00a0· GMT+1")
     expect(zoneLabel("America/Argentina/Buenos_Aires", winter)).toBe(
-      "Buenos Aires, America · GMT-3",
+      "Buenos Aires, America\u00a0· GMT-3",
     )
   })
 
   it("leaves the area out of a slash-less zone", () => {
-    expect(zoneLabel("UTC", winter)).toBe("UTC · GMT+0")
+    expect(zoneLabel("UTC", winter)).toBe("UTC\u00a0· GMT+0")
+  })
+
+  it("keeps the separator dot off a new line with a no-break space (#1147)", () => {
+    expect(zoneLabel("Europe/Berlin", summer)).toContain("Europe\u00a0· ")
+    expect(zoneLabel("Europe/Berlin", summer)).not.toContain(" · ")
+    expect(zoneLabel("UTC", winter)).toContain("UTC\u00a0· ")
+    expect(zoneLabel("UTC", winter)).not.toContain(" · ")
   })
 
   it("writes the offset against the requested word", () => {
-    expect(zoneLabel("Asia/Kolkata", winter, { prefix: "UTC" })).toBe("Kolkata, Asia · UTC+5:30")
+    expect(zoneLabel("Asia/Kolkata", winter, { prefix: "UTC" })).toBe(
+      "Kolkata, Asia\u00a0· UTC+5:30",
+    )
   })
 
   it("lets the caller join the parts in its own order", () => {

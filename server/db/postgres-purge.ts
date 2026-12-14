@@ -18,7 +18,7 @@
  */
 
 import { assertStableIdentifier, expectRowShape } from "./postgres-migrate.ts"
-import type { Sql } from "./ports.ts"
+import type { Sql, Transaction } from "./ports.ts"
 
 /** The environment variable that names the deployment. */
 export const ENV_NAME = "ENV"
@@ -57,8 +57,8 @@ export interface PurgeResult {
 
 /** Options for {@link purgeDatabase}. */
 export interface PurgeOptions {
-  /** Client to drop through. */
-  sql: Sql
+  /** Client to drop through: the pool, a transaction handle or a reserved connection. */
+  sql: Sql | Transaction
   /** Environment record, read for {@link ENV_NAME}. Defaults to an empty record. */
   environment?: Record<string, string | undefined>
   /** Command-line arguments, checked for {@link PROD_FLAG}. Defaults to none. */

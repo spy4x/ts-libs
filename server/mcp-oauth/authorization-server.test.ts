@@ -7,6 +7,7 @@ import { randomBase64Url, sha256Hex } from "@spy4x/platform/tokens"
 import { createApprovalCode } from "./approval-code.ts"
 import {
   type AuthorizationServerOptions,
+  type ConsentDetails,
   createAuthorizationServer,
   defaultConsentPage,
   OWNER_PASSWORD_FIELD,
@@ -19,7 +20,7 @@ import {
 import type { ClientMetadataSource } from "./client-metadata.ts"
 import { KvOAuthStore } from "./kv-store.ts"
 import { MemoryOAuthStore } from "./memory-store.ts"
-import { OAuthStoreContentionError } from "./model.ts"
+import { type CodeRecord, OAuthStoreContentionError } from "./model.ts"
 import { CLAUDE_REDIRECT_URI } from "./redirect-uri.ts"
 import { createResourceServer, type ResourceGuardEnv } from "./resource-server.ts"
 
@@ -1477,6 +1478,215 @@ describe("createAuthorizationServer", () => {
     })
   })
 
+  describe("binds an app subject to the grant", () => {
+    /** A server whose `approveSubject` answers `answer` and records every call. */
+    function withSubject(
+      answer: () => string | Response,
+      overrides: Partial<AuthorizationServerOptions> = {},
+    ) {
+      const calls: { consent: ConsentDetails; form: URLSearchParams }[] = []
+      const t = setup({
+        approveSubject: (_c, consent, form) => {
+          calls.push({ consent, form })
+          return answer()
+        },
+        ...overrides,
+      })
+      const codes: CodeRecord[] = []
+      const saveCode = t.store.saveCode.bind(t.store)
+      t.store.saveCode = (key, record) => {
+        codes.push(record)
+        return saveCode(key, record)
+      }
+      return { ...t, calls, codes }
+    }
+
+    async function signIn(t: ReturnType<typeof setup>) {
+      const code = (await t.approve()).searchParams.get("code")!
+      return await (await t.redeem(code)).json()
+    }
+
+    function refresh(t: ReturnType<typeof setup>, refreshToken: string) {
+      return t.token({
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+        client_id: CLAUDE,
+      })
+    }
+
+    it("without approveSubject, issues tokens with no subject and names the grant", async () => {
+      const t = setup()
+      const tokens = await signIn(t)
+      const [grant] = await t.store.listGrants()
+      expect(grant).not.toHaveProperty("subject")
+      const verified = await t.server.verifier.verify(tokens.access_token)
+      expect(verified?.grantId).toBe(grant.grantId)
+      expect(verified).not.toHaveProperty("subject")
+    })
+
+    it("puts the subject on the code, both tokens, the grant and the verified token", async () => {
+      const t = withSubject(() => "s1")
+      const tokens = await signIn(t)
+      expect(t.codes.map((record) => record.subject)).toEqual(["s1"])
+      const [grant] = await t.store.listGrants()
+      expect(grant.subject).toBe("s1")
+      const access = await t.store.findAccessToken(await sha256Hex(tokens.access_token))
+      expect(access?.subject).toBe("s1")
+      const stored = await t.store.findRefreshToken(await sha256Hex(tokens.refresh_token))
+      expect(stored?.subject).toBe("s1")
+      const verified = await t.server.verifier.verify(tokens.access_token)
+      expect(verified).toMatchObject({ subject: "s1", grantId: grant.grantId })
+    })
+
+    it("keeps the subject and the grant id through two refresh rotations", async () => {
+      const t = withSubject(() => "s1")
+      const first = await signIn(t)
+      const grantId = (await t.server.verifier.verify(first.access_token))?.grantId
+      const second = await (await refresh(t, first.refresh_token)).json()
+      const third = await (await refresh(t, second.refresh_token)).json()
+      const verified = await t.server.verifier.verify(third.access_token)
+      expect(verified).toMatchObject({ subject: "s1", grantId })
+      const stored = await t.store.findRefreshToken(await sha256Hex(third.refresh_token))
+      expect(stored?.subject).toBe("s1")
+    })
+
+    it("sends approveSubject's Response as it is, issues no code, keeps the consent", async () => {
+      const answers = [new Response("Pick a group.", { status: 422 }), "s1"]
+      const t = withSubject(() => answers.shift()!)
+      const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      const refused = await t.postConsent({ consent_id: id, decision: "approve" })
+      expect(refused.status).toBe(422)
+      expect(await refused.text()).toBe("Pick a group.")
+      expect(t.codes).toEqual([])
+      expect(await t.store.listGrants()).toEqual([])
+      const retried = await t.postConsent({ consent_id: id, decision: "approve" })
+      expect(retried.status).toBe(302)
+      expect(new URL(retried.headers.get("location")!).searchParams.has("code")).toBe(true)
+    })
+
+    it("issues no code and spends the consent when approveSubject throws", async () => {
+      const t = withSubject(() => {
+        throw new Error("the grant row could not be written")
+      })
+      const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      const failed = await t.postConsent({ consent_id: id, decision: "approve" })
+      expect(failed.status).toBe(500)
+      expect(failed.headers.has("location")).toBe(false)
+      expect(t.codes).toEqual([])
+      expect(await t.store.listGrants()).toEqual([])
+      expect((await t.postConsent({ consent_id: id, decision: "approve" })).status).toBe(400)
+    })
+
+    it("issues no code when approveSubject returns an empty subject", async () => {
+      const t = withSubject(() => "")
+      const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      expect((await t.postConsent({ consent_id: id, decision: "approve" })).status).toBe(500)
+      expect(t.codes).toEqual([])
+    })
+
+    it("does not call approveSubject on a denial", async () => {
+      const t = withSubject(() => "s1")
+      const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      const denied = await t.postConsent({ consent_id: id, decision: "deny" })
+      expect(denied.status).toBe(302)
+      const callback = new URL(denied.headers.get("location")!)
+      expect(callback.searchParams.get("error")).toBe("access_denied")
+      expect(t.calls).toEqual([])
+    })
+
+    it("does not call approveSubject when an earlier check of the approval fails", async () => {
+      const t = withSubject(() => "s1", { ownerPassword })
+      const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      const approval = { consent_id: id, decision: "approve", [OWNER_PASSWORD_FIELD]: "wrong" }
+      const crossSite = { origin: "https://evil.example", "sec-fetch-site": "cross-site" }
+      expect((await t.postConsent(approval, crossSite)).status).toBe(403)
+      expect((await t.postConsent({ ...approval, consent_id: "unknown" })).status).toBe(400)
+      expect((await t.postConsent(approval)).status).toBe(403)
+      expect(t.calls).toEqual([])
+      const right = { ...approval, [OWNER_PASSWORD_FIELD]: OWNER_PASSWORD }
+      expect((await t.postConsent(right)).status).toBe(302)
+      expect((await t.postConsent(right)).status).toBe(400)
+      expect(t.calls).toHaveLength(1)
+    })
+
+    it("refuses a form over 4 KiB or repeating a field before approveSubject", async () => {
+      const t = withSubject(() => "s1")
+      const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      const approval = { consent_id: id, decision: "approve" }
+      const large = await t.postConsent({ ...approval, group: "g".repeat(4 * 1024) })
+      expect(large.status).toBe(400)
+      const repeated = await t.app.request(`${ISSUER}/authorize`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "remote-user": "owner",
+          origin: ISSUER,
+          "sec-fetch-site": "same-origin",
+        },
+        body: `consent_id=${id}&decision=approve&group=g1&group=g2`,
+      })
+      expect(repeated.status).toBe(400)
+      expect(t.calls).toEqual([])
+      expect((await t.postConsent(approval)).status).toBe(302)
+    })
+
+    it("hands approveSubject the consent and the app's form fields, not the password", async () => {
+      const t = withSubject(() => "s1", { ownerPassword })
+      const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      const approved = await t.postConsent({
+        consent_id: id,
+        decision: "approve",
+        group: "g7",
+        access: "read",
+        [OWNER_PASSWORD_FIELD]: OWNER_PASSWORD,
+      })
+      expect(approved.status).toBe(302)
+      const [{ consent, form }] = t.calls
+      expect(consent).toMatchObject({ consentId: id, clientId: CLAUDE, resource: RESOURCE })
+      expect(form.get("group")).toBe("g7")
+      expect(form.get("access")).toBe("read")
+      expect(form.has(OWNER_PASSWORD_FIELD)).toBe(false)
+    })
+  })
+
+  describe("lets confirmOwner answer for itself", () => {
+    const signInFirst = () => new Response(null, { status: 303, headers: { location: "/sign-in" } })
+
+    it("sends its Response as it is on the consent page", async () => {
+      const t = setup({ confirmOwner: signInFirst })
+      const page = await t.getAuthorize(await t.authorizeParams())
+      expect(page.status).toBe(303)
+      expect(page.headers.get("location")).toBe("/sign-in")
+    })
+
+    it("sends its Response on the approval, with no code and no approveSubject call", async () => {
+      let signedIn = true
+      const calls: string[] = []
+      const t = setup({
+        confirmOwner: () => signedIn || signInFirst(),
+        approveSubject: () => {
+          calls.push("approveSubject")
+          return "s1"
+        },
+      })
+      const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      signedIn = false
+      const refused = await t.postConsent({ consent_id: id, decision: "approve" })
+      expect(refused.status).toBe(303)
+      expect(refused.headers.get("location")).toBe("/sign-in")
+      expect(calls).toEqual([])
+      signedIn = true
+      expect((await t.postConsent({ consent_id: id, decision: "approve" })).status).toBe(302)
+    })
+
+    it("answers 403 when it returns false", async () => {
+      const t = setup({ confirmOwner: () => false })
+      const page = await t.getAuthorize(await t.authorizeParams())
+      expect(page.status).toBe(403)
+      expect(await page.text()).toBe("Only the owner can approve access.")
+    })
+  })
+
   describe("configuration", () => {
     const base = {
       resources: [RESOURCE],
@@ -1568,6 +1778,93 @@ describe("createAuthorizationServer", () => {
         TypeError,
       )
     })
+  })
+})
+
+describe("one origin for the issuer and the resource, many people", () => {
+  it("signs a person in, binds their group's grant and shows it to the guard", async () => {
+    const origin = "https://app.example.com"
+    const resource = `${origin}/api/v1/mcp`
+    const as = createAuthorizationServer({
+      issuer: origin,
+      resources: [resource],
+      store: new MemoryOAuthStore(),
+      clients,
+      confirmOwner: (c) => {
+        if (c.req.header("cookie") === "session=person-1") return true
+        return c.redirect(`/sign-in?next=${encodeURIComponent(c.req.url)}`, 303)
+      },
+      renderConsent: (details) =>
+        defaultConsentPage(details).replace(
+          "<button",
+          `<select name="group"><option value="g1">Family</option></select><button`,
+        ),
+      approveSubject: (_c, _consent, form) =>
+        form.get("group") === "g1" ? "grant-row-1" : new Response("Pick a group.", { status: 422 }),
+    })
+    const rs = createResourceServer({ resource, issuer: origin, verifier: as.verifier })
+    const app = new Hono<ResourceGuardEnv>()
+    app.route("/", as.app)
+    app.get(rs.metadataPath, rs.metadataHandler)
+    app.use("/api/v1/mcp", rs.guard)
+    app.post("/api/v1/mcp", (c) => c.json({ subject: c.var.oauth.subject }))
+
+    const verifier = randomBase64Url(32)
+    const query = new URLSearchParams({
+      response_type: "code",
+      client_id: CLAUDE,
+      redirect_uri: CLAUDE_REDIRECT_URI,
+      code_challenge: await challengeOf(verifier),
+      code_challenge_method: "S256",
+      resource,
+    })
+    const authorizeUrl = `${origin}/authorize?${query}`
+    const anonymous = await app.request(authorizeUrl)
+    expect(anonymous.status).toBe(303)
+    expect(anonymous.headers.get("location")).toBe(
+      `/sign-in?next=${encodeURIComponent(authorizeUrl)}`,
+    )
+
+    const session = { cookie: "session=person-1" }
+    const page = await app.request(authorizeUrl, { headers: session })
+    const html = await page.text()
+    expect(html).toContain(`<select name="group">`)
+    const consentId = /name="consent_id" value="([^"]+)"/.exec(html)![1]
+    const approved = await app.request(`${origin}/authorize`, {
+      method: "POST",
+      headers: {
+        ...session,
+        "content-type": "application/x-www-form-urlencoded",
+        origin,
+        "sec-fetch-site": "same-origin",
+      },
+      body: new URLSearchParams({ consent_id: consentId, decision: "approve", group: "g1" }),
+    })
+    expect(approved.status).toBe(302)
+    const code = new URL(approved.headers.get("location")!).searchParams.get("code")!
+
+    const issued = await app.request(`${origin}/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        code_verifier: verifier,
+        client_id: CLAUDE,
+        redirect_uri: CLAUDE_REDIRECT_URI,
+        resource,
+      }),
+    })
+    const tokens = await issued.json()
+    expect(issued.status).toBe(200)
+    const metadata = await (await app.request(`${origin}${rs.metadataPath}`)).json()
+    expect(metadata.authorization_servers).toEqual([origin])
+    const called = await app.request(resource, {
+      method: "POST",
+      headers: { authorization: `Bearer ${tokens.access_token}` },
+    })
+    expect(called.status).toBe(200)
+    expect(await called.json()).toEqual({ subject: "grant-row-1" })
   })
 })
 

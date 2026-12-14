@@ -364,13 +364,60 @@ describe("redactor", () => {
     assertNotMatch(line, new RegExp(FAKE_TOKEN_WRONG))
   })
 
-  it("redacts a longer secret whole when a shorter one inside it comes first", () => {
-    const line = redactor(["abcd", "xxabcdyy"])("token xxabcdyy end")
-    assertEquals(line, `token ${REDACTED_TOKEN} end`)
+  it("covers partially overlapping secrets in either order (#1084)", () => {
+    const left = "abcde"
+    const right = "defg"
+    for (const secrets of [[left, right], [right, left]]) {
+      assertEquals(redactor(secrets)("token abcdefg end"), `token ${REDACTED_TOKEN} end`)
+    }
+    assertEquals(redactor(["defghi", left])("abcdefghi"), REDACTED_TOKEN)
+  })
+
+  it("covers nested matches even when they start at the same position", () => {
+    assertEquals(
+      redactor(["bcde", "abcdef", "abcd"])("token abcdef end"),
+      `token ${REDACTED_TOKEN} end`,
+    )
+  })
+
+  it("puts a chain of overlapping matches behind one marker", () => {
+    assertEquals(
+      redactor(["ghij", "abcd", "defg"])("before abcdefghij after"),
+      `before ${REDACTED_TOKEN} after`,
+    )
+  })
+
+  it("covers overlapping occurrences of the same secret", () => {
+    assertEquals(redactor(["ababa"])("abababa"), REDACTED_TOKEN)
+  })
+
+  it("keeps a separate marker for each adjacent occurrence", () => {
+    assertEquals(
+      redactor(["abcd", "wxyz"])("abcdabcdwxyz"),
+      REDACTED_TOKEN.repeat(3),
+    )
+  })
+
+  it("matches case-sensitive literal text, including punctuation and Unicode", () => {
+    assertEquals(redactor(["[é]."])("[é]. [É]. [é]x"), `${REDACTED_TOKEN} [É]. [é]x`)
+  })
+
+  it("redacts marker text in the input without rescanning inserted markers", () => {
+    assertEquals(
+      redactor(["REDACTED", "fake-credential", "N>tail"])("REDACTED fake-credentialtail"),
+      `${REDACTED_TOKEN} ${REDACTED_TOKEN}tail`,
+    )
   })
 })
 
 describe("formatLogLine", () => {
+  it("covers the full region of overlapping secrets in the formatted message", () => {
+    assertEquals(
+      formatLogLine("warn", "Auth failed: abcdefg", ["abcd", "defg"]),
+      `[WARN] Auth failed: ${REDACTED_TOKEN}`,
+    )
+  })
+
   it("prefixes the level in upper case and redacts the token", () => {
     const line = formatLogLine("warn", `Auth failed: Authorization="Bearer ${FAKE_TOKEN}"`, [
       FAKE_TOKEN,

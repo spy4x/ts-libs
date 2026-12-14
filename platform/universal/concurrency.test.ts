@@ -1,7 +1,7 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
-import { AsyncMutex } from "./concurrency.ts"
+import { AsyncMutex, InFlightLimit } from "./concurrency.ts"
 
 /** Wait for a condition the event loop has to reach, without assuming how many ticks that takes. */
 async function waitFor(condition: () => boolean, timeoutMs = 1000): Promise<void> {
@@ -109,4 +109,73 @@ describe("AsyncMutex", () => {
     expect(mutex.acquisitions).toBe(3)
     expect(done).toEqual([1, 2, 3])
   })
+})
+
+describe("InFlightLimit", () => {
+  it("returns a release function when the key and the total are free", () => {
+    const limit = new InFlightLimit({ perKey: 1, total: 2 })
+    const release = limit.tryEnter("a")
+    expect(release).toBeInstanceOf(Function)
+    expect(limit.holders("a")).toBe(1)
+    expect(limit.size).toBe(1)
+  })
+
+  it("refuses a key that already has perKey holders", () => {
+    const limit = new InFlightLimit({ perKey: 2, total: 5 })
+    limit.tryEnter("a")
+    limit.tryEnter("a")
+    expect(limit.tryEnter("a")).toBeNull()
+    expect(limit.holders("a")).toBe(2)
+  })
+
+  it("refuses a new key once other keys hold the total", () => {
+    const limit = new InFlightLimit({ perKey: 1, total: 2 })
+    limit.tryEnter("a")
+    limit.tryEnter("b")
+    expect(limit.tryEnter("c")).toBeNull()
+    expect(limit.holders("c")).toBe(0)
+    expect(limit.size).toBe(2)
+  })
+
+  it("frees one slot only when a release is called twice", () => {
+    const limit = new InFlightLimit({ perKey: 3, total: 3 })
+    const first = limit.tryEnter("a")!
+    limit.tryEnter("a")
+    first()
+    first()
+    expect(limit.size).toBe(1)
+    expect(limit.holders("a")).toBe(1)
+  })
+
+  it("keeps no entry for a key whose holders all released", () => {
+    const limit = new InFlightLimit({ perKey: 2, total: 2 })
+    const first = limit.tryEnter("a")!
+    const second = limit.tryEnter("a")!
+    expect(limit.keys).toBe(1)
+    first()
+    second()
+    expect(limit.holders("a")).toBe(0)
+    expect(limit.size).toBe(0)
+    expect(limit.keys).toBe(0)
+  })
+
+  it("admits a retry after a refused caller's slot is released", () => {
+    const limit = new InFlightLimit({ perKey: 1, total: 1 })
+    const release = limit.tryEnter("a")!
+    expect(limit.tryEnter("a")).toBeNull()
+    release()
+    expect(limit.tryEnter("a")).toBeInstanceOf(Function)
+  })
+
+  const invalid = [
+    { perKey: 0, total: 1 },
+    { perKey: -1, total: 1 },
+    { perKey: 1.5, total: 1 },
+    { perKey: 1, total: 0 },
+  ]
+  for (const options of invalid) {
+    it(`throws a RangeError for perKey ${options.perKey} and total ${options.total}`, () => {
+      expect(() => new InFlightLimit(options)).toThrow(RangeError)
+    })
+  }
 })

@@ -722,7 +722,7 @@ describe("the Postgres migration runner against a client with a custom value tra
   it("takeLock refuses a stringified lock flag instead of reporting a false lock conflict", async () => {
     // `.values()` sidesteps a column-name transform, but a client's
     // `transform.value.from` still runs on the value itself
-    // (`postgres@3.4.7/src/connection.js:505-509`). A client whose value transform
+    // (`postgres@4.2.0/src/connection.js:1015-1050`). A client whose value transform
     // stringifies every boolean — or a custom bool parser doing the same — turns
     // `locked: true` into `locked: "true"`, which `typeof locked !== "boolean"` catches
     // before it can be misread as `locked !== true` and reported as a lock conflict that
@@ -772,27 +772,16 @@ describe("the Postgres migration runner against a client built with fetch_types:
     // directly, the way a caller who wants a faster cold start or a pooler that does not
     // support the type lookup would build one.
     //
-    // On a pool with no idle connection yet, `sql.reserve()` needs to open a fresh one, and
-    // `postgres@3.4.7`'s `ReadyForQuery` only hands a freshly opened connection back to a
-    // pending `reserve()` through its `needsTypes` branch (`connection.js:539-541`, which
-    // clears `initial` and runs `fetchArrayTypes()`; that call's own completion is what
-    // falls through to `onopen()` and matches the pool's queued reserve request).
-    // `fetch_types: false` sets `needsTypes` to `false` (`connection.js:359`), so that
-    // branch never runs; the plain branch below it (`:545-548`) only re-executes a
-    // *non-reserve* `initial` and unconditionally clears `initial` regardless, so the
-    // reserve marker is dropped, `onopen()` is never called, and the new connection is
-    // never moved to `open` or matched to the waiting `reserve()` call. Reported upstream
-    // as porsager/postgres#1219; a proposed fix is open in #1220 and in no release.
-    // `withReservedLock` in `postgres-migrate.ts` works around it with a plain warm-up
-    // query before `reserve()`; see that method's doc comment for the fix itself.
+    // On a pool with no idle connection yet, `postgres@3`'s `sql.reserve()` never resolved
+    // on such a client (porsager/postgres#1219), and the runner sent a warm-up query before
+    // it. `postgres@4.2.0` fixed it and the warm-up is gone; this test keeps the hang from
+    // coming back.
     //
-    // **No query runs on `sql` before `runMigrations`.** `SET client_min_messages` used to
-    // be sent here as a plain query, which — like the fix's own warm-up query — opens a
-    // pooled connection and leaves it idle, so `reserve()` right after took the harmless
-    // synchronous path and the hang never had a chance to reproduce (measured: the test
-    // still passed at 79ms with the fix's `SELECT 1` removed). `client_min_messages` is
-    // set through the connection options instead, which the driver applies during startup
-    // rather than as a query this test would send.
+    // **No query runs on `sql` before `runMigrations`.** A plain query here would open a
+    // pooled connection and leave it idle, so `reserve()` right after would take an already
+    // open connection and the hang could not reproduce. `client_min_messages` is set through
+    // the connection options instead, which the driver applies during startup rather than
+    // as a query this test would send.
     const settings = postgresSettings()
     await requireReachable(settings.address)
 

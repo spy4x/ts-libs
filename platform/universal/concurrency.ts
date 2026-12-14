@@ -1,5 +1,6 @@
 /**
- * {@link AsyncMutex} — a fair async mutex for serialising async critical sections.
+ * {@link AsyncMutex}, a fair async mutex for serialising async critical sections, and
+ * {@link InFlightLimit}, a gate that refuses work past a per-key and a total cap.
  *
  * @module
  */
@@ -94,6 +95,86 @@ export class AsyncMutex {
       }
       this.#acquisitions++
       next.resolve(this.#releaser())
+    }
+  }
+}
+
+/** Caps of an {@link InFlightLimit}, both positive integers. */
+export interface InFlightLimitOptions {
+  /** Most holders one key may have at once. */
+  perKey: number
+  /** Most holders the instance may have at once, across all keys. */
+  total: number
+}
+
+/**
+ * A gate that refuses work past a per-key and a total cap, instead of queueing it.
+ *
+ * `tryEnter(key)` returns an idempotent release function, or `null` when the key already has
+ * `perKey` holders or the instance holds `total`. It never waits, so a refused caller can answer
+ * at once (an HTTP 429, say). A key's counter is dropped when its last holder releases.
+ *
+ * @example
+ * ```ts
+ * declare function preview(id: string): Promise<Response>
+ * const limit = new InFlightLimit({ perKey: 1, total: 4 })
+ * async function handle(id: string): Promise<Response> {
+ *   const release = limit.tryEnter(id)
+ *   if (!release) return new Response(null, { status: 429 })
+ *   try {
+ *     return await preview(id)
+ *   } finally {
+ *     release()
+ *   }
+ * }
+ * ```
+ */
+export class InFlightLimit {
+  readonly #perKey: number
+  readonly #total: number
+  readonly #counts = new Map<string, number>()
+  #size = 0
+
+  /** Throws a `RangeError` when `perKey` or `total` is not a positive integer. */
+  constructor({ perKey, total }: InFlightLimitOptions) {
+    for (const [name, value] of [["perKey", perKey], ["total", total]] as const) {
+      if (!Number.isInteger(value) || value < 1) {
+        throw new RangeError(`InFlightLimit ${name} must be a positive integer, got ${value}`)
+      }
+    }
+    this.#perKey = perKey
+    this.#total = total
+  }
+
+  /** Number of holders across all keys. */
+  get size(): number {
+    return this.#size
+  }
+
+  /** Number of keys with at least one holder. */
+  get keys(): number {
+    return this.#counts.size
+  }
+
+  /** Number of holders of `key`. */
+  holders(key: string): number {
+    return this.#counts.get(key) ?? 0
+  }
+
+  /** Take a slot for `key` and return its idempotent release function, or `null` when full. */
+  tryEnter(key: string): (() => void) | null {
+    const held = this.holders(key)
+    if (held >= this.#perKey || this.#size >= this.#total) return null
+    this.#counts.set(key, held + 1)
+    this.#size++
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.#size--
+      const left = this.holders(key) - 1
+      if (left === 0) this.#counts.delete(key)
+      else this.#counts.set(key, left)
     }
   }
 }

@@ -247,6 +247,19 @@ export function describeOAuthStoreContract(
       expect(waits.filter((wait) => wait === 500)).toHaveLength(3)
     })
 
+    it("keeps the app's subject on codes, access and refresh tokens and grants", async () => {
+      const store = open(manualClock())
+      await store.saveCode("c", { ...code, subject: "s1" })
+      expect((await store.consumeCode("c"))?.subject).toBe("s1")
+      await store.saveAccessToken("a", { ...refresh, subject: "s1" })
+      expect((await store.findAccessToken("a"))?.subject).toBe("s1")
+      await store.saveRefreshToken("r", { ...refresh, subject: "s1" })
+      expect((await store.findRefreshToken("r"))?.subject).toBe("s1")
+      expect((await store.consumeRefreshToken("r"))?.subject).toBe("s1")
+      await store.saveGrant({ ...grant, subject: "s1" })
+      expect((await store.listGrants())[0]?.subject).toBe("s1")
+    })
+
     it("hands out copies, so a caller cannot edit a stored record", async () => {
       const store = open(manualClock())
       const saved = { ...refresh }

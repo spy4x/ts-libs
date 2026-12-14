@@ -1,5 +1,5 @@
 /**
- * Records and the storage port of the single-user OAuth authorization server.
+ * Records and the storage port of the OAuth authorization server.
  *
  * Every secret the server hands out (pending consent id, authorization code, access token, refresh
  * token) is a 256-bit random string. Only its SHA-256 hex digest is ever passed to the store, so a
@@ -41,6 +41,8 @@ export interface CodeRecord {
   resource: string
   /** The scopes granted, space-separated. */
   scope: string
+  /** The app's subject for the grant, from `approveSubject`; unset when the app sets none. */
+  subject?: string
   /** Epoch milliseconds after which the code is refused. */
   expiresAt: number
   /** Epoch milliseconds of the first redemption; `undefined` until then. */
@@ -62,6 +64,8 @@ export interface AccessTokenRecord {
   resource: string
   /** The scopes granted, space-separated. */
   scope: string
+  /** The app's subject for the grant, from `approveSubject`; unset when the app sets none. */
+  subject?: string
   /** Epoch milliseconds after which the token is refused. */
   expiresAt: number
 }
@@ -76,6 +80,8 @@ export interface RefreshTokenRecord {
   resource: string
   /** The scopes granted, space-separated. */
   scope: string
+  /** The app's subject for the grant, from `approveSubject`; unset when the app sets none. */
+  subject?: string
   /** Epoch milliseconds after which the token is refused. */
   expiresAt: number
   /** Epoch milliseconds of the redemption that rotated it; `undefined` while it is current. */
@@ -100,6 +106,11 @@ export interface GrantRecord {
   resource: string
   /** Granted scopes, space separated; empty when none were asked for. */
   scope: string
+  /**
+   * Whose grant it is, as the app's `approveSubject` named it at approval (such as the id of the
+   * app's own grant row); unset when the app sets no `approveSubject`.
+   */
+  subject?: string
   /** Epoch milliseconds the grant was saved at. */
   createdAt: number
   /**

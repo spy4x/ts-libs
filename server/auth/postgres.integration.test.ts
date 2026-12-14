@@ -714,7 +714,9 @@ describe("the stores inside the caller's transaction", () => {
     withDatabase(async ({ sql }) => {
       const reserved = await sql.reserve()
       try {
-        const error = await createPostgresAuthStore(reserved)
+        // postgres.js 4 types a reserved connection apart from the pool; at runtime it is passed
+        // as an app without types would pass it.
+        const error = await createPostgresAuthStore(reserved as unknown as Sql)
           .createUserWithKey(emailKey("password", "ann@example.com"))
           .then(() => null, (caught: unknown) => caught)
         expect(error).toBeInstanceOf(TypeError)

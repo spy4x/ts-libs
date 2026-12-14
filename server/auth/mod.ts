@@ -74,8 +74,9 @@
  * A write the store refuses (`AuthConflictError`) rolls back only its own savepoint: the app may catch
  * it and still commit the rest. A single-statement method runs on the handle as given, so a statement
  * Postgres rejects aborts the app's transaction, and the row locks a method takes last until the app
- * commits. The store tells a pool from a handle by shape (`begin` or `savepoint`), so no option is
- * needed; a `sql.reserve()` connection has neither and is refused with a `TypeError`.
+ * commits. The store calls `begin` on what it was given, which opens a transaction on a pool and a
+ * savepoint on a handle, so no option is needed; a `sql.reserve()` connection has no `begin` and is
+ * refused with a `TypeError`.
  *
  * **A key is one way of signing in.** `method` is a free string (`"password"`, `"email-code"`,
  * `"oauth:google"`), so a provider is added by configuration. `subject` identifies the person within
