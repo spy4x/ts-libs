@@ -2107,10 +2107,10 @@ quotaKey	function	@spy4x/server/quota	Derive the counter identity for a principa
 quotaStatusCode	function	@spy4x/server/quota	200 for Allowed, 429 for Exhausted, 503 for Unavailable — the status a caller answers with, as a value.
 resolveQuotaPrincipal	function	@spy4x/server/quota	Resolve the principal a counter is billed to.
 sessionPoolKey	function	@spy4x/server/quota	The key of the shared session pool inside the window containing `nowMs`.
-@spy4x/server/request-log	module	@spy4x/server/request-log	Request-logging middleware for Hono: one line when a request comes in, one line when the response goes out.
+@spy4x/server/request-log	module	@spy4x/server/request-log	Request-logging middleware for Hono: one line when a request comes in, one line when the response goes out, each ending with the client's address when the app passes one.
 RequestLogWriter	type	@spy4x/server/request-log	Called once per logged line.
 requestLog	function	@spy4x/server/request-log	Build the request-log middleware.
-@spy4x/server/request-log/base-middleware	module	@spy4x/server/request-log/base-middleware	The middleware every Hono API passes first: a request id, `contextStorage`, a request log line, an optional auth parser, and a report for every error answered with 500 or more.
+@spy4x/server/request-log/base-middleware	module	@spy4x/server/request-log/base-middleware	The middleware every Hono API passes first: a request id, `contextStorage`, a request log line, with the client's address when the app passes one, an optional auth parser, and a report for every error answered with 500 or more.
 BaseMiddlewareOptions	interface	@spy4x/server/request-log/base-middleware	What applyBaseMiddleware needs.
 DEFAULT_REQUEST_ID_MAX_LENGTH	constant	@spy4x/server/request-log/base-middleware	Longest `X-Request-Id` kept when BaseMiddlewareOptions.requestIdMaxLength is unset.
 MIN_REQUEST_ID_MAX_LENGTH	constant	@spy4x/server/request-log/base-middleware	Smallest `requestIdMaxLength` allowed: the length of the shortest generated id.
@@ -2659,4 +2659,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 13b0de9ce812846904c69ee2c64451c2ebec22286879a2ddebc1e8f82d946def
+# export surface: sha256 aeee890ff321124eb9f177e6e184cc2580ecd8856979d18fa53560221279f23f
