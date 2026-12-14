@@ -1920,6 +1920,15 @@ PROXY_LOOKUP_TIMEOUT_MS	constant	@spy4x/server/http/trusted-proxy	The longest a 
 RequireProxyOptions	interface	@spy4x/server/http/trusted-proxy	Options for requireProxyForForwardedHeaders.
 createProxyPeers	function	@spy4x/server/http/trusted-proxy	The trusted proxies, by address.
 requireProxyForForwardedHeaders	function	@spy4x/server/http/trusted-proxy	Hono middleware that refuses, with 403 and `{ error: message }`, a request that carries one of the FORWARDED_HEADERS and whose peer is not a trusted proxy (or is unknown).
+@spy4x/server/http/turnstile	module	@spy4x/server/http/turnstile	Cloudflare Turnstile token check for forms that a bot could abuse, such as one that sends mail.
+TURNSTILE_ORIGIN	constant	@spy4x/server/http/turnstile	The origin that serves the Turnstile script and frames, for a page's CSP.
+TURNSTILE_TIMEOUT_MS	constant	@spy4x/server/http/turnstile	How long createTurnstileCheck waits for Cloudflare by default, in milliseconds.
+TURNSTILE_VERIFY_URL	constant	@spy4x/server/http/turnstile	Cloudflare's endpoint that checks a Turnstile token.
+TurnstileCheck	interface	@spy4x/server/http/turnstile	The check a route calls before it acts on a form.
+TurnstileResult	enum	@spy4x/server/http/turnstile	What the check made of a form's token.
+TurnstileSetup	interface	@spy4x/server/http/turnstile	The two Turnstile keys.
+createTurnstileCheck	function	@spy4x/server/http/turnstile	Makes the check that asks Cloudflare's siteverify about a form's token.
+readTurnstileSetup	function	@spy4x/server/http/turnstile	Reads `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`: both unset or blank is off (`null`), both set is on.
 @spy4x/server/idempotency	module	@spy4x/server/idempotency	`@spy4x/server/idempotency` — commands that are safe to send twice: a CQRS middleware that replays the stored result of a command retried with the same key, and the stores behind it.
 BeginOutcome	type	@spy4x/server/idempotency	What IdempotencyStore.begin found for a key.
 IDEMPOTENCY_LEASE_SECONDS	constant	@spy4x/server/idempotency	Default for how long an unfinished run keeps its claim.
@@ -2659,4 +2668,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 aeee890ff321124eb9f177e6e184cc2580ecd8856979d18fa53560221279f23f
+# export surface: sha256 238cdb6face20d21abf23e6c5c215b4a7bbe00ffe6a93d73910c5a14310d5dd4
