@@ -24,7 +24,6 @@
  * are injected and neither a real socket nor a real deadline is exercised by a
  * unit test.
  *
-
  * `probeLoopback`, `healthcheckExitCode`, `runHealthcheck`, `resolveHealthcheckPort`, `denoConnector`,
  * `LOOPBACK_HOSTS`, `DEFAULT_TIMEOUT_MS`, `DEFAULT_PORT`.
  *

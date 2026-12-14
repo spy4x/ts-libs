@@ -1,7 +1,7 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
-import { isChecked, longAddedLines } from "./line-width.ts"
+import { diffArgs, isChecked, longAddedLines, newFileDiff } from "./line-width.ts"
 
 const long = "x".repeat(101)
 const limit = "x".repeat(100)
@@ -75,5 +75,26 @@ describe("isChecked", () => {
     }
     expect(isChecked("platform/universal/testdata/a.md")).toBe(false)
     expect(isChecked(".woodpecker.yml")).toBe(false)
+  })
+})
+
+describe("newFileDiff", () => {
+  it("reads every line of a file git does not track yet as added", () => {
+    const diff = newFileDiff("net/new.ts", `short\n${long}\n`)
+    expect(longAddedLines(diff)).toEqual([{ path: "net/new.ts", line: 2, columns: 101 }])
+  })
+
+  it("reads a last line with no newline after it", () => {
+    expect(longAddedLines(newFileDiff("net/new.ts", `short\n${long}`))).toHaveLength(1)
+  })
+
+  it("adds nothing for an empty file", () => {
+    expect(longAddedLines(newFileDiff("net/new.ts", ""))).toEqual([])
+  })
+})
+
+describe("diffArgs", () => {
+  it("asks for the a/ and b/ prefixes, whatever diff.noprefix says", () => {
+    expect(diffArgs("abc")).toContain("--default-prefix")
   })
 })
