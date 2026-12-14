@@ -21,6 +21,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/server/http/security-headers`](http/security-headers.ts): Security headers for a same-origin single-page app.
 - [`@spy4x/server/http/health`](http/health.ts): A health endpoint over named checks.
 - [`@spy4x/server/http/trusted-proxy`](http/trusted-proxy.ts): Trust the forwarded-client headers only from the proxies in front of the app.
+- [`@spy4x/server/http/turnstile`](http/turnstile.ts): Server-side verification of Cloudflare
+  Turnstile tokens that fails closed on every error.
 - [`@spy4x/server/export`](export.ts): Versioned data-export envelopes and download responses.
 - [`@spy4x/server/static`](static.ts): Static-file serving for a single root directory.
 - [`@spy4x/server/healthcheck`](healthcheck.ts): Loopback healthcheck for containers with no shell and no HTTP client.

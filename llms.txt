@@ -1920,6 +1920,9 @@ PROXY_LOOKUP_TIMEOUT_MS	constant	@spy4x/server/http/trusted-proxy	The longest a 
 RequireProxyOptions	interface	@spy4x/server/http/trusted-proxy	Options for requireProxyForForwardedHeaders.
 createProxyPeers	function	@spy4x/server/http/trusted-proxy	The trusted proxies, by address.
 requireProxyForForwardedHeaders	function	@spy4x/server/http/trusted-proxy	Hono middleware that refuses, with 403 and `{ error: message }`, a request that carries one of the FORWARDED_HEADERS and whose peer is not a trusted proxy (or is unknown).
+@spy4x/server/http/turnstile	module	@spy4x/server/http/turnstile	Server-side verification of Cloudflare Turnstile tokens that fails closed on every error.
+TurnstileResult	interface	@spy4x/server/http/turnstile	The outcome of a Turnstile verification.
+verifyTurnstile	function	@spy4x/server/http/turnstile	Verify a Cloudflare Turnstile token with Cloudflare, failing closed.
 @spy4x/server/idempotency	module	@spy4x/server/idempotency	`@spy4x/server/idempotency` — commands that are safe to send twice: a CQRS middleware that replays the stored result of a command retried with the same key, and the stores behind it.
 BeginOutcome	type	@spy4x/server/idempotency	What IdempotencyStore.begin found for a key.
 IDEMPOTENCY_LEASE_SECONDS	constant	@spy4x/server/idempotency	Default for how long an unfinished run keeps its claim.
@@ -2659,4 +2662,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 13b0de9ce812846904c69ee2c64451c2ebec22286879a2ddebc1e8f82d946def
+# export surface: sha256 b385038c099f938b85aaa6b66af88a5d46bfce59d76da75c22151365e3d2864d
