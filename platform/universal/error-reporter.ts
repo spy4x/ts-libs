@@ -396,9 +396,10 @@ export function scrubCommand(command: string): string {
  * `://` so an already-scrubbed full address is not re-matched, and consumes `<REDACTED>` produced
  * by earlier steps so a secret inside a query does not leave two markers. A `?` or `#` before the
  * end, a space or regular-expression syntax is no query ({@link NOT_A_QUERY}), so a regular
- * expression such as `/[.*+?^${}()|]/` stays.
+ * expression such as `/[.*+?^${}()|]/` stays. A `$` and a letter start an OData query
+ * (`?$select=id`), so that is masked.
  */
-const NOT_A_QUERY = String.raw`(?![\s^$(){}|*+\\]|$)`
+const NOT_A_QUERY = String.raw`(?![\s^(){}|*+\\]|\$(?![A-Za-z])|$)`
 const RELATIVE_QUERY_OR_FRAGMENT = new RegExp(
   String.raw`(^|[\s"'(=[]|:(?!\/\/))(\/[^\s"'<>)?#]*)` +
     String.raw`(?:\?${NOT_A_QUERY}((?:${MASK}|[^\s"'<>#)])*)` +
@@ -432,8 +433,8 @@ const RELATIVE_QUERY_OR_FRAGMENT = new RegExp(
  * ({@link PREFIXED_TOKEN}). Text longer than 4,000 characters is cut there ({@link cutAtWord}).
  *
  * A relative path's query or fragment (`/reset?code=…`, `/#/reset?code=…`) is masked, except where
- * its `?` or `#` ends the text or stands before a space, `^`, `$`, `(`, `)`, `{`, `}`, `|`, `*`,
- * `+` or `\`: there it is regular-expression syntax, as in `/a?(b)/`.
+ * its `?` or `#` ends the text or stands before a space, `^`, `(`, `)`, `{`, `}`, `|`, `*`, `+`,
+ * `\`, or a `$` with no letter after it: there it is regular-expression syntax, as in `/a?(b)/`.
  */
 export function scrubText(text: string, redactPathAfter: string[] = []): string {
   return cutAtWord(text)
