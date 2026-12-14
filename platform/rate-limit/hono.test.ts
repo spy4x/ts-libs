@@ -740,10 +740,11 @@ describe("skipSuccessful", () => {
   /**
    * A response with a 1xx status, as `Deno.upgradeWebSocket` returns for `101`. The constructor
    * accepts only 200..599, so the status is put on the instance afterwards; rebuilding it with
-   * `new Response(body, response)` throws `RangeError`, as it does for a real one.
+   * `new Response(body, response)` throws `RangeError`, as it does for a real one. Its headers are
+   * immutable (`Response.error()`), so the middleware could add a header only by rebuilding it.
    */
   function informational(status: number): Response {
-    const response = new Response(null)
+    const response = Response.error()
     Object.defineProperty(response, "status", { value: status })
     return response
   }
