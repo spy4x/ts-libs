@@ -26,7 +26,7 @@ StatementProfile	interface	@spy4x/bank-statements	One bank's CSV export format.
 StatementRow	interface	@spy4x/bank-statements	One transaction read from a statement.
 Verification	type	@spy4x/bank-statements	What verifyStatement found.
 builtInProfiles	constant	@spy4x/bank-statements	The profiles this package ships, one per CSV shape, each with a synthetic fixture in `fixtures/` and a test that parses and verifies it.
-detectFormat	function	@spy4x/bank-statements	The format of a statement file, decided by its content, never by its name: `"%PDF-"` is a PDF, `OFXHEADER:` or an `<OFX>` element is OFX or QFX, an XML `Document` in a CAMT.053 namespace is CAMT.053, `!Type:` is QIF, `:20:` with a `:60F:` balance is MT940, and text that splits into the same number of columns on most lines is CSV.
+detectFormat	function	@spy4x/bank-statements	The format of a statement file, decided by its content, never by its name: `"%PDF-"` is a PDF, `OFXHEADER:` or an `<OFX>` element is OFX or QFX, an XML `Document` in a CAMT.053 namespace is CAMT.053, `!Type:` is QIF, and `:20:` with a `:60F:` balance is MT940.
 foldHeader	function	@spy4x/bank-statements	A header name as profiles compare it: Unicode-normalised, trimmed, lower case, one space.
 guessProfile	function	@spy4x/bank-statements	Build a candidate profile for a CSV file from the file alone, for a person to confirm: the delimiter, the header line (the first line with as many columns as most lines), the date column and pattern, the amount as a debit and credit pair or one signed column, the number format, and the balance, payee, description and reference columns by their header names.
 matchProfile	function	@spy4x/bank-statements	Rank `profiles` by how well `sample`, the start of a decoded CSV file, fits their fingerprint: the header line split on the profile's delimiter must have its column count, and the score is the share of header names equal in the same place.
@@ -2659,4 +2659,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 9b643504399a017c0063ce1b12265287410b7d32b91cd6ad7e336f809e11c204
+# export surface: sha256 50be53f77a3eee0bc94690f4397512cea24d88f178b3ed3bbbcd5ac396cbf69f
