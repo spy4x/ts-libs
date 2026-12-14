@@ -133,6 +133,7 @@
  */
 
 import { callListener } from "./listener-guard.ts"
+import { postChanged } from "./channel-post.ts"
 import { uuidV7 } from "@spy4x/platform/universal/uuid"
 
 /** What an outgoing write does to an entity. */
@@ -422,7 +423,9 @@ export interface OutboxPorts<P, S extends { version: number }> {
  * the store and nothing else. A reload that fails is logged with `console.error`.
  *
  * The app owns the channel: it opens one per queue (per user and collection) and closes it on
- * sign-out. Without it, each tab's subscribers hear only that tab's writes.
+ * sign-out. Without it, each tab's subscribers hear only that tab's writes. A post to a closed
+ * channel (the `InvalidStateError` a `BroadcastChannel` throws) is ignored, so the app may close it
+ * while a send is still in flight; any other error from `postMessage` fails the write.
  */
 export interface OutboxChannel {
   /** Called with no meaningful content after every write to the store. */
@@ -611,14 +614,14 @@ export function createOutbox<P, S extends { version: number }>(
 
   async function save(entry: Entry): Promise<Entry> {
     const saved = await store.putEntry(entry)
-    ports.channel?.postMessage("changed")
+    postChanged(ports.channel)
     await reload()
     return saved
   }
 
   async function drop(seq: number): Promise<void> {
     await store.removeEntry(seq)
-    ports.channel?.postMessage("changed")
+    postChanged(ports.channel)
     await reload()
   }
 
