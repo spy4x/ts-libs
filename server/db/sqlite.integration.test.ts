@@ -9,7 +9,7 @@
 import { assertEquals } from "@std/assert"
 import { join } from "@std/path"
 import { createScratchFolder, removeScratchFolder } from "@integration-testing"
-import { openSqliteDb } from "./sqlite.ts"
+import { openSqliteDb, removeSqliteFiles } from "./sqlite.ts"
 import { createNodeSqliteDriver } from "./testing/node-sqlite-driver.ts"
 
 /**
@@ -74,6 +74,21 @@ Deno.test("a transaction that reads, then writes after another connection tried 
   } finally {
     worker.terminate()
     await db.close()
+    await removeScratchFolder(folder)
+  }
+})
+
+Deno.test("openSqliteDb creates a missing folder and removeSqliteFiles deletes only what exists", async () => {
+  const folder = await createScratchFolder("it_sqlite_files")
+  try {
+    const path = join(folder, "nested", "deeper", "app.sqlite")
+    const db = await openSqliteDb({ createDriver: createNodeSqliteDriver, path })
+    await db.exec("CREATE TABLE note (id INTEGER PRIMARY KEY)")
+    await db.close()
+    // A clean close checkpoints the WAL and removes both sidecars, so only the file is left.
+    assertEquals(await removeSqliteFiles(path), [path])
+    assertEquals(await removeSqliteFiles(path), [])
+  } finally {
     await removeScratchFolder(folder)
   }
 })
