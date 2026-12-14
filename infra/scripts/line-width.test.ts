@@ -88,7 +88,7 @@ describe("newFileDiff", () => {
     expect(longAddedLines(newFileDiff("net/new.ts", `short\n${long}`))).toHaveLength(1)
   })
 
-  it("adds nothing for an empty file", () => {
+  it("reports nothing for an empty file", () => {
     expect(longAddedLines(newFileDiff("net/new.ts", ""))).toEqual([])
   })
 })
