@@ -1000,6 +1000,15 @@ describe("zoneLabel in another language (#788)", () => {
     expect(zoneLabel(UTC_ZONE, summer, { locale: "de" })).toBe(`UTC${DOT}GMT+0`)
   })
 
+  it("gives no name when Intl answers an offset in non-ASCII digits", () => {
+    for (const locale of [`de-u-nu-arab`, `fa`]) {
+      const name = intlZoneName(locale, UTC_ZONE, summer)
+      expect(name).toMatch(/\p{Nd}/u)
+      expect(name).not.toMatch(/\d/)
+      expect(zoneLabel(UTC_ZONE, summer, { locale })).toBe(`UTC${DOT}GMT+0`)
+    }
+  })
+
   it("gives no name when Intl answers the city itself", () => {
     expect(intlZoneName("ru", "Antarctica/Troll", summer)).toBe(zoneCity("Antarctica/Troll"))
     expect(partsOf("Antarctica/Troll", "ru").name).toBe("")

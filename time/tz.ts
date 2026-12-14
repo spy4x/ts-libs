@@ -1039,13 +1039,13 @@ export function zoneLabel(tz: string, at: Date, options: ZoneLabelOptions = {}):
 
 /**
  * The generic name of `tz` in `locale` (`Mitteleuropäische Zeit`), or `""` without a locale or
- * when `Intl` answers only an offset (`GMT+00:00`, so any digit) or the city itself.
+ * when `Intl` answers only an offset (`GMT+00:00`, so a digit of any script) or the city itself.
  */
 function zoneName(tz: string, at: Date, city: string, locale: string | undefined): string {
   if (locale === undefined) return ""
   const name = zonedFormatter("longGeneric", tz, locale).formatToParts(at)
     .find((part) => part.type === "timeZoneName")?.value ?? ""
-  return /\d/.test(name) || name === city ? "" : name
+  return /\p{Nd}/u.test(name) || name === city ? "" : name
 }
 
 /** A caller's locale as a canonical tag, `_` read as `-`; `undefined` when missing or malformed. */
