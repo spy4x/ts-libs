@@ -6,6 +6,7 @@
     "./locale": "./locale.ts",
     "./tz": "./tz.ts",
     "./period": "./period.ts",
+    "./date-range": "./date-range.ts",
     "./format": "./format.ts",
     "./ics": "./ics.ts",
     "./ics-core": "./ics-core.ts",
