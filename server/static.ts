@@ -113,7 +113,9 @@ export function contentTypeFor(path: string): string {
   const lastSlash = path.lastIndexOf("/")
   if (lastDot <= lastSlash + 1) return "application/octet-stream"
   const extension = path.slice(lastDot + 1).toLowerCase()
-  return MIME_TYPES[extension] ?? "application/octet-stream"
+  // `Object.hasOwn`: a plain object lookup would return `Object.prototype` members for
+  // `file.constructor` or `file.__proto__` and put a function into the header.
+  return Object.hasOwn(MIME_TYPES, extension) ? MIME_TYPES[extension] : `application/octet-stream`
 }
 
 /** True when every path segment is a plain name. */
