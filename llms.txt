@@ -26,7 +26,7 @@ StatementProfile	interface	@spy4x/bank-statements	One bank's CSV export format.
 StatementRow	interface	@spy4x/bank-statements	One transaction read from a statement.
 Verification	type	@spy4x/bank-statements	What verifyStatement found.
 builtInProfiles	constant	@spy4x/bank-statements	The profiles this package ships, one per CSV shape, each with a synthetic fixture in `fixtures/` and a test that parses and verifies it.
-detectFormat	function	@spy4x/bank-statements	The format of a statement file, decided by its content, never by its name: `"%PDF-"` is a PDF, `OFXHEADER:` or an `<OFX>` element is OFX or QFX, an XML `Document` in a CAMT.053 namespace is CAMT.053, `!Type:` is QIF, `:20:` with a `:60F:` balance is MT940, and text that splits into the same number of columns on most lines is CSV.
+detectFormat	function	@spy4x/bank-statements	The format of a statement file, decided by its content, never by its name: `"%PDF-"` is a PDF, `OFXHEADER:` or an `<OFX>` element is OFX or QFX, an XML `Document` in a CAMT.053 namespace is CAMT.053, `!Type:` is QIF, and `:20:` with a `:60F:` balance is MT940.
 foldHeader	function	@spy4x/bank-statements	A header name as profiles compare it: Unicode-normalised, trimmed, lower case, one space.
 guessProfile	function	@spy4x/bank-statements	Build a candidate profile for a CSV file from the file alone, for a person to confirm: the delimiter, the header line (the first line with as many columns as most lines), the date column and pattern, the amount as a debit and credit pair or one signed column, the number format, and the balance, payee, description and reference columns by their header names.
 matchProfile	function	@spy4x/bank-statements	Rank `profiles` by how well `sample`, the start of a decoded CSV file, fits their fingerprint: the header line split on the profile's delimiter must have its column count, and the score is the share of header names equal in the same place.
@@ -1115,8 +1115,8 @@ ReportContext	interface	@spy4x/platform/universal/error-reporter	Extra facts one
 createErrorReporter	function	@spy4x/platform/universal/error-reporter	Creates the reporter.
 parseDsn	function	@spy4x/platform/universal/error-reporter	The DSN's endpoint and key, or `null` when `dsn` is not a valid `https://key@host/project`.
 scrubCommand	function	@spy4x/platform/universal/error-reporter	A shell command with the secrets it may carry masked: everything scrubText masks, then what only a command says: `NAME=value` whose name holds a secret word, flags that name a secret (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of `sshpass` and the registry logins, and the secret `aws configure set` writes.
-scrubText	function	@spy4x/platform/universal/error-reporter	Free text with the secrets it may carry masked: URLs lose their query, `Bearer` values, and the value of anything named like a password, token, cookie or key.
-scrubUrl	function	@spy4x/platform/universal/error-reporter	`url` as origin and path only, with credentials, query and fragment dropped.
+scrubText	function	@spy4x/platform/universal/error-reporter	Free text with the secrets it may carry masked: query strings and fragments (`?<REDACTED>`, `#<REDACTED>`), `Bearer` values, and the value of anything named like a password, token, cookie or key.
+scrubUrl	function	@spy4x/platform/universal/error-reporter	`url` as origin and path, with credentials dropped and any query or fragment masked (`?<REDACTED>`, `#<REDACTED>`).
 @spy4x/platform/universal/errors	module	@spy4x/platform/universal/errors	The error vocabulary a store or a form reports with, the helpers that build it, and the `Result` used to return one.
 AnyError	type	@spy4x/platform/universal/errors	Every error Result can carry.
 ConnectionError	interface	@spy4x/platform/universal/errors	The request never reached the server.
@@ -1165,6 +1165,9 @@ pseudoLocalize	function	@spy4x/platform/universal/i18n	The `en-XA` pseudo-langua
 stampLocks	function	@spy4x/platform/universal/i18n	The new lock text of every language: one `key<TAB>hash` line per key the language translates, sorted by key, where the hash is a SHA-256 prefix of the English message.
 textDirection	function	@spy4x/platform/universal/i18n	`rtl` for a language written right to left (Arabic, Hebrew, Thaana, Syriac, N'Ko or Adlam script), `ltr` for any other, including a tag `Intl` cannot parse.
 @spy4x/platform/universal/ical-tasks-view	module	@spy4x/platform/universal/ical-tasks-view	Deprecated: Import from `@spy4x/tasks/view`. What a task list shows: the orders it can be sorted in, the subtask tree, search over title, notes and tags, and the Today and Upcoming views.
+@spy4x/platform/universal/image-size	module	@spy4x/platform/universal/image-size	Read a picture's width and height (image dimensions) in pixels from its WebP or PNG header bytes.
+ImageSize	interface	@spy4x/platform/universal/image-size	The width and height of an image in pixels.
+imageSize	function	@spy4x/platform/universal/image-size	Read a picture's width and height in pixels from its header bytes, or `undefined` when the format is not recognised (WebP `VP8 `/`VP8L`/`VP8X` or PNG) or the header is truncated or malformed.
 @spy4x/platform/universal/is-record	module	@spy4x/platform/universal/is-record	A type guard for a value of unknown shape read from JSON, such as an API answer.
 isRecord	function	@spy4x/platform/universal/is-record	True for a plain keyed object: not `null`, not an array.
 @spy4x/platform/universal/key-value-store	module	@spy4x/platform/universal/key-value-store	The `KeyValueStore` port, on a subpath of its own so a consumer can import it without the bare `@spy4x/platform` specifier, which also pulls in `@spy4x/validation`.
@@ -2651,7 +2654,7 @@ todayInTz	function	@spy4x/time/tz	`YYYY-MM-DD` for today in `tz`.
 tzOffsetMinutes	function	@spy4x/time/tz	Minutes east of UTC for `tz` at the instant `instant`.
 validTimeZoneOr	function	@spy4x/time/tz	`tz` when it is a real IANA zone, `fallback` otherwise.
 zoneCity	function	@spy4x/time/tz	The last path segment of an IANA zone name with underscores as spaces: `America/New_York` is `New York`, `Asia/Ho_Chi_Minh` is `Ho Chi Minh`, `UTC` is `UTC`.
-zoneLabel	function	@spy4x/time/tz	A zone as a person reads it, with the offset it has at `at`: `Berlin, Europe · GMT+2`.
+zoneLabel	function	@spy4x/time/tz	A zone as a person reads it, with the offset it has at `at`: `"Berlin, Europe\u00a0· GMT+2"`.
 zoneOffsetLabel	function	@spy4x/time/tz	The offset of `tz` at `at` as `UTC+7`, `UTC-4`, `UTC+5:30` or `UTC+0`.
 zonedDateTime	function	@spy4x/time/tz	The instant at which `tz`'s wall clock reads `date` + `time`.
 @spy4x/validation	module	@spy4x/validation	`@spy4x/validation` — arktype parsing and form-validation state, framework-agnostic.
@@ -2687,4 +2690,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 4f9faca71f6c1566e37de7f118b444850f890637cb366c1c4ed2827b43de2205
+# export surface: sha256 de3d80cea4ccaefb54fc5a3d21586933528226f48199c82f7bdf9e9a8d8bf9a4

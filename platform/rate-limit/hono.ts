@@ -257,7 +257,8 @@ export interface RateLimitMiddlewareOptions<E extends Env = Record<string, never
    * Spend the budget on failed requests only, for a check such as a one-time-code or password
    * step: a correct answer must never lock its owner out, while wrong ones still run out.
    *
-   * `true` counts a response as successful when its status is below 400. A function receives the
+   * `true` counts a response as successful when its status is in 200..399, so a `101` WebSocket
+   * upgrade still spends the budget. A function receives the
    * response and returns true for one that must not spend the budget; it may be async. It must not
    * read the body unless it clones the response first (`response.clone()`): the same response is
    * sent to the client afterwards.
@@ -343,7 +344,7 @@ export function createRateLimitMiddleware<E extends Env = Record<string, never>>
   }
   const isSuccessful: ((response: Response) => boolean | Promise<boolean>) | undefined =
     skip === true
-      ? (response) => response.status < 400
+      ? (response) => response.status >= 200 && response.status < 400
       : typeof skip === "function"
       ? skip as (response: Response) => boolean | Promise<boolean>
       : undefined
@@ -388,20 +389,34 @@ export function createRateLimitMiddleware<E extends Env = Record<string, never>>
 
     if (decision.allowed) {
       await next()
+      const out = decisionHeaders(decision, headers)
+      // Set only where missing: a header the handler set itself wins.
+      const replace = new Set<string>()
       if (isSuccessful !== undefined && await isSuccessful(c.res)) {
         try {
           await refund?.(key, decision.at)
+          out[headers.remaining] = String(Math.min(decision.limit, decision.remaining + 1))
+          replace.add(headers.remaining)
         } catch (error) {
           // The slot stays spent and the response goes out as the handler built it.
           reportRefundError(error, key)
-          return
         }
-        // Rebuilt first: a response from `Response.redirect()` or `fetch()` has immutable headers.
-        c.res = new Response(c.res.body, c.res)
-        c.res.headers.set(
-          headers.remaining,
-          String(Math.min(decision.limit, decision.remaining + 1)),
-        )
+      }
+      // A response the handler returned itself (`new Response()`, `Response.redirect()`) drops the
+      // headers set above; put them back. A 1xx such as a `101` WebSocket upgrade passes untouched:
+      // the constructor refuses its status, and Deno ties the socket to that exact instance.
+      const res = c.res
+      if (res.status < 200 || res.status > 599) return
+      const missing = Object.entries(out).filter(([name]) =>
+        replace.has(name) || !res.headers.has(name)
+      )
+      if (missing.length === 0) return
+      try {
+        for (const [name, value] of missing) res.headers.set(name, value)
+      } catch {
+        // Immutable headers, as on `Response.redirect()` or `fetch()`: rebuild, then set.
+        c.res = new Response(res.body, res)
+        for (const [name, value] of missing) c.res.headers.set(name, value)
       }
       return
     }

@@ -27,13 +27,37 @@ export interface FlatIssue {
 }
 
 /**
+ * Every issue group of a rejection (`[path, issues]`), in the order arktype reports them.
+ *
+ * Reads `byPath` when present (flattened via `error.flat`), because arktype's `flatByPath` builds a
+ * plain `{}` and loses `__proto__` on Node and Bun; falls back to `flatByPath` for minimal mocks.
+ */
+export function groupedIssues(errors: ArkErrors): Array<[string, readonly ArkError[]]> {
+  const byPath = (errors as { byPath?: Record<string, ArkError> }).byPath
+  if (byPath !== undefined && byPath !== null && typeof byPath === "object") {
+    return Object.entries(byPath).map(([path, error]) => [
+      path,
+      Array.isArray(error.flat) ? error.flat : [error],
+    ])
+  }
+  return Object.entries(errors.flatByPath)
+}
+
+/** Append `entry` to the list stored for `key` in `map`, creating the list on the first entry. */
+export function appendToList<T>(map: Map<string, T[]>, key: string, entry: T): void {
+  const list = map.get(key)
+  if (list) list.push(entry)
+  else map.set(key, [entry])
+}
+
+/**
  * Every issue of a rejection, one per failed constraint, in the order arktype reports them.
  *
- * Read from `flatByPath`, so an intersection (`"string.alpha & /^a/"`) yields one issue per failed
- * part instead of one multi-line message.
+ * Flattens intersections (`"string.alpha & /^a/"`) into one issue per failed part instead of one
+ * multi-line message.
  */
 export function flatIssues(errors: ArkErrors): FlatIssue[] {
-  return Object.entries(errors.flatByPath).flatMap(([path, list]) =>
+  return groupedIssues(errors).flatMap(([path, list]) =>
     list.map((issue) => ({
       path,
       field: issue.path.length > 0 ? String(issue.path[0]) : undefined,

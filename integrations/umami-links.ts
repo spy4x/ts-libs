@@ -4,6 +4,7 @@
  * @module
  */
 
+import { readRedirectFailure } from "./_redirect.ts"
 import { releaseResponseBody } from "./retry.ts"
 import {
   apiBase,
@@ -168,8 +169,12 @@ export const createUmamiLink = async (
         slug,
         ...(teamId === undefined ? {} : { teamId }),
       }),
+      // Following a redirect would drop the POST body or carry the bearer token elsewhere.
+      redirect: "manual",
       signal: AbortSignal.timeout(requestTimeoutMs),
     })
+    const redirected = await readRedirectFailure(response)
+    if (redirected !== undefined) return linkFailure(`create failed (${redirected})`)
     const body = await readJson(response)
     if (response.ok) {
       const link = parseLink(body)
@@ -186,10 +191,13 @@ export const createUmamiLink = async (
     // Umami refuses an id it already has. Read it: the same link means an earlier create landed.
     const existing = await doFetch(`${base}/api/links/${id}`, {
       headers,
+      redirect: "manual",
       signal: AbortSignal.timeout(requestTimeoutMs),
     })
+    const existingRedirect = await readRedirectFailure(existing)
+    if (existingRedirect !== undefined) return linkFailure(`create failed (${existingRedirect})`)
     if (!existing.ok) {
-      await releaseResponseBody(existing)
+      await releaseResponseBody(existing).catch(() => undefined)
       return linkFailure(`create failed (${why})`)
     }
     // An administrator's read of an unknown id answers `200 null`: no link, so nothing conflicts.
@@ -217,8 +225,13 @@ export const checkUmami = async (options: UmamiConnection): Promise<UmamiCheckRe
   try {
     const response = await doFetch(`${base}/api/heartbeat`, {
       headers: { Accept: "application/json" },
+      redirect: "manual",
       signal: AbortSignal.timeout(requestTimeoutMs),
     })
+    const redirected = await readRedirectFailure(response)
+    if (redirected !== undefined) {
+      return { success: false, output: "", error: `heartbeat failed (${redirected})` }
+    }
     const body = await readJson(response)
     if (response.ok && (body as { ok?: unknown } | undefined)?.ok === true) {
       return { success: true, output: "Umami answers", error: "" }

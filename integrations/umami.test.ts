@@ -21,6 +21,7 @@ interface Call {
   method: string
   body: unknown
   authorization: string | null
+  redirect: RequestRedirect | undefined
 }
 
 const json = (body: unknown, status = 200): Response =>
@@ -35,6 +36,7 @@ const stub = (respond: (call: Call, index: number) => Response | Promise<Respons
       method: init?.method ?? "GET",
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
       authorization: new Headers(init?.headers).get("authorization"),
+      redirect: init?.redirect,
     }
     calls.push(call)
     return Promise.resolve(respond(call, calls.length - 1))
@@ -862,3 +864,142 @@ Deno.test("syncUmamiReports refuses reports that cannot work before any request"
   await refused({ dryRun: "yes" }, "dryRun")
   assertEquals(calls.length, 0)
 })
+
+const redirectAnswer = (
+  kind: 301 | 302 | 307 | "opaqueredirect",
+  payload: unknown,
+  onCancel: () => void,
+): Response => {
+  let sent = false
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sent) return
+      sent = true
+      controller.enqueue(new TextEncoder().encode(JSON.stringify(payload)))
+      controller.close()
+    },
+    cancel: onCancel,
+  })
+  const status = kind === "opaqueredirect" ? 200 : kind
+  const response = new Response(body, {
+    status,
+    headers: { location: "https://evil.example/steal" },
+  })
+  if (kind === "opaqueredirect") {
+    Object.defineProperty(response, "type", { value: "opaqueredirect" })
+  }
+  return response
+}
+
+for (const kind of [301, 302, 307, "opaqueredirect"] as const) {
+  Deno.test(`umami reads fail closed on ${kind} without a second request`, async () => {
+    for (
+      const [label, run, payload] of [
+        [
+          "readUmamiStats",
+          (fetcher: typeof fetch) => readUmamiStats({ ...READ, fetch: fetcher }),
+          { ...TOTALS, comparison: TOTALS },
+        ],
+        [
+          "checkUmamiWebsite",
+          (fetcher: typeof fetch) =>
+            checkUmamiWebsite({ baseUrl: BASE, token: TOKEN, websiteId: WEBSITE, fetch: fetcher }),
+          { id: WEBSITE, name: "Shop" },
+        ],
+      ] as const
+    ) {
+      let cancelled = 0
+      const { calls, fetcher } = stub(() => redirectAnswer(kind, payload, () => void cancelled++))
+      const result = await run(fetcher)
+      assertEquals(result.success, false, label)
+      assertEquals(cancelled, 1, label)
+      assertEquals(calls.length, 1, label)
+      assertEquals(calls[0].redirect, "manual", label)
+      assert(!result.error.includes("evil.example"), result.error)
+      assert(!result.error.includes(TOKEN), result.error)
+    }
+  })
+
+  Deno.test(`createUmamiLink fails closed on ${kind} during create without read-back`, async () => {
+    let cancelled = 0
+    const { calls, fetcher } = stub(() => redirectAnswer(kind, stored, () => void cancelled++))
+    const result = await createUmamiLink({ baseUrl: BASE, token: TOKEN, ...LINK, fetch: fetcher })
+    assertEquals(result.success, false)
+    assertEquals(cancelled, 1)
+    assertEquals(calls.length, 1)
+    assertEquals(calls[0].redirect, "manual")
+    assert(!result.error.includes("evil.example"), result.error)
+    assert(!result.error.includes(TOKEN), result.error)
+  })
+
+  Deno.test(`createUmamiLink fails closed on ${kind} during read-back`, async () => {
+    let cancelled = 0
+    const { calls, fetcher } = stub((call) =>
+      call.method === "POST"
+        ? json({ error: { message: "Internal error" } }, 500)
+        : redirectAnswer(kind, stored, () => void cancelled++)
+    )
+    const result = await createUmamiLink({ baseUrl: BASE, token: TOKEN, ...LINK, fetch: fetcher })
+    assertEquals(result.success, false)
+    assertEquals(cancelled, 1)
+    assertEquals(calls.length, 2)
+    assert(calls.every((call) => call.redirect === "manual"))
+    assert(!result.error.includes("evil.example"), result.error)
+    assert(!result.error.includes(TOKEN), result.error)
+  })
+
+  Deno.test(`checkUmami fails closed on ${kind} without reading the body`, async () => {
+    let cancelled = 0
+    const { calls, fetcher } = stub(() =>
+      redirectAnswer(kind, { ok: true }, () => void cancelled++)
+    )
+    const result = await checkUmami({ baseUrl: BASE, fetch: fetcher })
+    assertEquals(result.success, false)
+    assertEquals(cancelled, 1)
+    assertEquals(calls.length, 1)
+    assertEquals(calls[0].redirect, "manual")
+    assert(!result.error.includes("evil.example"), result.error)
+  })
+
+  Deno.test(`syncUmamiReports fails closed on ${kind} on list, write and delete`, async () => {
+    let listCancelled = 0
+    const listStub = stub(() =>
+      redirectAnswer(kind, { data: [], count: 0 }, () => void listCancelled++)
+    )
+    const listResult = await sync(listStub.fetcher)
+    assertEquals(listResult.success, false)
+    assertEquals(listCancelled, 1)
+    assertEquals(listStub.calls.length, 1)
+    assertEquals(listStub.calls[0].redirect, "manual")
+
+    let writeCancelled = 0
+    const writeStub = stub((call) =>
+      call.method === "GET"
+        ? json({ data: savedState(), count: 3 })
+        : redirectAnswer(kind, { id: reportId(2) }, () => void writeCancelled++)
+    )
+    const writeResult = await sync(writeStub.fetcher)
+    assertEquals(writeResult.success, false)
+    assertEquals(writeCancelled, 1)
+    assertEquals(writeStub.calls.filter((call) => call.method !== "GET").length, 1)
+    assert(writeStub.calls.every((call) => call.redirect === "manual"))
+    assert(!writeResult.error.includes("evil.example"), writeResult.error)
+    assert(!writeResult.error.includes(TOKEN), writeResult.error)
+
+    let deleteCancelled = 0
+    const retired = { ...HAND_MADE, id: reportId(20), name: "Old", description: "Managed." }
+    const deleteStub = stub((call) =>
+      call.method === "GET"
+        ? json({ data: [retired], count: 1 })
+        : redirectAnswer(kind, { ok: true }, () => void deleteCancelled++)
+    )
+    const deleteResult = await sync(deleteStub.fetcher, {
+      reports: [],
+      retire: { names: ["Old"], marker: "Managed." },
+    })
+    assertEquals(deleteResult.success, false)
+    assertEquals(deleteCancelled, 1)
+    assertEquals(deleteStub.calls.filter((call) => call.method === "DELETE").length, 1)
+    assert(deleteStub.calls.every((call) => call.redirect === "manual"))
+  })
+}

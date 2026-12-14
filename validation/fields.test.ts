@@ -51,4 +51,32 @@ describe("fieldErrors", () => {
     expect(fieldErrorsSchema(fieldErrors(errors))).not.toBeInstanceOf(type.errors)
     expect(fieldErrorsSchema({ name: { code: 1 } })).toBeInstanceOf(type.errors)
   })
+
+  it("preserves Object.prototype keys and __proto__ without mutating prototypes", () => {
+    const protoKeys = fieldErrors(
+      rejection(
+        type({ toString: "number", constructor: "number", hasOwnProperty: "number" }),
+        JSON.parse(`{"toString":"x","constructor":"x","hasOwnProperty":"x"}`),
+      ),
+    )
+    expect(Object.getPrototypeOf(protoKeys)).toBe(Object.prototype)
+    expect(Object.keys(protoKeys).sort()).toEqual(["constructor", "hasOwnProperty", "toString"])
+    expect(fieldErrorsSchema(protoKeys)).not.toBeInstanceOf(type.errors)
+
+    const flatProto = fieldErrors(
+      rejection(type({ "[string]": "number" }), JSON.parse(`{"__proto__":"bad"}`)),
+    )
+    expect(Object.getPrototypeOf(flatProto)).toBe(Object.prototype)
+    expect(Object.hasOwn(flatProto, "__proto__")).toBe(true)
+    expect(Object.keys(flatProto)).toEqual(["__proto__"])
+    expect(Object.getOwnPropertyDescriptor(flatProto, "__proto__")?.enumerable).toBe(true)
+    expect(fieldErrorsSchema(flatProto)).not.toBeInstanceOf(type.errors)
+
+    const nestedProto = fieldErrors(
+      rejection(type({ "[string]": { x: "number" } }), JSON.parse(`{"__proto__":{"x":"bad"}}`)),
+    )
+    expect(Object.getPrototypeOf(nestedProto)).toBe(Object.prototype)
+    expect(Object.keys(nestedProto)).toEqual(["__proto__.x"])
+    expect(fieldErrorsSchema(nestedProto)).not.toBeInstanceOf(type.errors)
+  })
 })
