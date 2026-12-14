@@ -271,7 +271,7 @@ describe("processImage", () => {
     assertEquals(vips.calls.length, 0)
   })
 
-  it("gives every vips call only PATH, TMPDIR and the loader block, never the caller's secrets", async () => {
+  it("gives every vips call only PATH, TMPDIR and the loader block, never a secret", async () => {
     await withEnv({ PATH: "/usr/bin", TMPDIR: "/scratch", DB_PASSWORD: "secret" }, async () => {
       const vips = fakeVips(header(1000, 750))
       await processImage("/in", "/out", { widths: [480], spawn: vips.spawn })

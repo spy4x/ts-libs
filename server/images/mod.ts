@@ -50,10 +50,10 @@
  *   `libvips-tools`, `libheif-plugin-libde265` (reads HEIC), `libheif-plugin-aomenc` (writes AVIF).
  *   Every call sets `VIPS_BLOCK_UNTRUSTED=1`, which blocks libvips's loaders that are not meant
  *   for untrusted files, and runs `vips` with no other variable than `PATH` and `TMPDIR`, so a
- *   decoder bug cannot read the caller's secrets from its environment. It refuses a path that `vips` would read as an option (a leading `-` or
- *   a `[`). A HEIC is read with libheif's limits lifted (`[unlimited]`), since libvips 8.17+
- *   refuses an iPhone's tiled HEIC otherwise: `maxPixels`, checked before decoding, and the
- *   caller's `signal` are the guards.
+ *   decoder bug cannot read the caller's secrets from its environment. It refuses a path that
+ *   `vips` would read as an option (a leading `-` or a `[`). A HEIC is read with libheif's
+ *   limits lifted (`[unlimited]`), since libvips 8.17+ refuses an iPhone's tiled HEIC otherwise:
+ *   `maxPixels`, checked before decoding, and the caller's `signal` are the guards.
  *
  * @module
  */
