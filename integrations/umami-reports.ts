@@ -4,6 +4,7 @@
  * @module
  */
 
+import { readRedirectFailure } from "./_redirect.ts"
 import {
   checkConnection,
   cleanMessage,
@@ -301,8 +302,12 @@ export const syncUmamiReports = async (options: UmamiReportsSync): Promise<Umami
         method: change.action === "delete" ? "DELETE" : "POST",
         headers,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        // Following a redirect would carry the bearer token to wherever `Location` points.
+        redirect: "manual",
         signal: AbortSignal.timeout(requestTimeoutMs),
       })
+      const redirected = await readRedirectFailure(response)
+      if (redirected !== undefined) return failed(redirected, response.status)
       const answer = await readJson(response)
       if (!response.ok) {
         return failed(describeApiFailure(answer, response.status, token), response.status)

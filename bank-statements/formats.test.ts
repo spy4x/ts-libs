@@ -33,6 +33,30 @@ describe("detectFormat", () => {
     expect(detectFormat(encode("<html><body></body></html>"))).toBe("unknown")
     expect(detectFormat(Uint8Array.of(0, 1, 2, 3, 0, 0))).toBe("unknown")
   })
+
+  const detect = (value: string) => detectFormat(new TextEncoder().encode(value))
+
+  it("names a CSV whose table starts below a title line", () => {
+    expect(detect("Kontoauszug\n\nDatum;Text;Betrag;Saldo\n02.01.2026;Example;-1,00;9,00\n"))
+      .toBe("csv")
+  })
+
+  it("refuses plain text with no delimited line", () => {
+    expect(detect("Dear customer\nthank you for banking with us\n")).toBe("unknown")
+  })
+
+  it("refuses a title above a single delimited line", () => {
+    expect(detect("Kontoauszug\nDatum;Betrag\n")).toBe("unknown")
+  })
+
+  it("refuses a table that starts after 20 non-empty title lines", () => {
+    const titles = Array.from({ length: 20 }, (_, index) => `Title ${index}\n`).join("")
+    expect(detect(titles + "Datum;Betrag\n" + "02.01.2026;-1,00\n".repeat(25))).toBe("unknown")
+  })
+
+  it("refuses a title above lines whose column counts differ", () => {
+    expect(detect("Kontoauszug\nDatum;Text;Betrag\n1;2\n3;4\n5;6\n")).toBe("unknown")
+  })
 })
 
 describe("parseOfx", () => {
