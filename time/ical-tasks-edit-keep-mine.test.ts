@@ -411,7 +411,7 @@ Deno.test(`the description of a reminder I changed is written on the server's co
   expect(output.ics).not.toContain(`Default Tasks.org description`)
 })
 
-Deno.test(`a reminder I added next to one with an empty DESCRIPTION is written on the server's copy`, () => {
+Deno.test(`a reminder I added beside an empty DESCRIPTION one reaches the server's copy`, () => {
   const empty = [`BEGIN:VALARM`, `TRIGGER;RELATED=END:-PT1H`, `ACTION:DISPLAY`, `DESCRIPTION:`]
   const base = fixtureTask(
     task(`5`, `Original`, [`DUE;VALUE=DATE:20261009`, ...empty, `END:VALARM`]),
