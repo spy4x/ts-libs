@@ -9,7 +9,8 @@
  * pathname, and — on the outgoing line — the response status and elapsed time. The pathname comes
  * from Hono's own `c.req.path`, which never includes the query string, so a token or password
  * passed as `?key=…` cannot reach a log line through this middleware. No header is read and no
- * request or response body is read.
+ * request or response body is read. The client's address appears, last on both lines, only when
+ * the app passes `clientIp`, and it is whatever that callback returns.
  *
  * **One request, one line each way.** Hono decodes the pathname, so `%0A` arrives as a real line
  * break. A line break, a space, a direction control or any other control character in the path is
@@ -26,7 +27,9 @@
  * `c.req.path`, which stops at the first `?`, so a token or password passed as a query parameter
  * never reaches a log line through this middleware; no header and no request or response body is
  * read at all. `log.test.ts` asserts it (`never logs the query string`, `does not read or log any
- * request header`).
+ * request header`). The one exception is the app's own choice: with `clientIp` set, both lines
+ * end with whatever that callback returns, escaped like the path and cut to 64 characters, or `-`
+ * when it returns nothing or throws. Appended last, it leaves every other field where it was.
  *
  * **One request, one line each way.** Hono decodes the pathname, so `%0A` arrives as a real line
  * break. A line break, a space, a direction control (U+200E, U+200F, U+202A–U+202E,
@@ -61,6 +64,7 @@
  * @module
  */
 import { getColorEnabled } from "hono/utils/color"
+import type { Context } from "hono"
 import type { Env, MiddlewareHandler } from "hono/types"
 import { escapeLogText } from "./escape.ts"
 
@@ -68,7 +72,7 @@ import { escapeLogText } from "./escape.ts"
 export type RequestLogWriter = (line: string) => void
 
 /** Options for {@link requestLog}. */
-export interface RequestLogOptions {
+export interface RequestLogOptions<E extends Env = Env> {
   /**
    * Called once per line: `<-- GET /users` on the way in, `--> GET /users 200 12ms` on the way
    * out — the same direction as Hono's own built-in `hono/logger`. Defaults to
@@ -82,6 +86,15 @@ export interface RequestLogOptions {
    * the app names which paths those are for it — this middleware assumes none.
    */
   skipPaths?: readonly string[]
+  /**
+   * The client's address, written last on both lines: `<-- GET /users 203.0.113.5` and
+   * `--> GET /users 200 12ms 203.0.113.5`, so every other field keeps its position. This
+   * middleware reads no header: the app decides where the address comes from and which proxy it
+   * trusts. Called once per logged request, on the way in. The value is escaped like the path and
+   * cut to 64 characters; an empty or blank value, `undefined` or a throw logs
+   * `-` and never changes the answer. Omitted, the lines carry no address.
+   */
+  clientIp?: (c: Context<E>) => string | undefined
 }
 
 enum RequestLogPrefix {
@@ -144,6 +157,27 @@ function formatLine(
 }
 
 /**
+ * Longest client address written, after escaping. The longest IPv6 text form is 45 characters,
+ * so 64 leaves room for a zone; a longer value is not an address, and cutting it keeps a header
+ * the app passed on from flooding the line.
+ */
+const CLIENT_IP_MAX_LENGTH = 64
+
+/** The app's address for this request as one log field, or `-` when it has none or throws. */
+function clientIpField<E extends Env>(
+  clientIp: (c: Context<E>) => string | undefined,
+  c: Context<E>,
+): string {
+  try {
+    const address = clientIp(c)?.trim()
+    return address ? escapeLogText(address).slice(0, CLIENT_IP_MAX_LENGTH) : "-"
+  } catch {
+    // The log line never changes the answer.
+    return "-"
+  }
+}
+
+/**
  * Build the request-log middleware.
  *
  * @example
@@ -158,10 +192,11 @@ function formatLine(
  * ```
  */
 export function requestLog<E extends Env = Env>(
-  options: RequestLogOptions = {},
+  options: RequestLogOptions<E> = {},
 ): MiddlewareHandler<E> {
   const write = options.write ?? console.log
   const skip = new Set(options.skipPaths ?? [])
+  const { clientIp } = options
   return async function requestLog(c, next) {
     const { method } = c.req
     const path = c.req.path
@@ -169,9 +204,13 @@ export function requestLog<E extends Env = Env>(
       await next()
       return
     }
-    write(formatLine(RequestLogPrefix.Incoming, method, path))
+    const address = clientIp ? ` ${clientIpField(clientIp, c)}` : ""
+    write(formatLine(RequestLogPrefix.Incoming, method, path) + address)
     const start = Date.now()
     await next()
-    write(formatLine(RequestLogPrefix.Outgoing, method, path, c.res.status, elapsedSince(start)))
+    write(
+      formatLine(RequestLogPrefix.Outgoing, method, path, c.res.status, elapsedSince(start)) +
+        address,
+    )
   }
 }
