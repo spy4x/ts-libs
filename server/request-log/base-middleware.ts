@@ -1,6 +1,7 @@
 /**
  * The middleware every Hono API passes first: a request id, `contextStorage`, a request log line,
- * an optional auth parser, and a report for every error answered with 500 or more.
+ * with the client's address when the app passes one, an optional auth parser, and a report for
+ * every error answered with 500 or more.
  *
  * Reports carry the request id, the method and the path, never the query, a header or a body.
  *

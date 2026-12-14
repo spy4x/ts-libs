@@ -1,12 +1,13 @@
 /**
  * Request-logging middleware for Hono: one line when a request comes in, one line when the
- * response goes out.
+ * response goes out, each ending with the client's address when the app passes one.
  *
  * The app passes the write function — a request-id-tagged logger, a line shipped somewhere, or
  * nothing — and the paths to leave out, such as a health check, as `skipPaths`.
  *
- * **What this logs, and what it does not.** Every line carries only the HTTP method, the request
- * pathname, and — on the outgoing line — the response status and elapsed time. The pathname comes
+ * **What this logs, and what it does not.** Without `clientIp`, every line carries only the HTTP
+ * method, the request pathname, and — on the outgoing line — the response status and elapsed
+ * time. The pathname comes
  * from Hono's own `c.req.path`, which never includes the query string, so a token or password
  * passed as `?key=…` cannot reach a log line through this middleware. No header is read and no
  * request or response body is read. The client's address appears, last on both lines, only when
@@ -22,14 +23,15 @@
  * `write` defaults to `console.log`, and `skipPaths` lists paths not to log, because which path is
  * a health check is the app's decision, not this middleware's.
  *
- * **What is logged, checked.** Every line carries only the HTTP method, the request pathname, and —
- * on the outgoing line — the response status and elapsed time. The pathname comes from Hono's own
- * `c.req.path`, which stops at the first `?`, so a token or password passed as a query parameter
- * never reaches a log line through this middleware; no header and no request or response body is
- * read at all. `log.test.ts` asserts it (`never logs the query string`, `does not read or log any
- * request header`). The one exception is the app's own choice: with `clientIp` set, both lines
- * end with whatever that callback returns, escaped like the path and cut to 64 characters, or `-`
- * when it returns nothing or throws. Appended last, it leaves every other field where it was.
+ * **What is logged, checked.** Without `clientIp`, every line carries only the HTTP method, the
+ * request pathname, and — on the outgoing line — the response status and elapsed time. The
+ * pathname comes from Hono's own `c.req.path`, which stops at the first `?`, so a token or
+ * password passed as a query parameter never reaches a log line through this middleware; no header
+ * and no request or response body is read at all. `log.test.ts` asserts it (`never logs the query
+ * string`, `does not read or log any request header`). The one exception is the app's own choice:
+ * with `clientIp` set, both lines end with whatever that callback returns, escaped like the path
+ * and cut to 64 characters, or `-` when it returns nothing or throws. Appended last, it leaves
+ * every other field where it was.
  *
  * **One request, one line each way.** Hono decodes the pathname, so `%0A` arrives as a real line
  * break. A line break, a space, a direction control (U+200E, U+200F, U+202A–U+202E,
