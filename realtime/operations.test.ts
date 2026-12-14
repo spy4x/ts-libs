@@ -1352,6 +1352,83 @@ describe("parsePayload", () => {
     expect(Object.keys(error.fields ?? {}).length).toBeLessThanOrEqual(REDACTED_ISSUES_MAX)
     expect(JSON.stringify(error.fields).length).toBeLessThan(1000)
   })
+
+  it("throws bad_request for Object.prototype property names instead of TypeError", () => {
+    const schema = type({
+      toString: "number > 5 & number % 2",
+      constructor: "string",
+      hasOwnProperty: "number",
+    })
+    const payload = JSON.parse(`{"toString":3,"constructor":1,"hasOwnProperty":"x"}`)
+    const error = rejected(schema, payload)
+
+    expect(error.code).toBe("bad_request")
+    expect(Object.getPrototypeOf(error.fields)).toBe(Object.prototype)
+    expect(Object.keys(error.fields ?? {}).sort()).toEqual([
+      "constructor",
+      "hasOwnProperty",
+      "toString",
+    ])
+    const { errors } = error.details as { errors: Record<string, { code: string }[]> }
+    expect(Object.getPrototypeOf(errors)).toBe(Object.prototype)
+    expect(Object.keys(errors).sort()).toEqual(["constructor", "hasOwnProperty", "toString"])
+    const get = (key: string) => errors[key]
+    expect(get("toString")?.map((issue) => issue.code)).toEqual(["divisor", "min"])
+  })
+
+  it("preserves __proto__ in bad_request fields and details without mutating prototypes", () => {
+    const flatError = rejected(type({ "[string]": "number" }), JSON.parse(`{"__proto__":"bad"}`))
+    expect(flatError.code).toBe("bad_request")
+    expect(Object.getPrototypeOf(flatError.fields)).toBe(Object.prototype)
+    expect(Object.hasOwn(flatError.fields ?? {}, "__proto__")).toBe(true)
+    expect(Object.keys(flatError.fields ?? {})).toEqual(["__proto__"])
+    const flatDetails = flatError.details as { errors: Record<string, unknown> }
+    expect(Object.getPrototypeOf(flatDetails.errors)).toBe(Object.prototype)
+    expect(Object.hasOwn(flatDetails.errors, "__proto__")).toBe(true)
+
+    const nestedError = rejected(
+      type({ "[string]": { x: "number" } }),
+      JSON.parse(`{"__proto__":{"x":"bad"}}`),
+    )
+    expect(nestedError.code).toBe("bad_request")
+    expect(Object.keys(nestedError.fields ?? {})).toEqual(["__proto__.x"])
+  })
+
+  it("answers 400 bad_request over HTTP for Object.prototype keys", async () => {
+    const errors: unknown[] = []
+    const handler = createCallHandler<Actor>({
+      "note.check": {
+        kind: "query",
+        handle: ({ payload }) =>
+          parsePayload(
+            type({ "[string]": "number", toString: "number" }),
+            payload,
+          ),
+      },
+    }, {
+      basePath: "/api/call",
+      authenticate: () => ALICE,
+      userIdOf: (actor) => actor.userId,
+      onError: (error) => errors.push(error),
+    })
+
+    const protoKeyRes = await handler(
+      callRequest({ name: "note.check", body: `{"toString":"bad"}` }),
+    )
+    expect(protoKeyRes.status).toBe(400)
+    const protoKeyBody = await protoKeyRes.json()
+    expect(protoKeyBody.error.code).toBe("bad_request")
+    expect(Object.hasOwn(protoKeyBody.error.fields, "toString")).toBe(true)
+
+    const dunderRes = await handler(
+      callRequest({ name: "note.check", body: `{"__proto__":"bad"}` }),
+    )
+    expect(dunderRes.status).toBe(400)
+    const dunderBody = await dunderRes.json()
+    expect(dunderBody.error.code).toBe("bad_request")
+    expect(Object.hasOwn(dunderBody.error.fields, "__proto__")).toBe(true)
+    expect(errors).toEqual([])
+  })
 })
 
 /** The `RealtimeRequestError` that `parsePayload` throws for a payload the schema refuses. */

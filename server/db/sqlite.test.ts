@@ -1246,3 +1246,9 @@ Deno.test("a synchronous driver's rows and change counts reach the caller unwrap
   assertEquals(await db.queryOne<{ label: string }>("SELECT label FROM rows"), { label: "written" })
   await db.close()
 })
+
+Deno.test("sqlite.ts calls no Deno API directly, so it runs on Node and Bun", async () => {
+  const source = await Deno.readTextFile(new URL("./sqlite.ts", import.meta.url))
+  const code = source.replaceAll(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "")
+  assertEquals(code.match(/\bDeno\.\w+/g), null)
+})
