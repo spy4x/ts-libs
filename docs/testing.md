@@ -21,8 +21,10 @@ environment, and the date exports that set a time zone. The email tests no longe
 
 ## The unit tier on Node and Bun
 
-`deno task test:runtimes` runs the unit tests of `bank-statements`, `net`, `platform/server`,
-`platform/universal`, `search`, `time` and `validation` on Node and on Bun, as CI's `runtimes`
+`deno task test:runtimes` runs the unit tests of `bank-statements`, `net`, `platform/rate-limit`,
+`platform/server`, `platform/universal`, `search`, `time` and `validation`, and two single files
+of `server` (`server/db/sqlite-runtime.test.ts`, `server/subscribers/file-store-runtime.test.ts`),
+on Node and on Bun, as CI's `runtimes`
 step does; `deno task test:runtimes node` or `bun` runs one. It needs `node` and `bun` on `PATH`,
 at the versions that step pins. Each test file is bundled with `deno bundle`, and a small
 `Deno.test` built on `node:test` or `bun:test` runs it, while `globalThis.Deno` stays undefined,
@@ -33,7 +35,8 @@ run there. Neither runs a test that only measures time, nor one that fails on No
 (money formatting, Bun's time-zone names, the zip-bomb cap on Node).
 `infra/scripts/test-runtimes.ts` lists each such file, or each such test or step by its exact
 name, with the reason. A new test file under those folders runs on Node and Bun by default,
-so write it without `Deno.*`, or add it to the list. A listed file or name that no longer exists
+so write it without `Deno.*`, or add it to the list. Elsewhere in `server`, add a file written for
+every runtime to `RUNTIME_TEST_ROOTS` by its path. A listed file or name that no longer exists
 fails the run.
 
 ## Running one test: `--filter` and `describe`
