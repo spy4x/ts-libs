@@ -101,7 +101,6 @@ export function diffArgs(base: string): string[] {
     "--no-color",
     "--no-ext-diff",
     "--default-prefix",
-
     "-M",
     "-U0",
     base,
