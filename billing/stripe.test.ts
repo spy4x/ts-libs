@@ -1451,6 +1451,24 @@ describe("readFirstPayment", () => {
     )
   })
 
+  it("picks the older invoice, listed later, when two were paid in the same second", async () => {
+    const { calls, fetcher } = scripted([
+      json({
+        has_more: false,
+        data: [
+          paidInvoice("in_newer", 2700, pi("pi_newer"), 1_799_000_000),
+          paidInvoice("in_older", 2700, pi("pi_older"), 1_799_000_000),
+        ],
+      }),
+      json({ id: "pi_older", latest_charge: await cardCharge() }),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value?.invoiceId).toBe("in_older")
+    expect(calls[1].url).toBe(
+      "https://api.stripe.com/v1/payment_intents/pi_older?expand[]=latest_charge",
+    )
+  })
+
   it("answers null for a customer whose paid invoices moved no money", async () => {
     const { calls, fetcher } = scripted([
       json({ has_more: false, data: [paidInvoice("in_trial", 0, {})] }),
