@@ -1,4 +1,4 @@
-import { assertEquals, assertThrows } from "@std/assert"
+import { assertEquals, assertStrictEquals, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 import { Hono } from "hono"
 
@@ -736,6 +736,105 @@ describe("skipSuccessful", () => {
   function decisionFor(): RateLimitDecision {
     return { allowed: true, remaining: 1, retryAfterMs: 0, resetAfterMs: 0, limit: 1 }
   }
+
+  /**
+   * A response with a 1xx status, as `Deno.upgradeWebSocket` returns for `101`. The constructor
+   * accepts only 200..599, so the status is put on the instance afterwards; rebuilding it with
+   * `new Response(body, response)` throws `RangeError`, as it does for a real one.
+   */
+  function informational(status: number): Response {
+    const response = new Response(null)
+    Object.defineProperty(response, "status", { value: status })
+    return response
+  }
+
+  /** GET /up answers with `response`, behind the middleware with `skipSuccessful`. */
+  function informationalApp(
+    response: () => Response,
+    skipSuccessful: boolean | ((r: Response) => boolean),
+  ) {
+    const limiter = createMemoryRateLimiter({ windowMs: 60_000, limit: 2, clock: () => T0 })
+    const app = new Hono()
+    app.use(
+      createRateLimitMiddleware(limiter, {
+        remoteAddr: () => undefined,
+        keyResolver: () => "user:1",
+        skipSuccessful,
+      }),
+    )
+    app.get("/up", () => response())
+    return () => app.request(new Request("http://localhost/up"))
+  }
+
+  for (const status of [101, 103]) {
+    it(`passes a ${status} response through as the same instance`, async () => {
+      const response = informational(status)
+      const send = informationalApp(() => response, true)
+      assertStrictEquals(await send(), response)
+    })
+
+    it(`passes a ${status} response through when the predicate calls it successful`, async () => {
+      const response = informational(status)
+      const send = informationalApp(() => response, () => true)
+      assertStrictEquals(await send(), response)
+    })
+  }
+
+  it("spends the budget on a 101 upgrade, which is not a success by default", async () => {
+    const send = informationalApp(() => informational(101), true)
+    assertEquals((await send()).status, 101)
+    assertEquals((await send()).status, 101)
+    assertEquals((await send()).status, 429)
+  })
+
+  it("sends every RateLimit header on a redirect whose budget is given back", async () => {
+    const send = informationalApp(() => Response.redirect("http://localhost/there", 302), true)
+    const res = await send()
+    assertEquals(res.status, 302)
+    assertEquals(res.headers.get("RateLimit-Limit"), "2")
+    assertEquals(res.headers.get("RateLimit-Remaining"), "2")
+    assertEquals(res.headers.get("RateLimit-Reset"), "60")
+  })
+})
+
+describe("headers on a response the handler built itself", () => {
+  /** GET /r answers with `response()`, behind a limit of 2 with `skipSuccessful` off. */
+  function app(response: () => Response) {
+    const limiter = createMemoryRateLimiter({ windowMs: 60_000, limit: 2, clock: () => T0 })
+    const hono = new Hono()
+    hono.use(
+      createRateLimitMiddleware(limiter, {
+        remoteAddr: () => undefined,
+        keyResolver: () => "user:1",
+      }),
+    )
+    hono.get("/r", () => response())
+    return () => hono.request(new Request("http://localhost/r"))
+  }
+
+  it("sends every RateLimit header on new Response()", async () => {
+    const res = await app(() => new Response("x", { status: 201 }))()
+    assertEquals(res.status, 201)
+    assertEquals(await res.text(), "x")
+    assertEquals(res.headers.get("RateLimit-Limit"), "2")
+    assertEquals(res.headers.get("RateLimit-Remaining"), "1")
+    assertEquals(res.headers.get("RateLimit-Reset"), "60")
+  })
+
+  it("sends every RateLimit header on Response.redirect()", async () => {
+    const res = await app(() => Response.redirect("http://localhost/there", 303))()
+    assertEquals(res.status, 303)
+    assertEquals(res.headers.get("location"), "http://localhost/there")
+    assertEquals(res.headers.get("RateLimit-Limit"), "2")
+    assertEquals(res.headers.get("RateLimit-Remaining"), "1")
+    assertEquals(res.headers.get("RateLimit-Reset"), "60")
+  })
+
+  it("keeps a RateLimit header the handler set itself", async () => {
+    const res = await app(() => new Response("x", { headers: { "RateLimit-Limit": "99" } }))()
+    assertEquals(res.headers.get("RateLimit-Limit"), "99")
+    assertEquals(res.headers.get("RateLimit-Reset"), "60")
+  })
 })
 
 describe("denoServeRemoteAddr", () => {
