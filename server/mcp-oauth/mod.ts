@@ -287,12 +287,15 @@
  * post must be same-origin, so another site cannot submit it with the person's cookie. Keep the
  * session cookie `HttpOnly`, `Secure` and `SameSite=Lax` or stricter.
  *
- * `confirmOwner` may return a `Response`, sent as it is: a redirect to the app's sign-in page that
- * comes back to this `/authorize` URL. `approveSubject` runs on an approval, after every other
- * check, and returns the grant's subject, an opaque string such as the id of a row the app just
- * wrote, or a `Response` that refuses the approval and keeps the consent usable. It reads the app's
- * own fields, which `renderConsent` adds to the page, from `form`. The guard returns the subject
- * as `token.subject`, with `token.grantId`.
+ * `confirmOwner` may return a `Response`, sent as it is: a redirect to the app's sign-in page,
+ * returning to the full `/authorize` URL on `GET` and to the app's own page on the approval `POST`
+ * (whose URL has no query). `approveSubject` runs on an approval, after every other check, and
+ * returns the grant's subject, an opaque string such as the id of a row the app just wrote, or a
+ * `Response` that refuses the approval and keeps the consent usable. It reads the app's own fields,
+ * which `renderConsent` adds to the page, from `form`. A `Response` returned from either hook is
+ * sent without the consent page's headers, so any page it renders must set
+ * `Content-Security-Policy` with `frame-ancestors 'none'` itself. The guard returns the subject as
+ * `token.subject`, with `token.grantId`.
  *
  * ```ts
  * import { type Context, Hono } from "hono"
@@ -309,9 +312,14 @@
  *   resources: [resource],
  *   store: new MemoryOAuthStore(),
  *   clients: createClientMetadataFetcher({ trustedHosts: ["claude.ai"] }),
- *   confirmOwner: async (c) =>
- *     (await sessionPerson(c)) !== undefined ||
- *     c.redirect(`/sign-in?next=${encodeURIComponent(c.req.url)}`, 303),
+ *   confirmOwner: async (c) => {
+ *     if ((await sessionPerson(c)) !== undefined) return true
+ *     // Only GET carries the OAuth query; on POST, sign in to the app's own page instead.
+ *     const to = c.req.method === "GET"
+ *       ? `/sign-in?next=${encodeURIComponent(c.req.url)}`
+ *       : "/sign-in"
+ *     return c.redirect(to, 303)
+ *   },
  *   // Adds a group picker to the built-in page.
  *   renderConsent: (details) =>
  *     defaultConsentPage(details).replace("<button", `<select name="group">…</select><button`),

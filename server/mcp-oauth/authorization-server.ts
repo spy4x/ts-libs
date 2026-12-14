@@ -149,10 +149,12 @@ export interface AuthorizationServerOptions {
    * True only when the request comes from the owner, e.g. when the `Remote-User` header that
    * Authelia's forward-auth sets names the owner, or, in a multi-user app, when the request carries
    * a signed-in session. Called on both the consent page and its submission; `false` answers `403`
-   * and does nothing. A `Response` is sent as it is and does nothing else, such as a redirect to
-   * the app's sign-in page that comes back to this `/authorize` URL. Optional when `ownerPassword`
-   * is set; with both set, a request must pass this check and an approval must also carry the
-   * password.
+   * and does nothing. A `Response` is sent as it is, without the consent page's headers, and does
+   * nothing else — for instance, a redirect to the app's sign-in page (back to the full
+   * `/authorize` URL on `GET`, and to the app's own page on `POST`, whose URL has no query). Any
+   * page returned here must set `Content-Security-Policy` with `frame-ancestors 'none'` itself.
+   * Optional when `ownerPassword` is set; with both set, a request must pass this check and an
+   * approval must also carry the password.
    *
    * A header such as `Remote-User` proves nothing by itself: anyone can send it. Trust it only when
    * every route into this app passes forward-auth, which strips a forged one. So serve `app` on its
@@ -173,9 +175,12 @@ export interface AuthorizationServerOptions {
    * A non-empty string is the subject: an opaque value of the app's, such as the id of a row it
    * just wrote holding the person, their group and what they may do. It is stored with the code,
    * every token and the grant record, kept through refresh rotation, and returned as
-   * `VerifiedAccessToken.subject`. A `Response` is sent as it is, issues no code and keeps the
-   * consent usable, so the app can show its page again with an error. A throw, or an empty string,
-   * issues no code and spends the consent, and the request fails as a server error.
+   * `VerifiedAccessToken.subject`. A `Response` is sent as it is, without the consent page's
+   * headers, issues no code and keeps the consent usable, so the app can show its page again with
+   * an error. Any page returned here must set `Content-Security-Policy` with
+   * `frame-ancestors 'none'` itself so another site cannot frame the approval button. A throw, or
+   * an empty string, issues no code and spends the consent, and the request fails as a server
+   * error.
    */
   approveSubject?(
     c: Context,

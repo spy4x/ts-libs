@@ -212,7 +212,7 @@
  * zoneCity("America/New_York") // "New York"
  * zoneOffsetLabel("Asia/Kolkata", new Date("2026-01-15T12:00:00Z")) // "UTC+5:30"
  * zoneOffsetLabel("America/New_York", new Date("2026-07-15T12:00:00Z")) // "UTC-4"
- * zoneLabel("Europe/Berlin", new Date("2026-07-15T12:00:00Z")) // "Berlin, Europe · GMT+2"
+ * zoneLabel("Europe/Berlin", new Date("2026-07-15T12:00:00Z")) // "Berlin, Europe\u00a0· GMT+2"
  * zoneLabel("Mars/Base", new Date()) // "Mars/Base": an unknown zone comes back as its name
  * ```
  *
@@ -992,16 +992,20 @@ export interface ZoneLabelParts {
 export interface ZoneLabelOptions {
   /** The offset word, as in {@link zoneOffsetLabel}. Default `GMT`. */
   prefix?: "UTC" | "GMT"
-  /** Joins the parts. Default: `Berlin, Europe · GMT+2`, or `UTC · GMT+0` without an area. */
+  /**
+   * Joins the parts. Default: `"Berlin, Europe\u00a0· GMT+2"`, or `"UTC\u00a0· GMT+0"` without an
+   * area.
+   */
   join?: (parts: ZoneLabelParts) => string
 }
 
 /**
- * A zone as a person reads it, with the offset it has at `at`: `Berlin, Europe · GMT+2`.
+ * A zone as a person reads it, with the offset it has at `at`: `"Berlin, Europe\u00a0· GMT+2"`.
  *
- * A name this runtime does not know comes back as it is, because a label is shown while a page
- * renders and a stored zone from another device must not take that page down. A value that is not a
- * string, such as `undefined` from untyped JSON, reads `-`.
+ * The default separator puts a no-break space (`\u00a0`) before `·` so the dot never starts a
+ * wrapped line. A name this runtime does not know comes back as it is, because a label is shown
+ * while a page renders and a stored zone from another device must not take that page down. A value
+ * that is not a string, such as `undefined` from untyped JSON, reads `-`.
  */
 export function zoneLabel(tz: string, at: Date, options: ZoneLabelOptions = {}): string {
   if (!isValidTimeZone(tz)) return unknownZone(tz)
@@ -1015,7 +1019,7 @@ export function zoneLabel(tz: string, at: Date, options: ZoneLabelOptions = {}):
 }
 
 function joinZoneLabel({ city, area, offset }: ZoneLabelParts): string {
-  return area ? `${city}, ${area} · ${offset}` : `${city} · ${offset}`
+  return area ? `${city}, ${area}\u00a0· ${offset}` : `${city}\u00a0· ${offset}`
 }
 
 function offsetLabel(minutes: number, prefix: string): string {
