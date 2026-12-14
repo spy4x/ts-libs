@@ -18,6 +18,8 @@
  */
 
 import { dirname, isAbsolute, join } from "@std/path"
+import { workingDirectory } from "@spy4x/platform/server/process"
+import { fsError, isFsError, runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import type { AppliedMigration, Migration, MigrationDriver } from "./migrate.ts"
 
 /** What a write reports back: the driver's own counts, unconverted. */
@@ -98,9 +100,9 @@ export interface OpenSqliteDbOptions {
   /** Base for a relative {@link path}. Defaults to the current working directory. */
   root?: string
   /**
-   * Create the database's parent directory. Defaults to `Deno.mkdirSync`, which
-   * needs `--allow-write`; a caller on a test task that grants nothing may inject a
-   * no-op or a recording double.
+   * Create the database's parent directory. A returned promise is awaited. Defaults to a
+   * recursive `mkdir` on the running runtime, which on Deno needs `--allow-write`; a caller
+   * on a test task that grants nothing may inject a no-op or a recording double.
    */
   createDirectory?: (directory: string) => void
   /** Apply to the connection. Defaults to `PRAGMA foreign_keys = ON`. */
@@ -675,7 +677,7 @@ export function resolveSqlitePath(
   } = {},
 ): string {
   const configured = options.path ?? options.environment?.[SqliteEnvName.Path]
-  const root = options.root ?? Deno.cwd()
+  const root = options.root ?? workingDirectory()
   if (configured === undefined || configured === "") {
     return join(root, DEFAULT_SQLITE_FILE)
   }
@@ -698,7 +700,7 @@ export function resolveSqlitePath(
  */
 export async function openSqliteDb(options: OpenSqliteDbOptions): Promise<SqliteDb> {
   const path = resolveSqlitePath(options)
-  ensureDirectory(path, options.createDirectory ?? defaultCreateDirectory)
+  await ensureDirectory(path, options.createDirectory ?? defaultCreateDirectory)
   const driver = await options.createDriver({ path })
   try {
     const db = new SqliteDb(driver, path, DEFAULT_TRANSACTION_STATEMENTS, {
@@ -810,7 +812,7 @@ export async function removeSqliteFiles(
       await remove(file)
       removed.push(file)
     } catch (error) {
-      if (!(error instanceof Deno.errors.NotFound)) throw error
+      if (!isFsError(error, "NotFound")) throw error
     }
   }
   return removed
@@ -995,28 +997,36 @@ async function assertTableExists(db: SqliteDb, table: string): Promise<void> {
   }
 }
 
-function defaultCreateDirectory(directory: string): void {
-  Deno.mkdirSync(directory, { recursive: true })
+function defaultCreateDirectory(directory: string): Promise<void> {
+  return runtimeFileSystem.mkdirp(directory)
 }
 
+/**
+ * Remove one file, throwing `NotFound` when it is missing. The port's `remove` treats a
+ * missing file as removed, which would list a sidecar that never existed.
+ */
 async function defaultRemove(file: string): Promise<void> {
-  await Deno.remove(file)
+  if (!(await runtimeFileSystem.exists(file))) throw fsError("NotFound", `No such file: ${file}`)
+  await runtimeFileSystem.remove(file)
 }
 
 /**
  * Create the database's parent directory.
  *
- * `Deno.mkdirSync` with `recursive: true` does not throw on an existing directory, so
- * the `AlreadyExists` branch is the belt to that braces: a caller-injected
- * implementation may be a plain `mkdir`. `:memory:` has no directory.
+ * A recursive `mkdir` does not throw on an existing directory, so the `AlreadyExists`
+ * branch is the belt to that braces: a caller-injected implementation may be a plain
+ * `mkdir`. `:memory:` has no directory.
  */
-function ensureDirectory(path: string, createDirectory: (directory: string) => void): void {
+async function ensureDirectory(
+  path: string,
+  createDirectory: (directory: string) => void,
+): Promise<void> {
   if (path === MEMORY_PATH) return
   const directory = dirname(path)
   if (directory === "" || directory === ".") return
   try {
-    createDirectory(directory)
+    await createDirectory(directory)
   } catch (error) {
-    if (!(error instanceof Deno.errors.AlreadyExists)) throw error
+    if (!isFsError(error, "AlreadyExists")) throw error
   }
 }
