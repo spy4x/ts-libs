@@ -723,7 +723,8 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         amountRefunded: charge.amount_refunded,
         refunded: charge.refunded,
         disputed: charge.disputed,
-        // Apple Pay and Google Pay are card payments too, with the card's own fingerprint.
+        // Wallet payments (Apple Pay, Google Pay) are card payments too, though Stripe may report
+        // the tokenized number's fingerprint instead of the physical card's.
         cardFingerprint: details?.type === "card" ? details.card?.fingerprint ?? null : null,
       },
     }

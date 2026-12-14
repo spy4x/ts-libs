@@ -97,9 +97,11 @@
  *     paid with 0, such as a trial's, or paid outside Stripe; with none left it answers `null`.
  *     The refund state comes from the charge, so a refund made in Stripe's dashboard shows. Two
  *     calls. The charge also gives `disputed` (the customer opened a chargeback, whatever its
- *     outcome) and `cardFingerprint` (the same card number gives the same value across
- *     customers; `null` for a payment that was not by card). A charge that does not say whether
- *     it is disputed is `malformed_response`, never read as undisputed.
+ *     outcome) and `cardFingerprint` (the same direct card number gives the same value across
+ *     customers; wallet payments such as Apple Pay or Google Pay may carry the tokenized number's
+ *     fingerprint instead of the physical card's, so a match is evidence of the same card while no
+ *     match proves nothing; `null` for a payment that was not by card). A charge that does not say
+ *     whether it is disputed is `malformed_response`, never read as undisputed.
  *   - `readFirstPayment({ customerId })` answers the customer's first payment that moved money,
  *     in the same shape, across all their invoices. Stripe lists invoices only newest first, so it
  *     reads every page of ten paid invoices and keeps the one paid earliest, then reads its

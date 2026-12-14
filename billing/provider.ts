@@ -286,10 +286,13 @@ export interface PaidPayment {
    */
   disputed?: boolean
   /**
-   * The provider's fingerprint of the card that paid: one card number gives one value across all
-   * customers of a provider account, so two accounts that paid with one card can be told apart.
-   * `null` when the payment was not by card or the provider gives none. Optional so that an app's
-   * existing doubles of this type still compile; the Stripe adapter always sets it.
+   * The provider's fingerprint of the card that paid: one direct card number gives one value
+   * across all customers of a provider account, so two accounts that share a fingerprint paid with
+   * the same card. Wallet payments (Apple Pay, Google Pay) may carry the tokenized number's
+   * fingerprint instead of the physical card's, so one physical card can show more than one value:
+   * a match is evidence of the same card, while no match proves nothing. `null` when the payment
+   * was not by card or the provider gives none. Optional so that an app's existing doubles of this
+   * type still compile; the Stripe adapter always sets it.
    */
   cardFingerprint?: string | null
 }

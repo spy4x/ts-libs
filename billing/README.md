@@ -24,8 +24,10 @@ window without a refund or a dispute, uses these members of `createStripeBilling
   `null`: its `paidAt`, `refunded`, `disputed` and `cardFingerprint`. `readLastPayment` gives the
   same fields for a subscription's newest payment.
 - `disputed` is `true` once the customer opened a chargeback, whatever its outcome.
-- `cardFingerprint` is the same for one card number across customers, so two accounts that paid
-  with one card can be told apart; `null` for a payment that was not by card.
+- `cardFingerprint` is the same for one direct card number across customers, so matching values
+  identify two accounts that paid with the same card; wallet payments (Apple Pay, Google Pay) may
+  carry the tokenized number's fingerprint instead of the physical card's, so a mismatch does not
+  rule out the same card. `null` for a payment that was not by card.
 - `creditBalance({ customerId, amount, currency, description, idempotencyKey })` adds `amount`
   (a positive integer in the unit `PaidPayment.amount` uses) to the customer's balance, which
   their next invoices use before charging. Use one idempotency key per reward, so a retried job
