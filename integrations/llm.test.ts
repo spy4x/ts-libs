@@ -66,6 +66,7 @@ const deepseek = (fetcher: typeof fetch) =>
 const recordingGuard = (allow: boolean) => {
   const reserved: SpendRequest[] = []
   const recorded: LlmUsage[] = []
+  let releases = 0
   const guard: SpendGuard = {
     reserve: (spend) => {
       reserved.push(spend)
@@ -75,8 +76,22 @@ const recordingGuard = (allow: boolean) => {
       recorded.push(usage)
       return Promise.resolve()
     },
+    release: () => {
+      releases++
+      return Promise.resolve()
+    },
   }
-  return { guard, reserved, recorded }
+  return { guard, reserved, recorded, releases: () => releases }
+}
+
+const USAGE = { promptTokens: 120, completionTokens: 30, cacheHitTokens: 100, cacheMissTokens: 20 }
+
+/** A port method that fails each way a guard can: a sync throw and a rejected promise. */
+const brokenMethods: Record<string, () => Promise<never>> = {
+  "throws synchronously": () => {
+    throw new Error("store down at https://api.deepseek.com")
+  },
+  "rejects": () => Promise.reject(new Error("store down at https://api.deepseek.com")),
 }
 
 describe("chatJson", () => {
@@ -161,12 +176,17 @@ describe("chatJson", () => {
       422: "invalid-request",
       429: "rate-limited",
       500: "unavailable",
+      502: "unavailable",
       418: "http-error",
     }
     for (const [status, code] of Object.entries(expected)) {
       const { fetcher } = stub(() => new Response(null, { status: Number(status) }))
       const result = await chatJson(deepseek(fetcher), request())
-      assertEquals({ status, code: result.error?.code }, { status, code })
+      assertEquals({ status, code: result.error?.code, sent: result.error?.status }, {
+        status,
+        code,
+        sent: Number(status),
+      })
     }
   })
 
@@ -189,15 +209,168 @@ describe("chatJson", () => {
     ])
   })
 
-  it("never calls fetch when the spend guard throws", async () => {
-    const { calls, fetcher } = stub(() => completion(`{"date":"2026-11-01","amount":450}`))
-    const guard: SpendGuard = {
-      reserve: () => Promise.reject(new Error("store down")),
-      record: () => Promise.resolve(),
-    }
+  for (const [how, reserve] of Object.entries(brokenMethods)) {
+    it(`returns guard-failed with a fixed message, never sending, when reserve ${how}`, async () => {
+      const { calls, fetcher } = stub(() => completion(`{"date":"2026-11-01","amount":450}`))
+      const guard: SpendGuard = { reserve, record: () => Promise.resolve() }
+      const result = await chatJson(deepseek(fetcher), request({ guard }))
+      assertEquals(result.error, { code: "guard-failed", message: "the spend guard threw" })
+      assertEquals(calls.length, 0)
+    })
+
+    it(`returns the answer when record ${how}`, async () => {
+      const { fetcher } = stub(() => completion(`{"date":"2026-11-01","amount":450}`))
+      const guard: SpendGuard = { reserve: () => Promise.resolve(true), record: reserve }
+      const result = await chatJson(deepseek(fetcher), request({ guard }))
+      assertEquals(result.output?.value, { date: "2026-11-01", amount: 450 })
+    })
+
+    it(`returns the HTTP error when release ${how}`, async () => {
+      const { fetcher } = stub(() => new Response(null, { status: 503 }))
+      const guard: SpendGuard = {
+        reserve: () => Promise.resolve(true),
+        record: () => Promise.resolve(),
+        release: reserve,
+      }
+      const result = await chatJson(deepseek(fetcher), request({ guard }))
+      assertEquals(result.error?.code, "unavailable")
+    })
+  }
+
+  it("releases the reservation once when the server answers an error status", async () => {
+    const { fetcher } = stub(() => new Response("busy", { status: 503 }))
+    const { guard, recorded, releases } = recordingGuard(true)
+    await chatJson(deepseek(fetcher), request({ guard }))
+    assertEquals({ releases: releases(), recorded }, { releases: 1, recorded: [] })
+  })
+
+  it("releases the reservation once when the server answers a redirect", async () => {
+    const { fetcher } = stub(() => new Response(null, { status: 302, headers: { location: "/" } }))
+    const { guard, releases } = recordingGuard(true)
     const result = await chatJson(deepseek(fetcher), request({ guard }))
-    assertEquals(result.error?.code, "over-budget")
-    assertEquals(calls.length, 0)
+    assertEquals({ code: result.error?.code, releases: releases() }, {
+      code: "redirected",
+      releases: 1,
+    })
+  })
+
+  it("keeps the reservation after a timeout, a network error or a billed reply", async () => {
+    const outcomes: Record<string, () => Response> = {
+      timeout: () => {
+        throw new DOMException("The signal has been aborted", "TimeoutError")
+      },
+      "network error": () => {
+        throw new TypeError("connection reset")
+      },
+      "billed reply": () => completion(`{"date":"2026-11-01","amount":450}`),
+    }
+    for (const [label, respond] of Object.entries(outcomes)) {
+      const { guard, releases } = recordingGuard(true)
+      await chatJson(deepseek(stub(respond).fetcher), request({ guard }))
+      assertEquals({ label, releases: releases() }, { label, releases: 0 })
+    }
+  })
+
+  it("records the usage of a billed reply with no choices, then returns invalid-reply", async () => {
+    const { fetcher } = stub(() =>
+      Response.json({
+        choices: [],
+        usage: {
+          prompt_tokens: 120,
+          completion_tokens: 30,
+          prompt_cache_hit_tokens: 100,
+          prompt_cache_miss_tokens: 20,
+        },
+      })
+    )
+    const { guard, recorded } = recordingGuard(true)
+    const result = await chatJson(deepseek(fetcher), request({ guard }))
+    assertEquals({ code: result.error?.code, recorded }, {
+      code: "invalid-reply",
+      recorded: [USAGE],
+    })
+  })
+
+  it("returns content-filtered when the provider's filter blocked the reply", async () => {
+    const { fetcher } = stub(() => completion(null, "content_filter"))
+    const result = await chatJson(deepseek(fetcher), request())
+    assertEquals(result.error?.code, "content-filtered")
+  })
+
+  it("returns unavailable when DeepSeek ran out of capacity mid-reply", async () => {
+    const { fetcher } = stub(() => completion(`{"date":`, "insufficient_system_resource"))
+    const result = await chatJson(deepseek(fetcher), request())
+    assertEquals(result.error?.code, "unavailable")
+  })
+
+  it("refuses a temperature outside 0 to 2 without sending it", async () => {
+    for (const temperature of [-0.1, 2.1]) {
+      const { calls, fetcher } = stub(() => completion(`{"date":"d","amount":1}`))
+      const result = await chatJson(deepseek(fetcher), request({ temperature }))
+      assertEquals({ temperature, code: result.error?.code, sent: calls.length }, {
+        temperature,
+        code: "invalid-request",
+        sent: 0,
+      })
+    }
+  })
+
+  it("sends a temperature of 0 and of 2", async () => {
+    for (const temperature of [0, 2]) {
+      const { calls, fetcher } = stub(() => completion(`{"date":"d","amount":1}`))
+      const result = await chatJson(deepseek(fetcher), request({ temperature }))
+      assertEquals({ success: result.success, sent: calls[0]?.body.temperature }, {
+        success: true,
+        sent: temperature,
+      })
+    }
+  })
+
+  it("refuses a reply body over 8 MiB, even when it is a valid completion", async () => {
+    const encoder = new TextEncoder()
+    const head = encoder.encode(
+      `{"choices":[{"message":{"content":"{\\"date\\":\\"d\\",\\"amount\\":1}"},` +
+        `"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1},"pad":"`,
+    )
+    const chunk = encoder.encode("x".repeat(64 * 1024))
+    const chunks = 8 * 16 + 1 // 8 MiB of padding and one chunk more
+    let sent = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent === 0) controller.enqueue(head)
+        if (sent === chunks) {
+          controller.enqueue(encoder.encode(`"}`))
+          controller.close()
+          return
+        }
+        controller.enqueue(chunk)
+        sent++
+      },
+    })
+    const { fetcher } = stub(() => new Response(body))
+    const result = await chatJson(deepseek(fetcher), request())
+    assertEquals(result.error?.code, "invalid-reply")
+  })
+
+  it("times out on the client's own deadline and sends the request once", async () => {
+    const calls: unknown[] = []
+    const fetcher = ((_input: RequestInfo | URL, init: RequestInit = {}) => {
+      calls.push(init)
+      const signal = init.signal
+      if (!signal) return Promise.reject(new Error("no signal was passed"))
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+      })
+    }) as typeof fetch
+    const client = createChatClient({
+      baseUrl: LLM_PRESETS.deepseek,
+      apiKey: KEY,
+      model: "deepseek-flash",
+      fetch: fetcher,
+      timeoutMs: 20,
+    })
+    const result = await chatJson(client, request())
+    assertEquals({ code: result.error?.code, sent: calls.length }, { code: "timeout", sent: 1 })
   })
 
   it("records the reply's token counts, a reply that fails the schema included", async () => {
@@ -353,8 +526,14 @@ describe("createChatClient", () => {
     )
   })
 
-  it("refuses a base URL that carries credentials or a query, without echoing it", () => {
-    for (const baseUrl of [`https://user:${KEY}@llm.example`, `https://llm.example/?key=${KEY}`]) {
+  it("refuses a base URL that carries credentials, a query or a hash, without echoing it", () => {
+    for (
+      const baseUrl of [
+        `https://user:${KEY}@llm.example`,
+        `https://llm.example/?key=${KEY}`,
+        `https://llm.example/v1#${KEY}`,
+      ]
+    ) {
       const error = assertThrows(() => createChatClient({ baseUrl, apiKey: KEY, model: "m" }))
       assert(error instanceof TypeError)
       assertEquals(error.message.includes(KEY), false)
