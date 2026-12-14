@@ -37,7 +37,7 @@ export const RUNTIME_TEST_ROOTS = [
 ]
 
 /**
- * Workspace packages with no folder in {@link RUNTIME_TEST_ROOTS}, each with the reason. A
+ * Workspace packages with no root in {@link RUNTIME_TEST_ROOTS}, each with the reason. A
  * package that is in neither list fails the run, so a new package is run on Node and Bun or named
  * here, never left out unseen.
  */
@@ -335,7 +335,7 @@ export const prepareBundle = (bundle: string, skips: Record<string, RuntimeSkip>
   return `${header}\n${bundle.replaceAll(/\bDeno\.test\b/g, HOST_TEST)}\n${footer}\n`
 }
 
-/** Every file under `root`, or `root` itself when it is a file, relative to the working directory. */
+/** Every file under `root`, or `root` itself when it is a file, relative to the working folder. */
 export async function listFiles(root: string): Promise<string[]> {
   if ((await Deno.stat(root)).isFile) return [root]
   const files: string[] = []

@@ -85,10 +85,10 @@ more than one product, extracted from my own apps, with their bugs fixed on the 
   `@spy4x/platform`.
 - **Runs where the code allows.** Every package is tested on Deno. The unit tests of
   `@spy4x/bank-statements`, `@spy4x/net`, `@spy4x/search`, `@spy4x/time`, `@spy4x/validation` and
-  the `server`, `universal` and `rate-limit` parts of `@spy4x/platform`, and the `@spy4x/server` files
-  written for every runtime (the SQLite helpers and the file subscriber store), also run on Node and Bun in CI, apart
-  from the files and tests that need Deno itself, that only measure time, or that fail on Node or
-  Bun today, such as money formatting and Bun's time-zone names
+  the `server`, `universal` and `rate-limit` parts of `@spy4x/platform`, and the `@spy4x/server`
+  files written for every runtime (the SQLite helpers and the file subscriber store), also run on
+  Node and Bun in CI, apart from the files and tests that need Deno itself, that only measure time,
+  or that fail on Node or Bun today, such as money formatting and Bun's time-zone names
   ([the list, with each reason](infra/scripts/test-runtimes.ts)). `@spy4x/time`,
   `@spy4x/validation` and `@spy4x/caldav` use no `Deno.*` API, so they also run in a browser, untested there.
 - **Expected failures are data.** `validate` returns `{ error, data }`, `send` resolves with
