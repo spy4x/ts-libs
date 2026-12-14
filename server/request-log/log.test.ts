@@ -197,6 +197,17 @@ describe("requestLog with a clientIp callback", () => {
     expect(lines[1].split(" ").at(-1)).toBe("a".repeat(64))
   })
 
+  it("cuts the address to 64 characters after escaping it", async () => {
+    const { lines } = await logWithClientIp(() => "a\n".repeat(50))
+
+    expect(lines).toHaveLength(2)
+    const field = `${String.raw`a\n`.repeat(21)}a`
+    expect(field).toHaveLength(64)
+    expect(lines[0]).toBe(`<-- GET /users ${field}`)
+    expect(lines[1].split(" ").at(-1)).toBe(field)
+    for (const line of lines) expect(line).not.toContain("\n")
+  })
+
   it("neither logs nor calls the callback for a skipped path", async () => {
     const { lines, calls, response } = await logWithClientIp(() => "203.0.113.5", "/health")
 
