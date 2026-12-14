@@ -6,6 +6,7 @@
  */
 
 import { readBoundedJson } from "@spy4x/net/bounded-body"
+import { readRedirectFailure } from "./_redirect.ts"
 import { DEFAULT_REQUEST_TIMEOUT_MS, describeTransportError, isRequestTimeout } from "./retry.ts"
 
 /** An Umami answer is a few hundred bytes; anything past this is not one. */
@@ -143,8 +144,12 @@ export const getJson = async <T>(
   try {
     const response = await doFetch(`${base}/api/${path}${search}`, {
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      // Following a redirect would carry the bearer token to wherever `Location` points.
+      redirect: "manual",
       signal: AbortSignal.timeout(requestTimeoutMs),
     })
+    const redirected = await readRedirectFailure(response)
+    if (redirected !== undefined) return readFailure(`read failed (${redirected})`, response.status)
     let body: unknown
     try {
       body = await readBoundedJson(response, { maxBytes: MAX_REPORT_BYTES, timeoutMs: 5_000 })
