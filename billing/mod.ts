@@ -2,7 +2,9 @@
  * `@spy4x/billing` — one provider-neutral interface for taking payments: start a checkout, change
  * how many seats a subscription bills, open the customer portal, turn a verified webhook into a
  * {@link BillingEvent}, read a subscription as the provider holds it, and the operator actions:
- * read and refund the last payment, give time at no charge, and cancel now or at the period's end. Stripe is the first adapter (`./stripe`).
+ * read and refund the last payment, read a customer's first payment, credit a customer's balance,
+ * give time at no charge, and cancel now or at the period's end. Stripe is the first adapter
+ * (`./stripe`).
  *
  * ```ts
  * import { BillingEventType, createStripeBilling } from "@spy4x/billing"
@@ -94,7 +96,19 @@
  *     and `refunded` (nothing left to refund). It reads the ten newest paid invoices and skips one
  *     paid with 0, such as a trial's, or paid outside Stripe; with none left it answers `null`.
  *     The refund state comes from the charge, so a refund made in Stripe's dashboard shows. Two
- *     calls.
+ *     calls. The charge also gives `disputed` (the customer opened a chargeback, whatever its
+ *     outcome) and `cardFingerprint` (the same card number gives the same value across
+ *     customers; `null` for a payment that was not by card). A charge that does not say whether
+ *     it is disputed is `malformed_response`, never read as undisputed.
+ *   - `readFirstPayment({ customerId })` answers the customer's first payment that moved money,
+ *     in the same shape, across all their invoices. Stripe lists invoices only newest first, so it
+ *     reads every page of ten paid invoices and keeps the one paid earliest, then reads its
+ *     charge. Past 200 paid invoices it answers `invalid_request` rather than a later payment.
+ *   - `creditBalance({ customerId, amount, currency, description?, idempotencyKey })` adds credit
+ *     the customer's next invoices use before charging: a customer balance transaction of
+ *     `-amount`. `amount` is a positive safe integer in the unit `PaidPayment.amount` uses; zero,
+ *     a negative or fractional amount is `invalid_request` before any call. The answer is the
+ *     `BalanceCredit` with its transaction ID and the positive amount credited.
  *   - `refundPayment({ paymentId, idempotencyKey })` refunds in full: it sends no amount, so Stripe
  *     refunds everything not refunded yet. There are no partial refunds. The answer is the `Refund`
  *     with its real amount and a `RefundStatus`; a status Stripe adds later reads as `Pending`, never
@@ -181,6 +195,7 @@
 
 export { BillingEventType, BillingPeriod, RefundStatus, SubscriptionStatus } from "./provider.ts"
 export type {
+  BalanceCredit,
   BillingError,
   BillingErrorCode,
   BillingEvent,
@@ -190,6 +205,8 @@ export type {
   CancelRequest,
   CheckoutRequest,
   CheckoutSession,
+  CreditBalanceRequest,
+  FirstPaymentRequest,
   LastPaymentRequest,
   PaidPayment,
   ParseEventResult,

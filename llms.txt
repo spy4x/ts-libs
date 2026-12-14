@@ -81,7 +81,8 @@ PdfRefusalCode	type	@spy4x/bank-statements/pdf	Why extractPdfLines refused a fil
 PdfWord	interface	@spy4x/bank-statements/pdf	A word on a PDF line.
 extractPdfLines	function	@spy4x/bank-statements/pdf	The lines of every page of a PDF, top to bottom, each line's words left to right with their x.
 parsePdfStatement	function	@spy4x/bank-statements/pdf	Read the lines of a PDF statement with a profile that has a `pdf` layout.
-@spy4x/billing	module	@spy4x/billing	`@spy4x/billing` — one provider-neutral interface for taking payments: start a checkout, change how many seats a subscription bills, open the customer portal, turn a verified webhook into a BillingEvent, read a subscription as the provider holds it, and the operator actions: read and refund the last payment, give time at no charge, and cancel now or at the period's end.
+@spy4x/billing	module	@spy4x/billing	`@spy4x/billing` — one provider-neutral interface for taking payments: start a checkout, change how many seats a subscription bills, open the customer portal, turn a verified webhook into a BillingEvent, read a subscription as the provider holds it, and the operator actions: read and refund the last payment, read a customer's first payment, credit a customer's balance, give time at no charge, and cancel now or at the period's end.
+BalanceCredit	interface	@spy4x/billing	Credit the provider added to a customer's balance; the customer's next invoices use it first.
 BillingError	interface	@spy4x/billing	A failed request, safe to log: it never carries the secret key.
 BillingErrorCode	type	@spy4x/billing	Why a request to the provider failed.
 BillingEvent	type	@spy4x/billing	A verified webhook delivery, in provider-neutral terms.
@@ -93,8 +94,10 @@ CancelAtPeriodEndRequest	interface	@spy4x/billing	What BillingProvider.setCancel
 CancelRequest	interface	@spy4x/billing	What BillingProvider.cancelNow needs.
 CheckoutRequest	interface	@spy4x/billing	What BillingProvider.createCheckout needs to start a subscription checkout.
 CheckoutSession	interface	@spy4x/billing	A hosted checkout page to send the customer to.
+CreditBalanceRequest	interface	@spy4x/billing	What BillingProvider.creditBalance needs to give a customer account credit.
+FirstPaymentRequest	interface	@spy4x/billing	What BillingProvider.readFirstPayment needs.
 LastPaymentRequest	interface	@spy4x/billing	What BillingProvider.readLastPayment needs.
-PaidPayment	interface	@spy4x/billing	The newest payment that moved money for a subscription, read from the provider when asked rather than from an event, so it shows refunds made anywhere, the provider's dashboard included.
+PaidPayment	interface	@spy4x/billing	A payment that moved money, read from the provider when asked rather than from an event, so it shows refunds and disputes made anywhere, the provider's dashboard included.
 ParseEventResult	type	@spy4x/billing	Result of BillingProvider.parseEvent.
 Payment	interface	@spy4x/billing	A payment, successful or failed, as an event reports it.
 PaymentEvent	interface	@spy4x/billing	A payment that went through or failed.
@@ -2659,4 +2662,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 aeee890ff321124eb9f177e6e184cc2580ecd8856979d18fa53560221279f23f
+# export surface: sha256 8863f70ddaa97b85978adc5d344cadab02a20bbf4c9650b72f714a0187491d6d
