@@ -48,7 +48,7 @@ Deno.test("openSqliteDb treats a directory that already exists as created", asyn
   await db.close()
 })
 
-Deno.test("openSqliteDb waits for an asynchronous createDirectory and keeps its failure", async () => {
+Deno.test("openSqliteDb awaits an async createDirectory and keeps its failure", async () => {
   const created: string[] = []
   const db = await openSqliteDb({
     createDriver: () => {

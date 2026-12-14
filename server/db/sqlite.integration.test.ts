@@ -78,7 +78,7 @@ Deno.test("a transaction that reads, then writes after another connection tried 
   }
 })
 
-Deno.test("openSqliteDb creates a missing folder and removeSqliteFiles deletes only what exists", async () => {
+Deno.test("default directory creator and remover touch only what exists", async () => {
   const folder = await createScratchFolder("it_sqlite_files")
   try {
     const path = join(folder, "nested", "deeper", "app.sqlite")
