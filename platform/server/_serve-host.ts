@@ -524,9 +524,9 @@ function serveNode(
     }
     const response = request ? await answer(handler, request, peerOf(req)) : badRequest()
     if (request) upgraders.delete(request)
-    // An error status refuses the upgrade even after the handler upgraded, as Deno does. Here the
-    // client gets the handler's response; Deno sends it nothing.
-    if (!socket || response.status >= 400) {
+    // A redirect or an error status refuses the upgrade even after the handler upgraded, as Deno
+    // does. Here the client gets the handler's response; Deno sends it nothing.
+    if (!socket || response.status >= 300) {
       socket?.closed(1006, "")
       const bytes = await rawResponse(node, response)
       raw.end(bytes, () => raw.destroy())
