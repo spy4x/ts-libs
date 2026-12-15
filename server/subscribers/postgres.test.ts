@@ -5,6 +5,7 @@ import {
   createPostgresSendLog,
   createPostgresSubscriberStore,
   SUBSCRIBERS_POSTGRES_SCHEMA,
+  SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA,
 } from "./postgres.ts"
 
 // Neither factory touches the database while it validates its options.
@@ -18,10 +19,22 @@ describe("SUBSCRIBERS_POSTGRES_SCHEMA", () => {
     expect(SUBSCRIBERS_POSTGRES_SCHEMA).toContain(`PRIMARY KEY (list_id, issue)`)
   })
 
-  it("creates the subscriber, unsubscribe-mark and send-log tables", () => {
-    for (const table of [`subscribers`, `subscriber_unsubscribes`, `subscriber_sends`]) {
+  it("creates the subscriber, unsubscribe-mark, send-log and send-lock tables", () => {
+    for (
+      const table of [
+        `subscribers`,
+        `subscriber_unsubscribes`,
+        `subscriber_sends`,
+        `subscriber_send_locks`,
+      ]
+    ) {
       expect(SUBSCRIBERS_POSTGRES_SCHEMA).toContain(`CREATE TABLE ${table} (`)
     }
+  })
+
+  it("includes the send-lock table that apps already migrated add on their own", () => {
+    expect(SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA).toContain(`CREATE TABLE subscriber_send_locks (`)
+    expect(SUBSCRIBERS_POSTGRES_SCHEMA).toContain(SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA)
   })
 })
 
@@ -48,44 +61,79 @@ describe("the Postgres subscriber store and send log options", () => {
 })
 
 /**
- * A pool whose one reserved connection answers the lock query with `locked: true` and the unlock
- * query with `unlock`, and counts how often it is handed back.
+ * A pool that answers the lock row's INSERT with a row (or none when `granted` is false) and its
+ * DELETE with the row count `deleted` resolves to, and records every query it was given.
  */
-function reservingPool(unlock: () => Promise<unknown[]>) {
-  const state = { released: 0 }
-  let queries = 0
-  const connection = Object.assign(
-    () => ++queries === 1 ? Promise.resolve([{ locked: true }]) : unlock(),
-    { release: () => void state.released++ },
-  )
-  const sql = { reserve: () => Promise.resolve(connection) } as unknown as Sql
-  return { sql, state }
+function lockRowPool(
+  { granted = true, deleted = () => Promise.resolve(1) }: {
+    granted?: boolean
+    deleted?: () => Promise<number>
+  } = {},
+) {
+  const queries: { text: string; values: unknown[] }[] = []
+  const sql = ((strings: TemplateStringsArray, ...values: unknown[]) => {
+    const text = strings.join(`?`)
+    queries.push({ text, values })
+    if (text.includes(`INSERT INTO subscriber_send_locks`)) {
+      return Promise.resolve(granted ? [{ owner: values[2] }] : [])
+    }
+    if (text.includes(`DELETE FROM subscriber_send_locks`)) {
+      return deleted().then((count) => Object.assign([], { count }))
+    }
+    return Promise.reject(new Error(`unexpected query: ${text}`))
+  }) as unknown as Sql
+  const deletes = () => queries.filter((query) => query.text.includes(`DELETE`)).length
+  return { sql, queries, deletes }
 }
 
 describe("createPostgresSendLog: the send lock", () => {
-  it("releases quietly when the session still held the lock", async () => {
-    const { sql, state } = reservingPool(() => Promise.resolve([{ unlocked: true }]))
+  it("answers undefined when the lock row is held by another run", async () => {
+    const { sql } = lockRowPool({ granted: false })
+    expect(await createPostgresSendLog(sql, { listId: `news` }).lock(`post`)).toBeUndefined()
+  })
+
+  it("releases quietly twice and deletes the lock row once", async () => {
+    const { sql, deletes } = lockRowPool()
     const lock = await createPostgresSendLog(sql, { listId: `news` }).lock(`post`)
     await lock?.release()
     await lock?.release()
-    expect(state.released).toBe(1)
+    expect(deletes()).toBe(1)
   })
 
-  it("reports a lock the session no longer held when it is released", async () => {
-    const { sql, state } = reservingPool(() => Promise.resolve([{ unlocked: false }]))
+  it("reports a lock whose row another run took when it is released", async () => {
+    const { sql } = lockRowPool({ deleted: () => Promise.resolve(0) })
     const lock = await createPostgresSendLog(sql, { listId: `news` }).lock(`post`)
     await expect(lock!.release()).rejects.toThrow(`send lock for post was lost`)
-    expect(state.released).toBe(1)
   })
 
-  it("reports a lock whose connection dropped while it was held", async () => {
+  it("reports a release whose query failed and keeps the cause", async () => {
     const dropped = new Error(`write CONNECTION_CLOSED`)
-    const { sql, state } = reservingPool(() => Promise.reject(dropped))
+    const { sql } = lockRowPool({ deleted: () => Promise.reject(dropped) })
     const lock = await createPostgresSendLog(sql, { listId: `news` }).lock(`post`)
     const error = await lock!.release().catch((caught: Error) => caught)
     expect(error).toBeInstanceOf(Error)
-    expect((error as Error).message).toContain(`send lock for post was lost`)
+    expect((error as Error).message).toContain(`send lock for post could not be released`)
     expect((error as Error).cause).toBe(dropped)
-    expect(state.released).toBe(1)
+  })
+
+  it("gives the lock a time to live of 10 minutes by default", async () => {
+    const { sql, queries } = lockRowPool()
+    await createPostgresSendLog(sql, { listId: `news` }).lock(`post`)
+    expect(queries[0].values).toContain(600_000)
+  })
+
+  it("gives the lock the time to live lockTtlMs names", async () => {
+    const { sql, queries } = lockRowPool()
+    await createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 90_000 }).lock(`post`)
+    expect(queries[0].values).toContain(90_000)
+    expect(queries[0].values).not.toContain(600_000)
+  })
+
+  it("refuses a lockTtlMs that is not a positive whole number of milliseconds", () => {
+    for (const lockTtlMs of [0, -1, 1.5, NaN, `60` as unknown as number]) {
+      expect(() => createPostgresSendLog(noDatabase, { listId: `news`, lockTtlMs })).toThrow(
+        TypeError,
+      )
+    }
   })
 })

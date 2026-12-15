@@ -157,6 +157,10 @@ export class PostgresOutboxRepository implements OutboxRepository {
     `
   }
 
+  /**
+   * Closes the row. A row already processed or given up keeps its first outcome: a redelivery
+   * changes neither its time nor its error code, and writes no second next run.
+   */
   async markProcessed(id: string, repeat?: OutboxNextRun): Promise<void> {
     if (repeat === undefined) {
       await this.sql`
@@ -164,6 +168,7 @@ export class PostgresOutboxRepository implements OutboxRepository {
         SET processed_at = now(),
             last_error_code = NULL
         WHERE id = ${id}
+          AND processed_at IS NULL
       `
       return
     }
@@ -194,17 +199,27 @@ export class PostgresOutboxRepository implements OutboxRepository {
     `
   }
 
-  /** Makes the event due again in `delaySeconds` and stores `errorCode` as its last error. */
+  /**
+   * Makes the event due again in `delaySeconds` and stores `errorCode` as its last error. A
+   * processed row is left alone, and so, given `attemptCount`, is a row another claim has taken
+   * since: the same ownership check as `release`.
+   */
   async scheduleRetry(
     id: string,
     delaySeconds: number,
     errorCode: string,
+    attemptCount?: number,
   ): Promise<void> {
+    const sameClaim = attemptCount === undefined
+      ? this.sql``
+      : this.sql`AND attempt_count = ${attemptCount}`
     await this.sql`
       UPDATE outbox_events
       SET available_at = now() + (${delaySeconds}::double precision * INTERVAL '1 second'),
           last_error_code = ${errorCode}
       WHERE id = ${id}
+        AND processed_at IS NULL
+        ${sameClaim}
     `
   }
 

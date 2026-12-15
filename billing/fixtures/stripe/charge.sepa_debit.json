@@ -1,0 +1,71 @@
+{
+  "id": "py_3MmlLrLkdIwHu7ix1sepaDeb",
+  "object": "charge",
+  "amount": 2700,
+  "amount_captured": 2700,
+  "amount_refunded": 0,
+  "application": null,
+  "application_fee": null,
+  "application_fee_amount": null,
+  "balance_transaction": "txn_3MmlLrLkdIwHu7ix1sepaTxn",
+  "billing_details": {
+    "address": {
+      "city": null,
+      "country": null,
+      "line1": null,
+      "line2": null,
+      "postal_code": null,
+      "state": null
+    },
+    "email": "jenny.rosen@example.com",
+    "name": "Jenny Rosen",
+    "phone": null
+  },
+  "calculated_statement_descriptor": "Stripe",
+  "captured": true,
+  "created": 1799000000,
+  "currency": "eur",
+  "customer": "cus_NffrFeUfNV2Hib",
+  "description": "Subscription creation",
+  "disputed": false,
+  "failure_balance_transaction": null,
+  "failure_code": null,
+  "failure_message": null,
+  "fraud_details": {},
+  "livemode": false,
+  "metadata": {},
+  "on_behalf_of": null,
+  "outcome": {
+    "network_status": "approved_by_network",
+    "reason": null,
+    "risk_level": "not_assessed",
+    "seller_message": "Payment complete.",
+    "type": "authorized"
+  },
+  "paid": true,
+  "payment_intent": "pi_3MmlLrLkdIwHu7ix1sepaPi",
+  "payment_method": "pm_1MmlLrLkdIwHu7ixsepaPm00",
+  "payment_method_details": {
+    "sepa_debit": {
+      "bank_code": "37040044",
+      "branch_code": null,
+      "country": "DE",
+      "fingerprint": "sepaFingerprint0",
+      "last4": "3000",
+      "mandate": "mandate_1MmlLrLkdIwHu7ixsepaMnd"
+    },
+    "type": "sepa_debit"
+  },
+  "receipt_email": null,
+  "receipt_number": null,
+  "receipt_url": null,
+  "refunded": false,
+  "review": null,
+  "shipping": null,
+  "source_transfer": null,
+  "statement_descriptor": null,
+  "statement_descriptor_suffix": null,
+  "status": "succeeded",
+  "transfer_data": null,
+  "transfer_group": null
+}

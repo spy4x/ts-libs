@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/server",
-  "version": "1.144.0",
+  "version": "1.147.0",
   "exports": {
     "./http/bounded-body": "./http/bounded-body.ts",
     "./http/cors": "./http/cors.ts",
@@ -26,6 +26,7 @@
     "./sign-in": "./sign-in/mod.ts",
     "./sign-in/password-hash": "./sign-in/password-hash.ts",
     "./webauthn": "./webauthn/mod.ts",
+    "./webauthn/testing": "./webauthn/testing.ts",
     "./config": "./config/index.ts",
     "./config/env": "./config/env.ts",
     "./request-log": "./request-log/log.ts",

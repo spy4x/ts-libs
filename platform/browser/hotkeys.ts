@@ -155,15 +155,15 @@ export function parseHotkey(combo: string): Hotkey {
       throw new Error(`The hotkey "${combo}" holds a sequence; only one key press is supported`)
     }
     if (index < last) {
-      const modifier = MODIFIERS[token]
+      const modifier = Object.hasOwn(MODIFIERS, token) ? MODIFIERS[token] : undefined
       if (modifier === undefined) {
         throw new Error(`The hotkey "${combo}" names an unknown modifier "${raw.trim()}"`)
       }
       hotkey[modifier] = true
       return
     }
-    if (token in MODIFIERS) throw new Error(`The hotkey "${combo}" names no key`)
-    const key = KEY_ALIASES[token] ?? token
+    if (Object.hasOwn(MODIFIERS, token)) throw new Error(`The hotkey "${combo}" names no key`)
+    const key = Object.hasOwn(KEY_ALIASES, token) ? KEY_ALIASES[token] : token
     if (key.length > 1 && !NAMED_KEYS.has(key) && !/^f([1-9]|1[0-9]|2[0-4])$/.test(key)) {
       throw new Error(`The hotkey "${combo}" names an unknown key "${raw.trim()}"`)
     }

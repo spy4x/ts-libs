@@ -8,10 +8,15 @@
  *   (default `/api`). Data belongs to the app's own offline store, never to this cache.
  * - Files under `/assets/` (a build names them by content hash) are answered cache-first.
  * - Everything else is network-first, so a deploy shows at once; the cache answers only when the
- *   network fails. Only complete (status 200), unredirected responses are stored. A page load
- *   (`navigate`) that answers `text/html` is stored and served under one key (default `/`),
- *   because every route of a single-page app is the same document; any other page load (an image
- *   opened directly) is not stored.
+ *   network fails, from a copy stored earlier.
+ * - Only shell files are stored, and only complete (status 200), unredirected responses: a page
+ *   load (`navigate`) that answers `text/html`, under one key (default `/`) because every route
+ *   of a single-page app is the same document; a file under `/assets/`; and a URL of
+ *   `shellUrls`, query included. Install also stores the same-origin files the shell pages link
+ *   to. Any other response passes through unstored, so the cache stays bounded and keeps no
+ *   private data the app forgot to list in `neverCache`.
+ * - On sign-out, the page calls {@link clearShellRuntimeEntries} to delete every entry that is not
+ *   a shell file, such as one an older version of this module stored.
  *
  * The worker's whole file is then the lines below. A browser cannot load a `.ts` URL or a `jsr:`
  * specifier, so bundle the worker (esbuild, Vite's worker build) before serving it:
@@ -127,16 +132,11 @@ export function linkedPaths(html: string): string[] {
  * @param options See {@link OfflineShellOptions}.
  */
 export function installOfflineShell(scope: ShellScope, options: OfflineShellOptions): void {
-  const cacheName = options.cacheName ?? "shell-v1"
-  const neverCache = options.neverCache ?? ["/api"]
-  const assetsPrefix = options.assetsPrefix ?? "/assets/"
-  const navigationKey = options.navigationKey ?? "/"
-  const linked = options.precacheLinkedFiles ?? true
-
-  /** Whether the worker may handle this URL: same origin and outside every `neverCache` path. */
-  const isShellUrl = (url: URL): boolean =>
-    url.origin === scope.location.origin &&
-    !neverCache.some((base) => isUnderPath(url.pathname, base))
+  const { cacheName, neverCache, assetsPrefix, navigationKey, linked } = withDefaults(options)
+  const isShellUrl = (url: URL): boolean => isWorkerUrl(url, scope.location.origin, neverCache)
+  const shellHrefs = new Set(
+    options.shellUrls.map((url) => new URL(url, scope.location.origin).href),
+  )
 
   const isShellRequest = (request: Request): boolean =>
     request.method === "GET" && isShellUrl(new URL(request.url))
@@ -196,13 +196,19 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
         const cached = await cache.match(request)
         if (cached) return cached
       }
-      const key = request.mode === "navigate" ? navigationKey : request
+      const navigate = request.mode === "navigate"
+      const key = navigate ? navigationKey : request
       try {
         const response = await fetchWithRetry(request)
         // A failed cache write must not fail a response that arrived.
         // Only a whole answer (200) is kept: a 206 slice would later answer a request for the file.
         // Only HTML may become the offline page: opening an icon's URL must not replace the app.
-        if (response.status === 200 && (key !== navigationKey || isHtml(response))) {
+        // Only shell files are kept: anything else would grow the cache without bound and could
+        // keep a person's data on the device after sign-out.
+        const isShellFile = navigate
+          ? isHtml(response)
+          : url.pathname.startsWith(assetsPrefix) || shellHrefs.has(url.href)
+        if (response.status === 200 && isShellFile) {
           event.waitUntil(cache.put(key, response.clone()).catch(() => {}))
         }
         return response
@@ -218,6 +224,89 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
     const data = event.data as { action?: unknown } | null | undefined
     if (data?.action === SKIP_WAITING_MESSAGE.action) void scope.skipWaiting()
   })
+}
+
+/** Cache surface {@link clearShellRuntimeEntries} needs; a real `Cache` fits. */
+export interface ShellEntryCache {
+  /** The request of every stored entry. */
+  keys: () => Promise<readonly Request[]>
+  /** Deletes the entry for `request`; answers whether there was one. */
+  delete: (request: Request | string) => Promise<boolean>
+  /** The stored response for `request`, if any. */
+  match: (request: Request | string) => Promise<Response | undefined>
+}
+
+/** Cache storage surface {@link clearShellRuntimeEntries} needs; a real `CacheStorage` fits. */
+export interface ShellEntryCacheStorage {
+  /** Whether a cache called `name` exists. */
+  has: (name: string) => Promise<boolean>
+  /** Opens the cache called `name`. */
+  open: (name: string) => Promise<ShellEntryCache>
+}
+
+/** The parts of a page's global scope {@link clearShellRuntimeEntries} uses; `window` fits. */
+export interface ShellClearScope {
+  /** The origin's cache storage. */
+  caches: ShellEntryCacheStorage
+  /** The page's location; only its origin is read. */
+  location: { origin: string }
+}
+
+/**
+ * Delete every entry of the shell cache that is not a shell file, for an app's sign-out: anything
+ * but the page-load key, the `shellUrls`, files under `assetsPrefix`, and (unless
+ * `precacheLinkedFiles` is `false`) the same-origin files the cached shell pages link to. Such
+ * entries come from an older version of this module, which stored every same-origin response.
+ * Does nothing, and creates no cache, when the worker never installed one.
+ *
+ * @param scope The page's global scope (`window`).
+ * @param options The same options the worker passed to {@link installOfflineShell}.
+ * @returns How many entries were deleted.
+ */
+export async function clearShellRuntimeEntries(
+  scope: ShellClearScope,
+  options: OfflineShellOptions,
+): Promise<number> {
+  const { cacheName, neverCache, assetsPrefix, navigationKey, linked } = withDefaults(options)
+  if (!await scope.caches.has(cacheName)) return 0
+  const cache = await scope.caches.open(cacheName)
+  const origin = scope.location.origin
+  const keep = new Set(
+    [navigationKey, ...options.shellUrls].map((url) => new URL(url, origin).href),
+  )
+  if (linked) {
+    for (const url of options.shellUrls) {
+      const response = await cache.match(url)
+      if (!response || !isHtml(response)) continue
+      for (const path of linkedPaths(await response.text())) {
+        const target = new URL(path, origin)
+        if (isWorkerUrl(target, origin, neverCache)) keep.add(target.href)
+      }
+    }
+  }
+  let deleted = 0
+  for (const request of await cache.keys()) {
+    const url = new URL(request.url)
+    if (keep.has(url.href) || url.pathname.startsWith(assetsPrefix)) continue
+    if (await cache.delete(request)) deleted++
+  }
+  return deleted
+}
+
+/** {@link OfflineShellOptions} with every default filled in, shared by the worker and the page. */
+function withDefaults(options: OfflineShellOptions) {
+  return {
+    cacheName: options.cacheName ?? "shell-v1",
+    neverCache: options.neverCache ?? ["/api"],
+    assetsPrefix: options.assetsPrefix ?? "/assets/",
+    navigationKey: options.navigationKey ?? "/",
+    linked: options.precacheLinkedFiles ?? true,
+  }
+}
+
+/** Whether the worker may handle this URL: same origin and outside every `neverCache` path. */
+function isWorkerUrl(url: URL, origin: string, neverCache: readonly string[]): boolean {
+  return url.origin === origin && !neverCache.some((base) => isUnderPath(url.pathname, base))
 }
 
 function isHtml(response: Response): boolean {
