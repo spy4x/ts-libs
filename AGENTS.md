@@ -11,6 +11,7 @@ holds in this repo.
 ```bash
 deno task check                    # format, lint, types, unit tier; 2-3 min, quiet unless it fails
 deno task check:cold               # the same as CI runs it: CI=true and an empty DENO_DIR
+deno task check:push               # format and line width only; about a second, no limiter
 deno task test net/                # one package's unit tests, seconds
 deno task test net/ip.test.ts      # one file
 deno task services:up && deno task test:integration   # the integration tier (Docker)
@@ -128,6 +129,10 @@ memory and fails on an empty or name-only summary, or when a known search (`SEAR
 `llms:check`, `test`, `test:bundle` and `test:heavy` in parallel and prints one line per task; a
 failing task also prints its errors (`infra/scripts/check.ts`). It needs no containers, so a
 package PR can be verified anywhere.
+
+Run `deno task check:push` as the last command before every push, after any edit since the last
+`check`: it runs `fmt:check` and `lines:check` in about a second without the limiter, so a
+formatting or line-width failure never costs a CI round.
 
 `check`, `test:integration`, `test:runtimes`, `test:vips` and `demo-video` run through
 `infra/scripts/heavy.sh`: it takes a slot of the dotfiles limiter `tools/heavy.sh` when that file
