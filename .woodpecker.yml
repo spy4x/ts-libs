@@ -5,8 +5,8 @@
 # webhook delivered (`bad_habit`). No precedent for the fix exists in that repo's
 # git history (`git log --all | grep -i bad_habit` finds nothing, and no sibling
 # repo under ~/sync/code carries that fix), so this is the standard Woodpecker
-# shape: pushes to main, pull requests targeting main (and edits of them, below), and tag
-# builds. PRs are what the reviewer gate needs. A tag build runs the same checks and then publishes to JSR
+# shape: pushes to main, pull requests targeting main, and tag builds. PRs are
+# what the reviewer gate needs. A tag build runs the same checks and then publishes to JSR
 # (#78). Tags get their own entry because a tag build has no branch to match `main` against.
 #
 # Editing the title or body of a pull request is a `pull_request_metadata` event with reason
