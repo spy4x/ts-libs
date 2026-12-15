@@ -648,6 +648,12 @@ export function createPasswordSignIn(options: PasswordSignInOptions): PasswordSi
     device: SessionDevice | undefined,
   ): Promise<SignInResult> {
     const secondFactor = await options.secondFactorFor?.(user) ?? SecondFactorStatus.NotRequired
+    if (key.method === PASSWORD_METHOD) {
+      const current = await store.findKeyById(key.id)
+      if (!current || current.secret !== key.secret) {
+        throw new PasswordSignInError("invalid-credentials")
+      }
+    }
     const session = await sessions.create({ userId: user.id, keyId: key.id, secondFactor }, device)
     return { user, key, session }
   }
@@ -722,11 +728,20 @@ export function createPasswordSignIn(options: PasswordSignInOptions): PasswordSi
     }
     const user = await liveUser(key.userId)
     if (!user) throw new PasswordSignInError("invalid-credentials")
-    if (check.needsRehash) await store.updateKeySecret(key.id, await hasher.hash(password))
-    // A key deleted since it was read no longer signs anyone in: the same refusal as a wrong
-    // password, not the `conflict` that `reloadKey` throws.
-    const current = await store.findKeyById(key.id)
-    if (!current) throw new PasswordSignInError("invalid-credentials")
+    // A key deleted or changed since its secret was verified no longer signs anyone in: the same
+    // refusal as a wrong password, not the `conflict` that `reloadKey` throws.
+    let current = await store.findKeyById(key.id)
+    if (!current || current.secret !== key.secret) {
+      throw new PasswordSignInError("invalid-credentials")
+    }
+    if (check.needsRehash) {
+      const rehashed = await hasher.hash(password)
+      await store.updateKeySecret(key.id, rehashed)
+      current = await store.findKeyById(key.id)
+      if (!current || current.secret !== rehashed) {
+        throw new PasswordSignInError("invalid-credentials")
+      }
+    }
     return { user, key: current }
   }
 

@@ -239,6 +239,52 @@ describe("createPasswordSignIn: a key deleted during sign-in", () => {
     const error = await refusal(provider.signIn({ email: ANN, password: "correct horse" }))
     expect(error.reason).toBe("invalid-credentials")
   })
+
+  it("refuses a sign-in when the password changes after verification and creates no session", async () => {
+    let releaseVerify!: () => void
+    const verifyPaused = new Promise<void>((resolve) => {
+      releaseVerify = resolve
+    })
+    let onVerifyCalled!: () => void
+    const verifyReached = new Promise<void>((resolve) => {
+      onVerifyCalled = resolve
+    })
+    const real = createPasswordHasher({ pepper: PEPPER, iterations: ITERATIONS })
+    let pauseNextVerify = false
+    const { provider, sessionStore } = setup({
+      hasher: {
+        hash: (password) => real.hash(password),
+        async verify(password, stored) {
+          const result = await real.verify(password, stored)
+          if (pauseNextVerify) {
+            pauseNextVerify = false
+            onVerifyCalled()
+            await verifyPaused
+          }
+          return result
+        },
+      },
+    })
+    const { user } = await provider.signUp({ email: ANN, password: "correct horse" })
+    sessionStore.calls.length = 0
+
+    pauseNextVerify = true
+    const signInAttempt = provider.signIn({ email: ANN, password: "correct horse" })
+    await verifyReached
+
+    await provider.changePassword({
+      userId: user.id,
+      currentPassword: "correct horse",
+      newPassword: "new battery staple",
+    })
+    const sessionsBeforeResume = sessionStore.calls.filter((call) => call.name === "create").length
+    releaseVerify()
+
+    const error = await refusal(signInAttempt)
+    expect(error.reason).toBe("invalid-credentials")
+    const sessionsAfterResume = sessionStore.calls.filter((call) => call.name === "create").length
+    expect(sessionsAfterResume).toBe(sessionsBeforeResume)
+  })
 })
 
 describe("createPasswordSignIn: checkCredentials", () => {
