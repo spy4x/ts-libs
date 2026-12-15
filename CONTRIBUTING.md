@@ -34,8 +34,9 @@ Three tiers. `deno task test` is the unit tier: fakes only, no network, no Docke
 `deno task check`. `deno task test:integration` is the integration tier: files named
 `*.integration.test.ts`, run against real Postgres, S3-compatible, mail, Redis and CalDAV servers,
 all started by `deno task services:up`. An integration test whose service is missing fails with the
-address and the command that starts it — it never skips. `deno task test:vips` is the vips tier: files named `*.vips.test.ts`, run against
-the `vips` and `exiftool` programs. [docs/testing.md](docs/testing.md) has the details.
+address and the command that starts it — it never skips. `deno task test:vips` is the vips tier: files named
+`*.vips.test.ts`, run against the `vips` and `exiftool` programs.
+[docs/testing.md](docs/testing.md) has the details.
 
 ## Relationship to other repos
 
