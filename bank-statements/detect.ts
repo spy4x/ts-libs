@@ -5,6 +5,7 @@
  */
 
 import { decodeTextFile, type SingleByteEncoding, sniffCsv } from "@spy4x/platform/universal/csv"
+import type { DatePattern } from "@spy4x/time/date"
 import { parseCamt053 } from "./camt053.ts"
 import { parseMt940 } from "./mt940.ts"
 import { parseOfx } from "./ofx.ts"
@@ -73,6 +74,11 @@ export interface ReadStatementOptions extends StatementLimits {
   profile?: StatementProfile
   /** The account's currency, for a QIF file, which names none. */
   currency?: string
+  /**
+   * How a QIF file writes its dates, such as the `datePatterns` entry a person picked. Default:
+   * {@link parseQif} decides. A CSV file's profile names its own.
+   */
+  datePattern?: DatePattern
 }
 
 /**
@@ -108,7 +114,11 @@ export function readStatement(
       if (!options.currency) {
         throw new StatementError("unsupported", "a QIF file needs a currency")
       }
-      return parseQif(text, { ...limits, currency: options.currency })
+      return parseQif(text, {
+        ...limits,
+        currency: options.currency,
+        datePattern: options.datePattern,
+      })
     case "csv":
       if (!options.profile) {
         throw new StatementError("unsupported", "a CSV file needs a profile")
