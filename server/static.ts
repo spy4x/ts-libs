@@ -665,7 +665,8 @@ function windowStream(
  *
  * `path` is used as given: no root, no traversal or symlink check. Pass only a path the caller
  * built itself, or use {@link serveStatic} for a request path. Never put a request value into
- * `path`: `/video/..%2Fapp.env` reaches a route parameter as `../app.env` and would serve that file.
+ * `path`: `/video/..%2Fapp.env` reaches a route parameter as `../app.env` and would serve that
+ * file.
  *
  * @returns The response, or `undefined` when `path` is missing or not a regular file, for the
  * caller's own `404`.
