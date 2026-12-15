@@ -5,6 +5,7 @@
     ".": "./mod.ts",
     "./pdf": "./pdf.ts",
     "./infer": "./infer.ts",
+    "./purchase": "./purchase.ts",
     "./app-exports": "./app-exports.ts"
   },
   "publish": {
