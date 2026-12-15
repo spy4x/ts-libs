@@ -51,7 +51,7 @@ import type { OsSignal } from "./process.ts"
 
 /** What a finished child process reports; the subset of `Deno.CommandOutput` this module reads. */
 export interface RunCommandOutput {
-  /** Whether the process exited with code `0`. */
+  /** Whether the process exited with code `0`; `false` when aborted before it exited. */
   success: boolean
   /** The exit code. */
   code: number
@@ -132,7 +132,7 @@ export interface RunCommandOptions {
 
 /** The outcome of {@link runCommand}. */
 export interface RunCommandResult {
-  /** True when the process ran and exited with code 0. */
+  /** True when the process ran and exited with code 0, and was not aborted before it exited. */
   success: boolean
   /** The exit code, or `-1` when the process could not be started. */
   code: number
@@ -142,7 +142,7 @@ export interface RunCommandResult {
   stderr: string
   /** Set only when the process could not be started: why. Absent when it ran, even if it failed. */
   error?: string
-  /** The signal that killed the process (`"SIGTERM"` after an abort); absent if it exited. */
+  /** The signal that killed the process (`"SIGTERM"` or `"SIGKILL"` on abort); absent if none. */
   signal?: OsSignal
 }
 
