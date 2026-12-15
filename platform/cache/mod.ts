@@ -27,10 +27,11 @@
  *
  * `failOpen(storage, { onError, retryMs?, now? })` wraps any `ICacheStorage` so an outage of the
  * cache server never fails a request. Reads are misses and writes are skipped while the cache
- * server is down. The wrapper starts untrusted, and the first failed operation makes it untrusted again,
- * because a skipped write or delete would otherwise let a restarted server serve a stale row. Trust
- * returns only after `reset()` of the real storage succeeds, tried at most once per `retryMs` (5 s),
- * on the next operation, with no timer. `CacheService.wrap` has no such mode.
+ * server is down. The wrapper starts untrusted, and the first failed operation makes it untrusted
+ * again, because a skipped write or delete would otherwise let a restarted server serve a stale
+ * row. Trust returns only after `reset()` of the real storage succeeds, tried at most once per
+ * `retryMs` (5 s), on the next operation, with no timer. `CacheService.wrap` has no such mode. The
+ * positional form `failOpen(storage, onError, retryMs?, now?)` still works and is deprecated.
  *
  * No in-memory `ICacheStorage` ships from this package: a test keeps its own fake, and the
  * published implementation is `server/kv`'s.
