@@ -7,8 +7,10 @@
  * field with one of these names is renamed to `field.time`, `field.level` or `field.msg`. Field
  * values JSON cannot hold are made safe: an `Error` becomes `{ name, message, stack, cause }`, a
  * `BigInt` its decimal string, a cycle `"[Circular]"`, and an `undefined` field is left out. A call
- * never throws because of its fields or its context: a throwing `context()` adds no fields, and a
- * line that still cannot be serialised is written as `{ time, level, msg, logError }`. A huge field
+ * never throws because of its fields or its context: a throwing `context()` adds no fields, a
+ * bound field whose getter throws is left out (the others stay, and a `Proxy` whose keys cannot be
+ * listed binds none), and a line that still cannot be serialised is written as
+ * `{ time, level, msg, logError }`. A huge field
  * is written whole; nothing is truncated.
  *
  * Web standards only, so it runs on Deno, Node, Bun and in a browser.
@@ -84,14 +86,17 @@ export function createLogger(options: LoggerOptions = {}): Logger {
       const record: LogFields = { time, level, msg }
       for (const source of [contextFields, bound, fields]) {
         for (const [key, value] of Object.entries(source ?? {})) {
-          record[RESERVED.has(key) ? `field.${key}` : key] = value
+          setOwn(record, RESERVED.has(key) ? `field.${key}` : key, value)
         }
       }
       return JSON.stringify(record, safeValues())
     } catch (error) {
-      const logError = error instanceof Error
-        ? `${error.name}: ${error.message}`
-        : "the fields could not be serialised"
+      let logError = "the fields could not be serialised"
+      try {
+        if (error instanceof Error) logError = `${error.name}: ${error.message}`
+      } catch {
+        // A throwing name or message: the generic text stays.
+      }
       return JSON.stringify({ time, level, msg, logError })
     }
   }
@@ -104,11 +109,41 @@ export function createLogger(options: LoggerOptions = {}): Logger {
       info: log("info"),
       warn: log("warn"),
       error: log("error"),
-      child: (fields) => build({ ...bound, ...fields }),
+      child: (fields) => build({ ...bound, ...copyFields(fields) }),
     }
   }
 
-  return build({ ...options.fields })
+  return build(copyFields(options.fields))
+}
+
+/** Sets an own property, also for `"__proto__"`, which `=` would turn into a prototype. */
+function setOwn(target: LogFields, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
+/**
+ * Copies `fields` key by key, leaving out a key whose getter throws. When listing the keys throws
+ * (a hostile `Proxy`), it copies none.
+ */
+function copyFields(fields: LogFields | undefined): LogFields {
+  const copy: LogFields = {}
+  try {
+    for (const key of Object.keys(fields ?? {})) {
+      try {
+        setOwn(copy, key, fields?.[key])
+      } catch {
+        // A throwing getter: this key is left out.
+      }
+    }
+  } catch {
+    // Listing the keys threw: no fields are bound.
+  }
+  return copy
 }
 
 function writeToConsole(line: string, level: LogLevel): void {
@@ -125,19 +160,21 @@ function safeValues(): (this: unknown, key: string, value: unknown) => unknown {
   // (an Error's replacement), `originals` as given, to spot a cycle through an Error's cause.
   const holders: unknown[] = []
   const originals: unknown[] = []
+  const seen = new Set<unknown>()
   return function (this: unknown, _key: string, value: unknown): unknown {
     if (typeof value === "bigint") return value.toString()
     if (typeof value !== "object" || value === null) return value
     while (holders.length > 0 && holders.at(-1) !== this) {
       holders.pop()
-      originals.pop()
+      seen.delete(originals.pop())
     }
-    if (originals.includes(value)) return "[Circular]"
+    if (seen.has(value)) return "[Circular]"
     const out = value instanceof Error
       ? { name: value.name, message: value.message, stack: value.stack, cause: value.cause }
       : value
     holders.push(out)
     originals.push(value)
+    seen.add(value)
     return out
   }
 }
