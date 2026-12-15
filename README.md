@@ -58,10 +58,10 @@ browser entries**: separate entry points for each side.
 | [`@spy4x/validation`](https://jsr.io/@spy4x/validation)           | arktype `validate` with one result shape, and form-validation state                                                       | shared                     |
 | [`@spy4x/platform`](https://jsr.io/@spy4x/platform)               | helpers, command and event bus, cache, API result, tokens, rate limiting                                                  | shared, split by entry     |
 | [`@spy4x/server`](https://jsr.io/@spy4x/server)                   | sign-in, passkeys, Postgres, SQLite, Redis, outbox, file storage, env encryption                                          | server                     |
-| [`@spy4x/net`](https://jsr.io/@spy4x/net)                         | SSRF guard, redirect-safe `fetch`, size-capped body readers, CIDR checks                                                  | server                     |
+| [`@spy4x/net`](https://jsr.io/@spy4x/net)                         | SSRF guard, redirect-safe `fetch`, size-capped body readers, CIDR checks                                                  | shared, split by entry     |
 | [`@spy4x/integrations`](https://jsr.io/@spy4x/integrations)       | ntfy, Telegram, Umami, Cloudflare, logs, metrics, errors, uptime, CI and other clients, Web Push, webhook signature check | server                     |
 | [`@spy4x/time`](https://jsr.io/@spy4x/time)                       | IANA time zones on `Intl`, date math and formats, `.ics`, RRULE, cron                                                     | shared                     |
-| [`@spy4x/email`](https://jsr.io/@spy4x/email)                     | SMTP sender, address parsing, HTML mail wrapper, DKIM checker                                                             | server                     |
+| [`@spy4x/email`](https://jsr.io/@spy4x/email)                     | SMTP sender, address parsing, HTML mail wrapper, DKIM checker                                                             | shared, split by entry     |
 | [`@spy4x/realtime`](https://jsr.io/@spy4x/realtime)               | WebSocket transport: calls, offline outbox, collections, read cache, cursor sync                                          | server and browser entries |
 | [`@spy4x/billing`](https://jsr.io/@spy4x/billing)                 | checkout, customer portal and verified webhook events; Stripe adapter                                                     | server                     |
 | [`@spy4x/caldav`](https://jsr.io/@spy4x/caldav)                   | CalDAV client, sync engine and write transport, WebDAV multistatus reader, URL rules                                      | shared                     |
@@ -91,9 +91,10 @@ more than one product, extracted from my own apps, with their bugs fixed on the 
   the `server`, `universal` and `rate-limit` parts of `@spy4x/platform`, and the `@spy4x/server`
   files written for every runtime (the SQLite helpers and the file subscriber store), also run on
   Node and Bun in CI, apart from the files and tests that need Deno itself, that only measure time,
-  or that fail on Node or Bun today, such as money formatting and Bun's time-zone names
-  ([the list, with each reason](infra/scripts/test-runtimes.ts)). `@spy4x/time`,
-  `@spy4x/validation` and `@spy4x/caldav` use no `Deno.*` API, so they also run in a browser, untested there.
+  or that fail on Node or Bun today, such as a request with a stream body on Node
+  ([the list, with each reason](infra/scripts/test-runtimes.ts)). `@spy4x/bank-statements`,
+  `@spy4x/caldav`, `@spy4x/search`, `@spy4x/time` and `@spy4x/validation` use no `Deno.*` API,
+  so they also run in a browser, untested there.
 - **Expected failures are data.** `validate` returns `{ error, data }`, `send` resolves with
   `ok: false` instead of throwing, and `@spy4x/platform` has `Result`, `ok` and `err` for your code.
 - **Few dependencies.** `@spy4x/net` and `@spy4x/time` have none. Shared

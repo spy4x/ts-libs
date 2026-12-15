@@ -10,7 +10,7 @@
  *   the password never travels unencrypted by accident. A URL argument or a server href on another origin is refused
  *   before any request, and a redirect to another origin is reported, never followed.
  * - **No blind writes.** A new object is sent with `If-None-Match: *`; an update or delete needs
- *   the etag it was read with, sent exactly as received, and is refused without one.
+ *   the etag it was read with, sent without a weak `W/` prefix, and is refused without one.
  * - **Bounded.** One `timeoutMs` covers a whole call, redirects and body reads included, and no
  *   response body is read past `maxResponseBytes`.
  *
@@ -60,10 +60,11 @@
  *   any request. Redirects are followed by hand: on the same origin up to `maxRedirects` (default 5),
  *   to another origin never, failing with `CrossOriginRedirect` and the target in `error.target`.
  * - **No blind writes.** `createObject` sends `If-None-Match: *` and names the object with a UUID,
- *   never the UID. `updateObject` and `deleteObject` need the etag, sent exactly as received, and
- *   without one are refused with `InvalidArgument` before any request. The etag must be one quoted
- *   entity tag: `*` or a list would match any version, so both are refused, and a server etag of
- *   that kind reads as `null`. A stale etag fails with
+ *   never the UID. `updateObject` and `deleteObject` need the etag, and without one are refused
+ *   with `InvalidArgument` before any request. The etag must be one quoted entity tag: `*` or a
+ *   list would match any version, so both are refused, and a server etag of that kind reads as
+ *   `null`. A weak etag (`W/"abc"`, as a compressing proxy rewrites it) is sent without its
+ *   `W/`, since `If-Match` compares strongly and would never match it. A stale etag fails with
  *   `Conflict`, a code no other failure uses; a UID clash fails with `UidConflict`.
  * - **Failures are not empty lists.** A missing calendar is `NotFound`, never `[]`. Stalwart
  *   answers a `calendar-query` on an empty calendar, and on a calendar that does not exist, with 207

@@ -18,8 +18,13 @@ import {
 import { describeSubscriberStoreContract } from "./store-contract.test.ts"
 import { describeSendLogContract } from "./send-log-contract.test.ts"
 
-/** A fresh schema holding the tables, a pool of `max` connections on it, and the cleanup. */
-async function openSchema(max = 12): Promise<{ sql: Sql; close(): Promise<void> }> {
+/**
+ * A fresh schema holding the tables, a pool of `max` connections on it, `connect` for one more
+ * single-connection client on it, and the cleanup, which also ends those clients.
+ */
+async function openSchema(
+  max = 12,
+): Promise<{ sql: Sql; connect(): Sql; close(): Promise<void> }> {
   const settings = postgresSettings()
   await requireReachable(settings.address)
 
@@ -29,12 +34,21 @@ async function openSchema(max = 12): Promise<{ sql: Sql; close(): Promise<void> 
     onnotice: () => {},
   }) as unknown as Sql
   await admin`CREATE SCHEMA ${admin(schema)}`
-  const sql = postgres({
-    ...buildPostgresOptions({ connection: settings.connection, max }),
-    connection: { application_name: schema, search_path: schema },
-    onnotice: () => {},
-  }) as unknown as Sql
+  const open = (max: number) =>
+    postgres({
+      ...buildPostgresOptions({ connection: settings.connection, max }),
+      connection: { application_name: schema, search_path: schema },
+      onnotice: () => {},
+    }) as unknown as Sql
+  const sql = open(max)
+  const clients: Sql[] = []
+  const connect = () => {
+    const client = open(1)
+    clients.push(client)
+    return client
+  }
   const close = async () => {
+    for (const client of clients) await client.end()
     await sql.end()
     await admin`DROP SCHEMA IF EXISTS ${admin(schema)} CASCADE`
     await admin.end()
@@ -45,8 +59,26 @@ async function openSchema(max = 12): Promise<{ sql: Sql; close(): Promise<void> 
     await close()
     throw error
   }
-  return { sql, close }
+  return { sql, connect, close }
 }
+
+/**
+ * A client that sends each query to the next of `servers` in turn, as a transaction-mode pooler
+ * such as PgBouncer does: two statements of one caller can run on different server connections.
+ * Its `reserve` hands out the same dispatcher, because a pooler client cannot pin a server session
+ * either.
+ */
+function roundRobin(servers: Sql[]): Sql {
+  let next = 0
+  const dispatch =
+    ((strings: TemplateStringsArray, ...values: unknown[]) =>
+      servers[next++ % servers.length](strings, ...(values as never[]))) as unknown as Sql
+  return Object.assign(dispatch, {
+    reserve: () => Promise.resolve(Object.assign(dispatch, { release: () => {} })),
+  })
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describeSubscriberStoreContract("createPostgresSubscriberStore", async () => {
   const { sql, close } = await openSchema()
@@ -232,6 +264,54 @@ describe("createPostgresSendLog on a real server", () => {
       }
     } finally {
       await one.close()
+    }
+  })
+
+  it("takes the lock on one connection and releases it on another", async () => {
+    const { connect, close } = await openSchema()
+    try {
+      const log = createPostgresSendLog(roundRobin([connect(), connect()]), { listId: `news` })
+      const first = await log.lock(`post`)
+      expect(first).toBeDefined()
+      await first!.release()
+      const again = await log.lock(`post`)
+      expect(again).toBeDefined()
+      await again!.release()
+    } finally {
+      await close()
+    }
+  })
+
+  it("takes again a lock whose holder never released it, after its time to live", async () => {
+    const { sql, close } = await openSchema()
+    try {
+      // Long enough that the second call lands inside it even on a loaded host.
+      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 1_000 })
+      expect(await log.lock(`post`)).toBeDefined()
+      expect(await log.lock(`post`)).toBeUndefined()
+      await pause(1_200)
+      const retaken = await log.lock(`post`)
+      expect(retaken).toBeDefined()
+      await retaken!.release()
+    } finally {
+      await close()
+    }
+  })
+
+  it("rejects a release after another run took the expired lock", async () => {
+    const { sql, close } = await openSchema()
+    try {
+      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 200 })
+      const first = await log.lock(`post`)
+      expect(first).toBeDefined()
+      await pause(400)
+      const second = await log.lock(`post`)
+      expect(second).toBeDefined()
+      await expect(first!.release()).rejects.toThrow(`was lost`)
+      await second!.release()
+      expect(await log.lock(`post`)).toBeDefined()
+    } finally {
+      await close()
     }
   })
 

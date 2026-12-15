@@ -106,6 +106,179 @@ describe("search passes", () => {
   })
 })
 
+describe("search ranks the exact spelling above a folded one", () => {
+  const foods = [{ label: "Yam recipes" }, { label: "Jam recipes" }]
+
+  it("jam ranks Jam recipes above Yam recipes, whatever the input order", () => {
+    expect(createIndex(foods).search("jam").hits.map((hit) => hit.entry.label))
+      .toEqual(["Jam recipes", "Yam recipes"])
+    expect(createIndex(foods.toReversed()).search("jam").hits.map((hit) => hit.entry.label))
+      .toEqual(["Jam recipes", "Yam recipes"])
+  })
+
+  it("yam ranks Yam recipes first and still finds Jam recipes", () => {
+    expect(createIndex(foods.toReversed()).search("yam").hits.map((hit) => hit.entry.label))
+      .toEqual(["Yam recipes", "Jam recipes"])
+  })
+
+  it("limit keeps the exact spelling as the best hit", () => {
+    expect(createIndex(foods).search("jam", { limit: 1 }).hits.map((hit) => hit.entry.label))
+      .toEqual(["Jam recipes"])
+  })
+
+  it("leaves the score of a hit matching only after folding as MiniSearch gave it", () => {
+    const [jam, yam] = createIndex(foods.toReversed()).search("jam").hits
+    expect(jam.score).toBeCloseTo(yam.score * 1.25)
+  })
+
+  it("compares a hyphenated entry word joined, so ejam ranks E-jam above E-yam", () => {
+    const pair = createIndex([{ label: "E-yam" }, { label: "E-jam" }])
+    expect(pair.search("ejam").hits.map((hit) => hit.entry.label)).toEqual(["E-jam", "E-yam"])
+  })
+
+  it("compares a hyphenated query word by its parts, so jam-pot ranks Jam pot first", () => {
+    const pair = createIndex([{ label: "Yam pot" }, { label: "Jam pot" }])
+    expect(pair.search("jam-pot").hits.map((hit) => hit.entry.label)).toEqual([
+      "Jam pot",
+      "Yam pot",
+    ])
+  })
+
+  it("every limit returns the first hits of the unlimited list", () => {
+    const menu = createIndex([
+      { label: "Yam" },
+      { label: "Jam recipes" },
+      { label: "Jam recipes for winter" },
+      { label: "Yam soup" },
+    ])
+    const all = menu.search("jam").hits.map((hit) => hit.entry.label)
+    // "Jam recipes for winter" scores below "Yam soup" until its spelling lifts it above.
+    expect(all).toEqual(["Jam recipes", "Yam", "Jam recipes for winter", "Yam soup"])
+    for (let limit = 0; limit <= all.length; limit++) {
+      expect(menu.search("jam", { limit }).hits.map((hit) => hit.entry.label))
+        .toEqual(all.slice(0, limit))
+    }
+  })
+
+  it("a query word found only inside a word is not the exact spelling", () => {
+    const score = (query: string) =>
+      createIndex([{ label: "Yam sajam" }]).search(query).hits[0].score
+    expect(score("yam")).toBeCloseTo(score("jam") * 1.25)
+  })
+
+  it("an exact prefix counts as the exact spelling", () => {
+    expect(createIndex(foods).search("ja rec").hits.map((hit) => hit.entry.label))
+      .toEqual(["Jam recipes", "Yam recipes"])
+  })
+
+  it("ranks an entry matching more query words as spelled above one matching fewer", () => {
+    const pairs = createIndex([{ label: "Yam jelly" }, { label: "Jam jelly" }])
+    expect(pairs.search("jam yelly").hits.map((hit) => hit.entry.label))
+      .toEqual(["Jam jelly", "Yam jelly"])
+  })
+})
+
+describe("search typo pass counts two swapped neighbouring letters as one edit", () => {
+  const settings = createIndex([
+    { label: "Settings" },
+    { label: "Dark room" },
+    { label: "Dark theme" },
+    { label: "Room service" },
+    { label: "Cat" },
+  ])
+  const found = (query: string) => settings.search(query).hits.map((hit) => hit.entry.label)
+
+  it("settigns finds Settings through the typo pass", () => {
+    expect(settings.search("settigns").correction).toBe("typo")
+    expect(found("settigns")).toEqual(["Settings"])
+  })
+
+  it("finds a swap at the start of a word and in each word of the query", () => {
+    expect(found("esttings")).toEqual(["Settings"])
+    expect(found("drak romo")).toEqual(["Dark room"])
+  })
+
+  it("still needs every word of the query to match", () => {
+    expect(found("drak romo")).toEqual(["Dark room"])
+  })
+
+  it("leaves out a query word that folds to nothing", () => {
+    expect(found("setings ь")).toEqual(["Settings"])
+  })
+
+  it("does not allow a swap and another edit in one word", () => {
+    expect(found("setigns")).toEqual([])
+  })
+
+  it("keeps words of three letters exact", () => {
+    expect(found("cta")).toEqual([])
+  })
+
+  it("tries swaps in a word of 32 letters, and none in a longer one", () => {
+    const head = "a".repeat(29)
+    expect(createIndex([{ label: `${head}bcd` }]).search(`${head}bdc`).hits).toHaveLength(1)
+    expect(createIndex([{ label: `${head}bcde` }]).search(`${head}bdce`).hits).toEqual([])
+  })
+})
+
+describe("search reads a hyphenated word as one word too", () => {
+  const hyphenated = { label: "E-mail notifications", aliases: ["E-post"], href: "/a" }
+  const joined = { label: "Email notifications", href: "/b" }
+  const mail = createIndex([hyphenated, joined, { label: "Wi‑Fi", href: "/c" }])
+  const hrefs = (query: string) => mail.search(query).hits.map((hit) => hit.entry.href)
+
+  it("email finds E-mail notifications, and e-mail finds Email notifications, as typed", () => {
+    expect(hrefs("email").sort()).toEqual(["/a", "/b"])
+    expect(hrefs("e-mail").sort()).toEqual(["/a", "/b"])
+    expect(mail.search("email").correction).toBeUndefined()
+    expect(mail.search("e-mail").correction).toBeUndefined()
+  })
+
+  it("each part of a hyphenated word still finds it", () => {
+    expect(hrefs("mail")).toEqual(["/a"])
+  })
+
+  it("a hyphenated query word finds its parts written apart, as typed", () => {
+    const apart = createIndex([{ label: "Sign up" }, { label: "E mail settings" }])
+    expect(apart.search("sign-up").hits.map((hit) => hit.entry.label)).toEqual(["Sign up"])
+    const results = apart.search("e-mail")
+    expect(results.hits.map((hit) => hit.entry.label)).toEqual(["E mail settings"])
+    expect(results.correction).toBeUndefined()
+  })
+
+  it("a hyphenated query word with a typo finds its parts written apart", () => {
+    const apart = createIndex([{ label: "Sign up" }])
+    expect(apart.search("sing-up").hits.map((hit) => hit.entry.label)).toEqual(["Sign up"])
+  })
+
+  it("reads a non-breaking hyphen as a hyphen", () => {
+    expect(hrefs("wifi")).toEqual(["/c"])
+    expect(hrefs("wi-fi")).toEqual(["/c"])
+  })
+
+  it("marks the whole hyphenated word when the query matched it as one word", () => {
+    const hit = mail.search("email").hits.find((hit) => hit.entry.href === "/a")
+    expect(marked(hit?.labelParts)).toEqual(["E-mail"])
+    expect(hit?.labelParts.map((part) => part.text).join("")).toBe("E-mail notifications")
+  })
+
+  it("marks only the part a query word matched", () => {
+    expect(createIndex([{ label: "Your e-mail" }]).search("mail").hits[0].labelParts).toEqual([
+      { text: "Your e-", match: false },
+      { text: "mail", match: true },
+    ])
+  })
+
+  it("names a hyphenated alias that matched as one word", () => {
+    expect(mail.search("epost").hits[0].alias).toBe("E-post")
+  })
+
+  it("the snippet marks a hyphenated body word the query matched as one word", () => {
+    const body = createIndex([{ label: "Help", text: "Turn on E-mail alerts here." }])
+    expect(marked(body.search("email").hits[0].snippet)).toEqual(["E-mail"])
+  })
+})
+
 describe("search ranking", () => {
   it("weighs aliases and label over keywords over detail over text", () => {
     const fields = createIndex([
