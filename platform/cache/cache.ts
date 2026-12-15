@@ -263,10 +263,8 @@ export class CacheService implements ICacheService {
       const value = await fn()
       // Writes storage directly, not through `this.set`, which would invalidate this very call.
       const current = state.generation === generation
-      const raw = JSON.stringify(value)
-      if (current && raw !== undefined && (value || options.shouldSaveFalsy)) {
-        await this.storage.set(key, raw, normalizeTtlSeconds(ttlSec))
-      }
+      const raw = current && (value || options.shouldSaveFalsy) ? JSON.stringify(value) : undefined
+      if (raw !== undefined) await this.storage.set(key, raw, normalizeTtlSeconds(ttlSec))
       return value
     }
     const call = load()
