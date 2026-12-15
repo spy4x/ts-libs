@@ -40,6 +40,13 @@ describe("lintFindings", () => {
     expect(errors.join("\n")).not.toContain("Found 2")
   })
 
+  it("keeps text before the first block that is no Download, Check or Warning line", () => {
+    const output = `Download https://jsr.io/x\nsomething broke\n${block("a/x.ts", 4)}`
+    const errors = lintFindings(output)
+    expect(errors).toHaveLength(2)
+    expect(errors[0]).toEqual("something broke")
+  })
+
   it("keeps an error block without a location as an error", () => {
     expect(lintFindings("error[broken]: no location here\n")).toEqual([
       "error[broken]: no location here",
