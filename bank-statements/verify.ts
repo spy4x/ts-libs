@@ -28,7 +28,8 @@ export type Verification =
  *
  * - **Running balance**, when every row has one: each row's balance equals the one before plus its
  *   amount, starting from the opening balance when there is one and ending at the closing one. Rows
- *   may come oldest or newest first; the order with fewer failures is the file's.
+ *   may come oldest or newest first: the first and last row's dates tell which, and when they are
+ *   the same day, the order with fewer failures is the file's.
  * - **Totals**, otherwise, when the file states both: opening plus every amount equals closing.
  *
  * A statement with any row error is never `"verified"`: each one is a failure. Without a balance
@@ -45,9 +46,16 @@ export function verifyStatement(statement: ParsedStatement): Verification {
   if (rows.length > 0 && rows.every((row) => row.balance !== undefined)) {
     // One row with no stated balance around it compares nothing.
     checked = rows.length > 1 || opening !== undefined || closing !== undefined
-    const forward = runningFailures(rows, opening, closing)
-    const backward = runningFailures(rows.toReversed(), opening, closing)
-    failures.push(...(backward.length < forward.length ? backward : forward))
+    const first = rows[0].date
+    const last = rows[rows.length - 1].date
+    const forward = () => runningFailures(rows, opening, closing)
+    const backward = () => runningFailures(rows.toReversed(), opening, closing)
+    if (first < last) failures.push(...forward())
+    else if (first > last) failures.push(...backward())
+    else {
+      const [inOrder, reversed] = [forward(), backward()]
+      failures.push(...(reversed.length < inOrder.length ? reversed : inOrder))
+    }
   } else if (opening && closing) {
     checked = true
     const expected = rows.reduce(

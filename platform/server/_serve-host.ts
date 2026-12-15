@@ -149,8 +149,8 @@ export interface NodeModules {
 const MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 
 /**
- * How long a Node `shutdown()` waits for its sockets to finish closing before it drops their
- * connections: 2 seconds, so one silent client cannot hold it for `ws`'s 30.
+ * How long a Node or Bun `shutdown()` waits for open connections to end before it drops them: 2
+ * seconds, so one silent client cannot hold it for `ws`'s 30, or forever on Bun.
  */
 const SHUTDOWN_CLOSE_MS = 2000
 
@@ -368,7 +368,12 @@ function serveBun(
   })
   return stoppable(options.signal, async () => {
     closeAll(open)
-    await server.stop(true)
+    // Lets pending requests finish, and drops the connections still open after the deadline.
+    let drop: ReturnType<typeof setTimeout> | undefined
+    const dropped = new Promise<void>((resolve) => {
+      drop = setTimeout(() => resolve(server.stop(true)), SHUTDOWN_CLOSE_MS)
+    })
+    await Promise.race([server.stop(), dropped]).finally(() => clearTimeout(drop))
   })
 }
 
@@ -491,11 +496,14 @@ function serveNode(
   const fallbackHost = `${options.hostname}:${options.port}`
   const open = new Set<BridgedSocket>()
   const live = new Set<NodeWs>()
+  let stopping = false
 
   server.on("request", async (req, res) => {
     const controller = new AbortController()
     res.on("close", () => {
       if (!res.writableFinished) controller.abort()
+      // Its keep-alive connection is idle now; left open, it would hold a shutdown for seconds.
+      if (stopping) server.closeIdleConnections()
     })
     const request = toRequest(node, req, fallbackHost, controller.signal)
     const response = request ? await answer(handler, request, peerOf(req)) : badRequest()
@@ -576,6 +584,7 @@ function serveNode(
             clearTimeout(drop)
             done()
           })
+          stopping = true
           server.closeIdleConnections()
           closeAll(open)
         })))
