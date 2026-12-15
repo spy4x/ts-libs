@@ -151,9 +151,14 @@ export function resolveStaticPath(requestPath: string, root: string): StaticPath
   }
 
   const segments = withoutLeadingSlash.split("/")
-  for (const segment of segments) {
+  for (const [index, segment] of segments.entries()) {
     if (segment === "..") return { ok: false, reason: "parent_segment" }
     if (!isSafeSegment(segment)) return { ok: false, reason: "not_a_file_path" }
+    // A hidden name (`.env`, `.git`) is not meant to be published. Only the root's own
+    // `.well-known` folder (RFC 8615: ACME challenges, `security.txt`, app links) is served.
+    if (segment.startsWith(".") && !(index === 0 && segment === ".well-known")) {
+      return { ok: false, reason: "not_a_file_path" }
+    }
   }
 
   const normalizedRoot = root.endsWith("/") ? root.slice(0, -1) : root
@@ -267,6 +272,11 @@ const SPA_REASONS: ReadonlySet<StaticRejection> = new Set(["empty_path", "encode
 
 /**
  * Serve one request path from the static root.
+ *
+ * A path with any segment that starts with a dot (`/.env`, `/.git/config`,
+ * `/a/.hidden`) is refused like a traversal, with or without `spaFallback`.
+ * The one exception is the root's own `.well-known/` folder, so
+ * `/.well-known/security.txt` is served; a dotfile inside it is not.
  *
  * A path that ends in `/` serves that directory's `index.html`. The file name is
  * appended before {@link resolveStaticPath} checks the path, so every traversal
