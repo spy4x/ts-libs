@@ -55,14 +55,15 @@ export interface FinishSendInput {
 /** A held send lock. */
 export interface SendLock {
   /** Frees the lock. Safe to call twice. Rejects when the adapter finds the lock was lost while
-   * held (the Postgres log's connection dropped), since another run may then have sent too. */
+   * held (the Postgres log's lock outlived its time to live and another run took it), since that
+   * run may then have sent too. */
   release(): Promise<void>
 }
 
 /**
  * Where a send remembers what it did, so a repeated run mails nobody twice and a rerun after a
  * partial failure mails only the people it missed. Each method is one intent, so an adapter can do
- * it atomically: a Postgres log in one statement and `pg_try_advisory_lock` for the lock, a file
+ * it atomically: a Postgres log in one statement, the lock included, as a row, a file
  * log under its lock. `describeSendLogContract` in `send-log-contract.test.ts` pins every rule.
  */
 export interface SendLog {
