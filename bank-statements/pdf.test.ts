@@ -298,6 +298,25 @@ describe("extractPdfLines", () => {
     }
   })
 
+  // Read in this thread, pdf.js parses a crafted page without yielding, so the timer cannot fire
+  // until it is done, and the page then reads as empty: a scan, not a slow file.
+  it("refuses as too slow a page that held the thread past timeoutMs, though it ends", async () => {
+    const { open } = fakeOpener(1)
+    const blocking: OpenPdf = async (data, options) => {
+      const document = await open(data, options)
+      const getPage = (page: number) => {
+        const end = performance.now() + 30
+        while (performance.now() < end) continue
+        return document.getPage(page)
+      }
+      return { ...document, getPage }
+    }
+    expect(await readPdfLines(new Uint8Array(8), { timeoutMs: 10 }, blocking)).toEqual({
+      ok: false,
+      error: { code: "too-large", message: "The PDF takes too long to read: over 10 ms." },
+    })
+  })
+
   it("gives up on a PDF after 10 seconds by default", async () => {
     expect(DEFAULT_TIMEOUT_MS).toBe(10_000)
     const time = new FakeTime()

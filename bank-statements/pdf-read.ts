@@ -204,8 +204,15 @@ export async function readPdfLines(
   const late = new Promise<typeof LATE>((resolve) => {
     timer = setTimeout(() => resolve(LATE), timeoutMs)
   })
-  /** `work`, or {@link LATE} once the deadline passes first. */
-  const inTime = <T>(work: Promise<T>) => Promise.race([work, late])
+  const deadline = performance.now() + timeoutMs
+  /**
+   * `work`, or {@link LATE} once the deadline passes first. The clock is read too: a page that
+   * held the thread past the deadline settles before the timer can fire.
+   */
+  const inTime = async <T>(work: Promise<T>) => {
+    const settled = await Promise.race([work, late])
+    return performance.now() > deadline ? LATE : settled
+  }
   let document: PdfDocument | typeof LATE
   // pdf.js takes ownership of the buffer it is given, so it gets a copy.
   const opening = open(bytes.slice(), PDFJS_OPTIONS)
