@@ -76,10 +76,10 @@
  *
  * ## Servers, clocks and timers are injected
  *
- * Time-dependent helpers take a clock (`systemClock`, `systemNow`, and `systemClockPort` on the
- * server side, read `Date.now()` by default), and nothing writes a file outside a
- * `FileSystemPort`. That is what makes the suite deterministic and
- * what makes it runnable under the root test task's permission grant. Two consequences:
+ * Time-dependent helpers take a clock whose default (`systemClock`, `systemNow`, or
+ * `systemClockPort` on the server side) reads `Date.now()`; `uuidV7` reads it directly, for the
+ * id's timestamp. Nothing writes a file outside a `FileSystemPort`. That is what makes the suite
+ * deterministic and runnable under the root test task's permission grant. Two consequences:
  *
  * - `formatTime` and `timeAgo` need an explicit `timeZone` and `clock` to be reproducible. Use
  *   `new TimeFormatter({ timeZone, clock })` in tests; the one-off `formatTime(date, options)` accepts
