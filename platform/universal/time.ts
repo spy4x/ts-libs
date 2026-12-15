@@ -133,7 +133,10 @@ export const systemClock: Clock = { now: () => Date.now() }
  * and `TimerClock` (`realtime/clock.ts`).
  */
 export interface TimerPort {
-  /** Runs `fn` once after `ms` milliseconds. Returns a handle accepted by {@link TimerPort.clear}. */
+  /**
+   * Runs `fn` once after `ms` milliseconds. Returns a handle accepted by
+   * {@link TimerPort.clear}.
+   */
   set(fn: () => void, ms: number): ReturnType<typeof setTimeout>
   /** Cancels the timer `handle` if it has not run yet; a handle that already ran is ignored. */
   clear(handle: ReturnType<typeof setTimeout>): void

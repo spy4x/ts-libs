@@ -12,9 +12,9 @@
  * This entry point imports `Deno` types transitively — keep it out of a browser bundle.
  *
  * Deno-only helpers. Every filesystem module takes a port (`FileSystemPort`, `ClockPort`, and
- * `TimerPort`, which lives in `@spy4x/platform/universal/time`; the one exported here is a deprecated
- * alias) instead of calling `Deno.*` directly, because the root `test` task grants `--allow-read --allow-env`
- * and **no `--allow-write`**. The decision logic — what to write, when to flush, which entry to skip —
+ * `TimerPort`, which lives in `@spy4x/platform/universal/time`; the one exported here is a
+ * deprecated alias) instead of calling `Deno.*` directly, because the root `test` task grants
+ * `--allow-read --allow-env` and **no `--allow-write`**. The decision logic — what to write, when to flush, which entry to skip —
  * is tested against an in-memory fake.
  *
  * Only these touch `Deno` anyway: `denoFileSystem` and `denoByteReader` (`server/deno-fs.ts`), and
