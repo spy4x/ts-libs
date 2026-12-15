@@ -124,6 +124,28 @@ export interface Clock {
 export const systemClock: Clock = { now: () => Date.now() }
 
 /**
+ * Injectable one-shot timer, so code that waits is testable without wall time.
+ *
+ * The one timer port of this repository. `platform/server/throttled-saver.ts`'s `TimerPort` and
+ * `systemTimerPort` are now deprecated aliases of these. Four other timer shapes stay until 2.0
+ * (#1215) replaces them with this one: `TimerAdapter` (`platform/browser/download.ts`),
+ * `ProbeTimer` (`server/healthcheck.ts`), the `setTimer` option of `server/http/trusted-proxy.ts`,
+ * and `TimerClock` (`realtime/clock.ts`).
+ */
+export interface TimerPort {
+  /** Runs `fn` once after `ms` milliseconds. Returns a handle accepted by {@link TimerPort.clear}. */
+  set(fn: () => void, ms: number): ReturnType<typeof setTimeout>
+  /** Cancels the timer `handle` if it has not run yet; a handle that already ran is ignored. */
+  clear(handle: ReturnType<typeof setTimeout>): void
+}
+
+/** The host's `setTimeout` and `clearTimeout`. */
+export const systemTimerPort: TimerPort = {
+  set: (fn, ms) => setTimeout(fn, ms),
+  clear: (handle) => clearTimeout(handle),
+}
+
+/**
  * Monotonic millisecond clock, function-shaped rather than object-shaped — the home for the
  * `() => number` clock shape, which cannot be merged into {@link Clock} without breaking
  * a 1.x caller of one shape or the other. `platform/rate-limit/memory.ts`'s `Clock` is now the

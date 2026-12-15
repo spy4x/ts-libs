@@ -1,5 +1,6 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
+import { FakeTime } from "@std/testing/time"
 
 import {
   type Clock,
@@ -11,10 +12,16 @@ import {
   normalizeCalendarDate,
   systemClock,
   systemNow,
+  systemTimerPort,
   timeAgo,
   TimeFormatter,
+  type TimerPort,
 } from "./time.ts"
 import { systemClock as rateLimitSystemClock } from "../rate-limit/memory.ts"
+import {
+  systemTimerPort as saverSystemTimerPort,
+  type TimerPort as SaverTimerPort,
+} from "../server/throttled-saver.ts"
 
 /** Clock frozen at 2024-03-12T14:30:00Z, so every assertion is host-zone and wall-clock free. */
 function fixedClock(iso: string): Clock {
@@ -231,6 +238,37 @@ describe("systemNow", () => {
       expect(reading).toBeGreaterThanOrEqual(before)
       expect(reading).toBeLessThanOrEqual(Date.now())
     }
+  })
+})
+
+describe("systemTimerPort", () => {
+  it("runs the callback once the delay has passed", () => {
+    using time = new FakeTime()
+    let calls = 0
+    systemTimerPort.set(() => calls++, 50)
+    time.tick(49)
+    expect(calls).toBe(0)
+    time.tick(1)
+    expect(calls).toBe(1)
+  })
+
+  it("never runs a callback cleared before its delay", () => {
+    using time = new FakeTime()
+    let calls = 0
+    const handle = systemTimerPort.set(() => calls++, 50)
+    systemTimerPort.clear(handle)
+    time.tick(100)
+    expect(calls).toBe(0)
+  })
+})
+
+describe("TimerPort", () => {
+  it("is the same type and value as throttled-saver's deprecated exports", () => {
+    type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true
+      : false
+    const same: Equal<TimerPort, SaverTimerPort> = true
+    expect(same).toBe(true)
+    expect(saverSystemTimerPort).toBe(systemTimerPort)
   })
 })
 
