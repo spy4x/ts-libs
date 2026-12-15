@@ -2,8 +2,9 @@
  * Static-file serving: a whole root directory for request paths, or one file the caller chose.
  *
  * Exports {@link serveStatic}, {@link serveFile}, {@link resolveStaticPath},
- * {@link isPathInsideRoot}, {@link contentTypeFor} and the filesystems {@link denoStaticFs},
- * {@link nodeStaticFs} and {@link runtimeStaticFs}.
+ * {@link isPathInsideRoot}, {@link contentTypeFor}, {@link KNOWN_EXTENSIONS}, the filesystems
+ * {@link denoStaticFs}, {@link nodeStaticFs} and {@link runtimeStaticFs}, and the types of their
+ * options and results.
  *
  * **`serveStatic`** serves a request path from a root directory. The path is percent-decoded
  * **once**, then every segment is checked: `..`, a backslash, an absolute path, a NUL byte and an
