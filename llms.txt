@@ -847,7 +847,7 @@ ClientIpSourceOptions	interface	@spy4x/platform/rate-limit/client-ip	Where clien
 FORWARDED_HEADERS	constant	@spy4x/platform/rate-limit/client-ip	The three headers in which a request names the client it came from, and which clientIp reads when told to trust a proxy.
 TrustedProxyHeader	type	@spy4x/platform/rate-limit/client-ip	A single proxy header clientIp may be told to trust, in place of the default all-three-headers order.
 UNKNOWN_CLIENT_IP	constant	@spy4x/platform/rate-limit/client-ip	Fallback when no header and no peer address is available.
-clientIp	function	@spy4x/platform/rate-limit/client-ip	Deprecated: Use `clientIp(req, { remoteAddr, trustedProxy, trustedProxies })`. Resolve the client IP for a request: `clientIp(req, { remoteAddr, trustedProxy: "x-real-ip" })`.
+clientIp	function	@spy4x/platform/rate-limit/client-ip	Resolve the client IP for a request: `clientIp(req, { remoteAddr, trustedProxy: "x-real-ip" })`.
 clientIpBucket	function	@spy4x/platform/rate-limit/client-ip	The rate-limit identity of a client address: an IPv6 address reduced to its /64 network (`2001:db8:1:2::/64`), or to the network `options.ipv6Prefix` names, anything else unchanged.
 humanRetry	function	@spy4x/platform/rate-limit/client-ip	Milliseconds as a human retry hint: `"1 second"`, `"45 seconds"`, `"2 minutes"`.
 @spy4x/platform/rate-limit/hono	module	@spy4x/platform/rate-limit/hono	Hono middleware factory over any limiter from `memory.ts`.
