@@ -11,15 +11,17 @@
  *
  * `securityHeaders`, `securityHeaderList`, `withSecurityHeaders`, `withScriptNonce`,
  * `nginxAddHeaders`, `inlineBlockHashes` and the types
- * `SecurityHeadersOptions`, `ExtraSources`, `CrossOriginResourcePolicy` and `NginxAddHeadersOptions`.
+ * `SecurityHeadersOptions`, `ExtraSources`, `CrossOriginResourcePolicy` and
+ * `NginxAddHeadersOptions`.
  *
  * `await securityHeaders({ shellHtml, extraSources })` returns Hono middleware over `secureHeaders`:
  * a Content-Security-Policy that allows only the app's own origin (`'self'`; images also `data:`;
  * no objects; `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and
  * `X-Content-Type-Options: nosniff` and Hono's `Cross-Origin-Resource-Policy: same-origin`, which
- * `crossOriginResourcePolicy` changes to `same-site` or `cross-origin` for a server whose files other
- * origins load, such as a feed's images in a browser feed reader; any other value throws. `shellHtml` is the built `index.html`: the hash of each inline
- * `<script>` and `<style>` block in it is allowed, so the policy needs no `unsafe-inline`. A service
+ * `crossOriginResourcePolicy` changes to `same-site` or `cross-origin` for a server whose files
+ * other origins load, such as a feed's images in a browser feed reader; any other value throws.
+ * `shellHtml` is the built `index.html`: the hash of each inline `<script>` and `<style>` block in
+ * it is allowed, so the policy needs no `unsafe-inline`. A service
  * worker from the app's own origin needs nothing extra. `extraSources` appends sources per directive
  * (`scriptSrc`, `styleSrc`, `imgSrc`, `connectSrc`, `fontSrc`, `mediaSrc`, `workerSrc`,
  * `manifestSrc`, `formAction`, `frameSrc`) and never replaces the defaults. `formAction` also
@@ -136,6 +138,9 @@ export interface SecurityHeadersOptions {
    * The `Cross-Origin-Resource-Policy` header: `same-origin` (the default) lets only the app's own
    * origin load its responses, `same-site` its whole site, and `cross-origin` any origin, for
    * files other sites load, such as a feed's images in a feed reader that runs in a browser.
+   * It applies to every response the middleware covers, and the middleware replaces a value the
+   * route set, so mount a second `securityHeaders({ crossOriginResourcePolicy: "cross-origin" })`
+   * on the public files' paths only, before the app-wide one.
    */
   crossOriginResourcePolicy?: CrossOriginResourcePolicy
 }
@@ -271,7 +276,8 @@ export function withScriptNonce(
  * `data:`; connections from `'self'`; no objects; `base-uri`, `form-action` `'self'`;
  * `frame-ancestors 'none'`; `X-Frame-Options: DENY`; `Referrer-Policy: no-referrer`;
  * `X-Content-Type-Options: nosniff`; `Cross-Origin-Resource-Policy: same-origin` unless
- * `crossOriginResourcePolicy` says otherwise. It sets the list {@link securityHeaderList} returns for the
+ * `crossOriginResourcePolicy` says otherwise. It sets the list {@link securityHeaderList} returns
+ * for the
  * same options, replacing a header of the same name the route set, and removes `X-Powered-By`.
  * The one exception is a Content-Security-Policy the route set itself: it is kept, so a route can
  * tighten its own policy, such as `sandbox; default-src 'none'` for an uploaded file.
