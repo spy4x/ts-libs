@@ -219,8 +219,8 @@ export type WireMessage = ClientMessage | ServerMessage
 // `SEQUENCE_START` (cursor.ts) is 0 and sequences only ever increase from there, so a negative or
 // fractional sequence is never legitimate wire data — it is refused here, at the boundary, rather
 // than relied on to fall out safely from the cursor arithmetic downstream. Above
-// `Number.MAX_SAFE_INTEGER` a sequence loses precision and fits no `bigint` column, so it is refused
-// too.
+// `Number.MAX_SAFE_INTEGER` a sequence loses precision and fits no `bigint` column, so it is
+// refused too.
 const sequenceSchema = "0 <= number.integer <= 9007199254740991"
 
 // Identifiers and names are bounded so a frame cannot smuggle an unbounded string into a log line or
