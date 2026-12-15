@@ -24,9 +24,9 @@
     "./validation"
   ],
   "tasks": {
-    // Runs `fmt:check`, `lint`, `lines:check`, `ts:check`, `doc:examples`, `doc:lint`, `test`,
-    // `test:bundle` and `test:heavy` in parallel and prints only a line per task, plus the output
-    // of a task that failed. See `infra/scripts/check.ts`.
+    // Runs `fmt:check`, `lint`, `lines:check`, `ts:check`, `doc:examples`, `doc:lint`,
+    // `llms:check`, `test`, `test:bundle` and `test:heavy` in parallel and prints only a line per
+    // task, plus the output of a task that failed. See `infra/scripts/check.ts`.
     //
     // `check`, `test:integration`, `test:runtimes`, `test:vips` and `demo-video` run through
     // `infra/scripts/heavy.sh`, which takes a slot of the machine-wide limiter in the owner's
@@ -137,9 +137,10 @@
     // Records the demo video in `media/demo/` (vhs, bat, ffmpeg); `--encode` re-encodes the last
     // take only. See `media/demo/recipe/README.md`.
     "demo-video": "bash infra/scripts/heavy.sh deno run --allow-read --allow-write --allow-run --allow-env media/demo/recipe/demo-video.ts",
-    // Regenerates `llms.txt`: the exports of every entry point, each with its kind, import
-    // specifier and one-sentence JSDoc summary. See `infra/scripts/llms.ts`.
-    "llms": "deno run --allow-read --allow-write=llms.txt --allow-run=deno infra/scripts/llms.ts",
+    // Builds `llms.txt` in memory and writes nothing: fails on a blank JSDoc summary or a module
+    // line that a known search misses. Only `release:bump` writes the file. See
+    // `infra/scripts/llms.ts`.
+    "llms:check": "deno run --allow-read --allow-run=deno infra/scripts/llms.ts",
     // Applies `infra/jsr-metadata.json` (description, linked GitHub repo, runtime flags) to every
     // `@spy4x/*` package via JSR's package API (#174). `-- --dry-run` prints the requests without
     // sending them and needs no token; without it, `JSR_API_TOKEN` must be set. See
@@ -148,10 +149,10 @@
     // Fails when a workspace member does not exist on JSR yet, with the link to create it (#914).
     // CI runs it on every PR and tag, so a new package fails its own PR, not the tag build.
     "jsr:exists": "deno run --allow-read --allow-net=jsr.io infra/scripts/jsr-packages.ts exists",
-    // `release:bump <X.Y.Z>`: sets that version in every member's `deno.json` and the `llms.txt`
-    // header, or changes nothing and fails. The background lead runs it from
+    // `release:bump <X.Y.Z>`: sets that version in every member's `deno.json` and regenerates
+    // `llms.txt` at it, or changes nothing and fails. The background lead runs it from
     // `.ringmaster/release.json`.
-    "release:bump": "deno run --allow-read --allow-write infra/scripts/release-bump.ts",
+    "release:bump": "deno run --allow-read --allow-write --allow-run=deno infra/scripts/release-bump.ts",
     // `jsr:published <version>`: after a tag build's `publish` step, polls JSR for up to five
     // minutes and fails, notifying ntfy, when a member does not list `<version>` (#914). Plain
     // `--allow-net` because the ntfy host comes from the `NTFY_URL` secret and is not in the repo.
