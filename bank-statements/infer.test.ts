@@ -1,6 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
-import { builtInProfiles, type StatementProfile } from "./mod.ts"
+import { builtInProfiles, guessProfile, type StatementProfile } from "./mod.ts"
 import {
   inferProfile,
   maskSample,
@@ -459,5 +459,92 @@ describe("infer.ts", () => {
       expect(specifier).toMatch(/^(\.\/(?!pdf\.ts)|@std\/|@spy4x\/|arktype$)/)
     }
     expect(source).not.toMatch(/\bDeno\.|unpdf|pdfjs/)
+  })
+})
+
+describe("inferProfile, a date order the file does not settle", () => {
+  const csv = (first: string) =>
+    [
+      "Date,Description,Amount,Balance",
+      `${first},A,-1.00,99.00`,
+      "01/05/2026,B,-2.00,97.00",
+      "01/09/2026,C,-3.00,94.00",
+      "01/12/2026,D,-4.00,90.00",
+      "",
+    ].join("\n")
+  const infer = (text: string, options: Partial<Parameters<typeof inferProfile>[1]> = {}) =>
+    inferProfile(encode(text), {
+      currency: "USD",
+      propose: () => Promise.resolve(null),
+      profiles: [],
+      ...options,
+    })
+
+  it("lists both orders of a guessed profile when every day is 12 or lower", async () => {
+    const result = await infer(csv("01/02/2026"))
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`)
+    expect(result.value.source).toBe("guessed")
+    expect(result.value.statement.datePatterns).toEqual(["DD/MM/YYYY", "MM/DD/YYYY"])
+  })
+
+  it("lists none for a guessed profile when one day is above 12", async () => {
+    const result = await infer(csv("21/02/2026"))
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`)
+    expect(result.value.source).toBe("guessed")
+    expect(result.value.statement.datePatterns).toBeUndefined()
+  })
+
+  it("never second-guesses the date pattern of a known profile", async () => {
+    const text = csv("01/02/2026")
+    const known = guessProfile(text, "USD")!
+    const result = await infer(text, { profiles: [known] })
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`)
+    expect(result.value.source).toBe("known")
+    expect(result.value.statement.datePatterns).toBeUndefined()
+  })
+
+  const unknown = (first: string) =>
+    UNKNOWN.replace("13.01.2026", first).replace("14.01.2026", "03/07/2026")
+      .replace("15.01.2026", "03/11/2026")
+
+  it("lists both orders of a proposed profile when every day is 12 or lower", async () => {
+    const result = await infer(unknown("03/05/2026"), {
+      currency: "EUR",
+      propose: recordingPort(PROPOSAL).propose,
+    })
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`)
+    expect(result.value.source).toBe("model")
+    if (result.value.source === "standard") throw new Error("no profile")
+    expect(result.value.profile.date.pattern).toBe("DD/MM/YYYY")
+    expect(result.value.statement.datePatterns).toEqual(["DD/MM/YYYY", "MM/DD/YYYY"])
+  })
+
+  it("lists none for a proposed profile when the other order fails the balances", async () => {
+    const text = [
+      "Kontoauszug;Anna Kowalska",
+      "Datum;Gegenseite;Umsatz;Kontostand",
+      "01/02/2026;A;-1,00;99,00",
+      "02/01/2026;B;-2,00;97,00",
+      "",
+    ].join("\n")
+    const result = await infer(text, {
+      currency: "EUR",
+      propose: recordingPort(PROPOSAL).propose,
+    })
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`)
+    expect(result.value.source).toBe("model")
+    if (result.value.source === "standard") throw new Error("no profile")
+    expect(result.value.profile.date.pattern).toBe("MM/DD/YYYY")
+    expect(result.value.statement.datePatterns).toBeUndefined()
+  })
+
+  it("lists none for a proposed profile when one day is above 12", async () => {
+    const result = await infer(unknown("25/03/2026"), {
+      currency: "EUR",
+      propose: recordingPort(PROPOSAL).propose,
+    })
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`)
+    expect(result.value.source).toBe("model")
+    expect(result.value.statement.datePatterns).toBeUndefined()
   })
 })
