@@ -16,6 +16,8 @@ import {
 const FIXTURES = new URL("./fixtures/", import.meta.url)
 const bytes = (name: string) => Deno.readFile(new URL(name, FIXTURES))
 const text = (name: string) => Deno.readTextFile(new URL(name, FIXTURES))
+/** A UK QIF dated 5 and 7 March 2026: no day is above 12, so day-first and month-first both fit. */
+const earlyMarch = "!Type:Bank\nD05/03/2026\nT-4.50\n^\nD07/03/2026\nT-2.00\n^\n"
 
 describe("detectFormat", () => {
   it("names every fixture's format by content", async () => {
@@ -217,6 +219,34 @@ describe("parseQif", () => {
       { line: 8, date: "2026-01-15", amount: -7525, currency: "USD", payee: "Example Pharmacy" },
       { line: 13, date: "2026-01-31", amount: -999, currency: "USD", payee: "Example Streaming" },
     ])
+  })
+
+  it("reports the date patterns when no day settles the order, and reads month-first", () => {
+    const statement = parseQif(earlyMarch, { currency: "GBP" })
+    expect(statement.rows.map((row) => row.date)).toEqual(["2026-05-03", "2026-07-03"])
+    expect(statement.datePatterns).toEqual(["MM/DD/YYYY", "DD/MM/YYYY"])
+  })
+
+  it("reports no date patterns when a day above 12 settles the order", () => {
+    const statement = parseQif(`${earlyMarch}D25/03/2026\nT-1.00\n^\n`, { currency: "GBP" })
+    expect(statement.rows.map((row) => row.date)).toEqual([
+      "2026-03-05",
+      "2026-03-07",
+      "2026-03-25",
+    ])
+    expect(statement.datePatterns).toBeUndefined()
+  })
+
+  it("reports no date patterns when every fitting pattern reads the same dates", () => {
+    const statement = parseQif("!Type:Bank\nD05/05/2026\nT-1.00\n^\n", { currency: "GBP" })
+    expect(statement.rows.map((row) => row.date)).toEqual(["2026-05-05"])
+    expect(statement.datePatterns).toBeUndefined()
+  })
+
+  it("reports no date patterns when the caller names one", () => {
+    const statement = parseQif(earlyMarch, { currency: "GBP", datePattern: "DD/MM/YYYY" })
+    expect(statement.rows.map((row) => row.date)).toEqual(["2026-03-05", "2026-03-07"])
+    expect(statement.datePatterns).toBeUndefined()
   })
 
   it("refuses an unknown currency as a StatementError", () => {
@@ -534,6 +564,15 @@ describe("readStatement", () => {
     const file = Uint8Array.from([...head, ...shop, ...tail])
     const profile = { ...builtInProfiles[1], encoding: "windows-1251" as const }
     expect(readStatement(file, { profile }).rows.map((row) => row.payee)).toEqual(["Магазин"])
+  })
+
+  it("says a QIF's day and month order was not settled, and reads it with a given pattern", () => {
+    const file = new TextEncoder().encode(earlyMarch)
+    const guessed = readStatement(file, { currency: "GBP" })
+    expect(guessed.datePatterns).toEqual(["MM/DD/YYYY", "DD/MM/YYYY"])
+    const told = readStatement(file, { currency: "GBP", datePattern: "DD/MM/YYYY" })
+    expect(told.rows.map((row) => row.date)).toEqual(["2026-03-05", "2026-03-07"])
+    expect(told.datePatterns).toBeUndefined()
   })
 
   it("asks for a profile for CSV and refuses a PDF", () => {
