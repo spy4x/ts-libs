@@ -92,7 +92,7 @@ const build = async (
 
 /** Fails the test instead of hanging the runner when `promise` does not settle in time. */
 const within = async <T>(promise: Promise<T>, ms: number): Promise<T> => {
-  let timer: number | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
       promise,

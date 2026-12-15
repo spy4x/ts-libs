@@ -13,7 +13,7 @@ async function ask(handler: () => Promise<Response>): Promise<[number, HealthRep
 
 /** A timer that fires only when the test says so, so no test waits on a real deadline. */
 function manualTimer(): ProbeTimer & { fire(): void; pending(): number } {
-  const handlers = new Map<number, () => void>()
+  const handlers = new Map<ReturnType<ProbeTimer["setTimer"]>, () => void>()
   let next = 1
   return {
     setTimer(handler) {
