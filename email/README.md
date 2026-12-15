@@ -9,7 +9,9 @@ RFC 6376 DKIM verifier.
 deno add jsr:@spy4x/email
 ```
 
-Runs on: server.
+Runs on: shared, split by entry point. `./address`, `./html`, `./letter`, `./message` and
+`./sender` run on a server and in a browser. `./smtp` (nodemailer), `./dkim-verify` (DNS lookups)
+and the root entry point, which re-exports both, need a server.
 
 ## Modules
 

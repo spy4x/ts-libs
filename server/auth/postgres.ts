@@ -332,6 +332,17 @@ class PostgresAuthStore implements AuthStore {
     return rows.length === 1
   }
 
+  async replaceKeySecret(keyId: number, expected: string, secret: string): Promise<boolean> {
+    checkSecret(secret)
+    if (!isStoreId(keyId)) return false
+    const rows = await this.#sql`
+      UPDATE auth_keys SET secret = ${secret}, updated_at = now()
+      WHERE id = ${keyId} AND secret = ${expected}
+      RETURNING id
+    `
+    return rows.length === 1
+  }
+
   async deleteKey(userId: number, keyId: number): Promise<boolean> {
     if (!isStoreId(userId) || !isStoreId(keyId)) return false
     return await inTransaction(this.#sql, async (tx) => {

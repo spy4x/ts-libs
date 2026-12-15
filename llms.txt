@@ -1,9 +1,9 @@
-# ts-libs 1.145.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.146.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.145.0 after the package>, e.g. jsr:@spy4x/net@1.145.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.146.0 after the package>, e.g. jsr:@spy4x/net@1.146.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -85,7 +85,7 @@ parsePdfStatement	function	@spy4x/bank-statements/pdf	Read the lines of a PDF st
 BillingError	interface	@spy4x/billing	A failed request, safe to log: it never carries the secret key.
 BillingErrorCode	type	@spy4x/billing	Why a request to the provider failed.
 BillingEvent	type	@spy4x/billing	A verified webhook delivery, in provider-neutral terms.
-BillingEventRejectReason	type	@spy4x/billing	Why a delivery was refused: the signature check's reasons, or a payload it cannot read.
+BillingEventRejectReason	type	@spy4x/billing	Why a delivery was refused: the signature check's reasons, a payload it cannot read (`malformed_payload`), or an event from a webhook endpoint on an API release the adapter does not read (`unsupported_api_version`).
 BillingEventType	enum	@spy4x/billing	What happened, as the discriminant of BillingEvent.
 BillingPeriod	enum	@spy4x/billing	How often a price bills.
 BillingProvider	interface	@spy4x/billing	One payment provider behind one interface.
@@ -2123,7 +2123,7 @@ requestLog	function	@spy4x/server/request-log	Build the request-log middleware.
 BaseMiddlewareOptions	interface	@spy4x/server/request-log/base-middleware	What applyBaseMiddleware needs.
 DEFAULT_REQUEST_ID_MAX_LENGTH	constant	@spy4x/server/request-log/base-middleware	Longest `X-Request-Id` kept when BaseMiddlewareOptions.requestIdMaxLength is unset.
 MIN_REQUEST_ID_MAX_LENGTH	constant	@spy4x/server/request-log/base-middleware	Smallest `requestIdMaxLength` allowed: the length of the shortest generated id.
-applyBaseMiddleware	function	@spy4x/server/request-log/base-middleware	Installs the base middleware on `app`, in this order: `contextStorage`, the request id (the caller's up to the length cap, otherwise 8 random base64url characters), failure reporting, the request log, then `parseAuth`.
+applyBaseMiddleware	function	@spy4x/server/request-log/base-middleware	Installs the base middleware on `app`, in this order: `contextStorage`, the request id (the caller's up to the length cap, otherwise a UUID v7, or 8 random base64url characters when the cap is below 36), failure reporting, the request log, then `parseAuth`.
 @spy4x/server/sign-in	module	@spy4x/server/sign-in	`@spy4x/server/sign-in` — the building blocks a sign-in method stands on: server-side sessions behind an app-supplied store, the signed session cookie, Hono middleware and guards, password hashing with a pepper, and authenticator-app codes.
 Auth	interface	@spy4x/server/sign-in	The middleware and request helpers createAuth returns.
 AuthEnv	interface	@spy4x/server/sign-in	The Hono environment the middleware reads and writes.
@@ -2243,7 +2243,7 @@ resolveObjectKey	function	@spy4x/server/storage	Validate a bucket and an object 
 resolveStoragePath	function	@spy4x/server/storage	Build `${basePath}/${bucket}/${path}` for the local provider.
 signS3Request	function	@spy4x/server/storage	Build a SigV4 query-string presigned URL for one S3 request.
 storageEnvNames	function	@spy4x/server/storage	Every variable this package reads, for a startup configuration check.
-@spy4x/server/subscribers	module	@spy4x/server/subscribers	Double opt-in mailing lists: signed confirm and unsubscribe links that keep the address out of the URL, a store port with the replay rule, and the subscribe, confirm and unsubscribe flows.
+@spy4x/server/subscribers	module	@spy4x/server/subscribers	Double opt-in mailing lists: signed confirm and unsubscribe links (the unsubscribe link keeps the address out of the URL; the confirm link carries it), a store port with the replay rule, and the subscribe, confirm and unsubscribe flows.
 CONFIRM_TTL_MS	constant	@spy4x/server/subscribers	How long a confirm link works: three days.
 ConfirmOutcome	type	@spy4x/server/subscribers	What confirming led to.
 ConfirmPreview	type	@spy4x/server/subscribers	What a confirm link leads to, before anything is stored.
@@ -2472,7 +2472,7 @@ rangeForTimePreset	function	@spy4x/time/date-range	The inclusive wall-clock rang
 resolveDateTime	function	@spy4x/time/date-range	Whether a `YYYY-MM-DDTHH:mm` wall-clock value happens once, never or twice in `timeZone`, with the instants behind it — `resolveWallClock` from `@spy4x/time/tz`, taking this module's value shape and answering in its string instants.
 timeRangePresets	constant	@spy4x/time/date-range	Canonical presentation order — the TimeRangePreset counterpart of dateRangePresets.
 @spy4x/time/format	module	@spy4x/time/format	One set of formatters for a person's settings: their region format, their time zone and their 12- or 24-hour clock, each "automatic" (the device's own) when not set.
-DateInput	type	@spy4x/time/format	A value a formatter accepts: a `Date`, epoch milliseconds or a string.
+DateInput	type	@spy4x/time/format	A value a formatter accepts: a `Date`, epoch milliseconds or a string `Date` can parse.
 DateLength	type	@spy4x/time/format	A date's length, as `Intl.DateTimeFormat`'s `dateStyle`: `17/10/2026` … `Saturday 17 October 2026`.
 DeviceFormat	interface	@spy4x/time/format	What "automatic" resolves to.
 FormatSettings	interface	@spy4x/time/format	A person's display settings.
@@ -2694,4 +2694,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 f20595ebe2beba30d10bb855d9d0fa0f2c26260cfc9a615b9f95fd64fc52da85
+# export surface: sha256 524813050e6f1eca28a9abe0e635f857e85341f1e7feef7ee39ef8746e277962
