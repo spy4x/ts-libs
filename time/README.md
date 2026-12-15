@@ -19,6 +19,7 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/time/locale`](locale.ts): Calendar labels and week layout for a locale, read from `Intl` alone.
 - [`@spy4x/time/tz`](tz.ts): IANA timezone math on `Intl` — the platform's own tzdata, zero dependencies.
 - [`@spy4x/time/period`](period.ts): Calendar weeks and months as inclusive `YYYY-MM-DD` ranges, cut in a time zone.
+- [`@spy4x/time/date-range`](date-range.ts): Named date ranges such as "last 7 days", in a zone.
 - [`@spy4x/time/format`](format.ts): One set of formatters for a person's settings.
 - [`@spy4x/time/ics`](ics.ts): RFC 5545 VCALENDAR/VEVENT writer.
 - [`@spy4x/time/ics-core`](ics-core.ts): RFC 5545 iCalendar wire primitives.
