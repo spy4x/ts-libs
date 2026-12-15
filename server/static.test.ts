@@ -301,6 +301,40 @@ Deno.test("static: a traversal path cannot read a file outside the root", async 
   assertEquals(spy.opened, [])
 })
 
+Deno.test("static: a dotfile or a path through a dot folder is not served", async () => {
+  // Scanners try `/.env` and `/.git/config` first; a root holding them must not publish them.
+  const spy = spyFs({
+    [`${ROOT}/.env`]: "SECRET=1",
+    [`${ROOT}/.git/config`]: "[core]",
+    [`${ROOT}/a/.hidden`]: "hidden",
+    [`${ROOT}/.well-known/.env`]: "SECRET=1",
+    [`${ROOT}/a/.well-known/x.txt`]: "nested",
+    [`${ROOT}/index.html`]: "shell",
+  })
+  const paths = [
+    "/.env",
+    "/%2eenv",
+    "/.git/config",
+    "/a/.hidden",
+    "/.git/",
+    "/.well-known/.env",
+    "/a/.well-known/x.txt",
+  ]
+  for (const path of paths) {
+    for (const spaFallback of [false, true]) {
+      const response = await serveStatic(path, { root: ROOT, fs: spy.fs, spaFallback })
+      assertEquals(response, undefined, `${path} was served (spaFallback: ${spaFallback})`)
+    }
+  }
+  assertEquals(spy.opened, [], "a dotfile was read from disk")
+})
+
+Deno.test("static: a file under the root's .well-known folder is served", async () => {
+  const spy = spyFs({ [`${ROOT}/.well-known/security.txt`]: "Contact: mailto:a@example.com" })
+  const response = await serveStatic("/.well-known/security.txt", { root: ROOT, fs: spy.fs })
+  assertEquals(await response?.text(), "Contact: mailto:a@example.com")
+})
+
 Deno.test("static: a symlink escaping the root is refused", async () => {
   // The request path is inside the root; only the realpath reveals that the
   // target is not. `open` throws if it is ever reached: this refusal must
