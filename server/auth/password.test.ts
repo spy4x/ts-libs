@@ -281,6 +281,105 @@ describe("createPasswordSignIn: a key deleted during sign-in", () => {
   })
 })
 
+describe("createPasswordSignIn: a password change racing a sign-in", () => {
+  /** A `secondFactorFor` whose next call waits until released, so a change can land meanwhile. */
+  function pausingSecondFactor() {
+    let pause: { entered: () => void; gate: Promise<void> } | null = null
+    async function secondFactorFor() {
+      const current = pause
+      pause = null
+      if (current) {
+        current.entered()
+        await current.gate
+      }
+      return SecondFactorStatus.NotRequired
+    }
+    function pauseNext(): { entered: Promise<void>; release: () => void } {
+      const entered = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<void>()
+      pause = { entered: entered.resolve, gate: gate.promise }
+      return { entered: entered.promise, release: gate.resolve }
+    }
+    return { secondFactorFor, pauseNext }
+  }
+
+  it("refuses a sign-in whose password changed after its verify, with no session", async () => {
+    const paused = pausingHasher(ITERATIONS)
+    const { provider, sessions, sessionStore } = setup({ hasher: paused.hasher })
+    const { user } = await provider.signUp({ email: ANN, password: "correct horse" })
+    const { entered, release } = paused.pauseNextVerify()
+    const signingIn = provider.signIn({ email: ANN, password: "correct horse" })
+    await entered
+    const changed = await provider.changePassword({
+      userId: user.id,
+      currentPassword: "correct horse",
+      newPassword: "battery staple",
+    })
+    sessionStore.calls.length = 0
+    release()
+    expect((await refusal(signingIn)).reason).toBe("invalid-credentials")
+    expect(sessionStore.calls).not.toContain("create")
+    expect((await sessions.listForUser(user.id)).map((entry) => entry.id))
+      .toEqual([changed.session.session.id])
+  })
+
+  it("refuses checkCredentials when the password changed after its verify", async () => {
+    const paused = pausingHasher(ITERATIONS)
+    const { provider } = setup({ hasher: paused.hasher })
+    const { user } = await provider.signUp({ email: ANN, password: "correct horse" })
+    const { entered, release } = paused.pauseNextVerify()
+    const checking = provider.checkCredentials({ email: ANN, password: "correct horse" })
+    await entered
+    await provider.changePassword({
+      userId: user.id,
+      currentPassword: "correct horse",
+      newPassword: "battery staple",
+      keepSessions: true,
+    })
+    release()
+    expect((await refusal(checking)).reason).toBe("invalid-credentials")
+  })
+
+  for (const keepSessions of [false, true]) {
+    it(`signs out a session made after a change landed, keepSessions ${keepSessions}`, async () => {
+      const second = pausingSecondFactor()
+      const { provider, sessions } = setup({ secondFactorFor: second.secondFactorFor })
+      const { user, session: own } = await provider.signUp({
+        email: ANN,
+        password: "correct horse",
+      })
+      const { entered, release } = second.pauseNext()
+      const signingIn = provider.signIn({ email: ANN, password: "correct horse" })
+      await entered
+      const change = {
+        userId: user.id,
+        currentPassword: "correct horse",
+        newPassword: "battery staple",
+      }
+      const kept = keepSessions
+        ? (await provider.changePassword({ ...change, keepSessions: true }), own.session.id)
+        : (await provider.changePassword(change)).session.session.id
+      release()
+      expect((await refusal(signingIn)).reason).toBe("invalid-credentials")
+      expect((await sessions.listForUser(user.id)).map((entry) => entry.id)).toEqual([kept])
+    })
+  }
+
+  it("keeps the session of a sign-in no change raced", async () => {
+    const second = pausingSecondFactor()
+    const { provider, sessions } = setup({ secondFactorFor: second.secondFactorFor })
+    const { user } = await provider.signUp({ email: ANN, password: "correct horse" })
+    const { entered, release } = second.pauseNext()
+    const signingIn = provider.signIn({ email: ANN, password: "correct horse" })
+    await entered
+    release()
+    const result = await signingIn
+    expect((await sessions.listForUser(user.id)).map((entry) => entry.id))
+      .toContain(result.session.session.id)
+    expect(await sessions.validate(result.session.cookieValue)).not.toBeNull()
+  })
+})
+
 describe("createPasswordSignIn: checkCredentials", () => {
   it("returns the user and key the password matches, and creates no session", async () => {
     const { provider, sessionStore } = setup()
