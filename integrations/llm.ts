@@ -57,7 +57,8 @@
  * OpenAI marks `max_tokens` deprecated and its reasoning models refuse it; DeepSeek documents only
  * `max_tokens`. Gemini's [compatibility page](https://ai.google.dev/gemini-api/docs/openai)
  * documents structured output only with a schema, never `response_format: { type: "json_object" }`,
- * so JSON mode on Gemini is untested. No preset names a default model: names change every few months, so the app sets one.
+ * so JSON mode on Gemini is untested. No preset names a default model: names change every few
+ * months, so the app sets one.
  *
  * - **One request, never a retry.** A request that timed out may already be billed; only the caller
  *   decides to send it again. `timeoutMs` (default 120 s) covers the request and the reply.

@@ -210,7 +210,8 @@ describe("chatJson", () => {
   })
 
   for (const [how, reserve] of Object.entries(brokenMethods)) {
-    it(`returns guard-failed with a fixed message, never sending, when reserve ${how}`, async () => {
+    const name = `returns guard-failed with a fixed message, never sending, when reserve ${how}`
+    it(name, async () => {
       const { calls, fetcher } = stub(() => completion(`{"date":"2026-11-01","amount":450}`))
       const guard: SpendGuard = { reserve, record: () => Promise.resolve() }
       const result = await chatJson(deepseek(fetcher), request({ guard }))
@@ -271,7 +272,7 @@ describe("chatJson", () => {
     }
   })
 
-  it("records the usage of a billed reply with no choices, then returns invalid-reply", async () => {
+  it(`records usage of a billed reply with no choices, then returns invalid-reply`, async () => {
     const { fetcher } = stub(() =>
       Response.json({
         choices: [],
