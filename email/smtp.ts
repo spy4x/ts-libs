@@ -40,18 +40,18 @@
  *
  * ## Configuration
  *
- * | Option                | Default                | Notes                                                           |
- * | --------------------- | ---------------------- | --------------------------------------------------------------- |
- * | `host`                | —                      | Relay hostname.                                                 |
- * | `port`                | —                      | `465` selects implicit TLS; any other port starts in the clear. |
- * | `user` / `pass`       | —                      | SMTP AUTH credentials.                                          |
- * | `from`                | —                      | `addr@example.com` or `Name <addr@example.com>`.                |
- * | `secure`              | `port === 465`         | Implicit TLS before EHLO.                                       |
- * | `requireTls`          | `true` when not secure | Force STARTTLS; `false` allows sending in the clear.            |
- * | `name`                | nodemailer's           | EHLO name.                                                      |
- * | `connectionTimeoutMs` | `10_000`               | TCP connect timeout.                                            |
- * | `greetingTimeoutMs`   | `10_000`               | Server greeting timeout.                                        |
- * | `socketTimeoutMs`     | `60_000`               | Socket inactivity timeout.                                      |
+ * | Option                | Default              | Notes                                      |
+ * | --------------------- | -------------------- | ------------------------------------------ |
+ * | `host`                | —                    | Relay hostname.                            |
+ * | `port`                | —                    | `465` selects implicit TLS.                |
+ * | `user` / `pass`       | —                    | SMTP AUTH credentials.                     |
+ * | `from`                | —                    | `a@example.com` or `Name <a@example.com>`. |
+ * | `secure`              | `port === 465`       | Implicit TLS before EHLO.                  |
+ * | `requireTls`          | `true` unless secure | Force STARTTLS; `false` allows plain text. |
+ * | `name`                | nodemailer's         | EHLO name.                                 |
+ * | `connectionTimeoutMs` | `10_000`             | TCP connect timeout.                       |
+ * | `greetingTimeoutMs`   | `10_000`             | Server greeting timeout.                   |
+ * | `socketTimeoutMs`     | `60_000`             | Socket inactivity timeout.                 |
  *
  * The timeouts are bounded because nodemailer's own defaults are two minutes to connect and ten
  * minutes of silence, which would hold a request that awaits `send()` just as long. Each must be a
