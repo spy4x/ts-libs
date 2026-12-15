@@ -2,7 +2,8 @@
 
 Take payments through one provider-neutral interface: start a checkout, open the customer portal,
 turn a verified webhook into a provider-neutral event, read a subscription as the provider holds it,
-and act for an operator: read and refund the last payment, give time at no charge, and cancel now
+and act for an operator: read and refund the last payment, read a customer's first payment, credit
+a customer's balance, give time at no charge, and cancel now
 or at the period's end. Stripe is the first adapter, over its REST API with `fetch` and no SDK. Paddle is planned behind the same interface
 ([spy4x/ts-libs#363](https://github.com/spy4x/ts-libs/issues/363)).
 
@@ -13,6 +14,47 @@ deno add jsr:@spy4x/billing
 ```
 
 Runs on: server.
+
+## Rewards in account credit
+
+A reward such as a referral's free month, paid once the friend's first payment is past the refund
+window without a refund or a dispute, uses these members of `createStripeBilling`:
+
+- `readFirstPayment({ customerId })` answers the customer's first payment that moved money, or
+  `null`: its `paidAt`, `refunded`, `disputed` and `cardFingerprint`. `readLastPayment` gives the
+  same fields for a subscription's newest payment.
+- `disputed` is `true` once the customer opened a chargeback, whatever its outcome.
+- `cardFingerprint` is the same for one direct card number across customers, so matching values
+  identify two accounts that paid with the same card; wallet payments (Apple Pay, Google Pay) may
+  carry the tokenized number's fingerprint instead of the physical card's, so a mismatch does not
+  rule out the same card. `null` for a payment that was not by card.
+- `creditBalance({ customerId, amount, currency, description, idempotencyKey })` adds `amount`
+  (a positive integer in the unit `PaidPayment.amount` uses) to the customer's balance, which
+  their next invoices use before charging. Use one idempotency key per reward, so a retried job
+  grants it once.
+
+```ts
+import type { BillingProvider } from "@spy4x/billing"
+
+declare const billing: Required<BillingProvider> // from createStripeBilling
+declare const friend: string, referrer: string, rewardId: string
+
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000
+const first = await billing.readFirstPayment({ customerId: friend })
+const payment = first.ok ? first.value : null
+if (
+  payment !== null && !payment.disputed && payment.amountRefunded === 0 &&
+  Date.now() - payment.paidAt.getTime() > THIRTY_DAYS_MS
+) {
+  await billing.creditBalance({
+    customerId: referrer,
+    amount: payment.amount,
+    currency: payment.currency,
+    description: "Referral reward: one free month",
+    idempotencyKey: `${rewardId}-referrer`,
+  })
+}
+```
 
 ## Promotion codes
 
@@ -35,6 +77,12 @@ declare function recordEvent(id: string): Promise<void>
 
 async function handleWebhook(rawBody: Uint8Array, request: Request): Promise<Response> {
   const parsed = await billing.parseEvent(rawBody, request.headers)
+  if (!parsed.ok && parsed.reason === "unsupported_api_version") {
+    // Signed by Stripe, from an endpoint on another API release. Answer non-2xx so Stripe keeps
+    // retrying and marks the endpoint failing until it is moved to the right release.
+    console.error(parsed.message)
+    return new Response(null, { status: 500 })
+  }
   if (!parsed.ok && parsed.reason !== "malformed_payload") {
     return new Response(null, { status: 400 }) // not signed by Stripe with this secret: refuse it
   }
