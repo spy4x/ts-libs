@@ -2,7 +2,9 @@
  * `@spy4x/billing` — one provider-neutral interface for taking payments: start a checkout, change
  * how many seats a subscription bills, open the customer portal, turn a verified webhook into a
  * {@link BillingEvent}, read a subscription as the provider holds it, and the operator actions:
- * read and refund the last payment, give time at no charge, and cancel now or at the period's end. Stripe is the first adapter (`./stripe`).
+ * read and refund the last payment, read a customer's first payment, credit a customer's balance,
+ * give time at no charge, and cancel now or at the period's end. Stripe is the first adapter
+ * (`./stripe`).
  *
  * ```ts
  * import { BillingEventType, createStripeBilling } from "@spy4x/billing"
@@ -31,12 +33,18 @@
  * async function handleWebhook(request: Request): Promise<Response> {
  *   const raw = await readBoundedBody(request, { maxBytes: 512 * 1024 })
  *   const parsed = await billing.parseEvent(raw, request.headers)
+ *   if (!parsed.ok && parsed.reason === "unsupported_api_version") {
+ *     // Signed by Stripe, from an endpoint on another API release. Answer non-2xx so Stripe keeps
+ *     // retrying and marks the endpoint failing until it is moved to the right release.
+ *     console.error(parsed.message)
+ *     return new Response(null, { status: 500 })
+ *   }
  *   if (!parsed.ok && parsed.reason !== "malformed_payload") {
  *     return new Response(null, { status: 400 }) // not signed by Stripe with this secret: refuse it
  *   }
  *   if (!parsed.ok) {
- *     // Signed by Stripe, but in a shape this package cannot read, most often because the webhook
- *     // endpoint uses another API version. Log it and answer 2xx: a 4xx makes Stripe retry for days.
+ *     // Signed by Stripe, but in a shape this package cannot read. Log it and answer 2xx: a 4xx
+ *     // makes Stripe retry for days.
  *     console.error(parsed.message)
  *     return new Response(null, { status: 200 })
  *   }
@@ -94,7 +102,21 @@
  *     and `refunded` (nothing left to refund). It reads the ten newest paid invoices and skips one
  *     paid with 0, such as a trial's, or paid outside Stripe; with none left it answers `null`.
  *     The refund state comes from the charge, so a refund made in Stripe's dashboard shows. Two
- *     calls.
+ *     calls. The charge also gives `disputed` (the customer opened a chargeback, whatever its
+ *     outcome) and `cardFingerprint` (the same direct card number gives the same value across
+ *     customers; wallet payments such as Apple Pay or Google Pay may carry the tokenized number's
+ *     fingerprint instead of the physical card's, so a match is evidence of the same card while no
+ *     match proves nothing; `null` for a payment that was not by card). A charge that does not say
+ *     whether it is disputed is `malformed_response`, never read as undisputed.
+ *   - `readFirstPayment({ customerId })` answers the customer's first payment that moved money,
+ *     in the same shape, across all their invoices. Stripe lists invoices only newest first, so it
+ *     reads every page of ten paid invoices and keeps the one paid earliest, then reads its
+ *     charge. Past 200 paid invoices it answers `invalid_request` rather than a later payment.
+ *   - `creditBalance({ customerId, amount, currency, description?, idempotencyKey })` adds credit
+ *     the customer's next invoices use before charging: a customer balance transaction of
+ *     `-amount`. `amount` is a positive safe integer in the unit `PaidPayment.amount` uses; zero,
+ *     a negative or fractional amount is `invalid_request` before any call. The answer is the
+ *     `BalanceCredit` with its transaction ID and the positive amount credited.
  *   - `refundPayment({ paymentId, idempotencyKey })` refunds in full: it sends no amount, so Stripe
  *     refunds everything not refunded yet. There are no partial refunds. The answer is the `Refund`
  *     with its real amount and a `RefundStatus`; a status Stripe adds later reads as `Pending`, never
@@ -122,8 +144,9 @@
  *   `@spy4x/integrations/webhooks` (constant-time, five-minute window) before it reads the body. A
  *   tampered, expired, replayed-after-the-window or unsigned delivery is refused with the verifier's
  *   reason: answer it with a 400. A body that is signed but unreadable is `malformed_payload`: Stripe
- *   did send it, so log it and answer with a 2xx, or Stripe retries it for days. A verified event of
- *   a type not listed below is `{ ok: true, event: null }`: answer it with a 2xx.
+ *   did send it, so log it and answer with a 2xx, or Stripe retries it for days. A signed event
+ *   from an endpoint on another API release is `unsupported_api_version` (see "API version"). A
+ *   verified event of a type not listed below is `{ ok: true, event: null }`: answer it with a 2xx.
  * - **Duplicates.** A delivery Stripe sends twice inside the window passes twice. Record `event.id`
  *   and skip an ID you have seen, as Stripe's documentation advises.
  * - **Re-read on webhook.** Stripe delivers events out of order, `occurredAt` is per second and no
@@ -146,7 +169,9 @@
  *   follows the webhook endpoint's version, so the endpoint must be on the same major release (any
  *   `….endive` version). The dashboard offers only the default or the latest version; for an older
  *   exact one, create the endpoint through Stripe's API with `api_version` set. A subscription or
- *   payment event on another major release, or with no version, parses to `malformed_payload`.
+ *   payment event on another major release, or with no version, parses to
+ *   `unsupported_api_version`, naming both versions. Answer it with a non-2xx: Stripe then shows
+ *   the endpoint as failing and retries the event for up to three days while it is fixed.
  *
  * | Stripe event                    | `BillingEventType`     |
  * | ------------------------------- | ---------------------- |
@@ -181,6 +206,7 @@
 
 export { BillingEventType, BillingPeriod, RefundStatus, SubscriptionStatus } from "./provider.ts"
 export type {
+  BalanceCredit,
   BillingError,
   BillingErrorCode,
   BillingEvent,
@@ -190,6 +216,8 @@ export type {
   CancelRequest,
   CheckoutRequest,
   CheckoutSession,
+  CreditBalanceRequest,
+  FirstPaymentRequest,
   LastPaymentRequest,
   PaidPayment,
   ParseEventResult,

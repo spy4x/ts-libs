@@ -15,7 +15,7 @@ import {
   type WebAuthnCredential,
   type WebAuthnRelyingParty,
 } from "./mod.ts"
-import { BE, type Bend, BS, SoftAuthenticator, UP, UV } from "./soft-authenticator.test.ts"
+import { BE, type Bend, BS, SoftAuthenticator, UP, UV } from "./testing.ts"
 
 const RP: WebAuthnRelyingParty = { id: "app.test", name: "Test app", origins: ["https://app.test"] }
 const USER = { id: "01928c4e-7b2a-7000-8000-000000000001", name: "ada@example.test" }
@@ -155,7 +155,7 @@ describe("authenticationOptions", () => {
 describe("register then sign in", () => {
   for (const alg of [-7, -257] as const) {
     it(`accepts a round trip with an ${alg === -7 ? "ES256" : "RS256"} passkey`, async () => {
-      const device = new SoftAuthenticator(alg)
+      const device = new SoftAuthenticator({ alg })
       const credential = await register(device)
       expect(credential.id).toBe(device.id)
       expect(credential.counter).toBe(0)
@@ -176,7 +176,7 @@ describe("register then sign in", () => {
   })
 
   it("accepts a counter that goes up and returns it to store", async () => {
-    const device = new SoftAuthenticator(-7, 5)
+    const device = new SoftAuthenticator({ counter: 5 })
     const credential = await register(device)
     expect(credential.counter).toBe(5)
     expect(await signInWith(device, credential)).toEqual({ ok: true, counter: 6, backedUp: true })
@@ -206,11 +206,13 @@ describe("verifyRegistration refuses", () => {
   })
 
   it("an RS256 key with a modulus under 2048 bits", async () => {
-    expect(await registerWith(new SoftAuthenticator("-257/1024"), {})).toBe("unsupported_algorithm")
+    expect(await registerWith(new SoftAuthenticator({ alg: "-257/1024" }), {})).toBe(
+      "unsupported_algorithm",
+    )
   })
 
   it("a credential id over 1023 bytes, and accepts one of exactly 1023", async () => {
-    const long = (bytes: number) => new SoftAuthenticator(-7, 0, "https://app.test", bytes)
+    const long = (bytes: number) => new SoftAuthenticator({ idBytes: bytes })
     expect(await registerWith(long(1024), {})).toBe("malformed")
     expect(await registerWith(long(1023), {})).toBe("ok")
   })
@@ -235,15 +237,17 @@ describe("verifyRegistration refuses", () => {
   })
 
   it("a key that is neither ES256 nor RS256", async () => {
-    expect(await registerWith(new SoftAuthenticator(-8), {})).toBe("unsupported_algorithm")
+    expect(await registerWith(new SoftAuthenticator({ alg: -8 }), {})).toBe("unsupported_algorithm")
   })
 
   it("an ES256 key on a curve other than P-256", async () => {
-    expect(await registerWith(new SoftAuthenticator("-7/P-384"), {})).toBe("unsupported_algorithm")
+    expect(await registerWith(new SoftAuthenticator({ alg: "-7/P-384" }), {})).toBe(
+      "unsupported_algorithm",
+    )
   })
 
   it("an ES256 key whose point is not on P-256", async () => {
-    expect(await registerWith(new SoftAuthenticator("-7/off-curve"), {})).toBe("malformed")
+    expect(await registerWith(new SoftAuthenticator({ alg: "-7/off-curve" }), {})).toBe("malformed")
   })
 
   it("an authenticator that did not verify the person", async () => {
@@ -338,7 +342,7 @@ describe("verifyAuthentication refuses", () => {
   })
 
   it("a stored RS256 key whose key type is not RSA", async () => {
-    const device = new SoftAuthenticator(-257)
+    const device = new SoftAuthenticator({ alg: -257 })
     const credential = await register(device)
     const key = coseKey([[1, 2], [3, -257], [-1, MODULUS_2048], [-2, new Uint8Array([1, 0, 1])]])
     expect(await signInWith(device, { ...credential, publicKey: key }))
@@ -419,7 +423,7 @@ describe("verifyAuthentication refuses", () => {
   })
 
   it("a counter that went backwards, after the signature checked out", async () => {
-    const device = new SoftAuthenticator(-7, 5)
+    const device = new SoftAuthenticator({ counter: 5 })
     const credential = await register(device)
     expect(await signInWith(device, credential, { counter: 5 }))
       .toEqual({ ok: false, reason: "counter_regressed" })
@@ -428,7 +432,7 @@ describe("verifyAuthentication refuses", () => {
   })
 
   it("a forged response with an old counter as a bad signature, not a cloned device", async () => {
-    const device = new SoftAuthenticator(-7, 5)
+    const device = new SoftAuthenticator({ counter: 5 })
     const credential = await register(device)
     const { options, challenge } = authenticationOptions(RP, { now })
     const response = await device.get(options, handleOf(USER.id), { counter: 1 })
@@ -465,7 +469,7 @@ describe("verifyAuthentication refuses", () => {
   })
 
   it("a stored RS256 key with a modulus under 2048 bits", async () => {
-    const device = new SoftAuthenticator(-257)
+    const device = new SoftAuthenticator({ alg: -257 })
     const credential = await register(device)
     const modulus1024 = new Uint8Array(128).fill(0xab)
     const key = coseKey([[1, 3], [3, -257], [-1, modulus1024], [-2, new Uint8Array([1, 0, 1])]])

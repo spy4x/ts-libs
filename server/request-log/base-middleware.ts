@@ -77,7 +77,8 @@ export interface BaseMiddlewareOptions {
 
 /**
  * Installs the base middleware on `app`, in this order: `contextStorage`, the request id (the
- * caller's up to the length cap, otherwise 8 random base64url characters), failure reporting, the
+ * caller's up to the length cap, otherwise a UUID v7, or 8 random base64url characters when
+ * the cap is below 36), failure reporting, the
  * request log, then `parseAuth`.
  *
  * It also sets `app.onError`: an `HTTPException` is answered as it asks, anything else with a
