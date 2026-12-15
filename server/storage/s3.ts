@@ -903,18 +903,23 @@ const SIGNING_FIELDS =
 /**
  * An `X-Amz-*` query parameter or an `Authorization` header's `Signature`, with its `=` raw,
  * percent-encoded once or twice, or a character reference. The value runs to the next `&`, `,`,
- * quote, space or tag.
+ * quote, space or tag. The name is capped at 64 characters, far past the longest `X-Amz-*`
+ * name, so a body of `X-Amz-` repeated costs linear time instead of a rescan per position.
  */
 const SIGNED_PARAMETERS =
-  /((?:X-Amz-[A-Za-z-]+|\bSignature)(?:=|%3D|%253D|&#0*61;|&#x0*3D;|&equals;))[^&\s"'<>,]*/gi
+  /((?:X-Amz-[A-Za-z-]{1,64}|\bSignature)(?:=|%3D|%253D|&#0*61;|&#x0*3D;|&equals;))[^&\s"'<>,]*/gi
 
 /**
  * The signing fields of {@link SIGNING_FIELDS} quoted with their tags HTML-escaped, as a proxy
  * page shows the store's XML. The value runs to the next escaped or raw `<`, so an `&amp;` inside
  * it does not end the mask early.
  */
-const ESCAPED_SIGNING_FIELDS =
-  /((?:&lt;|&#0*60;|&#x0*3c;)(?:StringToSign|StringToSignBytes|SignatureProvided|CanonicalRequest|CanonicalRequestBytes|AWSAccessKeyId)(?:&gt;|&#0*62;|&#x0*3e;))(?:[^<&]|&(?!lt;|#0*60;|#x0*3c;))*/gi
+const ESCAPED_SIGNING_FIELDS = new RegExp(
+  "((?:&lt;|&#0*60;|&#x0*3c;)" +
+    "(?:StringToSign|StringToSignBytes|SignatureProvided|CanonicalRequest|CanonicalRequestBytes|" +
+    "AWSAccessKeyId)(?:&gt;|&#0*62;|&#x0*3e;))(?:[^<&]|&(?!lt;|#0*60;|#x0*3c;))*",
+  "gi",
+)
 
 /** `text` with every character a regular expression treats as syntax escaped. */
 function escapeRegExp(text: string): string {
