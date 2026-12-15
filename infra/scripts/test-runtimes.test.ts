@@ -6,6 +6,7 @@ import {
   createDenoTest,
   HOST_IMPORT,
   isUnitTestFile,
+  listFiles,
   prepareBundle,
   RUNTIME_TEST_EXCLUDED,
   RUNTIME_TEST_ROOTS,
@@ -54,16 +55,6 @@ function fakeHost() {
   return { host, registered }
 }
 
-async function listUnder(root: string): Promise<string[]> {
-  const files: string[] = []
-  for await (const entry of Deno.readDir(root)) {
-    const path = `${root}/${entry.name}`
-    if (entry.isDirectory) files.push(...await listUnder(path))
-    else files.push(path)
-  }
-  return files
-}
-
 describe("selectRuntimeTestFiles", () => {
   it("keeps unit test files only, leaves out the excluded ones, and sorts them", () => {
     const files = [
@@ -87,10 +78,20 @@ describe("selectRuntimeTestFiles", () => {
   })
 
   it("accepts the repository's own lists: every file they name exists", async () => {
-    const files = (await Promise.all(RUNTIME_TEST_ROOTS.map(listUnder))).flat()
+    const files = (await Promise.all(RUNTIME_TEST_ROOTS.map(listFiles))).flat()
     const tests = selectRuntimeTestFiles(files, RUNTIME_TEST_EXCLUDED, RUNTIME_TEST_SKIPPED)
     expect(tests).toContain("platform/universal/text.test.ts")
     expect(tests).toContain("search/mod.test.ts")
+    expect(tests).toContain("platform/rate-limit/hono.test.ts")
+    expect(tests).toContain("server/db/sqlite-runtime.test.ts")
+    expect(tests).toContain("server/subscribers/file-store-runtime.test.ts")
+  })
+
+  it("lists a root that is a file as itself and throws on a root that is gone", async () => {
+    expect(await listFiles("infra/scripts/test-runtimes.ts")).toEqual([
+      "infra/scripts/test-runtimes.ts",
+    ])
+    await expect(listFiles("infra/scripts/gone.test.ts")).rejects.toThrow()
   })
 })
 

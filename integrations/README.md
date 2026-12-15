@@ -1,7 +1,7 @@
 # @spy4x/integrations
 
-Outbound integration clients and inbound webhook verification. Zero dependencies, no SDKs — every
-client is a thin `fetch` wrapper with an injectable transport.
+Outbound integration clients and inbound webhook verification. No vendor SDKs: every client is a
+thin `fetch` wrapper with an injectable transport.
 
 ## Install
 
@@ -26,6 +26,7 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/integrations/devto`](devto.ts): Dev.to (Forem API v1).
 - [`@spy4x/integrations/hashnode`](hashnode.ts): Hashnode (GraphQL API).
 - [`@spy4x/integrations/linkedin`](linkedin.ts): LinkedIn sign-in and shares on a member's profile.
+- [`@spy4x/integrations/youtube`](youtube.ts): YouTube sign-in, token refresh, signed-in channel.
 - [`@spy4x/integrations/mastodon`](mastodon.ts): Mastodon: post a status and read back how it did.
 - [`@spy4x/integrations/bluesky`](bluesky.ts): Bluesky (AT Protocol): sign in with an app password, post a link with its card, find that post again, and read back how it did.
 - [`@spy4x/integrations/share-results`](share-results.ts): The numbers a channel reports for one shared copy of a post, in one shape for every channel.

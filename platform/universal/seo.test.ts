@@ -1,7 +1,6 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
-import { parseXml, type XmlElement } from "@spy4x/caldav/xml"
 import {
   blogPostingJsonLd,
   breadcrumbItems,
@@ -17,6 +16,7 @@ import {
   rssXml,
   sitemapXml,
 } from "./seo.ts"
+import { parseXml, type XmlElement } from "./xml.ts"
 
 /** The trail a route states for `/products/widgets`, root first, current page last. */
 const TRAIL = [

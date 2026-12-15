@@ -241,6 +241,28 @@ export type {
 } from "./linkedin.ts"
 
 export {
+  exchangeYoutubeCode,
+  readYoutubeChannel,
+  refreshYoutubeAccessToken,
+  YOUTUBE_DEFAULT_SCOPES,
+  youtubeAuthorizeUrl,
+} from "./youtube.ts"
+export type {
+  ExchangeYoutubeCodeOptions,
+  ReadYoutubeChannelOptions,
+  RefreshYoutubeAccessTokenOptions,
+  YoutubeAccessToken,
+  YoutubeAuthorizeUrlOptions,
+  YoutubeChannel,
+  YoutubeChannelResult,
+  YoutubeClientOptions,
+  YoutubeRefreshErrorCode,
+  YoutubeRefreshResult,
+  YoutubeTokens,
+  YoutubeTokensResult,
+} from "./youtube.ts"
+
+export {
   checkUmami,
   checkUmamiWebsite,
   createUmamiLink,
