@@ -48,7 +48,8 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
 ## Safety
 
 An uploaded statement comes from a stranger. `maxBytes` (10 MiB) is checked before decoding and
-`maxRows` (100,000) before any row is read; the XML formats refuse a DTD; OFX 1 is read by a
+`maxRows` (100,000) before any row is read, and again as a CAMT.053 batch entry splits into one
+row per transaction; the XML formats refuse a DTD; OFX 1 is read by a
 linear tokenizer. A file refused whole throws `StatementError`; a row that does not read is a row
 error with its line, and a statement with one never verifies. An app export has the same limits,
 and a cell over 10,000 characters is a row error. A YNAB or Actual Budget zip is read by a small
