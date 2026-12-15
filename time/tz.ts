@@ -30,11 +30,13 @@
  * the host zone, and anything that needs sub-minute offset precision.
  *
  * ```ts
- * import { formatDateTimeLong, zonedDateTime } from "@spy4x/time/tz"
+ * import { zonedDateTime } from "@spy4x/time/tz"
+ * import { createFormatters } from "@spy4x/time/format"
  *
  * // A stored booking: a wall clock, the zone it was made in, the guest's zone.
  * const instant = zonedDateTime("2026-08-28", "10:00", "Europe/Berlin")
- * formatDateTimeLong("2026-08-28", "10:00", "Europe/Berlin") // "Friday, 28 August 2026 at 10:00"
+ * createFormatters({ locale: "en-GB", timeZone: "Europe/Berlin" }).dateTime(instant, "full")
+ * // "Friday, 28 August 2026 at 10:00"
  * ```
  *
  * ## Why `Intl` and not a date library
@@ -357,6 +359,10 @@ export function validTimeZoneOr(tz: string | undefined, fallback: string): strin
  * Example: `formatDateTimeLong("2026-08-28", "10:00", "Europe/Berlin")` is
  * `"Friday, 28 August 2026 at 10:00"`. The separator is `" at "` — verified
  * against the `en-GB` locale data in the test suite, not assumed.
+ *
+ * @deprecated Use `createFormatters({ locale: "en-GB", timeZone: tz, hourCycle: "h23" })
+ *   .dateTime(zonedDateTime(date, time, tz), "full")`
+ *   from `@spy4x/time/format`. It goes in 2.0.
  */
 export function formatDateTimeLong(date: string, time: string, tz: string): string {
   return formatInstantLong(zonedDateTime(date, time, tz), tz)
@@ -366,12 +372,21 @@ export function formatDateTimeLong(date: string, time: string, tz: string): stri
  * Format an instant in `tz` as a long human string: `"Friday, 28 August 2026 at 04:00"`.
  *
  * @param locale A BCP 47 tag for the wording. Default `en-GB`, which the other formatters keep.
+ * @deprecated Use `createFormatters({ locale, timeZone: tz, hourCycle: "h23" }).dateTime(instant,
+ *   "full")` from `@spy4x/time/format`. It goes in 2.0. The `en-GB` wording is the same; another
+ *   locale may write the hour without its leading zero.
  */
 export function formatInstantLong(instant: Date, tz: string, locale = "en-GB"): string {
   return zonedFormatter("longDateTime", tz, locale).format(instant)
 }
 
-/** Format a date as `"Friday, 28 August 2026"` — the date-only row of a confirmation view. */
+/**
+ * Format a date as `"Friday, 28 August 2026"` — the date-only row of a confirmation view.
+ *
+ * @deprecated Use `createFormatters({ locale: "en-GB", timeZone: tz, hourCycle: "h23" })
+ *   .date(zonedDateTime(date, "12:00", tz), "full")`
+ *   from `@spy4x/time/format`. It goes in 2.0.
+ */
 export function formatDateLong(date: string, tz: string): string {
   return zonedFormatter("longDate", tz).format(zonedDateTime(date, "12:00", tz))
 }
@@ -381,12 +396,23 @@ export function formatDateLong(date: string, tz: string): string {
  *
  * Midnight is `"00:00"`, never `"24:00"` — see the `hourCycle` note in
  * {@link hhmmInTz}.
+ *
+ * @deprecated Use `createFormatters({ locale: "en-GB", timeZone: tz, hourCycle: "h23" })
+ *   .time(zonedDateTime(date, time, tz))`
+ *   from `@spy4x/time/format`. It goes in 2.0.
  */
 export function formatTimeOfDay(date: string, time: string, tz: string): string {
   return zonedFormatter("timeOfDay", tz).format(zonedDateTime(date, time, tz))
 }
 
-/** Compact form for email subjects and buttons: `"Fri 28 Aug 04:00"`. */
+/**
+ * Compact form for email subjects and buttons: `"Fri 28 Aug 04:00"`.
+ *
+ * @deprecated Use `createFormatters({ locale: "en-GB", timeZone: tz, hourCycle: "h23" })
+ *   .dateTime(zonedDateTime(date, time, tz))`
+ *   from `@spy4x/time/format`. It goes in 2.0.
+ *   Its wording differs: `"28 Aug 2026, 04:00"`.
+ */
 export function formatDateTimeShort(date: string, time: string, tz: string): string {
   return formatInstantShort(zonedDateTime(date, time, tz), tz)
 }
@@ -397,6 +423,11 @@ export function formatDateTimeShort(date: string, time: string, tz: string): str
  * `Intl` emits `"Fri, 28 Aug, 04:00"`; the comma after the weekday is dropped
  * so the string reads as one phrase. Only that first comma is touched — a
  * locale that also separates the time with a comma is preserved.
+ *
+ * @deprecated Use `createFormatters({ locale: "en-GB", timeZone: tz, hourCycle: "h23" })
+ *   .dateTime(instant)`
+ *   from `@spy4x/time/format`. It goes in 2.0.
+ *   Its wording differs: `"28 Aug 2026, 04:00"`.
  */
 export function formatInstantShort(instant: Date, tz: string): string {
   const formatted = zonedFormatter("shortDateTime", tz).format(instant)

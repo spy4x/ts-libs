@@ -2500,7 +2500,7 @@ CompleteTodoKind	enum	@spy4x/time/ical-tasks	What completeTodo did.
 CompleteTodoOutput	interface	@spy4x/time/ical-tasks	What a successful completeTodo reports.
 CompleteTodoResult	type	@spy4x/time/ical-tasks	`{ success, output, error }`: the output, or why there is none.
 EventPatch	interface	@spy4x/time/ical-tasks	Changes to an event.
-EventStatus	enum	@spy4x/time/ical-tasks	The STATUS of an event.
+EventStatus	enum	@spy4x/time/ical-tasks	Deprecated: Use `IcsEventStatus` from `@spy4x/time/ics`: the same members and values, in capitals. The STATUS of an event.
 NewOptions	interface	@spy4x/time/ical-tasks	Caller-supplied inputs for a new object.
 PatchOptions	interface	@spy4x/time/ical-tasks	Caller-supplied inputs: the clock is never read here.
 RelatedTo	interface	@spy4x/time/ical-tasks	A link to another task (RELATED-TO).
@@ -2616,12 +2616,12 @@ canonicalTimeZone	function	@spy4x/time/tz	`tz` with its spelling normalised wher
 canonicalTimeZoneOr	function	@spy4x/time/tz	canonicalTimeZone of `value` when it is a real zone, `fallback` otherwise.
 canonicalValidTimeZoneOrNull	function	@spy4x/time/tz	canonicalTimeZone of `value`, or `null` when it is missing or not a zone this runtime knows.
 dayOfWeek	function	@spy4x/time/tz	Abbreviated weekday name in `tz`, uppercased: `"FRI"`.
-formatDateLong	function	@spy4x/time/tz	Format a date as `"Friday, 28 August 2026"` — the date-only row of a confirmation view.
-formatDateTimeLong	function	@spy4x/time/tz	Format the wall clock `date` + `time` in `tz` as a long human string.
-formatDateTimeShort	function	@spy4x/time/tz	Compact form for email subjects and buttons: `"Fri 28 Aug 04:00"`.
-formatInstantLong	function	@spy4x/time/tz	Format an instant in `tz` as a long human string: `"Friday, 28 August 2026 at 04:00"`.
-formatInstantShort	function	@spy4x/time/tz	Compact form of an instant in `tz`: `"Fri 28 Aug 04:00"`.
-formatTimeOfDay	function	@spy4x/time/tz	Format a wall clock as 24-hour time-of-day, `"11:00"`.
+formatDateLong	function	@spy4x/time/tz	Deprecated: Use `createFormatters({ locale: "en-GB", timeZone: tz, hourCycle: "h23" }) .date(zonedDateTime(date, "12:00", tz), "full")` from `@spy4x/time/format`. Format a date as `"Friday, 28 August 2026"` — the date-only row of a confirmation view.
+formatDateTimeLong	function	@spy4x/time/tz	Deprecated: Use `createFormatters({ locale: "en-GB", timeZone: tz, hourCycle: "h23" }) .dateTime(zonedDateTime(date, time, tz), "full")` from `@spy4x/time/format`. Format the wall clock `date` + `time` in `tz` as a long human string.
+formatDateTimeShort	function	@spy4x/time/tz	Deprecated: Use `createFormatters({ locale: "en-GB", timeZone: tz, hourCycle: "h23" }) .dateTime(zonedDateTime(date, time, tz))` from `@spy4x/time/format`. Compact form for email subjects and buttons: `"Fri 28 Aug 04:00"`.
+formatInstantLong	function	@spy4x/time/tz	Deprecated: Use `createFormatters({ locale, timeZone: tz, hourCycle: "h23" }).dateTime(instant, "full")` from `@spy4x/time/format`. Format an instant in `tz` as a long human string: `"Friday, 28 August 2026 at 04:00"`.
+formatInstantShort	function	@spy4x/time/tz	Deprecated: Use `createFormatters({ locale: "en-GB", timeZone: tz, hourCycle: "h23" }) .dateTime(instant)` from `@spy4x/time/format`. Compact form of an instant in `tz`: `"Fri 28 Aug 04:00"`.
+formatTimeOfDay	function	@spy4x/time/tz	Deprecated: Use `createFormatters({ locale: "en-GB", timeZone: tz, hourCycle: "h23" }) .time(zonedDateTime(date, time, tz))` from `@spy4x/time/format`. Format a wall clock as 24-hour time-of-day, `"11:00"`.
 hhmmInTz	function	@spy4x/time/tz	`HH:MM` as `tz` reads the instant `instant`.
 isValidTimeZone	function	@spy4x/time/tz	True when `tz` is a zone this runtime's tzdata knows.
 isoDateInTz	function	@spy4x/time/tz	`YYYY-MM-DD` as `tz` reads the instant `instant`.
@@ -2668,4 +2668,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 238cdb6face20d21abf23e6c5c215b4a7bbe00ffe6a93d73910c5a14310d5dd4
+# export surface: sha256 042905b09441a61b9ddd06aed1952bc3eef7f6c8621a5969cdf722b97bb32387
