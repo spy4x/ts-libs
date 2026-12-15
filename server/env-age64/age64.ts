@@ -224,7 +224,13 @@ export async function decryptValue(age64Value: string, identity: string): Promis
   }
   const ciphertext = decodeBase64(age64Value.slice(AGE64_PREFIX.length))
   const decrypter = new Decrypter()
-  decrypter.addIdentity(identity)
+  try {
+    decrypter.addIdentity(identity)
+  } catch {
+    // The age library's message quotes the whole identity line; in CI that publishes a private
+    // key the secret mask misses, because it is damaged. No `cause` either: it would print too.
+    throw new Error(`the age identity does not parse — the AGE-SECRET-KEY-1 line is damaged`)
+  }
   return await decrypter.decrypt(ciphertext, "text")
 }
 

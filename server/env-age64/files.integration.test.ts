@@ -676,3 +676,24 @@ Deno.test("readAgeKey: derives the recipient from the identity, ignoring a stale
     await removeScratchFolder(root)
   }
 })
+
+Deno.test("readAgeKey: a damaged identity line fails naming the file, never quoting the line", async () => {
+  const root = await createScratchFolder("age64_damaged_key")
+  try {
+    const keyPath = (await generateAgeKey(root)).path
+    const content = await Deno.readTextFile(keyPath)
+    const line = content.split("\n").find((l) => l.startsWith("AGE-SECRET-KEY-1"))!
+    const last = line.at(-1) === `Q` ? `P` : `Q`
+    for (const damaged of [line.slice(0, -1) + last, line.slice(0, -5)]) {
+      await Deno.writeTextFile(keyPath, content.replace(line, damaged))
+      const error = await assertRejects(() => readAgeKey(root), Error)
+      assertEquals(
+        error.message,
+        `age key is damaged: ${keyPath} — its AGE-SECRET-KEY-1 line does not parse`,
+      )
+      assertEquals(error.cause, undefined)
+    }
+  } finally {
+    await removeScratchFolder(root)
+  }
+})

@@ -97,12 +97,14 @@ async function walk(
 export const TEMP_FILE_PREFIX = ".age64-tmp-"
 
 /**
- * True for a plaintext env file name: starts with `.env` (`.env`, `.env.prod`) or ends with `.env`
+ * True for a plaintext env file name: `.env`, `.env.<name>` (`.env.prod`) or `<name>.env`
  * (`mig.env`, the per-app file a Compose `env_file:` names), isn't an example, isn't `.age`.
+ * Refuses look-alikes such as direnv's `.envrc` and vim's swap files (`.env.swp`).
  */
-function isPlaintextEnvName(name: string): boolean {
-  return (name.startsWith(".env") || name.endsWith(".env")) && !name.includes(".example") &&
-    !name.endsWith(".age") && !name.includes(".sops-backup")
+export function isPlaintextEnvName(name: string): boolean {
+  return (/^\.env(\.[\w.-]+)?$/.test(name) || name.endsWith(".env")) &&
+    !/\.sw[a-p]$/.test(name) && !name.includes(".example") && !name.endsWith(".age") &&
+    !name.includes(".sops-backup")
 }
 
 /** True for an encrypted env file name: a plaintext env file name followed by `.age`. */
@@ -196,7 +198,12 @@ export async function readAgeKey(root: string): Promise<AgeKey> {
     throw error
   }
   const identity = parseIdentity(content)
-  return { path, identity, recipient: await identityToRecipient(identity) }
+  try {
+    return { path, identity, recipient: await identityToRecipient(identity) }
+  } catch {
+    // The age library's message quotes the whole identity line: never pass it on, nor as `cause`.
+    throw new Error(`age key is damaged: ${path} — its AGE-SECRET-KEY-1 line does not parse`)
+  }
 }
 
 /** Result of {@link generateAgeKey}: where the key landed, and its recipient (safe to share). */
