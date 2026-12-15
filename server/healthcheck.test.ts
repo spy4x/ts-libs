@@ -55,7 +55,7 @@ const hangingConnector: ProbeConnector = {
  */
 function manualTimer() {
   const handlers: Array<() => void> = []
-  const cleared: number[] = []
+  const cleared: ReturnType<typeof setTimeout>[] = []
   let armed = 0
   return {
     timer: {
@@ -64,7 +64,7 @@ function manualTimer() {
         armed = handlers.length
         return handlers.length - 1
       },
-      clearTimer: (handle: number) => {
+      clearTimer: (handle: ReturnType<typeof setTimeout>) => {
         cleared.push(handle)
       },
     },
