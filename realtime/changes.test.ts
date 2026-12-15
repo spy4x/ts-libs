@@ -231,7 +231,7 @@ describe("createChangesPull", () => {
     expect(ids(await copy.read("notes", "g1"))).toEqual(["b"])
   })
 
-  it("keeps a row deleted and restored within one page, as the recipe's range reads both", async () => {
+  it("keeps a row deleted and restored within one page of an incremental pull", async () => {
     const copy = createChangesCopy<Rows>({
       name: "changes:u1",
       kinds,
