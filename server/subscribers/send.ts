@@ -34,8 +34,11 @@ export interface SendIssueInput {
   sender: EmailSender
   /** Defaults to `console`. */
   log?: SendIssueLog
-  /** Clock in Unix milliseconds, for the log's timestamps. Defaults to `Date.now`. */
+  /** Clock in Unix milliseconds, for the log's timestamps and the deadline. Defaults to `Date.now`. */
   now?: () => number
+  /** Unix milliseconds on the `now` clock. Once reached, the run sends no further mail and answers
+   * `partial`, such as before a job's lease runs out. Without it the run goes through the audience. */
+  deadline?: number
 }
 
 /**
@@ -44,6 +47,10 @@ export interface SendIssueInput {
  * - `sent`: the run went through the audience. `skipped` counts members already mailed, people
  *   outside the audience and rows that are not a bare address, `failed` the mails that were not
  *   accepted. Rerun while `failed` is above zero: only the missed recipients are mailed.
+ * - `partial`: the `deadline` came before the run reached everyone, so the issue stays open.
+ *   `remaining` counts the audience members not yet reached that this run did not try. Only a
+ *   call with a `deadline` answers it. Re-queue the send until it answers `sent`; a rerun mails
+ *   only the people not yet reached.
  * - `already-sent`: an earlier run closed the issue, or the log has a legacy entry for it. Nothing
  *   was sent.
  * - `in-progress`: another run holds the send lock. Nothing was sent.
@@ -52,6 +59,7 @@ export interface SendIssueInput {
  */
 export type SendIssueResult =
   | { status: "sent"; sent: number; failed: number; skipped: number }
+  | { status: "partial"; sent: number; failed: number; skipped: number; remaining: number }
   | { status: "already-sent"; entry: SendLogEntry }
   | { status: "in-progress" }
   | { status: "no-subscribers" }
@@ -68,6 +76,10 @@ export type SendIssueResult =
  * nobody. A mark is recorded only after the relay accepted the mail, so a crash costs at most the
  * one mail in flight. After a secret rotation the log is read under the current and every previous
  * secret (`SubscriptionCrypto.sentMarks`) and written under the current one.
+ *
+ * With a `deadline`, the run checks the clock before each mail it would send and, once the deadline
+ * is reached, stops, leaves the issue open and answers `partial`, so a job can end inside its lease
+ * and re-queue the send.
  *
  * The whole run holds the log's send lock, and a second call that finds it held answers
  * `in-progress` instead of waiting. A link that cannot be built or parsed and a send that throws each cost
@@ -127,6 +139,10 @@ async function sendLocked(input: SendIssueInput, log: SendLog): Promise<SendIssu
   })
   const audience = new Set(entry.audience)
   const recipients = new Set(entry.recipients)
+  /** An audience member this issue has not reached yet. A row that is not a bare address has no
+   * marks, so it is never due. */
+  const due = (marks: string[]) =>
+    marks.some((mark) => audience.has(mark)) && !marks.some((mark) => recipients.has(mark))
 
   let sent = 0
   let failed = 0
@@ -138,9 +154,14 @@ async function sendLocked(input: SendIssueInput, log: SendLog): Promise<SendIssu
       out.error(`  ✗ ${label}: not a bare address, skipped`)
       continue
     }
-    if (marks.some((mark) => recipients.has(mark)) || !marks.some((mark) => audience.has(mark))) {
+    if (!due(marks)) {
       skipped++
       continue
+    }
+    if (input.deadline !== undefined && now() >= input.deadline) {
+      const remaining = rows.slice(index).filter((rest) => due(rest.marks)).length
+      out.info(`  deadline reached, ${remaining} left for the next run`)
+      return { status: "partial", sent, failed, skipped, remaining }
     }
     try {
       const link = input.unsubscribeLink(await crypto.unsubscribeToken(to, row.key))

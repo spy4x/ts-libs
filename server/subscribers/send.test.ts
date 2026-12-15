@@ -416,6 +416,113 @@ describe("sendIssue", () => {
     expect(await log.find("a-post")).toBeUndefined()
   })
 
+  describe("with a deadline", () => {
+    /** A relay whose clock moves one millisecond per mail it was handed, accepted or not. */
+    function tickingRelay(behave?: (to: string) => SendResult) {
+      const relay = fakeSender(behave)
+      return { ...relay, now: () => NOW + relay.messages.length }
+    }
+    const FOUR = "four@example.com"
+    const notBare = { email: "Jane Doe <jane@example.com>", subscribedAt: new Date(NOW) }
+
+    it("mails everyone and closes the issue when the deadline is never reached", async () => {
+      const { log, input } = setup()
+      const relay = tickingRelay()
+      const subscribers = [await row(ONE), await row(TWO), await row(THREE)]
+      const result = await sendIssue(
+        input(subscribers, { sender: relay.sender, now: relay.now, deadline: NOW + 100 }),
+        log,
+      )
+      expect(result).toEqual({ status: "sent", sent: 3, failed: 0, skipped: 0 })
+      expect(relay.recipients()).toEqual([ONE, TWO, THREE])
+      expect((await log.find("a-post"))?.completedAt).toEqual(new Date(NOW + 3))
+    })
+
+    it("stops at the deadline, answers partial with who is left, keeps the issue open and frees the lock", async () => {
+      const { log, input } = setup()
+      const relay = tickingRelay()
+      const subscribers = [await row(ONE), await row(TWO), await row(THREE)]
+      const result = await sendIssue(
+        input(subscribers, { sender: relay.sender, now: relay.now, deadline: NOW + 1 }),
+        log,
+      )
+      expect(result).toEqual({ status: "partial", sent: 1, failed: 0, skipped: 0, remaining: 2 })
+      expect(relay.recipients()).toEqual([ONE])
+      const entry = await log.find("a-post")
+      expect(entry).toBeDefined()
+      expect(entry?.completedAt).toBeUndefined()
+      expect(await log.lock("a-post")).toBeDefined()
+    })
+
+    it("finishes the list over several calls with later deadlines, mailing each person once", async () => {
+      const { log, input } = setup()
+      const relay = tickingRelay()
+      const subscribers = [await row(ONE), await row(TWO), await row(THREE)]
+      const statuses: string[] = []
+      for (let call = 0; call < 5 && statuses.at(-1) !== "sent"; call++) {
+        const deadline = relay.now() + 1
+        const result = await sendIssue(
+          input(subscribers, { sender: relay.sender, now: relay.now, deadline }),
+          log,
+        )
+        statuses.push(result.status)
+      }
+      expect(statuses).toEqual(["partial", "partial", "sent"])
+      expect(relay.recipients()).toEqual([ONE, TWO, THREE])
+      expect((await log.find("a-post"))?.completedAt).toBeDefined()
+    })
+
+    it("answers sent when the deadline passes with only reached or outside rows left", async () => {
+      const { log, input } = setup()
+      const failing = fakeSender((to) => to === TWO ? refused("550 mailbox full") : accepted(to))
+      const first = [await row(ONE), await row(TWO), await row(THREE)]
+      await sendIssue(input(first, { sender: failing.sender }), log)
+      const relay = tickingRelay()
+      const result = await sendIssue(
+        input(
+          [await row(ONE), await row(TWO), await row(THREE), await row(FOUR), notBare],
+          { sender: relay.sender, now: relay.now, deadline: NOW + 1 },
+        ),
+        log,
+      )
+      expect(result).toEqual({ status: "sent", sent: 1, failed: 0, skipped: 4 })
+      expect(relay.recipients()).toEqual([TWO])
+      expect((await log.find("a-post"))?.completedAt).toEqual(new Date(NOW + 1))
+    })
+
+    it("mails nobody and counts the whole audience as remaining when the deadline already passed", async () => {
+      const { log, input } = setup()
+      const relay = tickingRelay()
+      const subscribers = [await row(ONE), await row(TWO), await row(THREE), notBare]
+      const result = await sendIssue(
+        input(subscribers, { sender: relay.sender, now: relay.now, deadline: NOW }),
+        log,
+      )
+      expect(result).toEqual({ status: "partial", sent: 0, failed: 0, skipped: 0, remaining: 3 })
+      expect(relay.messages).toEqual([])
+      expect((await log.find("a-post"))?.completedAt).toBeUndefined()
+    })
+
+    it("reports a mail that failed before the stop, and a later run retries it", async () => {
+      const { log, input } = setup()
+      const relay = tickingRelay((to) => to === TWO ? refused("550 mailbox full") : accepted(to))
+      const subscribers = [await row(ONE), await row(TWO), await row(THREE)]
+      const result = await sendIssue(
+        input(subscribers, { sender: relay.sender, now: relay.now, deadline: NOW + 2 }),
+        log,
+      )
+      expect(result).toEqual({ status: "partial", sent: 1, failed: 1, skipped: 0, remaining: 1 })
+      const rerun = fakeSender()
+      expect(await sendIssue(input(subscribers, { sender: rerun.sender }), log)).toEqual({
+        status: "sent",
+        sent: 2,
+        failed: 0,
+        skipped: 1,
+      })
+      expect(rerun.recipients()).toEqual([TWO, THREE])
+    })
+  })
+
   it("refuses an issue that has a legacy entry with no recipient list", async () => {
     const { log, input } = setup()
     const relay = fakeSender()
