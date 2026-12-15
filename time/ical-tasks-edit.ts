@@ -286,9 +286,8 @@ export function editTask(task: Task, edit: TaskEdit, now: Date): EditResult {
         const found = alarms[at]!
         const action = found.action!.toUpperCase() as `DISPLAY` | `AUDIO`
         const adopted: AlarmInput = { ...entry, action }
-        if (action === `DISPLAY` && found.description !== undefined) {
-          adopted.description = found.description
-        }
+        // An empty DESCRIPTION is no description: a reminder refuses one, and the line stays.
+        if (action === `DISPLAY` && found.description) adopted.description = found.description
         return [adopted]
       })
       patch.alarms = wanted.length ? wanted : null
@@ -880,11 +879,10 @@ function fieldsOf(task: Task): TaskEdit {
     reminders: alarmsOfTask(task).flatMap((alarm): AlarmInput[] => {
       if (!alarm.trigger) return []
       if (!isEditable(alarm)) return [{ trigger: alarm.trigger }]
-      const reminder: AlarmInput = {
-        trigger: alarm.trigger,
-        action: alarm.action!.toUpperCase() as `DISPLAY` | `AUDIO`,
-      }
-      if (alarm.description !== undefined) reminder.description = alarm.description
+      const action = alarm.action!.toUpperCase() as `DISPLAY` | `AUDIO`
+      const reminder: AlarmInput = { trigger: alarm.trigger, action }
+      // An empty DESCRIPTION is no description, and only DISPLAY alarms carry one (`editTask`).
+      if (action === `DISPLAY` && alarm.description) reminder.description = alarm.description
       return [reminder]
     }),
   }

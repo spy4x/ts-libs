@@ -33,6 +33,30 @@ describe("detectFormat", () => {
     expect(detectFormat(encode("<html><body></body></html>"))).toBe("unknown")
     expect(detectFormat(Uint8Array.of(0, 1, 2, 3, 0, 0))).toBe("unknown")
   })
+
+  const detect = (value: string) => detectFormat(new TextEncoder().encode(value))
+
+  it("names a CSV whose table starts below a title line", () => {
+    expect(detect("Kontoauszug\n\nDatum;Text;Betrag;Saldo\n02.01.2026;Example;-1,00;9,00\n"))
+      .toBe("csv")
+  })
+
+  it("refuses plain text with no delimited line", () => {
+    expect(detect("Dear customer\nthank you for banking with us\n")).toBe("unknown")
+  })
+
+  it("refuses a title above a single delimited line", () => {
+    expect(detect("Kontoauszug\nDatum;Betrag\n")).toBe("unknown")
+  })
+
+  it("refuses a table that starts after 20 non-empty title lines", () => {
+    const titles = Array.from({ length: 20 }, (_, index) => `Title ${index}\n`).join("")
+    expect(detect(titles + "Datum;Betrag\n" + "02.01.2026;-1,00\n".repeat(25))).toBe("unknown")
+  })
+
+  it("refuses a title above lines whose column counts differ", () => {
+    expect(detect("Kontoauszug\nDatum;Text;Betrag\n1;2\n3;4\n5;6\n")).toBe("unknown")
+  })
 })
 
 describe("parseOfx", () => {
@@ -111,6 +135,55 @@ describe("parseOfx", () => {
     expect(statement.rows).toHaveLength(2)
   })
 
+  /** ofx1.ofx's second transaction (-42.10 USD) with `TRNAMT` set to `amount`, then `extra`. */
+  async function secondRow(amount: string, extra: string) {
+    const source = (await text("ofx1.ofx")).replace("<TRNAMT>-42.10", `<TRNAMT>${amount}${extra}`)
+    const { rows, rowErrors } = parseOfx(source)
+    return { row: rows.find((row) => row.line === 47), rowErrors }
+  }
+
+  it("reads a transaction without its own currency in the statement currency", async () => {
+    const { row, rowErrors } = await secondRow("-42.10", "")
+    expect(rowErrors).toEqual([])
+    expect([row?.amount, row?.currency]).toEqual([-4210, "USD"])
+  })
+
+  it("reads a transaction whose own currency is the statement currency as before", async () => {
+    const { row, rowErrors } = await secondRow(
+      "-42.10",
+      "<CURRENCY><CURRATE>1<CURSYM>USD</CURRENCY>",
+    )
+    expect(rowErrors).toEqual([])
+    expect([row?.amount, row?.currency]).toEqual([-4210, "USD"])
+  })
+
+  it("reads a transaction in its own currency, with that currency's decimals", async () => {
+    const { row, rowErrors } = await secondRow(
+      "-5000",
+      "<CURRENCY><CURRATE>0.0065<CURSYM>JPY</CURRENCY>",
+    )
+    expect(rowErrors).toEqual([])
+    expect([row?.amount, row?.currency]).toEqual([-5000, "JPY"])
+  })
+
+  it("turns a transaction whose own currency is unknown into a row error", async () => {
+    const { row, rowErrors } = await secondRow(
+      "-5000",
+      "<CURRENCY><CURRATE>1<CURSYM>XYZ</CURRENCY>",
+    )
+    expect(row).toBeUndefined()
+    expect(rowErrors).toEqual([{ line: 47, reason: `unknown currency "XYZ"` }])
+  })
+
+  it("keeps an amount with only an original currency in the statement currency", async () => {
+    const { row, rowErrors } = await secondRow(
+      "-42.10",
+      "<ORIGCURRENCY><CURRATE>1.1<CURSYM>EUR</ORIGCURRENCY>",
+    )
+    expect(rowErrors).toEqual([])
+    expect([row?.amount, row?.currency, row?.originalCurrency]).toEqual([-4210, "USD", "EUR"])
+  })
+
   it("reads hostile OFX 1 in linear time instead of hanging", async () => {
     const deep = (size: number) => `OFXHEADER:100\n<OFX>${"<A>".repeat(size)}${"</A>".repeat(size)}`
     const unclosed = (size: number) => `OFXHEADER:100\n<OFX>${"</".repeat(size)}`
@@ -186,6 +259,35 @@ describe("maxRows", () => {
     const source = (await text("camt053.xml")).replace("</Stmt>", `${entry}</Stmt>`)
     expect(refusal(() => parseCamt053(source, { maxRows: 3 }))).toBe("too-large")
   })
+
+  /**
+   * A CAMT.053 statement with one booked entry split into `count` payments of 1.00 EUR, then
+   * `unbalanced` booked entries of 1.00 EUR, each one row since its two 1.00 EUR payments do not
+   * add up to it.
+   */
+  function oneBatch(count: number, unbalanced = 0): string {
+    const payment = `<TxDtls><Amt Ccy="EUR">1.00</Amt></TxDtls>`
+    return `<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">` +
+      `<BkToCstmrStmt><Stmt><Ntry><Amt Ccy="EUR">${count}.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>` +
+      `<Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-01-05</Dt></BookgDt>` +
+      `<NtryDtls>${payment.repeat(count)}</NtryDtls></Ntry>` +
+      (`<Ntry><Amt Ccy="EUR">1.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>` +
+        `<BookgDt><Dt>2026-01-06</Dt></BookgDt><NtryDtls>${payment.repeat(2)}</NtryDtls></Ntry>`)
+        .repeat(unbalanced) +
+      `</Stmt></BkToCstmrStmt></Document>`
+  }
+
+  it("counts the rows a CAMT.053 batch entry splits into", () => {
+    expect(refusal(() => parseCamt053(oneBatch(3), { maxRows: 2 }))).toBe("too-large")
+  })
+
+  it("counts an unbalanced CAMT.053 batch entry after a split one", () => {
+    expect(refusal(() => parseCamt053(oneBatch(2, 1), { maxRows: 2 }))).toBe("too-large")
+  })
+
+  it("reads a CAMT.053 file whose rows reach exactly maxRows", () => {
+    expect(parseCamt053(oneBatch(2, 1), { maxRows: 3 }).rows.length).toBe(3)
+  })
 })
 
 describe("parseCamt053", () => {
@@ -232,6 +334,113 @@ describe("parseCamt053", () => {
       expect((error as StatementError).code).toBe("forbidden")
     }
   })
+
+  /** A CAMT.053 statement from 1000.00 EUR to 700.00 EUR with one 300.00 EUR debit entry. */
+  function batch(...transactions: string[]): string {
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><Stmt>
+<Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp>
+<Amt Ccy="EUR">1000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd></Bal>
+<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp>
+<Amt Ccy="EUR">700.00</Amt><CdtDbtInd>CRDT</CdtDbtInd></Bal>
+<Ntry><NtryRef>E-1</NtryRef><Amt Ccy="EUR">300.00</Amt><CdtDbtInd>DBIT</CdtDbtInd>
+<Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-01-05</Dt></BookgDt><AcctSvcrRef>BATCH-1</AcctSvcrRef>
+<AddtlNtryInf>Batch payment</AddtlNtryInf>
+<NtryDtls>${transactions.join("")}</NtryDtls></Ntry>
+</Stmt></BkToCstmrStmt></Document>`
+  }
+
+  /** One `TxDtls` paying `name`, with `amount` (an `Amt` or `AmtDtls` element) when given. */
+  function payment(name: string, amount = ""): string {
+    return `<TxDtls>${amount}<RltdPties><Cdtr><Nm>${name}</Nm></Cdtr>` +
+      `<Dbtr><Nm>${name} as payer</Nm></Dbtr></RltdPties>` +
+      `<RmtInf><Ustrd>Rent ${name}</Ustrd></RmtInf></TxDtls>`
+  }
+
+  it("reads an entry with one transaction as one row with its payee and memo", () => {
+    const statement = parseCamt053(batch(payment("Alice")))
+    expect(statement.rowErrors).toEqual([])
+    expect(statement.rows.map(({ amount, payee, memo }) => ({ amount, payee, memo }))).toEqual([
+      { amount: -30000, payee: "Alice", memo: "Rent Alice" },
+    ])
+  })
+
+  it("splits a batch entry into one row per transaction when their amounts add up to it", () => {
+    const statement = parseCamt053(batch(
+      payment("Alice", `<Amt Ccy="EUR">100.00</Amt>`),
+      payment("Bob", `<AmtDtls><TxAmt><Amt Ccy="EUR">200.00</Amt></TxAmt></AmtDtls>`),
+    ))
+    expect(statement.rowErrors).toEqual([])
+    expect(statement.rows).toEqual([
+      {
+        line: 7,
+        date: "2026-01-05",
+        amount: -10000,
+        currency: "EUR",
+        payee: "Alice",
+        memo: "Rent Alice",
+        reference: "BATCH-1",
+      },
+      {
+        line: 7,
+        date: "2026-01-05",
+        amount: -20000,
+        currency: "EUR",
+        payee: "Bob",
+        memo: "Rent Bob",
+        reference: "BATCH-1",
+      },
+    ])
+    expect(verifyStatement(statement)).toEqual({ status: "verified" })
+  })
+
+  it("signs each split transaction by its own credit or debit mark", () => {
+    const statement = parseCamt053(batch(
+      payment("Alice", `<Amt Ccy="EUR">400.00</Amt>`),
+      payment("Bob", `<Amt Ccy="EUR">100.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>`),
+    ))
+    expect(statement.rows.map(({ amount, payee }) => ({ amount, payee }))).toEqual([
+      { amount: -40000, payee: "Alice" },
+      { amount: 10000, payee: "Bob as payer" },
+    ])
+  })
+
+  it("keeps a batch whose amounts do not add up as one row with no payee", () => {
+    const statement = parseCamt053(batch(
+      payment("Alice", `<Amt Ccy="EUR">100.00</Amt>`),
+      payment("Bob", `<Amt Ccy="EUR">150.00</Amt>`),
+    ))
+    expect(statement.rows).toEqual([
+      {
+        line: 7,
+        date: "2026-01-05",
+        amount: -30000,
+        currency: "EUR",
+        memo: "Batch payment",
+        reference: "BATCH-1",
+      },
+    ])
+  })
+
+  it("keeps a batch with a transaction that states no amount as one row with no payee", () => {
+    const statement = parseCamt053(batch(
+      payment("Alice", `<Amt Ccy="EUR">300.00</Amt>`),
+      payment("Bob"),
+    ))
+    expect(statement.rows.map(({ amount, payee, memo }) => ({ amount, payee, memo }))).toEqual([
+      { amount: -30000, payee: undefined, memo: "Batch payment" },
+    ])
+  })
+
+  it("keeps a batch with a transaction in another currency as one row with no payee", () => {
+    const statement = parseCamt053(batch(
+      payment("Alice", `<Amt Ccy="EUR">100.00</Amt>`),
+      payment("Bob", `<Amt Ccy="USD">200.00</Amt>`),
+    ))
+    expect(statement.rows.map(({ amount, payee }) => ({ amount, payee }))).toEqual([
+      { amount: -30000, payee: undefined },
+    ])
+  })
 })
 
 describe("parseMt940", () => {
@@ -273,6 +482,25 @@ describe("parseMt940", () => {
     const source =
       ":20:X\n:25:A\n:60F:C260101EUR0,00\n:61:2601011231D1,00NTRFNONREF\n:62F:D260101EUR1,00\n"
     expect(parseMt940(source).rows[0].date).toBe("2025-12-31")
+  })
+
+  /** The memo of each row of a one-row statement whose fields after `:61:` are `after`. */
+  function memos(after: string): (string | undefined)[] {
+    const source = ":20:X\n:25:A\n:60F:C260101EUR0,00\n:61:2601020102D1,00NTRFNONREF\n" + after
+    return parseMt940(source).rows.map((row) => row.memo)
+  }
+
+  it("reads a :86: right after a :61: as that row's memo", () => {
+    expect(memos(":86:Coffee\n:62F:D260102EUR1,00\n")).toEqual(["Coffee"])
+  })
+
+  it("keeps a row's own memo when a statement-level :86: follows :62F:", () => {
+    expect(memos(":86:Coffee\n:62F:D260102EUR1,00\n:86:Statement info\n")).toEqual(["Coffee"])
+  })
+
+  it("does not read a statement-level :86: after :62F: as the memo of a row without one", () => {
+    expect(memos(":62F:D260102EUR1,00\n:86:Statement info: interest rate changes\n"))
+      .toEqual([undefined])
   })
 })
 

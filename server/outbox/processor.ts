@@ -60,13 +60,22 @@ export interface OutboxRepository {
    *
    * A repository written before `{ at }` existed takes only a number; it still works with every
    * processor option except `repeatCron`, the one that passes `{ at }`.
+   *
+   * An event already processed or given up should keep its first outcome: a worker that outlived
+   * its lease can deliver it a second time.
    */
   markProcessed(id: string, repeat?: OutboxNextRun): Promise<void>
-  /** Makes the event due again in `delaySeconds` and stores `errorCode` as its last error. */
+  /**
+   * Makes the event due again in `delaySeconds` and stores `errorCode` as its last error. An
+   * event already processed is left alone, and so is one another worker has claimed since, when
+   * `attemptCount` (the failed claim's, as for `release`) no longer matches. The processor always
+   * passes it; a repository written before it existed may ignore it.
+   */
   scheduleRetry(
     id: string,
     delaySeconds: number,
     errorCode: string,
+    attemptCount?: number,
   ): Promise<void>
   /**
    * Hands back claimed events the processor never tried, because the batch ran too
@@ -83,7 +92,7 @@ export interface OutboxRepository {
   /**
    * Gives an unprocessed event up for good: closes it (the same mark `markProcessed` sets, so no
    * claim, `release` or `findLost` ever returns it again) and stores `errorCode` on it. A closed
-   * event with an error code is one that was given up; `markProcessed` clears the code.
+   * event with an error code is one that was given up; `markProcessed` stores no code.
    *
    * With `repeat`, also writes the event's next run (a number of seconds from now, or `{ at }` a
    * moment, as for `markProcessed`), in the same atomic step, unless another unprocessed event of
@@ -515,6 +524,7 @@ export class OutboxProcessor {
             event.id,
             delayMs / 1000,
             errorCodeOf(error),
+            event.attemptCount,
           )
         }
       }

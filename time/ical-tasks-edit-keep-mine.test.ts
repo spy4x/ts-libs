@@ -411,6 +411,41 @@ Deno.test(`the description of a reminder I changed is written on the server's co
   expect(output.ics).not.toContain(`Default Tasks.org description`)
 })
 
+Deno.test(`a reminder I added beside an empty DESCRIPTION one reaches the server's copy`, () => {
+  const empty = [`BEGIN:VALARM`, `TRIGGER;RELATED=END:-PT1H`, `ACTION:DISPLAY`, `DESCRIPTION:`]
+  const base = fixtureTask(
+    task(`5`, `Original`, [`DUE;VALUE=DATE:20261009`, ...empty, `END:VALARM`]),
+  )
+  const added = [`BEGIN:VALARM`, `TRIGGER;RELATED=END:-PT2H`, `ACTION:AUDIO`, `END:VALARM`]
+  const mine = fixtureTask(base.ics.replace(`END:VTODO`, [...added, `END:VTODO`].join(`\r\n`)))
+  const output = kept(base, mine, server(edited(base, { title: `Theirs` }, ELSEWHERE)))
+  expect(output.task.title).toBe(`Theirs`)
+  expect(output.task.reminders).toHaveLength(3)
+  expect(output.ics).toContain(`ACTION:AUDIO\r\nTRIGGER;RELATED=END:-PT2H`)
+  expect(output.ics).toContain(`DESCRIPTION:\r\nEND:VALARM`)
+})
+
+Deno.test(
+  `a reminder I added beside an AUDIO alarm carrying a DESCRIPTION reaches the server's copy`,
+  () => {
+    const audio = [
+      `BEGIN:VALARM`,
+      `TRIGGER;RELATED=END:-PT1H`,
+      `ACTION:AUDIO`,
+      `DESCRIPTION:Ring`,
+      `END:VALARM`,
+    ]
+    const base = fixtureTask(task(`6`, `Original`, [`DUE;VALUE=DATE:20261009`, ...audio]))
+    const added = [`BEGIN:VALARM`, `TRIGGER;RELATED=END:-PT2H`, `ACTION:DISPLAY`, `END:VALARM`]
+    const mine = fixtureTask(base.ics.replace(`END:VTODO`, [...added, `END:VTODO`].join(`\r\n`)))
+    const output = kept(base, mine, server(edited(base, { title: `Theirs` }, ELSEWHERE)))
+    expect(output.task.title).toBe(`Theirs`)
+    expect(output.task.reminders).toHaveLength(3)
+    expect(output.ics).toContain(`ACTION:AUDIO\r\nDESCRIPTION:Ring\r\nEND:VALARM`)
+    expect(output.ics).toContain(`ACTION:DISPLAY\r\nTRIGGER;RELATED=END:-PT2H`)
+  },
+)
+
 Deno.test(`the action of a reminder I changed is written on the server's copy`, () => {
   const mine = fixtureTask(
     BASE.ics.replace(

@@ -117,7 +117,7 @@ describe("an error report", () => {
     const frames = eventOf(sent[0]).exception.values[0].stacktrace.frames
     expect(frames.map((f: { lineno: number }) => f.lineno)).toEqual([30, 20, 10])
     expect(frames[2]).toEqual({
-      filename: "https://app.example.com/a.js",
+      filename: "https://app.example.com/a.js?<REDACTED>",
       function: "inner",
       lineno: 10,
       colno: 5,
@@ -162,18 +162,23 @@ describe("an error report", () => {
     expect(sent[0].init.headers).toEqual({ "Content-Type": "text/plain;charset=UTF-8" })
   })
 
-  it("carries the page address without its query, and a server request as method and path", async () => {
-    const a = setup({ pageUrl: () => "https://app.example.com/notes/1?x=1" })
-    await a.reporter.report(new Error("x"))
-    expect(eventOf(a.sent[0]).request).toEqual({ url: "https://app.example.com/notes/1" })
+  it(
+    "carries the page address with its query masked, and a server request as method and path",
+    async () => {
+      const a = setup({ pageUrl: () => "https://app.example.com/notes/1?x=1" })
+      await a.reporter.report(new Error("x"))
+      expect(eventOf(a.sent[0]).request).toEqual({
+        url: "https://app.example.com/notes/1?<REDACTED>",
+      })
 
-    const b = setup()
-    await b.reporter.report(new Error("x"), {
-      request: { method: "GET", path: "/api/notes" },
-      tags: { request_id: "r9" },
-    })
-    expect(eventOf(b.sent[0]).request).toEqual({ method: "GET", url: "/api/notes" })
-  })
+      const b = setup()
+      await b.reporter.report(new Error("x"), {
+        request: { method: "GET", path: "/api/notes" },
+        tags: { request_id: "r9" },
+      })
+      expect(eventOf(b.sent[0]).request).toEqual({ method: "GET", url: "/api/notes" })
+    },
+  )
 
   it("turns a thrown string or object into a report", async () => {
     const { sent, reporter } = setup()
@@ -226,8 +231,9 @@ describe("a report's free text", () => {
       expect(body, secret).not.toContain(secret)
     }
     expect(body).not.toContain("FNSECRETX")
-    expect(event.exception.values[0].value).toContain("GET /reset")
-    expect(event.exception.values[0].value).toContain("wss://app.example.com/socket")
+    expect(event.exception.values[0].value).toContain("GET /reset?<REDACTED>")
+    expect(event.exception.values[0].value).toContain("wss://app.example.com/socket?<REDACTED>")
+    expect(event.exception.values[0].value).toContain("ws://h/s#<REDACTED>")
   })
 
   it("masks a lone Bearer value, a URL's credentials and a secret path segment", async () => {
@@ -449,9 +455,29 @@ describe("scrubUrl", () => {
     )
   })
 
-  it("cuts a relative address at its query or fragment", () => {
-    expect(scrubUrl("/assets/a.js?v=SECRETX")).toBe("/assets/a.js")
-    expect(scrubUrl("a.js#SECRETX")).toBe("a.js")
+  it("masks the query and fragment of a relative or malformed address with a marker", () => {
+    expect(scrubUrl("/assets/a.js?v=SECRETX")).toBe("/assets/a.js?<REDACTED>")
+    expect(scrubUrl("a.js#SECRETX")).toBe("a.js#<REDACTED>")
+    expect(scrubUrl("/assets/a.js?v=SECRETX#FRAGX")).toBe("/assets/a.js?<REDACTED>#<REDACTED>")
+    expect(scrubUrl("a.js#FRAGX?v=SECRETX")).toBe("a.js#<REDACTED>")
+    expect(scrubUrl("postgres://user:PASSX@host:port/db?ssl=1#top")).toBe(
+      "postgres://host:port/db?<REDACTED>#<REDACTED>",
+    )
+    expect(scrubUrl("/a?")).toBe("/a")
+    expect(scrubUrl("/a?#d")).toBe("/a#<REDACTED>")
+    expect(scrubUrl("/a?b=c#")).toBe("/a?<REDACTED>")
+  })
+
+  it("masks the query and fragment of a parsed address with a marker (#1159)", () => {
+    expect(scrubUrl("https://example.com/a?b=c")).toBe("https://example.com/a?<REDACTED>")
+    expect(scrubUrl("https://example.com/a#d")).toBe("https://example.com/a#<REDACTED>")
+    expect(scrubUrl("https://example.com/a?b=c#d")).toBe(
+      "https://example.com/a?<REDACTED>#<REDACTED>",
+    )
+    expect(scrubUrl("https://example.com/a#d?b=c")).toBe("https://example.com/a#<REDACTED>")
+    expect(scrubUrl("https://example.com/a?")).toBe("https://example.com/a")
+    expect(scrubUrl("https://example.com/a?#d")).toBe("https://example.com/a#<REDACTED>")
+    expect(scrubUrl("https://example.com/a?b=c#")).toBe("https://example.com/a?<REDACTED>")
   })
 
   it("keeps a Vite dev address whose path starts with an at sign after the port", () => {
@@ -465,9 +491,9 @@ describe("scrubUrl", () => {
 
   it("keeps the origin and path of an address with a colon and an at sign in its query", () => {
     expect(scrubUrl("https://app.example.com/page?t=12:30&u=bob@x.com")).toBe(
-      "https://app.example.com/page",
+      "https://app.example.com/page?<REDACTED>",
     )
-    expect(scrubUrl("http://host/x?a=1:2@b")).toBe("http://host/x")
+    expect(scrubUrl("http://host/x?a=1:2@b")).toBe("http://host/x?<REDACTED>")
   })
 
   it("shows nothing of a password with a question mark or an at sign before a slash", () => {
@@ -655,7 +681,31 @@ describe("scrubText", () => {
   })
 
   it("shows nothing of an unsure address in the query of a relative path", () => {
-    expect(scrubText(`GET /x?u=postgres://app:12/a"REST@h failed`)).toBe("GET /x<REDACTED> failed")
+    expect(scrubText(`GET /x?u=postgres://app:12/a"REST@h failed`)).toBe("GET /x?<REDACTED> failed")
+  })
+
+  it("leaves a visible marker when masking a query or fragment (#1159)", () => {
+    expect(scrubText(`mountAt("/notes?sort=title&dir=desc")`)).toBe(
+      `mountAt("/notes?<REDACTED>")`,
+    )
+    expect(scrubText(`mountAt("/cb#section-2")`)).toBe(`mountAt("/cb#<REDACTED>")`)
+    expect(scrubText(`mountAt("/notes?sort=title#top")`)).toBe(
+      `mountAt("/notes?<REDACTED>#<REDACTED>")`,
+    )
+    expect(scrubText(`mountAt("/cb#top?sort=title")`)).toBe(`mountAt("/cb#<REDACTED>")`)
+    expect(scrubText("GET /reset?token=SECRET")).toBe("GET /reset?<REDACTED>")
+    expect(scrubText("GET /cb#access_token=SECRET")).toBe("GET /cb#<REDACTED>")
+    expect(scrubText("GET /login?next=/notes?page=2#top")).toBe(
+      "GET /login?<REDACTED>#<REDACTED>",
+    )
+    expect(scrubText("GET /login?next=/notes?secret=123#top")).toBe("GET /login?<REDACTED>")
+    expect(scrubText("see https://example.com/a?b=c#d")).toBe(
+      "see https://example.com/a?<REDACTED>#<REDACTED>",
+    )
+    expect(scrubText("see https://example.com/a?b=c: password=SECRET")).toBe(
+      "see https://example.com/a?<REDACTED>: password=<REDACTED>",
+    )
+    expect(scrubText("Is it /notes?")).toBe("Is it /notes?")
   })
 
   it("shows nothing of the address in the issue, with a slash in its password", () => {
@@ -1220,6 +1270,15 @@ describe("scrubCommand", () => {
     expect(scrubCommand(command)).toBe(command)
     const prefixed = "sudo DOCKER_HOST=x docker run --rm -it -u 1000:1000 i"
     expect(scrubCommand(prefixed)).toBe(prefixed)
+  })
+
+  it("keeps a visible marker when masking a query or fragment in a command (#1159)", () => {
+    expect(scrubCommand(`mountAt("/notes?sort=title&dir=desc")`)).toBe(
+      `mountAt("/notes?<REDACTED>")`,
+    )
+    expect(scrubCommand("curl https://example.com/a?b=c#d")).toBe(
+      "curl https://example.com/a?<REDACTED>#<REDACTED>",
+    )
   })
 
   it("matches a secret flag only at the start of a word", () => {

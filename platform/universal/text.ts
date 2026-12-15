@@ -181,16 +181,21 @@ const SLUG_SPELLINGS: Record<string, string> = {
   "ќ": "kj",
   "ӣ": "i",
   "ӯ": "u",
+  "й": "i",
+  "ў": "u",
+  "ї": "i",
+  "ҷ": "j",
 }
-const SPELLED_IN_SLUG = /[ßæœþðђјљњћџѕѓќӣӯ]/g
+const SPELLED_IN_SLUG = /[ßæœþðђјљњћџѕѓќӣӯйўїҷ]/g
 
 /**
  * A slug of only `a-z`, digits and single dashes, for an address that refuses other scripts.
  *
  * The text goes through {@link slugify}, then {@link cyrillicToLatin}, so `"Футболка"` is
  * `"futbolka"`. Latin letters without an `a-z` form are spelled out (`ß` is `ss`, `æ` is `ae`),
- * and so are the Serbian and Macedonian Cyrillic letters (`љ` is `lj`, `ѓ` is `gj`) and Tajik
- * `ӣ` and `ӯ` (`i`, `u`). Letters of any other script
+ * and so are the Serbian and Macedonian Cyrillic letters (`љ` is `lj`, `ѓ` is `gj`), Tajik
+ * `ӣ`, `ӯ` and `ҷ` (`i`, `u`, `j`), and `й`, `ў` and `ї`, which {@link slugify} keeps whole
+ * (`i`, `u`, `i`, so `"Офлайн"` is `"oflain"`). Letters of any other script
  * are dropped, and so is a word made only of them. Dashes at either end are dropped before the
  * slug is cut to `maxLength`, and a dash the cut leaves at the end is dropped too. The result
  * matches `^[a-z0-9]+(?:-[a-z0-9]+)*$`, or is `""` when nothing is left; the caller picks a

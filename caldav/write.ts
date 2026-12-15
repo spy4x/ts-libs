@@ -59,6 +59,12 @@
  * the queue sees `version`: the outbox fetches the server's copy, keeps the local text in the entry,
  * and the person chooses.
  *
+ * A repeat of an update after a lost answer meets the etag its own first try gave the object, so
+ * the server answers 412. The object is read then: when it holds the same content lines as the
+ * text being sent, the update is done and nothing is written again. Other text (another device's
+ * edit), a copy that cannot be read, no object at all, or a refused read is `version`, as before;
+ * a read that does not get through (a lost connection, a timeout, a 5xx) leaves it `unreachable`.
+ *
  * An update or delete whose `etagOf` gives no etag sends nothing and answers `version`: the queue then
  * fetches the server's copy and the person chooses, so a change made on another device is never
  * overwritten unseen.
@@ -110,6 +116,9 @@
  * | a delete with `ownCreates` and no etag: the read answers 404 or 410                 | success, nothing sent that changes the server  |
  * | a delete with `ownCreates` and no etag: the object is one of the texts sent         | deleted with the etag just read                |
  * | a delete with `ownCreates` and no etag: the object is anything else                 | `version`, nothing deleted                     |
+ *
+ * A 412 on an update is `version` only after the read described above: an object with the same
+ * content lines settles the update, and a read that does not get through is `unreachable`.
  *
  * A 403 that names no condition does not say who refused. Stalwart 0.16 answers one, with no body
  * and no header but `Date`, to a write into a calendar shared read-only; a proxy or a single sign-on
@@ -513,6 +522,21 @@ export function createCalDavWriteTransport<P, S>(
       const ics = options.toIcs(command)
       const updated = await writer.updateObject(url, ics, etag)
       if (!updated.success) {
+        if (updated.error.code === CalDavErrorCode.Conflict) {
+          // A repeat of an update whose answer was lost meets its own write's new etag. Only the
+          // same content means the server holds this edit; other text is another device's edit.
+          const existing = await writer.getObject(url)
+          if (existing.success) {
+            if (sameLines(existing.output.data, ics)) {
+              return options.toEntity(existing.output, command.entityId)
+            }
+          } else {
+            // A read that did not get through says nothing: try again later. A refused read, or
+            // no object, leaves the 412 as it is.
+            const failure = classifyCalDavError(existing.error)
+            if (failure.kind === "unreachable") throw new CalDavWriteError(failure, existing.error)
+          }
+        }
         throw await refused(updated.error, url)
       }
       return await settled(updated.output.url, updated.output.etag, ics, command.entityId)
