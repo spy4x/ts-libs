@@ -73,8 +73,10 @@ export interface ParsedStatement {
   rowErrors: RowError[]
   /**
    * Set when the reader chose how dates are written and several patterns fit every date but read
-   * them differently, as in a QIF whose days are all 12 or lower. The first is the one the rows
-   * were read with; an app asks the person which is right and reads the file again with it.
+   * them differently, as in a QIF, a guessed CSV profile or a model's proposal for a file whose
+   * days are all 12 or lower. `inferProfile` sets it for a guessed or proposed profile, never for
+   * a known one. The first is the one the rows were read with; an app asks the person which is
+   * right and reads the file again with it.
    */
   datePatterns?: DatePattern[]
 }

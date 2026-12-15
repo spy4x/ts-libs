@@ -55,7 +55,13 @@ export {
   type StatementProfile,
   statementProfile,
 } from "./profile.ts"
-export { builtInProfiles, guessProfile, matchProfile, type ProfileMatch } from "./profiles.ts"
+export {
+  builtInProfiles,
+  guessProfile,
+  guessProfileAndDates,
+  matchProfile,
+  type ProfileMatch,
+} from "./profiles.ts"
 export { parseQif, type ParseQifOptions } from "./qif.ts"
 export {
   DEFAULT_MAX_BYTES,

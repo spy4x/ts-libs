@@ -3,6 +3,7 @@ import { describe, it } from "@std/testing/bdd"
 import {
   builtInProfiles,
   guessProfile,
+  guessProfileAndDates,
   matchProfile,
   parseMt940,
   parseWithProfile,
@@ -299,5 +300,48 @@ describe("guessProfile", () => {
 
   it("returns null for text with no date column", () => {
     expect(guessProfile("Name,Age\nAnna,30\nBen,41\n", "EUR")).toBeNull()
+  })
+})
+
+describe("guessProfileAndDates", () => {
+  const file = (...dates: string[]) =>
+    ["Date,Description,Amount", ...dates.map((date) => `${date},Shop,-4.50`), ""].join("\n")
+
+  it("lists both orders when every day is 12 or lower, the profile keeping the first", () => {
+    const guess = guessProfileAndDates(file("03/05/2026", "03/07/2026", "03/11/2026"), "USD")
+    expect(guess?.profile.date.pattern).toBe("DD/MM/YYYY")
+    expect(guess?.datePatterns).toEqual(["DD/MM/YYYY", "MM/DD/YYYY"])
+  })
+
+  it("lists none when one date has a day above 12", () => {
+    const guess = guessProfileAndDates(
+      file("03/05/2026", "25/03/2026", "03/11/2026"),
+      "USD",
+    )
+    expect(guess?.profile.date.pattern).toBe("DD/MM/YYYY")
+    expect(guess?.datePatterns).toBeUndefined()
+  })
+
+  it("lists none when every fitting pattern reads the same dates", () => {
+    const guess = guessProfileAndDates(file("05/05/2026", "05/05/2026"), "USD")
+    expect(guess?.datePatterns).toBeUndefined()
+  })
+
+  it("lists none for ISO dates", () => {
+    const guess = guessProfileAndDates(file("2026-03-05", "2026-03-07"), "USD")
+    expect(guess?.profile.date.pattern).toBe("YYYY-MM-DD")
+    expect(guess?.datePatterns).toBeUndefined()
+  })
+
+  it("is null where guessProfile is null", () => {
+    expect(guessProfileAndDates("Name,Age\nAnna,30\n", "USD")).toBeNull()
+  })
+
+  it("leaves guessProfile returning the profile alone for an ambiguous file", () => {
+    const source = file("03/05/2026", "03/07/2026", "03/11/2026")
+    const guess = guessProfile(source, "USD")
+    expect(guess).not.toBeNull()
+    expect(Object.keys(guess!)).not.toContain("datePatterns")
+    expect(guess).toEqual({ ...guessProfileAndDates(source, "USD")!.profile, id: guess!.id })
   })
 })
