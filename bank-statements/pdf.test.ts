@@ -15,7 +15,6 @@ import {
 } from "./pdf.ts"
 import { type OpenPdf, type PdfDocument, readPdfLines } from "./pdf-read.ts"
 import { definePDFJSModule } from "unpdf"
-import process from "node:process"
 
 const FIXTURES = new URL("./fixtures/", import.meta.url)
 const bytes = (name: string) => Deno.readFile(new URL(name, FIXTURES))
@@ -329,10 +328,19 @@ describe("extractPdfLines", () => {
     // pdf.js inflates and parses the stream without ever yielding to a timer, so only a stopped
     // read ends the work; one left running spends about a second of CPU in the next second.
     // Process CPU time, every thread counted; a test-only measurement, so a runtime call is fine.
-    const cpuMs = () => (process.cpuUsage().user + process.cpuUsage().system) / 1000
+    // `Deno.cpuUsage` has no type yet, and `node:process` would bring Node's types into every
+    // file the type check reads.
+    const { cpuUsage } = Deno as unknown as { cpuUsage(): { user: number; system: number } }
+    const cpuMs = () => {
+      const { user, system } = cpuUsage()
+      return (user + system) / 1000
+    }
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    // Half a second for the stopped worker to free its memory, then a second that should be idle.
+    await sleep(500)
     const before = cpuMs()
-    await new Promise((resolve) => setTimeout(resolve, 1000))
-    expect(cpuMs() - before).toBeLessThan(300)
+    await sleep(1000)
+    expect(cpuMs() - before).toBeLessThan(250)
   })
 })
 
