@@ -342,6 +342,35 @@ describe("update", () => {
     expect(await failureOf(send("update", "e1", "oat milk"))).toEqual({ kind: "version" })
   })
 
+  it("settles a repeated update whose first answer was lost, writing nothing again", async () => {
+    const { send, state, objects, seen, failureOf } = setup()
+    await send("create", "e1", "milk", 0)
+    state.dropAnswerOnce = true
+    expect(await failureOf(send("update", "e1", "oat milk"))).toEqual({ kind: "unreachable" })
+    const task = await send("update", "e1", "oat milk")
+    expect(task?.etag).toBe(`"2"`)
+    expect(task?.ics).toBe(ics("oat milk", "e1"))
+    expect(objects.size).toBe(1)
+    expect(seen.map((s) => s.method)).toEqual(["PUT", "PUT", "PUT", "GET"])
+  })
+
+  it("reports version when another device edited after an update's lost answer", async () => {
+    const { send, state, objects, failureOf } = setup()
+    await send("create", "e1", "milk", 0)
+    state.dropAnswerOnce = true
+    await failureOf(send("update", "e1", "oat milk"))
+    objects.set(new URL(`${CALENDAR}e1.ics`).pathname, { ics: ics("bread", "e1"), etag: 9 })
+    expect(await failureOf(send("update", "e1", "oat milk"))).toEqual({ kind: "version" })
+    expect(objects.get(new URL(`${CALENDAR}e1.ics`).pathname)?.ics).toBe(ics("bread", "e1"))
+  })
+
+  it("reports version on a refused update whose server copy cannot be parsed", async () => {
+    const { send, objects, failureOf } = setup()
+    await send("create", "e1", "milk", 0)
+    objects.set(new URL(`${CALENDAR}e1.ics`).pathname, { ics: "not iCalendar", etag: 9 })
+    expect(await failureOf(send("update", "e1", "oat milk"))).toEqual({ kind: "version" })
+  })
+
   it("reports not-found when the object was deleted on the server", async () => {
     const { send, objects, failureOf } = setup()
     await send("create", "e1", "milk", 0)
@@ -385,6 +414,7 @@ describe("update", () => {
 function scriptedWriter(
   answers: Partial<CalDavWriter> = {},
   toIcs = (command: CalDavWriteCommand<string>) => ics(command.payload, command.entityId),
+  etag: string | null = null,
 ) {
   const names: string[] = []
   const fail = (code: CalDavErrorCode) => ({
@@ -406,7 +436,7 @@ function scriptedWriter(
     writer,
     calendarUrl: () => CALENDAR,
     urlOf: (id) => objectUrl(CALENDAR, id),
-    etagOf: () => null,
+    etagOf: () => etag,
     toIcs,
     toEntity: () => {
       throw new Error("unused")
@@ -474,6 +504,77 @@ describe("a writer that does not check anything itself", () => {
       "k",
     ).catch((caught) => caught)
     expect(transport.classify(error).kind).toBe("rejected")
+  })
+
+  it("reports version on a refused update whose follow-up read finds no object", async () => {
+    const reads: string[] = []
+    const { transport } = scriptedWriter(
+      {
+        updateObject: () =>
+          Promise.resolve({
+            success: false as const,
+            output: null,
+            error: { code: CalDavErrorCode.Conflict, message: "scripted" },
+          }),
+        getObject: (url) => {
+          reads.push(String(url))
+          return Promise.resolve({
+            success: false as const,
+            output: null,
+            error: { code: CalDavErrorCode.NotFound, message: "scripted" },
+          })
+        },
+      },
+      undefined,
+      `"1"`,
+    )
+    const error = await transport.send(
+      { kind: "update", entityId: "e1", payload: "x", baseVersion: 1 },
+      "k",
+    ).catch((caught) => caught)
+    expect(transport.classify(error)).toEqual({ kind: "version" })
+    expect(reads).toEqual([`${CALENDAR}e1.ics`])
+  })
+
+  it("reads a refused update whose follow-up read failed as unreachable", async () => {
+    const { transport } = scriptedWriter(
+      {
+        updateObject: () =>
+          Promise.resolve({
+            success: false as const,
+            output: null,
+            error: { code: CalDavErrorCode.Conflict, message: "scripted" },
+          }),
+      },
+      undefined,
+      `"1"`,
+    )
+    const error = await transport.send(
+      { kind: "update", entityId: "e1", payload: "x", baseVersion: 1 },
+      "k",
+    ).catch((caught) => caught)
+    expect(transport.classify(error)).toEqual({ kind: "unreachable" })
+  })
+
+  it("does not read the object back after an update refused for another reason", async () => {
+    const { transport } = scriptedWriter(
+      {
+        updateObject: () =>
+          Promise.resolve({
+            success: false as const,
+            output: null,
+            error: { code: CalDavErrorCode.NotFound, message: "scripted" },
+          }),
+        getObject: () => Promise.reject(new Error("must not be called")),
+      },
+      undefined,
+      `"1"`,
+    )
+    const error = await transport.send(
+      { kind: "update", entityId: "e1", payload: "x", baseVersion: 1 },
+      "k",
+    ).catch((caught) => caught)
+    expect(transport.classify(error)).toEqual({ kind: "not-found" })
   })
 
   it("reads a repeated create whose follow-up read lost the connection as unreachable", async () => {
