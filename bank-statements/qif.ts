@@ -10,6 +10,7 @@ import {
   parseAmount,
 } from "@spy4x/platform/universal/money-core"
 import { type DatePattern, detectDatePatterns, parseDateWithPattern } from "@spy4x/time/date"
+import { differentReadings } from "./date-readings.ts"
 import {
   checkRowCount,
   checkTextSize,
@@ -153,17 +154,6 @@ export function parseQif(
   return rivals.length > 1
     ? { format: "qif", rows, rowErrors, datePatterns: rivals }
     : { format: "qif", rows, rowErrors }
-}
-
-/** The first of `patterns` for each different way they read all of `dates`, in their order. */
-function differentReadings(dates: string[], patterns: DatePattern[]): DatePattern[] {
-  const readings = new Set<string>()
-  return patterns.filter((pattern) => {
-    const reading = JSON.stringify(dates.map((date) => parseDateWithPattern(date, pattern)))
-    if (readings.has(reading)) return false
-    readings.add(reading)
-    return true
-  })
 }
 
 /** A QIF date with `'` (`1/15'26`) read as `/` and padding spaces (`1/ 5/26`) dropped. */
