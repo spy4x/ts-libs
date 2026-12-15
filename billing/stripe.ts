@@ -163,6 +163,7 @@ const checkoutRequestSchema = type({
   "trialDays?": "number.integer > 0",
   "trialWithoutPaymentMethod?": "boolean",
   "allowPromotionCodes?": "boolean",
+  "automaticTax?": "boolean",
   "idempotencyKey?": "0 < string <= 255",
 })
 
@@ -469,6 +470,15 @@ const checkoutForm = (request: CheckoutRequest, priceId: string): URLSearchParam
     form.set("subscription_data[trial_settings][end_behavior][missing_payment_method]", "cancel")
   }
   if (request.allowPromotionCodes === true) form.set("allow_promotion_codes", "true")
+  if (request.automaticTax === true) {
+    form.set("automatic_tax[enabled]", "true")
+    form.set("billing_address_collection", "required")
+    form.set("tax_id_collection[enabled]", "true")
+    if (request.customerId !== undefined) {
+      form.set("customer_update[address]", "auto")
+      form.set("customer_update[name]", "auto")
+    }
+  }
   return form
 }
 

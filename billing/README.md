@@ -62,6 +62,14 @@ Pass `allowPromotionCodes: true` to `createCheckout` and Stripe Checkout shows a
 the codes and their limits (first-time customers only, how many, until when) in Stripe's dashboard,
 under Product catalog, Coupons.
 
+## Tax
+
+Pass `automaticTax: true` to `createCheckout` and Stripe Tax adds the tax from the buyer's address,
+on the checkout and on renewals. Checkout then always asks for the billing address and lets a
+business enter its VAT number. With `customerId`, the address and name typed at checkout replace the
+customer's saved ones. Set up Stripe Tax and your tax registrations in Stripe's dashboard first;
+registering and filing stay yours.
+
 ## Re-read on webhook
 
 Stripe delivers events out of order, `occurredAt` is per second and no ordering, and a delivery

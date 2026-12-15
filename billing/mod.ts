@@ -165,6 +165,9 @@
  *   arrives as `SubscriptionCanceled`.
  * - **Promotion codes.** With `allowPromotionCodes`, checkout shows a code field
  *   (`allow_promotion_codes=true`). The codes and their limits are created in Stripe's dashboard.
+ * - **Tax.** With `automaticTax`, Stripe Tax calculates the tax (`automatic_tax[enabled]=true`),
+ *   checkout always asks for the billing address and accepts a tax ID. With `customerId`, it saves
+ *   the typed address and name onto the customer (`customer_update[address]=auto`, `[name]=auto`).
  * - **API version.** Requests send `STRIPE_API_VERSION` (`2026-09-30.endive`). A webhook payload
  *   follows the webhook endpoint's version, so the endpoint must be on the same major release (any
  *   `….endive` version). The dashboard offers only the default or the latest version; for an older
@@ -199,7 +202,9 @@
  * ## Out of scope
  *
  * - **Storage.** The app owns its database and records what an event or `readSubscription` says.
- * - **Tax and invoices.** The provider calculates tax and its portal shows invoices.
+ * - **Tax and invoices.** The provider calculates tax when `automaticTax` is on, and its portal
+ *   shows invoices. Tax registrations and filings are the seller's: Stripe Tax must be set up with
+ *   registrations in the seller's Stripe dashboard.
  *
  * @module
  */
