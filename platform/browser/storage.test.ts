@@ -184,6 +184,17 @@ describe("makeStorage with a schema", () => {
     expect(store.get()).toEqual({ status: "ok", value: { settings: { a: 1 } } })
   })
 
+  it("keeps a key the schema deletes out of storage", () => {
+    const schema = type({ name: "string", savedAt: "string.date.iso.parse" })
+      .onUndeclaredKey("delete")
+    const storage = memoryStorage()
+    const store = makeStorage(storage, "user", { schema })
+    const savedAt = new Date("2026-12-15T10:00:00.000Z")
+    const user = { name: "Ada", savedAt, token: "secret" }
+    expect(store.set(user)).toEqual({ status: "ok", value: { name: "Ada", savedAt } })
+    expect(storage.getItem("user")).toBe(`{"name":"Ada","savedAt":"2026-12-15T10:00:00.000Z"}`)
+  })
+
   it("refuses a value a transforming schema refuses, and keeps the old one", () => {
     const rejections: string[] = []
     const schema = type({ savedAt: "string.date.iso.parse" })
