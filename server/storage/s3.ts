@@ -845,22 +845,30 @@ export class S3Storage implements FileStorage {
    * The start of an error body for a message: whitespace collapsed, every `X-Amz-*` query
    * parameter's value, the signing fields of an S3 error and each configured credential replaced
    * by `<REDACTED>`, so a body that echoes the presigned URL or the keys cannot carry them into a
-   * log. A parameter counts with its `=` written raw, percent-encoded (`%3D`, `%3d`) or as an
-   * HTML character reference (`&#61;`, `&#x3d;`), as a proxy page that quotes the URL writes it.
+   * log. A parameter, and the `Signature` of an echoed `Authorization` header, counts with its `=`
+   * written raw, percent-encoded once or twice (`%3D`, `%253d`) or as an HTML character reference
+   * (`&#61;`, `&#x3d;`, `&equals;`), as a proxy page that quotes the URL writes it. A signing
+   * field counts with its tags HTML-escaped too, and a credential with its percent escapes in any
+   * mix of cases.
    */
   private excerpt(body: string): string {
     // Masked before the cut, so a secret split by the length cap cannot leave a readable half.
     let text = body.replace(/\s+/g, " ").trim()
-      .replace(/(X-Amz-[A-Za-z-]+(?:=|%3D|&#0*61;|&#x0*3D;))[^&\s"'<>]*/gi, "$1<REDACTED>")
+      .replace(SIGNED_PARAMETERS, "$1<REDACTED>")
       .replace(SIGNING_FIELDS, "$1<REDACTED>")
+      .replace(ESCAPED_SIGNING_FIELDS, "$1<REDACTED>")
     const { accessKeyId, secretAccessKey, sessionToken } = this.config
     for (const secret of [accessKeyId, secretAccessKey, sessionToken]) {
       if (secret === undefined || secret === "") continue
-      // A secret echoed from a URL arrives percent-encoded (`/` and `+` in a secret key), with
-      // its hex digits in either case.
-      const encoded = encodeURIComponent(secret)
-      const lower = encoded.replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase())
-      for (const form of [secret, encoded, lower]) text = text.replaceAll(form, "<REDACTED>")
+      // A secret echoed from a URL arrives percent-encoded (`/` and `+` in a secret key), each
+      // escape's hex digits in either case.
+      const encoded = escapeRegExp(encodeURIComponent(secret))
+        .replace(
+          /%([0-9A-F])([0-9A-F])/g,
+          (_, high: string, low: string) =>
+            `%[${high}${high.toLowerCase()}][${low}${low.toLowerCase()}]`,
+        )
+      text = text.replaceAll(secret, "<REDACTED>").replace(new RegExp(encoded, "g"), "<REDACTED>")
     }
     return text
   }
@@ -891,6 +899,27 @@ export class S3Storage implements FileStorage {
 /** The fields of an S3 signature error that echo what was signed, with the opening tag kept. */
 const SIGNING_FIELDS =
   /(<(?:StringToSign|StringToSignBytes|SignatureProvided|CanonicalRequest|CanonicalRequestBytes|AWSAccessKeyId)>)[^<]*/gi
+
+/**
+ * An `X-Amz-*` query parameter or an `Authorization` header's `Signature`, with its `=` raw,
+ * percent-encoded once or twice, or a character reference. The value runs to the next `&`, `,`,
+ * quote, space or tag.
+ */
+const SIGNED_PARAMETERS =
+  /((?:X-Amz-[A-Za-z-]+|\bSignature)(?:=|%3D|%253D|&#0*61;|&#x0*3D;|&equals;))[^&\s"'<>,]*/gi
+
+/**
+ * The signing fields of {@link SIGNING_FIELDS} quoted with their tags HTML-escaped, as a proxy
+ * page shows the store's XML. The value runs to the next escaped or raw `<`, so an `&amp;` inside
+ * it does not end the mask early.
+ */
+const ESCAPED_SIGNING_FIELDS =
+  /((?:&lt;|&#0*60;|&#x0*3c;)(?:StringToSign|StringToSignBytes|SignatureProvided|CanonicalRequest|CanonicalRequestBytes|AWSAccessKeyId)(?:&gt;|&#0*62;|&#x0*3e;))(?:[^<&]|&(?!lt;|#0*60;|#x0*3c;))*/gi
+
+/** `text` with every character a regular expression treats as syntax escaped. */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
 
 /** Whether `body` is an S3 `<Error>` document, with or without attributes on its root. */
 function isS3Error(body: string): boolean {

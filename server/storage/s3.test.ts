@@ -718,6 +718,32 @@ describe("S3Storage failure messages", () => {
     }
   })
 
+  it("mask signatures a proxy page encodes twice, escapes or quotes from the header", async () => {
+    const mixedSecret = encodeURIComponent(CREDENTIALS.secretAccessKey)
+      .replace(`%2F`, `%2f`)
+    const forms = [
+      `X-Amz-Signature%253Dsig-double-upper`,
+      `X-Amz-Signature%253dsig-double-lower`,
+      `X-Amz-Signature&equals;sig-named-ref`,
+      `Authorization: AWS4-HMAC-SHA256 Credential=x/y, SignedHeaders=host, Signature=sig-header`,
+      `Signature%3Dsig-header-pct`,
+      `&lt;SignatureProvided&gt;sig-escaped&lt;/SignatureProvided&gt;`,
+      `&lt;CanonicalRequest&gt;GET /a sig-amp&amp;sig-amp-tail&lt;/CanonicalRequest&gt;`,
+      `&#60;StringToSign&#62;sig-numeric-ref&#60;/StringToSign&#62;`,
+      `secret ${mixedSecret}`,
+    ]
+    for (const form of forms) {
+      const { fetch } = fakeFetch(() => new Response(`proxy error ${form} end`, { status: 400 }))
+      const error = await assertRejects(
+        () => garage(fetch).delete(`uploads`, `a.png`),
+        StorageError,
+      )
+      assert(!/sig-|wJalr/.test(error.message), `${form} leaked: ${error.message}`)
+      assert(error.message.includes(`<REDACTED>`), error.message)
+      assert(error.message.endsWith(` end`), error.message)
+    }
+  })
+
   it("mask the signing fields of an S3 error that reaches the excerpt unrecognised", async () => {
     // A proxy page that quotes the store's XML without its `<Error>` root.
     const body = `upstream said <StringToSign>AWS4-HMAC-SHA256 secret-scope</StringToSign>` +
