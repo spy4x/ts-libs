@@ -1,6 +1,6 @@
 # `@spy4x/net`
 
-Outbound-request primitives for Deno: a URL shape normaliser, an SSRF guard, a
+Outbound-request primitives for Deno, Node and Bun: a URL shape normaliser, an SSRF guard, a
 redirect-safe `fetch`, and bounded body readers. Plus an IP address parser and a
 CIDR range check, for deciding which proxy to believe about a client's address,
 and a check for a "go here next" path, so a link cannot redirect off the site.
@@ -15,8 +15,9 @@ or any npm package, and nothing here ever will without a stated reason.
 deno add jsr:@spy4x/net
 ```
 
-Runs on: server, with `./redirect-path`, `./url-shape` and `./user-agent` also in a browser
-bundle.
+Runs on: shared, split by entry point. `./bounded-body`, `./ip`, `./redirect-path`, `./url-shape`
+and `./user-agent` run on a server and in a browser. `./dns`, `./url-policy`, `./safe-fetch` and
+the root entry point, which re-exports them, look up DNS and need a server.
 
 ## Time limits on a body read
 

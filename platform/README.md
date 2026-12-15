@@ -1,6 +1,7 @@
 # `@spy4x/platform`
 
-Universal, server and browser helpers. No framework, no domain types, no validator.
+Universal, server and browser helpers. Validation uses arktype, and `./rate-limit/hono` and
+`./request-info` take Hono types.
 
 ```bash
 deno add jsr:@spy4x/platform
