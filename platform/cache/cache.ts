@@ -48,7 +48,8 @@ export interface CacheWrapOptions {
   /**
    * Cache a falsy `fn()` result (`0`, `""`, `false`, `null`). Defaults to `false`: a falsy result
    * is recomputed on every call, which is the right default when falsy usually means "nothing
-   * found yet" and the wrong one when `0` is itself a valid answer worth caching.
+   * found yet" and the wrong one when `0` is itself a valid answer worth caching. `undefined`, and
+   * anything else `JSON.stringify` cannot encode, is never stored and reads as a miss.
    */
   shouldSaveFalsy?: boolean
 }
@@ -57,7 +58,10 @@ export interface CacheWrapOptions {
 export interface ICacheService {
   /** Parsed cached value for `key`, or `null` when absent. */
   get<T>(key: string): Promise<T | null>
-  /** JSON-encode `value` and store it under `key` for `ttlSec` seconds. */
+  /**
+   * JSON-encode `value` and store it under `key` for `ttlSec` seconds. `undefined` (or anything
+   * `JSON.stringify` cannot encode) deletes `key` instead.
+   */
   set<T>(key: string, value: T, ttlSec: number): Promise<void>
   /** Remove `key`. */
   delete(key: string): Promise<void>
@@ -170,7 +174,10 @@ export class CacheService implements ICacheService {
    */
   async set<T>(key: string, value: T, ttlSec: number): Promise<void> {
     this.invalidate(key)
-    await this.storage.set(key, JSON.stringify(value), normalizeTtlSeconds(ttlSec))
+    const raw = JSON.stringify(value)
+    const ttl = normalizeTtlSeconds(ttlSec)
+    // `JSON.stringify` gives `undefined` for `undefined`, functions and symbols: nothing to store.
+    await (raw === undefined ? this.storage.del(key) : this.storage.set(key, raw, ttl))
   }
 
   async delete(key: string): Promise<void> {
@@ -256,8 +263,9 @@ export class CacheService implements ICacheService {
       const value = await fn()
       // Writes storage directly, not through `this.set`, which would invalidate this very call.
       const current = state.generation === generation
-      if (current && (value || options.shouldSaveFalsy)) {
-        await this.storage.set(key, JSON.stringify(value), normalizeTtlSeconds(ttlSec))
+      const raw = JSON.stringify(value)
+      if (current && raw !== undefined && (value || options.shouldSaveFalsy)) {
+        await this.storage.set(key, raw, normalizeTtlSeconds(ttlSec))
       }
       return value
     }
