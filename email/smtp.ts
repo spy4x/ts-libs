@@ -594,7 +594,6 @@ function describeError(error: unknown): string {
   return String(error)
 }
 
-/** Reject a configuration value the transport cannot use. */
 /** The most milliseconds a timer holds; Node fires a larger delay after 1 ms. */
 const MAX_TIMER_MS = 2 ** 31 - 1
 
@@ -611,6 +610,7 @@ function timeout(value: number | undefined, name: string, fallback: number): num
   return value
 }
 
+/** Reject a configuration value the transport cannot use. */
 function requireSetting(value: string, name: string): void {
   if (typeof value !== "string" || value.trim() === "") {
     throw new TypeError(`SmtpOptions.${name} is required`)
