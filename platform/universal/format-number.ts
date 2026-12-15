@@ -16,11 +16,9 @@
  * Halfway values are resolved by the *decimal* representation of `value`, which is what a reader
  * means by "round" — `round(1.005, 2)` is `1.01`, where `Math.round(1.005 * 100) / 100` is `1`.
  *
- * Known limitation, pinned by a test: a negative halfway value can still under-round, because the
- * binary value of e.g. `-1.005` sits slightly closer to zero than the decimal `-1.005`, so
- * `round(-1.005, 2)` is `-1` rather than `-1.01`. Correcting that needs an epsilon whose size is
- * magnitude-dependent, which trades a visible, testable limitation for an invisible one. Display
- * only — never use this for money or for a stored value.
+ * A negative halfway value rounds towards zero, as `Math.round` does: `round(-2.5)` is `-2` while
+ * `round(2.5)` is `3`, and `round(-1.005, 2)` is `-1` while `round(1.005, 2)` is `1.01`. A test
+ * pins this. Display only — never use this for money or for a stored value.
  *
  * Non-finite input is passed through unchanged, so a caller can render it deliberately rather than
  * receive a `NaN` from a rounding call.
