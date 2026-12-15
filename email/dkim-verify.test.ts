@@ -2003,6 +2003,14 @@ describe("parseDkimSignature", () => {
     assertEquals(parsed.identity, "@example.com")
   })
 
+  it("accepts an underscore in a tag name, as the tag-name grammar allows", () => {
+    // RFC 6376 section 3.2: tag-name = ALPHA *ALNUMPUNC, and ALNUMPUNC includes "_".
+    const parsed = parseDkimSignature(
+      "v=1; a=rsa-sha256; d=example.com; s=sel; h=from; bh=abc; b=xxx; x_y=1",
+    )
+    assertEquals(parsed.selector, "sel")
+  })
+
   it("rejects a signature with no b= tag", () => {
     assertThrows(
       () =>

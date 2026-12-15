@@ -166,6 +166,41 @@ Deno.test("passes the optional timeouts and EHLO name through", async () => {
   assertEquals(recorded.configs[0].socketTimeout, 7000)
 })
 
+Deno.test("bounds every timeout by default, well under nodemailer's minutes", async () => {
+  const { sender, recorded } = makeSender()
+  await sender.send(MESSAGE)
+
+  assertEquals(recorded.configs[0].connectionTimeout, 10_000)
+  assertEquals(recorded.configs[0].greetingTimeout, 10_000)
+  assertEquals(recorded.configs[0].socketTimeout, 60_000)
+})
+
+Deno.test("refuses a timeout that is not a positive number a timer can hold", () => {
+  const keys = [`connectionTimeoutMs`, `greetingTimeoutMs`, `socketTimeoutMs`] as const
+  const values = [-1, 0, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31]
+  for (const key of keys) {
+    for (const value of values) {
+      assertThrows(
+        () =>
+          createSmtpSender(
+            { ...BASE_OPTIONS, [key]: value },
+            recorder({ configs: [], messages: [] }),
+          ),
+        RangeError,
+        `SmtpOptions.${key} must be`,
+      )
+    }
+  }
+})
+
+Deno.test("accepts the largest timeout a timer can hold", async () => {
+  const { sender, recorded } = makeSender({ socketTimeoutMs: 2 ** 31 - 1, greetingTimeoutMs: 1 })
+  await sender.send(MESSAGE)
+
+  assertEquals(recorded.configs[0].socketTimeout, 2 ** 31 - 1)
+  assertEquals(recorded.configs[0].greetingTimeout, 1)
+})
+
 // ---------- no module-scope state ----------
 
 Deno.test("creates no transport until the first send", () => {
@@ -482,9 +517,9 @@ Deno.test("redacts a user:pass connection string echoed by the transport", async
 /**
  * The AUTH PLAIN payload nodemailer actually sends, which AUTH LOGIN never showed.
  *
- * `nodemailer@10.0.10 dist/esm/smtp-connection/index.js:1301-1306` offers PLAIN
- * before LOGIN, `:422` selects `_supportedAuth[0] || 'PLAIN'`, and `:520-525`
- * builds the payload as `base64("\0" + user + "\0" + pass)`. Because base64 groups
+ * nodemailer's `smtp-connection` offers PLAIN before LOGIN, picks the first
+ * mechanism it can run or falls back to `'PLAIN'`, and builds the payload as
+ * `base64("\0" + user + "\0" + pass)`. Because base64 groups
  * by three bytes, `base64(pass)` — the only form this module originally covered —
  * is a substring of that blob only when `len(user) ≡ 1 (mod 3)`.
  */
