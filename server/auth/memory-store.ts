@@ -145,6 +145,17 @@ export class MemoryAuthStore implements AuthStore {
     })
   }
 
+  replaceKeySecret(keyId: number, expected: string, secret: string): Promise<boolean> {
+    return settle(() => {
+      checkSecret(secret)
+      const key = isStoreId(keyId) ? this.#keys.get(keyId) : undefined
+      if (!key || key.secret !== expected) return false
+      key.secret = secret
+      key.updatedAt = this.#now()
+      return true
+    })
+  }
+
   deleteKey(userId: number, keyId: number): Promise<boolean> {
     return settle(() => {
       const key = isStoreId(keyId) ? this.#keys.get(keyId) : undefined

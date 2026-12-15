@@ -300,10 +300,10 @@ export function expectRowShape(context: string, row: unknown, expectedLength: nu
  * Applies migrations to Postgres, one transaction per migration.
  *
  * `applyWithoutTransaction` exists because a `CREATE INDEX CONCURRENTLY` cannot
- * run inside a transaction block; it runs the script and records it as two
- * statements, which is why a failing no-transaction migration can be recorded as
- * applied without having finished. Suffix the file `.no_transaction.sql` only when
- * the statement genuinely requires it.
+ * run inside a transaction block; it runs the script first and records it second, as two
+ * statements. When the script succeeds but the record fails, the migration has run with no
+ * history row, and the next start runs it again. Keep such a file to one statement, and suffix
+ * it `.no_transaction.sql` only when the statement genuinely requires it.
  *
  * **One run at a time per instance.** {@link withLock} pins a connection and points this
  * instance's statements at it for the length of the run, so a second run started on the

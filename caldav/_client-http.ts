@@ -359,7 +359,10 @@ export async function report(settings: Settings, call: Call, url: URL, body: str
   return { reply, responses: multistatus(expectStatus(reply, [207]), settings.maxBytes) }
 }
 
-/** Validate an etag before it is sent: present, and sendable as a header exactly as given. */
+/**
+ * Validate an etag before it is sent as `If-Match`: present, one quoted entity tag, and sendable as
+ * a header. Returns it with a leading `W/` dropped.
+ */
 export function requireEtag(etag: unknown): string {
   if (typeof etag !== "string" || etag.trim() === "") {
     fail(CalDavErrorCode.InvalidArgument, "an etag is required; read the object first")
@@ -374,7 +377,9 @@ export function requireEtag(etag: unknown): string {
   } catch {
     fail(CalDavErrorCode.InvalidArgument, "the etag cannot be sent as a header")
   }
-  return etag
+  // A compressing proxy weakens the server's etag, and `If-Match` compares strongly (RFC 9110
+  // §13.1.1): with its `W/` it never matches, so every update and delete would answer 412.
+  return etag.startsWith("W/") ? etag.slice(2) : etag
 }
 
 export function requireIcs(ics: unknown): string {
