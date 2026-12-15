@@ -15,13 +15,8 @@ import {
   systemTimerPort,
   timeAgo,
   TimeFormatter,
-  type TimerPort,
 } from "./time.ts"
 import { systemClock as rateLimitSystemClock } from "../rate-limit/memory.ts"
-import {
-  systemTimerPort as saverSystemTimerPort,
-  type TimerPort as SaverTimerPort,
-} from "../server/throttled-saver.ts"
 
 /** Clock frozen at 2024-03-12T14:30:00Z, so every assertion is host-zone and wall-clock free. */
 function fixedClock(iso: string): Clock {
@@ -259,16 +254,6 @@ describe("systemTimerPort", () => {
     systemTimerPort.clear(handle)
     time.tick(100)
     expect(calls).toBe(0)
-  })
-})
-
-describe("TimerPort", () => {
-  it("is the same type and value as throttled-saver's deprecated exports", () => {
-    type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true
-      : false
-    const same: Equal<TimerPort, SaverTimerPort> = true
-    expect(same).toBe(true)
-    expect(saverSystemTimerPort).toBe(systemTimerPort)
   })
 })
 
