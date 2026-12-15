@@ -182,7 +182,7 @@ describe("serve on Bun", () => {
     assertEquals(bun.stops(), 1)
   })
 
-  it("closes open sockets with 1001 on shutdown and stops without dropping connections", async () => {
+  it("closes open sockets with 1001 on shutdown and stops without dropping any", async () => {
     const bun = fakeBun()
     let socket: BridgedSocket | undefined
     const server = await serveOver(bun.host)((request) => {
@@ -640,7 +640,7 @@ describe("serve on Node", () => {
     assertEquals(outcome, "left alone")
   })
 
-  it("closes the connection a response leaves idle during shutdown, not keeping it alive", async () => {
+  it("closes a connection a response leaves idle during shutdown, not keeping it", async () => {
     let closeServer = () => {}
     const node = fakeNode(new Promise((resolve) => closeServer = resolve))
     let answer = (_response: Response) => {}
