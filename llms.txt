@@ -1,9 +1,9 @@
-# ts-libs 1.144.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.145.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.144.0 after the package>, e.g. jsr:@spy4x/net@1.144.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.145.0 after the package>, e.g. jsr:@spy4x/net@1.145.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -2446,6 +2446,24 @@ startOfMonth	function	@spy4x/time/date	First day of the month `date` falls in.
 startOfQuarter	function	@spy4x/time/date	First day of the calendar quarter `date` falls in.
 startOfWeek	function	@spy4x/time/date	First day of the week `date` falls in: the Monday, or whichever day the week opens on.
 startOfYear	function	@spy4x/time/date	First day of the calendar year `date` falls in.
+@spy4x/time/date-range	module	@spy4x/time/date-range	Named date ranges such as "last 7 days" or "this quarter", resolved in a time zone.
+DateRangePreset	type	@spy4x/time/date-range	Every named calendar range a preset menu can offer, such as `"today"` or `"last-30-days"`, plus `"custom"`; rangeForPreset turns one into from/to days.
+DateTimeOccurrences	interface	@spy4x/time/date-range	The occurrence chosen for each end of a range; an end left out means `"earlier"`.
+DateTimeRange	interface	@spy4x/time/date-range	Inclusive wall-clock range, minute precision, in the caller's zone.
+ExactDateTimeRange	interface	@spy4x/time/date-range	A DateTimeRange that always carries the exact instant behind each end, so a caller never has to guess which of a repeated hour a wall-clock string meant.
+ResolvedDateTime	interface	@spy4x/time/date-range	What resolveDateTime found for one wall-clock value in one zone.
+TimeRangePreset	type	@spy4x/time/date-range	The named ranges shorter than a day, `"last-hour"` and `"last-24-hours"`, which rangeForTimePreset turns into a range with times of day, not calendar days.
+WallClockOccurrence	type	@spy4x/time/date-range	Which of the two instants a repeated wall-clock time names: before or after the clocks go back.
+dateRangePresets	constant	@spy4x/time/date-range	Canonical presentation order: single days and rolling day counts, then the last 12 months, then calendar periods from the shortest (weeks) to the longest, then custom.
+exactDateTimeRange	function	@spy4x/time/date-range	A wall-clock range resolved to the exact instants it means in `timeZone`.
+isValidDateTimeRange	function	@spy4x/time/date-range	Whether a DateTimeRange is two well-formed wall-clock values, in order — not necessarily two real ones: nothing here checks whether a named local time actually occurs in any zone, since this function is not handed one.
+occurrenceOf	function	@spy4x/time/date-range	Which pass of its wall clock an instant is: `"later"` when `value` is a repeated time in `timeZone` and `instant` is its second occurrence, `"earlier"` otherwise — including when either argument cannot be resolved.
+presetForRange	function	@spy4x/time/date-range	The first preset whose range equals `range`, or `undefined` when none does.
+presetForTimeRange	function	@spy4x/time/date-range	The first sub-day preset whose range equals `range`, or `undefined` when none does — the TimeRangePreset counterpart of presetForRange.
+rangeForPreset	function	@spy4x/time/date-range	The inclusive range a preset describes.
+rangeForTimePreset	function	@spy4x/time/date-range	The inclusive wall-clock range a sub-day preset describes, minute precision.
+resolveDateTime	function	@spy4x/time/date-range	Whether a `YYYY-MM-DDTHH:mm` wall-clock value happens once, never or twice in `timeZone`, with the instants behind it — `resolveWallClock` from `@spy4x/time/tz`, taking this module's value shape and answering in its string instants.
+timeRangePresets	constant	@spy4x/time/date-range	Canonical presentation order — the TimeRangePreset counterpart of dateRangePresets.
 @spy4x/time/format	module	@spy4x/time/format	One set of formatters for a person's settings: their region format, their time zone and their 12- or 24-hour clock, each "automatic" (the device's own) when not set.
 DateInput	type	@spy4x/time/format	A value a formatter accepts: a `Date`, epoch milliseconds or a string `Date` can parse.
 DateLength	type	@spy4x/time/format	A date's length, as `Intl.DateTimeFormat`'s `dateStyle`: `17/10/2026` … `Saturday 17 October 2026`.
@@ -2669,4 +2687,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 f67c704528e9e364b547bd651524546e6879914a2ee8b4b4520e4911b834aee9
+# export surface: sha256 4279274ee31a7adb4aa595a7130372ac85160602466c96b80454a177ee77dac4
