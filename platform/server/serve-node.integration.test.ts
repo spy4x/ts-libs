@@ -15,13 +15,8 @@ const SILENT_HANDSHAKE = [
   ``,
 ].join("\r\n")
 
-/**
- * Calls `shutdown()` while a request is being handled, and returns the client's answer and how
- * long after it `shutdown()` resolved.
- */
-async function shutDownMidRequest(
-  host: ServeHost,
-): Promise<{ answer: unknown[]; lingered: number }> {
+/** Calls `shutdown()` while a request is being handled, and returns the client's answer. */
+async function shutDownMidRequest(host: ServeHost): Promise<unknown[]> {
   let port = 0
   let arrived = () => {}
   const handling = new Promise<void>((resolve) => arrived = resolve)
@@ -31,15 +26,11 @@ async function shutDownMidRequest(
     return new Response("done")
   }, { hostname: "127.0.0.1", port: 0, onListen: (addr) => port = addr.port })
   try {
-    let answeredAt = 0
-    const answer = fetch(`http://127.0.0.1:${port}/`).then(async (response) => {
-      const answer = [response.status, await response.text()]
-      answeredAt = Date.now()
-      return answer
-    })
+    const read = async (response: Response) => [response.status, await response.text()]
+    const answer = fetch(`http://127.0.0.1:${port}/`).then(read)
     await handling
     await server.shutdown()
-    return { answer: await answer, lingered: Date.now() - answeredAt }
+    return await answer
   } finally {
     await server.shutdown()
   }
@@ -47,18 +38,15 @@ async function shutDownMidRequest(
 
 describe("serve's shutdown, over a real connection", () => {
   it("answers a request still being handled in full, on Deno's branch", async () => {
-    const { answer } = await shutDownMidRequest({ Deno: currentServeHost().Deno })
+    const answer = await shutDownMidRequest({ Deno: currentServeHost().Deno })
 
     assertEquals(answer, [200, "done"])
   })
 
-  it("answers a request still being handled in full, then closes its connection, on Node's branch", async () => {
-    const host = { process: {}, loadNode: currentServeHost().loadNode }
-    const { answer, lingered } = await shutDownMidRequest(host)
+  it("answers a request still being handled in full, on Node's branch", async () => {
+    const answer = await shutDownMidRequest({ process: {}, loadNode: currentServeHost().loadNode })
 
     assertEquals(answer, [200, "done"])
-    // Node keeps an idle connection for 5 seconds; a loaded machine stays well under 2.
-    assert(lingered < 2000, `shutdown resolved ${lingered} ms after the answer`)
   })
 })
 

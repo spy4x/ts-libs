@@ -714,7 +714,7 @@ const NET = typeof Deno === "undefined" ||
 // timers it sets then must not be the `FakeTime` of a later test, which have no `unref`.
 describe("serve, over a real connection", () => {
   it({
-    name: "answers a request still being handled at shutdown in full",
+    name: "answers a request still being handled at shutdown in full, then stops without lingering",
     // Deno's unit tier has no net permission; `serve-node.integration.test.ts` runs this check
     // on Deno's branch and Node's there. `deno task test:runtimes` runs it on Node and Bun.
     ignore: !NET,
@@ -728,12 +728,21 @@ describe("serve, over a real connection", () => {
         return new Response("done")
       }, { hostname: "127.0.0.1", port: 0, onListen: (addr) => port = addr.port })
       try {
-        const read = async (response: Response) => [response.status, await response.text()]
-        const answer = fetch(`http://127.0.0.1:${port}/`).then(read)
+        let answeredAt = 0
+        const answer = fetch(`http://127.0.0.1:${port}/`).then(async (response) => {
+          const answer = [response.status, await response.text()]
+          answeredAt = Date.now()
+          return answer
+        })
         await handling
         await server.shutdown()
+        const stoppedAt = Date.now()
 
         assertEquals(await answer, [200, "done"])
+        const lingered = stoppedAt - answeredAt
+        // Node's keep-alive connection, left open, held a shutdown about 3 seconds past the
+        // answer; closed, it takes milliseconds, so 2 seconds is slack for a loaded machine.
+        assert(lingered < 2000, `shutdown resolved ${lingered} ms after the answer`)
       } finally {
         await server.shutdown()
       }
