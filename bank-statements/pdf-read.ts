@@ -79,9 +79,16 @@ export interface ExtractPdfLinesOptions {
   maxLines?: number
   /**
    * Most milliseconds the read may take, from opening the file to its last page. Past it the read
-   * stops and the file is refused as `"too-large"`. Default {@link DEFAULT_TIMEOUT_MS}, 10 seconds.
+   * stops and the file is refused as `"too-large"`. A finite number from 1 to 2^31 - 1, else the
+   * read rejects with a `RangeError`. Default {@link DEFAULT_TIMEOUT_MS}, 10 seconds.
    */
   timeoutMs?: number
+  /**
+   * The URL of a module worker script that is, or imports, `@spy4x/bank-statements/pdf-worker`.
+   * The read runs there and stops at `timeoutMs`, CPU work included. Give it when the app is
+   * bundled; run from source, `extractPdfLines` finds the entry by itself.
+   */
+  worker?: URL
 }
 
 /** Why {@link extractPdfLines} refused a file. */

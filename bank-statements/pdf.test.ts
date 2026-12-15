@@ -342,7 +342,37 @@ describe("extractPdfLines", () => {
     await sleep(1000)
     expect(cpuMs() - before).toBeLessThan(250)
   })
+
+  // A bundled app passes the URL of its own bundle of the worker entry, since `import.meta.url`
+  // there names the app's bundle, not `pdf.ts`.
+  it("reads in the worker module the caller names", async () => {
+    const statement = await bytes("statement.pdf")
+    const named = await extractPdfLines(statement, { worker: new URL("app-worker.ts", FIXTURES) })
+    expect(named.ok && named.value.length).toBe(2)
+    const missing = await extractPdfLines(statement, { worker: new URL("none.ts", FIXTURES) })
+    expect(missing).toEqual(refusedAsMalformed)
+  })
+
+  it("rejects a timeoutMs that is not a number from 1 to 2^31 - 1", async () => {
+    const statement = await bytes("statement.pdf")
+    for (const timeoutMs of [0, -1, Number.NaN, Infinity, 2 ** 31]) {
+      await expect(extractPdfLines(statement, { timeoutMs })).rejects.toThrow(RangeError)
+    }
+    expect((await extractPdfLines(statement, { timeoutMs: 2 ** 31 - 1 })).ok).toBe(true)
+  })
+
+  it("refuses, never throws, when its options cannot be sent to the worker", async () => {
+    const maxPages = (() => 50) as unknown as number
+    expect(await extractPdfLines(await bytes("statement.pdf"), { maxPages })).toEqual(
+      refusedAsMalformed,
+    )
+  })
 })
+
+const refusedAsMalformed = {
+  ok: false,
+  error: { code: "malformed", message: "This file is not a PDF that can be read." },
+}
 
 /** A fake one-page document that never answers at `where`, recording its cancels and destroys. */
 function hangingOpener(where: "open" | "getPage" | "stream") {
