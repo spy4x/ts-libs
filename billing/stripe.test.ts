@@ -1435,7 +1435,7 @@ describe("readLastPayment", () => {
 describe("readFirstPayment", () => {
   const CUSTOMER_ID = "cus_NffrFeUfNV2Hib"
   const listUrl = (startingAfter?: string) =>
-    `https://api.stripe.com/v1/invoices?customer=${CUSTOMER_ID}&status=paid&limit=10` +
+    `https://api.stripe.com/v1/invoices?customer=${CUSTOMER_ID}&status=paid&limit=100` +
     `&expand%5B%5D=data.payments${
       startingAfter === undefined ? "" : `&starting_after=${startingAfter}`
     }`
@@ -1577,7 +1577,7 @@ describe("readFirstPayment", () => {
       return json({ has_more: true, data: [paidInvoice(`in_${page}`, 2700, pi(`pi_${page}`))] })
     })
     const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
-    expect(!result.ok && result.error.code).toBe("invalid_request")
+    expect(!result.ok && result.error.code).toBe("provider_error")
     expect(calls.length).toBe(20)
   })
 
