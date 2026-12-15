@@ -102,8 +102,11 @@ services:
 # Unit first, integration second, which is the order issue #74 asks for: format, lint, types
 # and the unit suite fail in seconds, the integration tier takes a container start-up to fail.
 # The three integration steps share no state, so they start together once `check` is green
-# (#962). Once one step has `depends_on`, a step without it starts at once, so every step
-# after `check` names what it waits for.
+# (#962). Woodpecker runs the steps in stages: a step with no `depends_on` goes in the first
+# stage, a step goes in the stage after the last of its dependencies, and a stage starts only
+# when the whole stage before it has ended. So every step after `added-lines` names what it
+# waits for, and a slow or failing step in the first stage would hold back or skip `check`
+# (#1238).
 #
 # Every Deno step starts in a fresh container and downloads every dependency itself, and one
 # dropped connection fails it: tag build 2491 (v1.133.0) died in `integration-postgres-17` on
@@ -142,13 +145,15 @@ steps:
       - deno task check:cold install:frozen check publish:dry
 
   # The unit tier on Node and Bun (#1052): `deno task test:runtimes`, which `docs/testing.md`
-  # describes. It starts beside `check`, not after it. The Node image is the one spy4x/seed pins
-  # for its own runtimes step, and Deno and Bun come from their release zips, checked against the
-  # SHA-256 sums their releases publish, at the versions the `check` image and seed use. `unzip`
-  # comes with the pinned image (its `buildpack-deps` base), so nothing is installed unpinned. The
-  # run is cold, as in `check`, so a run that rewrites `deno.lock` fails.
+  # describes. It waits for `added-lines`, as `check` does, so the two share a stage: `check`
+  # starts without waiting for it and still reports when it fails (#1238). The Node image is the
+  # one spy4x/seed pins for its own runtimes step, and Deno and Bun come from their release zips,
+  # checked against the SHA-256 sums their releases publish, at the versions the `check` image and
+  # seed use. `unzip` comes with the pinned image (its `buildpack-deps` base), so nothing is
+  # installed unpinned. The run is cold, as in `check`, so a run that rewrites `deno.lock` fails.
   runtimes:
     image: docker.io/library/node:26.13.0-bookworm@sha256:fa52d1669505e29b58c042875b1d65c229e0787a3610fd52869b22b68e480853
+    depends_on: [added-lines]
     commands:
       - |
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/deno.zip https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-unknown-linux-gnu.zip
@@ -164,8 +169,10 @@ steps:
   # Fails when a workspace member does not exist on JSR yet (#914): `deno publish` then fails only
   # in the tag build, which is how v1.119.0 to v1.122.0 never reached JSR. Its own step so the
   # cause shows in the UI; `on-main` waits for it, so a tag never publishes with a package missing.
+  # It shares `check`'s stage for the same reason as `runtimes`.
   jsr-exists:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
+    depends_on: [added-lines]
     commands:
       - deno task install:retry
       - deno task jsr:exists

@@ -70,6 +70,18 @@ secret values before the badge was added (no token, password or connection strin
 credentials appears in the most recent push build or the most recent tag/publish build — see the
 PR that added this section for the exact commands run).
 
+**CI cancel setting.** Woodpecker's repository setting "Cancel previous pipelines" lives only in its
+UI and API, so it is written down here (#1238). It is set to cancel on `pull_request` only, never on
+`push`: the push pipeline on `main` is the first run of the merged tree, and two green PRs can break
+`main` together, which shows only when that pipeline finishes. A token with admin rights on the
+repository applies it:
+
+```sh
+curl -fsS -X PATCH -H "Authorization: Bearer <token>" -H 'Content-Type: application/json' \
+  --data '{"cancel_previous_pipeline_events":["pull_request"]}' \
+  https://ci.antonshubin.com/api/repos/10
+```
+
 **JSR package metadata** (description, linked GitHub repository, runtime-compatibility flags) is
 config, not something clicked in the JSR UI: it lives in `infra/jsr-metadata.json` and is applied by
 `deno task jsr:metadata`, which calls JSR's package API (`PATCH
