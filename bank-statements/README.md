@@ -67,9 +67,15 @@ read stops one row past `maxRows`, and that extra row refuses the file.
 A PDF is checked against `maxBytes` before pdf.js opens it, and against `maxPages` (50) before any
 page's text is read. Its text is capped at `maxCharacters` (1,000,000) as each page streams in, so
 a small compressed file cannot inflate into hundreds of megabytes of words, and its lines at
-`maxLines`. pdf.js loads with `isEvalSupported: false` and no fonts, and renders nothing. A scan without a text layer is refused as
-`"no-text-layer"` and a password-protected file as `"encrypted"`. A profile's line pattern is a list
-of typed tokens (`date`, `amount`, `text`, a literal), never a regular expression, because a
+`maxLines`. The whole read is capped at `timeoutMs` (10 seconds), so a small file whose page
+inflates into hundreds of megabytes of drawing commands is refused as `"too-large"` too. Where the
+runtime has `Worker` (Deno, Bun, browsers), the read runs in a module worker started on the
+`pdf` entry itself, which stops at the deadline and is then terminated, so the CPU work ends too;
+each read pays about 0.3 seconds to start it. On Node, which has no `Worker`, the read runs in the
+calling thread and a slow page is refused only once pdf.js finishes it. pdf.js loads with
+`isEvalSupported: false` and no fonts, and renders nothing. A scan without a text layer is refused
+as `"no-text-layer"` and a password-protected file as `"encrypted"`. A profile's line pattern is a
+list of typed tokens (`date`, `amount`, `text`, a literal), never a regular expression, because a
 profile can come from an AI reply.
 
 `inferProfile` sends a model only a masked sample: at most 20 lines, every digit turned into `9`
