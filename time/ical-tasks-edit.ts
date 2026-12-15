@@ -879,12 +879,10 @@ function fieldsOf(task: Task): TaskEdit {
     reminders: alarmsOfTask(task).flatMap((alarm): AlarmInput[] => {
       if (!alarm.trigger) return []
       if (!isEditable(alarm)) return [{ trigger: alarm.trigger }]
-      const reminder: AlarmInput = {
-        trigger: alarm.trigger,
-        action: alarm.action!.toUpperCase() as `DISPLAY` | `AUDIO`,
-      }
-      // An empty DESCRIPTION is no description, as in `editTask`.
-      if (alarm.description) reminder.description = alarm.description
+      const action = alarm.action!.toUpperCase() as `DISPLAY` | `AUDIO`
+      const reminder: AlarmInput = { trigger: alarm.trigger, action }
+      // An empty DESCRIPTION is no description, and only DISPLAY alarms carry one (`editTask`).
+      if (action === `DISPLAY` && alarm.description) reminder.description = alarm.description
       return [reminder]
     }),
   }

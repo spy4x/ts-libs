@@ -221,6 +221,19 @@ export interface CheckoutRequest {
    */
   allowPromotionCodes?: boolean
   /**
+   * Lets the provider calculate and charge tax from the customer's address. Default `false`: no
+   * tax is added.
+   *
+   * On Stripe it turns on Stripe Tax, which must be set up with tax registrations in the seller's
+   * dashboard. Checkout then always asks for the billing address and lets a business enter its tax
+   * ID. With {@link customerId}, Checkout may update that customer's address and name from what was
+   * typed at checkout, and uses the typed address for tax when the customer has none saved.
+   *
+   * @see https://docs.stripe.com/api/checkout/sessions/create
+   * @see https://docs.stripe.com/tax/checkout/tax-ids
+   */
+  automaticTax?: boolean
+  /**
    * Makes a retried call safe: the provider returns the first call's session instead of creating
    * a second one, as long as the retry comes within the provider's key window (24 hours on
    * Stripe). Use one key per intended checkout.
