@@ -452,7 +452,7 @@ describe("web push sender", () => {
       }
       const result = await withProperties(
         globalThis,
-        { setTimeout },
+        { setTimeout: setTimeout as typeof globalThis.setTimeout },
         () => sender.send(USER, MESSAGE),
       )
       expect(result.error).toBe("requestTimeoutMs must be a positive number of milliseconds")
