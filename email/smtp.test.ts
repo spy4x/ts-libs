@@ -482,9 +482,9 @@ Deno.test("redacts a user:pass connection string echoed by the transport", async
 /**
  * The AUTH PLAIN payload nodemailer actually sends, which AUTH LOGIN never showed.
  *
- * `nodemailer@10.0.10 dist/esm/smtp-connection/index.js:1301-1306` offers PLAIN
- * before LOGIN, `:422` selects `_supportedAuth[0] || 'PLAIN'`, and `:520-525`
- * builds the payload as `base64("\0" + user + "\0" + pass)`. Because base64 groups
+ * nodemailer's `smtp-connection` offers PLAIN before LOGIN, picks the first
+ * mechanism it can run or falls back to `'PLAIN'`, and builds the payload as
+ * `base64("\0" + user + "\0" + pass)`. Because base64 groups
  * by three bytes, `base64(pass)` — the only form this module originally covered —
  * is a substring of that blob only when `len(user) ≡ 1 (mod 3)`.
  */
