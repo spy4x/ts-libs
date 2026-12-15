@@ -85,7 +85,9 @@ export function parseToshl(text: string, options: AppExportOptions = {}): Parsed
     if (!expense.ok) return fail(`expense ${expense.error}`)
     const income = readMoney(cell("income amount"), currency)
     if (!income.ok) return fail(`income ${income.error}`)
-    const amount = Math.abs(income.value) - Math.abs(expense.value)
+    // An expense takes money out whatever its sign; an income keeps its own, so a negative one
+    // takes money out too.
+    const amount = income.value - Math.abs(expense.value)
 
     const description = cell("description")
     const item: HistoryItem = { line, date, description, tags: tagList(cell("tags")) }

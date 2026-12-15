@@ -142,7 +142,9 @@ const GUESS_LINES = 60
  * Build a candidate profile for a CSV file from the file alone, for a person to confirm: the
  * delimiter, the header line (the first line with as many columns as most lines), the date column
  * and pattern, the amount as a debit and credit pair or one signed column, the number format, and
- * the balance, payee, description and reference columns by their header names. `currency` is the
+ * the balance, payee, description and reference columns by their header names. A signed amount
+ * column is the first numeric one whose header names an amount, else the first numeric one; the
+ * reference and balance columns are never the amount. `currency` is the
  * account's, used when no column holds currency codes; `encoding` is set to `"utf-8"`, since the
  * text is already decoded. `null` when no header, date column or amount column is found.
  */
@@ -182,9 +184,10 @@ export function guessProfile(
   const dateColumn = header.findIndex((_, column) => detectDatePatterns(cells(column)).length > 0)
   if (dateColumn === -1) return null
   const balance = named(HEADER_WORDS.balance)
+  const reference = named(HEADER_WORDS.reference)
   const numeric = header.map((_, column) => column).filter((column) =>
-    column !== dateColumn && column !== balance && cells(column).some((cell) => cell !== "") &&
-    detectNumberFormat(cells(column)).length > 0
+    column !== dateColumn && column !== balance && column !== reference &&
+    cells(column).some((cell) => cell !== "") && detectNumberFormat(cells(column)).length > 0
   )
   const pair = numeric.findIndex((column, index) =>
     numeric[index + 1] === column + 1 &&
@@ -193,7 +196,7 @@ export function guessProfile(
   const amount: StatementProfile["amount"] | undefined = pair !== -1
     ? { debit: numeric[pair], credit: numeric[pair] + 1 }
     : numeric.length > 0
-    ? { column: numeric[0] }
+    ? { column: numeric.find((column) => HEADER_WORDS.amount.test(header[column])) ?? numeric[0] }
     : undefined
   if (!amount) return null
   const amountColumns = "column" in amount ? [amount.column] : [amount.debit, amount.credit]
@@ -223,7 +226,7 @@ export function guessProfile(
     currency: currencyColumn === -1 ? { code: currency } : { column: currencyColumn },
     payee: named(HEADER_WORDS.payee),
     description: named(HEADER_WORDS.description),
-    reference: named(HEADER_WORDS.reference),
+    reference,
     balance,
     fingerprint: { headers: header, columns, delimiter },
   }

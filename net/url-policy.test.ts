@@ -704,9 +704,15 @@ describe("isPublicIpv4", () => {
     }
   })
 
-  it("classifies an octet with a leading zero by its value", () => {
-    assertEquals(isPublicIpv4("010.0.0.1"), false)
-    assertEquals(isPublicIpv4("001.2.3.4"), true)
+  it("refuses an octet with a leading zero, which a URL parser reads as octal", () => {
+    // `new URL("http://012.0.0.1/")` connects to 10.0.0.1, so no reading of the
+    // written digits is safe to classify.
+    for (const addr of ["012.0.0.1", "001.2.3.4", "8.8.8.08", "1.02.3.4", "1.2.00.4"]) {
+      assertEquals(isPublicIpv4(addr), false, addr)
+      assertEquals(isPublicAddress(addr), false, addr)
+    }
+    assertEquals(isPublicIpv4("8.0.0.10"), true)
+    assertEquals(isPublicIpv4("0.0.0.0"), false)
   })
 
   it("rejects malformed and non-canonical spellings", () => {

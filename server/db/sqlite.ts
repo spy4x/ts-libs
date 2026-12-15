@@ -110,6 +110,13 @@ export interface OpenSqliteDbOptions {
   /** Apply to the connection. Defaults to `PRAGMA journal_mode = WAL`. */
   writeAheadLog?: boolean
   /**
+   * Milliseconds a statement waits for another connection's lock before it fails with
+   * "database is locked", applied as `PRAGMA busy_timeout`. A whole number, 0 or more;
+   * 0 is SQLite's own default and means no wait. Defaults to
+   * {@link DEFAULT_SQLITE_BUSY_TIMEOUT_MS}.
+   */
+  busyTimeoutMs?: number
+  /**
    * Milliseconds a statement on the returned handle waits for an open transaction.
    * Defaults to {@link DEFAULT_TRANSACTION_WAIT_MS}. See {@link SqliteDbOptions}.
    */
@@ -159,6 +166,15 @@ export type SqliteDelay = (milliseconds: number) => {
  * makes, against the silent corruption that having no bound at all replaced.
  */
 export const DEFAULT_TRANSACTION_WAIT_MS = 5_000
+
+/**
+ * How long {@link openSqliteDb}'s connection waits for another connection's lock.
+ *
+ * A backup, a replication tool or a migration in a second process takes the write lock
+ * for moments at a time. Five seconds turns those moments into a short wait instead of
+ * a failed write, and still fails a lock held by something stuck.
+ */
+export const DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 5_000
 
 /**
  * Thrown when a handle is used after the transaction it belongs to has ended.
@@ -486,8 +502,10 @@ export class SqliteDb {
    * at once and waits for it as long as the connection's `PRAGMA busy_timeout` allows.
    * A plain, deferred `BEGIN` that reads and then writes fails at the write with
    * "database is locked", without waiting, when another connection committed in
-   * between. The cost: a read-only transaction takes the write lock too. Set
-   * `busy_timeout` on every connection that writes; SQLite's default is 0, no wait.
+   * between. The cost: a read-only transaction takes the write lock too. How long it
+   * waits is {@link OpenSqliteDbOptions.busyTimeoutMs}, which {@link openSqliteDb}
+   * applies; a handle made from a driver directly waits only as long as its own
+   * `busy_timeout`, and SQLite's default is 0, no wait.
    *
    * `fn` is given a **scoped handle** over the same driver, and that handle is the only
    * way into the connection until the transaction ends. Two callers may therefore call
@@ -688,17 +706,26 @@ export function resolveSqlitePath(
 }
 
 /**
- * Open a connection, create its directory, and apply the two pragmas.
+ * Open a connection, create its directory, and apply the pragmas: `busy_timeout`,
+ * then `foreign_keys` and `journal_mode` unless they are opted out.
  *
- * Both pragmas are read back, and the open fails when either did not take. That is
- * not ceremony: `journal_mode` stays `memory` for an in-memory database, and a
- * foreign key that is not enforced is a constraint the schema claims and the runtime
- * ignores.
+ * `foreign_keys` and `journal_mode` are read back, and the open fails when either did
+ * not take. That is not ceremony: `journal_mode` stays `memory` for an in-memory
+ * database, and a foreign key that is not enforced is a constraint the schema claims
+ * and the runtime ignores. `busy_timeout` takes any whole number on every build, so it
+ * is not read back; it goes first, so switching to WAL waits for a lock too.
  *
  * A failed open closes the driver before rethrowing, so a driver that published a
  * half-open handle cannot be leaked.
+ *
+ * @throws {RangeError} when `busyTimeoutMs` is not a whole number of 0 or more,
+ * before the driver opens.
  */
 export async function openSqliteDb(options: OpenSqliteDbOptions): Promise<SqliteDb> {
+  const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_SQLITE_BUSY_TIMEOUT_MS
+  if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0) {
+    throw new RangeError(`busyTimeoutMs must be a whole number of 0 or more, got ${busyTimeoutMs}`)
+  }
   const path = resolveSqlitePath(options)
   await ensureDirectory(path, options.createDirectory ?? defaultCreateDirectory)
   const driver = await options.createDriver({ path })
@@ -707,6 +734,7 @@ export async function openSqliteDb(options: OpenSqliteDbOptions): Promise<Sqlite
       transactionWaitMs: options.transactionWaitMs,
       delay: options.delay,
     })
+    await db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`)
     if (options.foreignKeys ?? true) {
       await db.exec("PRAGMA foreign_keys = ON")
       if (!(await db.foreignKeysEnabled())) {
