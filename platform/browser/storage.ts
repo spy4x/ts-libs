@@ -129,9 +129,18 @@ export function makeStorage<T>(
         storage.setItem(key, JSON.stringify(value))
         return { status: "ok", value }
       }
-      const result = validate(options.schema, value)
+      // Validate what will be stored, as `get()` will read it: a schema that transforms its value
+      // (`string.date.iso.parse`) expects the stored shape, a string, not the `Date` it returns.
+      let raw: string | undefined
+      try {
+        raw = JSON.stringify(value)
+      } catch (error) {
+        return rejectWrite(error instanceof Error ? error.message : "value is not serialisable")
+      }
+      if (raw === undefined) return rejectWrite("value is not serialisable")
+      const result = validate(options.schema, JSON.parse(raw))
       if (result.error) return rejectWrite(result.error.description)
-      storage.setItem(key, JSON.stringify(result.data))
+      storage.setItem(key, raw)
       return { status: "ok", value: result.data as unknown as T }
     },
 
