@@ -127,6 +127,7 @@ describe("exportsFromDocJson", () => {
               name: "old",
               declarations: [overload("Old A.", "Use x"), overload("Old B.", "Use y")],
             },
+            { name: "reversed", declarations: [overload("Old.", "Use new"), overload("New.")] },
             { name: "undocumented", declarations: [{ kind: "function" }, overload("B.", "Use z")] },
           ],
         },
@@ -136,6 +137,7 @@ describe("exportsFromDocJson", () => {
       .toEqual([
         ["New form.", undefined],
         ["Deprecated: Use x. Old A.", true],
+        ["Old.", undefined],
         ["Deprecated: Use z. B.", true],
       ])
   })
