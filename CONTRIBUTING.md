@@ -32,12 +32,13 @@ they change only additively until 2.0.
 
 ## Tests
 
-Two tiers. `deno task test` is the unit tier: fakes only, no network, no Docker, and it is part of
+Three tiers. `deno task test` is the unit tier: fakes only, no network, no Docker, and it is part of
 `deno task check`. `deno task test:integration` is the integration tier: files named
 `*.integration.test.ts`, run against real Postgres, S3-compatible, mail, Redis and CalDAV servers,
 all started by `deno task services:up`. An integration test whose service is missing fails with the
-address and the command that starts it — it never skips. [docs/testing.md](docs/testing.md) has the
-details.
+address and the command that starts it — it never skips. `deno task test:vips` is the vips tier:
+files named `*.vips.test.ts`, run against the `vips` and `exiftool` programs.
+[docs/testing.md](docs/testing.md) has the details.
 
 ## Relationship to other repos
 
@@ -59,10 +60,6 @@ an exact version in its own manifest, so read the version there.
 - `spy4x/rostok` — imports `platform` and `server` in its CLI, and runs its env-age64 CLI for its encrypt and
   decrypt tasks.
 - `spy4x/dotfiles` — imports `platform`, `server` and `validation`.
-
-## Naming policy
-
-Three repos, not a monorepo. Publish pins exactly and commits lockfiles.
 
 ## Maintaining
 
@@ -87,13 +84,17 @@ curl -fsS -X PATCH -H "Authorization: Bearer <token>" -H 'Content-Type: applicat
 **JSR package metadata** (description, linked GitHub repository, runtime-compatibility flags) is
 config, not something clicked in the JSR UI: it lives in `infra/jsr-metadata.json` and is applied by
 `deno task jsr:metadata`, which calls JSR's package API (`PATCH
-https://api.jsr.io/scopes/spy4x/packages/<package>`). To apply it for real:
+https://api.jsr.io/scopes/spy4x/packages/<package>`). Every tag build's `jsr-metadata` step
+applies it with the publish token (the `JSR_TOKEN` secret, tag builds only), then runs
+`deno task jsr:metadata -- --check`, which reads the pages back and fails the build, listing each
+field, when JSR still differs. A change to the file therefore reaches JSR with the next release.
+To apply it sooner, or to look before a release:
 
-1. Sign in at [jsr.io](https://jsr.io), go to your user settings, and create a personal access
-   token scoped to the `spy4x` scope with permission to update packages.
-2. Export it and run the task: `JSR_API_TOKEN=<token> deno task jsr:metadata`.
-3. `deno task jsr:metadata -- --dry-run` prints the exact requests without sending them and needs
-   no token — use it to review a change to `infra/jsr-metadata.json` before applying it.
+1. `deno task jsr:metadata -- --check` compares JSR with the file and needs no token.
+2. `deno task jsr:metadata -- --dry-run` prints the exact requests without sending them and needs
+   no token.
+3. `JSR_API_TOKEN=<token> deno task jsr:metadata` applies them, with a JSR token that may update
+   packages in the `spy4x` scope.
 
 **Provenance** (JSR's cryptographically signed proof that a version was built from this repo's
 source, via Sigstore) is not something this repo's Woodpecker pipeline can produce: JSR only issues

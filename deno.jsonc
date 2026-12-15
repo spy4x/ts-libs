@@ -42,6 +42,12 @@
       "command": "deno run --allow-run=git --allow-read --allow-env=LINE_WIDTH_DIFF infra/scripts/line-width.ts",
       "description": "Fail on an added line over 100 columns"
     },
+    // The last command before every push (#1252): format and line width in about a second, with
+    // no limiter slot, so these failures never wait for a CI round.
+    "check:push": {
+      "command": "deno task fmt:check && deno task lines:check",
+      "description": "Format and line width only; seconds, no limiter"
+    },
     // Both tiers, unit first — the order issue #74 asks for. `check` itself stays
     // free of Docker so a package PR can be verified on a machine with no
     // containers; this is the task that adds the integration tier on top.
@@ -143,8 +149,9 @@
     "llms:check": "deno run --allow-read --allow-run=deno infra/scripts/llms.ts",
     // Applies `infra/jsr-metadata.json` (description, linked GitHub repo, runtime flags) to every
     // `@spy4x/*` package via JSR's package API (#174). `-- --dry-run` prints the requests without
-    // sending them and needs no token; without it, `JSR_API_TOKEN` must be set. See
-    // CONTRIBUTING.md "Maintaining".
+    // sending them and needs no token; `-- --check` reads JSR and fails when it differs from the
+    // file, also without a token; otherwise `JSR_API_TOKEN` must be set. Every tag build applies
+    // and checks it. See CONTRIBUTING.md "Maintaining".
     "jsr:metadata": "deno run --allow-read --allow-env --allow-net=api.jsr.io infra/scripts/jsr-metadata.ts",
     // Fails when a workspace member does not exist on JSR yet, with the link to create it (#914).
     // CI runs it on every PR and tag, so a new package fails its own PR, not the tag build.

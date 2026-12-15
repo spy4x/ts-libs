@@ -488,6 +488,49 @@ describe("delayed and repeating jobs against a real server", () => {
     })
   })
 
+  it("schedules the slot after the one a cron job run now stood in for", async () => {
+    for (const outcome of ["published", "given up"] as const) {
+      await withOutboxSchema(async (sql) => {
+        // Friday morning; the weekly job's slot is Monday 09:00.
+        const now = Date.parse("2026-10-23T05:00:00Z")
+        const id = await scheduleOutboxEvent(
+          sql,
+          { ...NIGHTLY, eventKind: "weekly.report" },
+          { at: new Date("2026-10-26T09:00:00Z") },
+        )
+        // "Run now": the app makes the row due at once and leaves its version alone.
+        await sql`UPDATE outbox_events SET available_at = now() WHERE id = ${id}`
+        const published = outcome === "published"
+        const processor = new OutboxProcessor(
+          new PostgresOutboxRepository(sql),
+          {
+            publish: () => published ? Promise.resolve() : Promise.reject(new TypeError("boom")),
+          },
+          {
+            repeatCron: { "weekly.report": "0 9 * * MON" },
+            repeatAfterGiveUp: true,
+            maxAttempts: 1,
+            now: () => now,
+          },
+        )
+
+        assertEquals(await processor.drainOnce(), {
+          claimed: 1,
+          published: published ? 1 : 0,
+          failed: published ? 0 : 1,
+        })
+
+        const next = await sql<{ at: Date; version: string }[]>`
+          SELECT available_at AS at, aggregate_version::text AS version
+          FROM outbox_events WHERE processed_at IS NULL
+        `
+        assertEquals(next.length, 1, outcome)
+        assertEquals(next[0].at.toISOString(), "2026-11-02T09:00:00.000Z", outcome)
+        assertEquals(next[0].version, String(Date.parse("2026-11-02T09:00:00Z")), outcome)
+      })
+    }
+  })
+
   it("writes the next run of a job run early for the slot it was due at, with a later version", async () => {
     for (const close of ["markProcessed", "giveUp"] as const) {
       await withOutboxSchema(async (sql) => {
