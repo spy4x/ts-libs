@@ -7,12 +7,18 @@
  * - **One spelling for every word.** Index and query words are folded the same way: lower case,
  *   accents removed, `ё` read as `е`, Cyrillic spelled in Latin letters, and `kh` read as `h` and
  *   `y` and `j` as `i`. So `gosuslugi`, `gosuslugy` and `госуслуги` all find `ГосУслуги`.
+ * - **The spelling typed first.** A hit whose label, aliases, keywords or detail match the query as
+ *   spelled (only case and accents ignored) ranks above one that matches only after folding, so
+ *   `jam` lists "Jam recipes" before "Yam recipes".
+ * - **Hyphenated words.** "E-mail" is indexed as `e`, `mail` and `email`, and a hyphenated query
+ *   word is read joined, so `email` and `e-mail` find both "E-mail" and "Email".
  * - **Aliases.** An entry's other names weigh as much as its label, and a hit says which alias
  *   matched, so the UI can show why it was found. Field weights: aliases = label > keywords >
  *   detail > text.
  * - **Three passes**, stopping at the first that finds anything: every word as a word prefix; the
  *   same query read in the other keyboard layout (ЙЦУКЕН and QWERTY); then one typo allowed in
- *   words of four letters or more. `correction` says which pass answered.
+ *   words of four letters or more, a swap of two neighbouring letters counting as one. `correction`
+ *   says which pass answered.
  * - **Marked text without HTML.** `labelParts`, `detailParts` and a snippet of about 90 characters
  *   around the first body hit are runs of text, each marked as matched or not.
  * - **A prebuilt index.** A server calls `createIndex` and serves `JSON.stringify(index)`; the
@@ -40,7 +46,12 @@
  * @module
  */
 
-import MiniSearch, { type AsPlainObject, type Options, type SearchResult } from "minisearch"
+import MiniSearch, {
+  type AsPlainObject,
+  type Options,
+  type Query,
+  type SearchResult,
+} from "minisearch"
 import { cyrillicToLatin, fold, swapLayout } from "@spy4x/platform/universal/text"
 
 /** One thing a person can find: a page, a section, a setting, an action. */
@@ -75,7 +86,11 @@ export interface TextPart {
 export interface SearchHit<E extends SearchEntry = SearchEntry> {
   /** The entry as it was passed to {@link createIndex}. */
   entry: E
-  /** MiniSearch's relevance score; hits are sorted by it, highest first. */
+  /**
+   * MiniSearch's relevance score, raised by up to a quarter for the share of query words the
+   * entry's label, aliases, keywords or detail match as spelled; hits are sorted by it, highest
+   * first.
+   */
   score: number
   /** The label in runs, the matched words marked. */
   labelParts: TextPart[]
@@ -133,6 +148,27 @@ const SNIPPET_LENGTH = 90
 const SNIPPET_LEAD = 30
 /** Letters, digits and the combining marks inside them, so Hindi or Thai words stay whole. */
 const WORD = /[\p{L}\p{M}\p{N}]+/gu
+/**
+ * Words joined by hyphens, a lone word included: the ASCII hyphen, the hyphen sign or the
+ * non-breaking hyphen.
+ */
+const COMPOUND = /[\p{L}\p{M}\p{N}]+(?:[-\u2010\u2011][\p{L}\p{M}\p{N}]+)*/gu
+/** A word character at the end of a string. */
+const WORD_END = /[\p{L}\p{M}\p{N}]$/u
+/** One of the hyphens {@link COMPOUND} joins words with. */
+const HYPHEN = /[-\u2010\u2011]/
+/** A hyphen between two word characters. */
+const INNER_HYPHEN = /(?<=[\p{L}\p{M}\p{N}])[-\u2010\u2011](?=[\p{L}\p{M}\p{N}])/gu
+/**
+ * How much a hit's score grows when every query word matches the entry as spelled; a share of the
+ * words grows it by that share. It only reorders hits that fold to near-equal scores.
+ */
+const EXACT_BONUS = 0.25
+/** The fields checked for the query as spelled: the body is left out, as reading it costs most. */
+const SPELLED_FIELDS = ["label", "aliases", "keywords", "detail"] as const
+type SpelledField = typeof SPELLED_FIELDS[number]
+/** The longest query word the typo pass tries with neighbouring letters swapped. */
+const MAX_SWAP_LENGTH = 32
 
 /** What MiniSearch indexes: the entry and its position in the input, which is its id. */
 interface Indexed {
@@ -152,19 +188,77 @@ function wordsOf(text: string): string[] {
   return text.match(WORD) ?? []
 }
 
+/** Whether `word` occurs in `text` at the start of one of its words. */
+function startsAWord(text: string, word: string): boolean {
+  for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + 1)) {
+    if (!WORD_END.test(text.slice(Math.max(0, at - 2), at))) return true
+  }
+  return false
+}
+
+function joinHyphens(text: string): string {
+  return text.replace(INNER_HYPHEN, "")
+}
+
+/**
+ * The words of indexed text: every word, and each hyphenated one joined, so "E-mail" is also
+ * "Email".
+ */
+function indexWordsOf(text: string): string[] {
+  const words = wordsOf(text)
+  for (const compound of text.match(COMPOUND) ?? []) {
+    const word = joinHyphens(compound)
+    if (word !== compound) words.push(word)
+  }
+  return words
+}
+
+/** The words of a query, a hyphenated word read joined, so "e-mail" is "email". */
+function queryWordsOf(text: string): string[] {
+  return wordsOf(joinHyphens(text))
+}
+
+/** `word` with each pair of neighbouring letters swapped in turn, without repeats or `word`. */
+function swapsOf(word: string): string[] {
+  const letters = [...word]
+  if (letters.length < MIN_TYPO_LENGTH || letters.length > MAX_SWAP_LENGTH) return []
+  const swaps = new Set<string>()
+  for (let i = 0; i < letters.length - 1; i++) {
+    if (letters[i] === letters[i + 1]) continue
+    const swapped = letters.slice()
+    ;[swapped[i], swapped[i + 1]] = [swapped[i + 1], swapped[i]]
+    swaps.add(swapped.join(""))
+  }
+  return [...swaps]
+}
+
 const OPTIONS: Options<Indexed> = {
   idField: "order",
   fields: FIELDS,
   extractField: (doc, field) =>
     field === "order" ? doc.order : doc.entry[field as keyof SearchEntry],
   stringifyField: (value) => Array.isArray(value) ? value.join(" ") : String(value),
-  tokenize: wordsOf,
+  tokenize: indexWordsOf,
   processTerm: (term) => foldWord(term) || null,
-  searchOptions: { boost: BOOST, prefix: true, combineWith: "AND" },
+  searchOptions: { boost: BOOST, prefix: true, combineWith: "AND", tokenize: queryWordsOf },
 }
 
 const TYPO = {
   fuzzy: (term: string) => term.length >= MIN_TYPO_LENGTH ? 1 : false,
+}
+
+/**
+ * The typo pass's query: each word as typed with one edit allowed, or exactly with two neighbouring
+ * letters swapped, which a plain edit distance counts as two edits.
+ */
+function typoQuery(query: string): Query {
+  return {
+    combineWith: "AND",
+    queries: queryWordsOf(query).map((word) => ({
+      combineWith: "OR",
+      queries: [{ ...TYPO, queries: [word] }, { fuzzy: false, queries: swapsOf(word) }],
+    })),
+  }
 }
 
 /**
@@ -209,6 +303,9 @@ function requireLabels(entries: SearchEntry[]): void {
 }
 
 class Index<E extends SearchEntry> implements SearchIndex<E> {
+  /** {@link Index.spelledTexts} of each entry that has been a hit, by its position. */
+  private readonly folded = new Map<number, Partial<Record<SpelledField, string>>>()
+
   constructor(private readonly entries: E[], private readonly mini: MiniSearch<Indexed>) {}
 
   search(query: string, options?: SearchOptions): SearchResults<E> {
@@ -217,11 +314,12 @@ class Index<E extends SearchEntry> implements SearchIndex<E> {
       throw new RangeError(`Search limit ${limit} is not a whole number of zero or more`)
     }
     let found = this.mini.search(query)
-    if (found.length) return { hits: this.hits(found, limit) }
-    found = this.mini.search(swapLayout(query))
-    if (found.length) return { hits: this.hits(found, limit), correction: "layout" }
-    found = this.mini.search(query, TYPO)
-    if (found.length) return { hits: this.hits(found, limit), correction: "typo" }
+    if (found.length) return { hits: this.hits(found, query, limit) }
+    const swapped = swapLayout(query)
+    found = this.mini.search(swapped)
+    if (found.length) return { hits: this.hits(found, swapped, limit), correction: "layout" }
+    found = this.mini.search(typoQuery(query))
+    if (found.length) return { hits: this.hits(found, query, limit), correction: "typo" }
     return { hits: [] }
   }
 
@@ -229,16 +327,28 @@ class Index<E extends SearchEntry> implements SearchIndex<E> {
     return { entries: this.entries, index: this.mini.toJSON() }
   }
 
-  private hits(found: SearchResult[], limit: number): SearchHit<E>[] {
+  private hits(found: SearchResult[], query: string, limit: number): SearchHit<E>[] {
+    const spelled = queryWordsOf(query).map(fold)
+    // A hit whose score, raised by the whole bonus, stays below the limit-th score is left out
+    // whatever its spelling, so its spelling is not read.
+    const cutoff = limit < found.length
+      ? found.map((result) => result.score).sort((a, b) => b - a)[limit - 1] ?? 0
+      : 0
     return found
-      .sort((a, b) => b.score - a.score || a.id - b.id)
-      .slice(0, limit)
       .map((result) => {
+        const share = result.score * (1 + EXACT_BONUS) < cutoff
+          ? 0
+          : this.spelledShare(result, spelled)
+        return { result, score: result.score * (1 + EXACT_BONUS * share) }
+      })
+      .sort((a, b) => b.score - a.score || a.result.id - b.result.id)
+      .slice(0, limit)
+      .map(({ result, score }) => {
         const entry = this.entries[result.id]
         const terms = new Set(result.terms)
         const hit: SearchHit<E> = {
           entry,
-          score: result.score,
+          score,
           labelParts: markWords(entry.label, terms),
           detailParts: entry.detail ? markWords(entry.detail, terms) : [],
         }
@@ -251,11 +361,67 @@ class Index<E extends SearchEntry> implements SearchIndex<E> {
             .map(([term]) => term),
         )
         const alias = entry.aliases?.find((alias) =>
-          wordsOf(alias).some((word) => aliasTerms.has(foldWord(word)))
+          indexWordsOf(alias).some((word) => aliasTerms.has(foldWord(word)))
         )
         if (alias) hit.alias = alias
         return hit
       })
+  }
+
+  /**
+   * The share of `spelled` query words that start a word of the short fields `result` matched in,
+   * both compared after {@link fold} only, so `jam` matches "Jam" as spelled and "Yam" only folded.
+   */
+  private spelledShare(result: SearchResult, spelled: string[]): number {
+    if (!spelled.length) return 0
+    const texts = this.spelledTexts(result.id)
+    const fields = new Set(Object.values(result.match).flat())
+    const matched = SPELLED_FIELDS.filter((field) => fields.has(field) && texts[field])
+    const found = spelled.filter((word) =>
+      matched.some((field) => startsAWord(texts[field] as string, word))
+    )
+    return found.length / spelled.length
+  }
+
+  /**
+   * The short fields of the entry at `id` after {@link fold} only, each hyphenated word also
+   * joined; worked out on the entry's first hit and kept, as folding costs more than the search.
+   */
+  private spelledTexts(id: number): Partial<Record<SpelledField, string>> {
+    let texts = this.folded.get(id)
+    if (texts) return texts
+    const entry = this.entries[id]
+    texts = {}
+    for (const field of SPELLED_FIELDS) {
+      const value = entry[field]
+      if (value === undefined) continue
+      const text = fold(Array.isArray(value) ? value.join(" ") : value)
+      const joined = joinHyphens(text)
+      texts[field] = joined === text ? text : `${text} ${joined}`
+    }
+    this.folded.set(id, texts)
+    return texts
+  }
+}
+
+/**
+ * The words of `text` whose folded form is in `terms`, in order: a hyphenated word whole when its
+ * joined form is in `terms`, else each of its parts that is.
+ */
+function* matchedWords(
+  text: string,
+  terms: Set<string>,
+): Generator<{ index: number; word: string }> {
+  for (const compound of text.matchAll(COMPOUND)) {
+    const hyphenated = HYPHEN.test(compound[0])
+    if (terms.has(foldWord(hyphenated ? joinHyphens(compound[0]) : compound[0]))) {
+      yield { index: compound.index, word: compound[0] }
+      continue
+    }
+    if (!hyphenated) continue
+    for (const part of compound[0].matchAll(WORD)) {
+      if (terms.has(foldWord(part[0]))) yield { index: compound.index + part.index, word: part[0] }
+    }
   }
 }
 
@@ -263,11 +429,10 @@ class Index<E extends SearchEntry> implements SearchIndex<E> {
 function markWords(text: string, terms: Set<string>): TextPart[] {
   const parts: TextPart[] = []
   let rest = 0
-  for (const word of text.matchAll(WORD)) {
-    if (!terms.has(foldWord(word[0]))) continue
-    if (word.index > rest) parts.push({ text: text.slice(rest, word.index), match: false })
-    parts.push({ text: word[0], match: true })
-    rest = word.index + word[0].length
+  for (const { index, word } of matchedWords(text, terms)) {
+    if (index > rest) parts.push({ text: text.slice(rest, index), match: false })
+    parts.push({ text: word, match: true })
+    rest = index + word.length
   }
   if (rest < text.length) parts.push({ text: text.slice(rest), match: false })
   return parts
@@ -279,7 +444,7 @@ function markWords(text: string, terms: Set<string>): TextPart[] {
  */
 function snippetOf(text: string, terms: Set<string>): TextPart[] | undefined {
   text = text.replace(/\s+/g, " ").trim()
-  const hit = [...text.matchAll(WORD)].find((word) => terms.has(foldWord(word[0])))
+  const hit = matchedWords(text, terms).next().value
   if (!hit) return undefined
   let start = Math.max(0, Math.min(hit.index - SNIPPET_LEAD, text.length - SNIPPET_LENGTH))
   if (start > 0) {
@@ -289,7 +454,7 @@ function snippetOf(text: string, terms: Set<string>): TextPart[] | undefined {
   let end = Math.min(text.length, start + SNIPPET_LENGTH)
   if (end < text.length) {
     const space = text.lastIndexOf(" ", end)
-    end = Math.max(space, hit.index + hit[0].length)
+    end = Math.max(space, hit.index + hit.word.length)
   }
   const parts = markWords(text.slice(start, end), terms)
   if (start > 0) prepend(parts, "…")
