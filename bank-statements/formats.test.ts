@@ -310,17 +310,21 @@ describe("parseCamt053", () => {
   function batch(...transactions: string[]): string {
     return `<?xml version="1.0" encoding="UTF-8"?>
 <Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><Stmt>
-<Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">1000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd></Bal>
-<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">700.00</Amt><CdtDbtInd>CRDT</CdtDbtInd></Bal>
-<Ntry><NtryRef>E-1</NtryRef><Amt Ccy="EUR">300.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
-<BookgDt><Dt>2026-01-05</Dt></BookgDt><AcctSvcrRef>BATCH-1</AcctSvcrRef><AddtlNtryInf>Batch payment</AddtlNtryInf>
+<Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp>
+<Amt Ccy="EUR">1000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd></Bal>
+<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp>
+<Amt Ccy="EUR">700.00</Amt><CdtDbtInd>CRDT</CdtDbtInd></Bal>
+<Ntry><NtryRef>E-1</NtryRef><Amt Ccy="EUR">300.00</Amt><CdtDbtInd>DBIT</CdtDbtInd>
+<Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-01-05</Dt></BookgDt><AcctSvcrRef>BATCH-1</AcctSvcrRef>
+<AddtlNtryInf>Batch payment</AddtlNtryInf>
 <NtryDtls>${transactions.join("")}</NtryDtls></Ntry>
 </Stmt></BkToCstmrStmt></Document>`
   }
 
   /** One `TxDtls` paying `name`, with `amount` (an `Amt` or `AmtDtls` element) when given. */
   function payment(name: string, amount = ""): string {
-    return `<TxDtls>${amount}<RltdPties><Cdtr><Nm>${name}</Nm></Cdtr><Dbtr><Nm>${name} as payer</Nm></Dbtr></RltdPties>` +
+    return `<TxDtls>${amount}<RltdPties><Cdtr><Nm>${name}</Nm></Cdtr>` +
+      `<Dbtr><Nm>${name} as payer</Nm></Dbtr></RltdPties>` +
       `<RmtInf><Ustrd>Rent ${name}</Ustrd></RmtInf></TxDtls>`
   }
 
@@ -340,7 +344,7 @@ describe("parseCamt053", () => {
     expect(statement.rowErrors).toEqual([])
     expect(statement.rows).toEqual([
       {
-        line: 5,
+        line: 7,
         date: "2026-01-05",
         amount: -10000,
         currency: "EUR",
@@ -349,7 +353,7 @@ describe("parseCamt053", () => {
         reference: "BATCH-1",
       },
       {
-        line: 5,
+        line: 7,
         date: "2026-01-05",
         amount: -20000,
         currency: "EUR",
@@ -379,7 +383,7 @@ describe("parseCamt053", () => {
     ))
     expect(statement.rows).toEqual([
       {
-        line: 5,
+        line: 7,
         date: "2026-01-05",
         amount: -30000,
         currency: "EUR",

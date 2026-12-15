@@ -28,8 +28,9 @@ const MAX_DEPTH = 64
 
 /**
  * Read an OFX or QFX file: its transactions (`STMTTRN`), in the statement currency (`CURDEF`) or
- * in the transaction's own `CURRENCY` when it names one, and its closing balance (`LEDGERBAL`). OFX states no opening balance, so a statement without row
- * balances verifies as `"unverifiable"`. A file holding more than one account is refused as
+ * in the transaction's own `CURRENCY` when it names one, and its closing balance (`LEDGERBAL`).
+ * OFX states no opening balance, so a statement without row balances verifies as
+ * `"unverifiable"`. A file holding more than one account is refused as
  * `"unsupported"`, rather than mixing accounts in one list.
  */
 export function parseOfx(
