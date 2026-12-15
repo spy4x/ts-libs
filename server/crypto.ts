@@ -19,10 +19,10 @@
  * key sizes. Nothing here inspects error message text: every failure leaves as a {@link CryptoError}
  * with a {@link CryptoErrorCode}, and caught values are narrowed with `instanceof`.
  *
- * The secret is injected rather than read from the environment: reading
- * `ENCRYPTION_KEY` is `server/user-secrets`' job (`CryptoService.fromHexKey` is
- * the constructor it calls). A single SHA-256 pass is a derivation, not a KDF —
- * reusing the same secret as, say, a password pepper is the weak point, not this
+ * The secret is injected rather than read from the environment: the app reads its own key,
+ * builds the cipher (for example with `CryptoService.fromHexKey`) and passes it in, as
+ * `createUserSecretStore`'s `cipher` option does. A single SHA-256 pass is a derivation, not a
+ * KDF — reusing the same secret as, say, a password pepper is the weak point, not this
  * module. Prefer a dedicated secret and migrate to HKDF with a distinct info
  * label when that reuse cannot be avoided.
  *

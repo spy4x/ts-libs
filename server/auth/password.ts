@@ -441,10 +441,13 @@ export interface PasswordSignIn {
   signUp(input: PasswordCredentials): Promise<SignInResult>
   /**
    * Signs in with an address and password. Runs one hash verification whether or not the account
-   * exists, and rehashes a stored hash the hasher reports as outdated.
+   * exists, and rehashes a stored hash the hasher reports as outdated. With a store that has
+   * `replaceKeySecret`, the rehash writes only while the key still holds the hash it checked, so a
+   * password change or reset that lands in between is kept and this sign-in refused.
    *
    * @throws {PasswordSignInError} `invalid-credentials` for a malformed address too, so the answer
-   *     never depends on whether the account exists.
+   *     never depends on whether the account exists, and when the password changed during the
+   *     rehash.
    */
   signIn(input: PasswordCredentials): Promise<SignInResult>
   /**
@@ -477,7 +480,10 @@ export interface PasswordSignIn {
   changePassword(input: ChangePasswordKeepingSessionsInput): Promise<CheckedCredentials>
   /**
    * Replaces the password after checking the current one, creates a new session, then signs out
-   * every other session of the user. The caller replaces its cookie with the returned one.
+   * every other session of the user. The caller replaces its cookie with the returned one. With a
+   * store that has `replaceKeySecret`, the write lands only while the key still holds the hash the
+   * current password was checked against, so a change or reset that lands in between is kept and
+   * this one refused.
    *
    * @throws {PasswordSignInError} `invalid-password`, `invalid-credentials`.
    */
@@ -708,6 +714,20 @@ export function createPasswordSignIn(options: PasswordSignInOptions): PasswordSi
     return { method: PASSWORD_METHOD, subject, email: null, secret, provenAt: null }
   }
 
+  /**
+   * Replaces a key's secret only while it is still `verified`, the hash a password was just checked
+   * against, so a change or reset that landed since is kept. false when the key is gone or its
+   * secret changed. A store without `replaceKeySecret` (optional until 2.0) writes by id instead.
+   */
+  function replaceVerifiedSecret(
+    keyId: number,
+    verified: string,
+    secret: string,
+  ): Promise<boolean> {
+    if (store.replaceKeySecret) return store.replaceKeySecret(keyId, verified, secret)
+    return store.updateKeySecret(keyId, secret)
+  }
+
   /** Checks the password with exactly one hash verification. See {@link PasswordSignIn.checkCredentials}. */
   async function checkCredentials(
     { email: rawEmail, password }: PasswordCredentials,
@@ -722,7 +742,14 @@ export function createPasswordSignIn(options: PasswordSignInOptions): PasswordSi
     }
     const user = await liveUser(key.userId)
     if (!user) throw new PasswordSignInError("invalid-credentials")
-    if (check.needsRehash) await store.updateKeySecret(key.id, await hasher.hash(password))
+    // The password was checked against `key.secret`; a change since then makes it no longer this
+    // key's, so the sign-in is refused rather than the change undone.
+    if (
+      check.needsRehash &&
+      !(await replaceVerifiedSecret(key.id, key.secret, await hasher.hash(password)))
+    ) {
+      throw new PasswordSignInError("invalid-credentials")
+    }
     // A key deleted since it was read no longer signs anyone in: the same refusal as a wrong
     // password, not the `conflict` that `reloadKey` throws.
     const current = await store.findKeyById(key.id)
@@ -765,16 +792,17 @@ export function createPasswordSignIn(options: PasswordSignInOptions): PasswordSi
       const secret = await hashNewPassword(newPassword)
       const user = await liveUser(userId)
       const keys = user ? await store.listKeys(user.id) : []
-      let matched: AuthKey | null = null
+      // The key the current password matches, and the hash it was checked against.
+      let matched: { id: number; secret: string } | null = null
       for (const key of keys) {
         if (key.method !== PASSWORD_METHOD || key.secret === null) continue
         if ((await hasher.verify(currentPassword, key.secret)).valid) {
-          matched = key
+          matched = { id: key.id, secret: key.secret }
           break
         }
       }
       if (!user || !matched) throw new PasswordSignInError("invalid-credentials")
-      if (!(await store.updateKeySecret(matched.id, secret))) {
+      if (!(await replaceVerifiedSecret(matched.id, matched.secret, secret))) {
         throw new PasswordSignInError("invalid-credentials")
       }
       const key = await reloadKey(matched.id)
