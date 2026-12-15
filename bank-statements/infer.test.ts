@@ -494,6 +494,17 @@ describe("inferProfile, a date order the file does not settle", () => {
     expect(result.value.statement.datePatterns).toBeUndefined()
   })
 
+  it("lists none for a guessed profile when a day above 12 comes after line 60", async () => {
+    const rows = Array.from({ length: 70 }, (_, index) => {
+      const day = index < 65 ? 1 + (index % 12) : 13 + (index % 12)
+      return `${String(day).padStart(2, "0")}/01/2026,A,-1.00,${(999 - index).toFixed(2)}`
+    })
+    const result = await infer(["Date,Description,Amount,Balance", ...rows, ""].join("\n"))
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`)
+    expect(result.value.source).toBe("guessed")
+    expect(result.value.statement.datePatterns).toBeUndefined()
+  })
+
   it("never second-guesses the date pattern of a known profile", async () => {
     const text = csv("01/02/2026")
     const known = guessProfile(text, "USD")!

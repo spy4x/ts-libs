@@ -210,11 +210,12 @@ export async function inferProfile(
     const profile = { ...guess.profile, encoding: decoded.encoding }
     const statement = read(profile)
     if (isVerified(statement)) {
-      const { datePatterns } = guess
+      // The guess saw only the first lines, so each rival is checked on the whole file.
+      const rivals = guess.datePatterns ?? []
       return ok({
         source: "guessed",
         profile,
-        statement: datePatterns ? { ...statement, datePatterns } : statement,
+        statement: withRivals(profile, statement, rivals, read),
       })
     }
   }

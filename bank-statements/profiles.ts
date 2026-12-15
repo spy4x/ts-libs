@@ -160,9 +160,10 @@ export function guessProfile(text: string, currency: string): StatementProfile |
 /**
  * {@link guessProfile}, and the date patterns it could not choose between. `datePatterns` is set
  * only when two or more patterns fit every date of the date column but read them differently, as
- * in a file whose days are all 12 or lower (`03/05/2026` is 3 May or 5 March). It lists one pattern
- * for each different reading, the profile's own `date.pattern` first. An app asks the person which
- * is right, then sets `profile.date.pattern` to that pattern before reading the file.
+ * in a file whose days are all 12 or lower (`03/05/2026` is 3 May or 5 March). Like the profile, it
+ * is judged from the first 60 lines only. It lists one pattern for each different reading, the
+ * profile's own `date.pattern` first. An app asks the person which is right, then sets
+ * `profile.date.pattern` to that pattern before reading the file.
  */
 export function guessProfileAndDates(
   text: string,
