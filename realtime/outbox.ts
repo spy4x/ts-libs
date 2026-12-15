@@ -96,10 +96,10 @@
  *   create the server refused (its id is taken, or the server refused it for another reason) drops
  *   the create, as `useTheirs` does, and sends nothing: the entity that holds the id is never deleted.
  *
- * A created entity starts at version one: after an attempted create, a delete is sent against that
- * version. The server never confirmed that create, so the delete's command also carries
+ * A created entity starts at version one: after an attempted create, an edit or a delete is sent
+ * against that version. The server never confirmed that create, so the command also carries
  * `ownCreates`: the payload of every send of the create that was started, oldest first. A transport
- * that has no version to delete against (CalDAV has only the etag the server never gave) compares
+ * that has no version to write against (CalDAV has only the etag the server never gave) compares
  * the server's copy with them, and so tells this device's own create from a write made elsewhere. No
  * other command has the field. `send` runs under the lock, so it must settle or time out.
  *
@@ -305,11 +305,11 @@ export interface OutboxCommand<P> {
   /** The version the write is based on; `0` for a create. */
   baseVersion: number
   /**
-   * Only on a delete of an entity that was created on this device and never confirmed by the
-   * server: the payload of every send of that create that was started, oldest first. The entity is
-   * on the server only if one of those sends arrived, so a transport that has no version to delete
-   * against can tell this device's own create from a write made elsewhere. A payload whose send
-   * fell out of the last 20 steps is not listed.
+   * Only on an update or a delete of an entity that was created on this device and never confirmed
+   * by the server: the payload of every send of that create that was started, oldest first. The
+   * entity is on the server only if one of those sends arrived, so a transport that has no version
+   * to write against can tell this device's own create from a write made elsewhere. A payload whose
+   * send fell out of the last 20 steps is not listed.
    */
   ownCreates?: P[]
 }
@@ -737,7 +737,7 @@ export function createOutbox<P, S extends { version: number }>(
     const alone = watched === true && !entry.before
     // Saved before the send: a page closed mid-send must not repeat it under a new key.
     const sending = await save({ ...entry, attempted: true })
-    const ownCreates = sending.kind === "delete" ? startedCreates(sending) : []
+    const ownCreates = sending.kind === "delete" || sending.ownCreate ? startedCreates(sending) : []
     try {
       const server = await ports.send({
         kind: sending.kind,
