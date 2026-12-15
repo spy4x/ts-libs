@@ -393,7 +393,7 @@ describe("createPasswordSignIn: the rehash on sign-in", () => {
 })
 
 describe("createPasswordSignIn: changePassword", () => {
-  it("refuses a change whose checked password another change replaced, and keeps that change", async () => {
+  it("keeps another change made between its check and its write", async () => {
     const paused = pausingHasher(ITERATIONS)
     const { provider } = setup({ hasher: paused.hasher })
     const { user } = await provider.signUp({ email: ANN, password: "correct horse" })
