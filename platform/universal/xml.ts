@@ -186,7 +186,7 @@ const XMLNS_NS = "http://www.w3.org/2000/xmlns/"
  * An XML name without a colon (an NCName), simplified to the ranges that matter here: a letter,
  * `_` or any non-ASCII character first, then also digits, `-` and `.`. Run on one name at a time.
  */
-const NC_NAME = /^[A-Za-z_À-￿][A-Za-z0-9_.\-·À-￿]*$/
+const NC_NAME = /^[A-Za-z_\u00C0-\uFFFF][A-Za-z0-9_.\-\u00B7\u00C0-\uFFFF]*$/
 
 /**
  * An open element and the namespaces it declares itself. Scopes are not copied: a prefix is
@@ -476,7 +476,7 @@ export function textContent(element: XmlElement): string {
 const NOT_XML_CHAR = new RegExp(
   [
     // deno-lint-ignore no-control-regex -- matching control characters is the point
-    /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/,
+    /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/,
     /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/, // a high surrogate without its low half
     /(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/, // a low surrogate without its high half
   ].map((part) => part.source).join("|"),
