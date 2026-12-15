@@ -164,6 +164,12 @@ describe("search typo pass counts two swapped neighbouring letters as one edit",
   it("keeps words of three letters exact", () => {
     expect(found("cta")).toEqual([])
   })
+
+  it("tries swaps in a word of 32 letters, and none in a longer one", () => {
+    const head = "a".repeat(29)
+    expect(createIndex([{ label: `${head}bcd` }]).search(`${head}bdc`).hits).toHaveLength(1)
+    expect(createIndex([{ label: `${head}bcde` }]).search(`${head}bdce`).hits).toEqual([])
+  })
 })
 
 describe("search reads a hyphenated word as one word too", () => {
