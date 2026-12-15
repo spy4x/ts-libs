@@ -111,6 +111,8 @@ export function parseCamt053(
     const split = transactions.length > 1
       ? splitAmounts(transactions, ns, text1(entry, ns, "CdtDbtInd"), currency, amount.value)
       : [amount.value]
+    // A batch entry yields one row per transaction, so the entry count alone does not bound rows.
+    checkRowCount(result.rows.length + (split?.length ?? 1), limits.maxRows)
     if (!split) {
       // A batch whose parts do not add up to the entry: no one payee or memo is the entry's.
       result.rows.push(definedOnly({

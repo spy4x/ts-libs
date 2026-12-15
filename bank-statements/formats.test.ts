@@ -259,6 +259,35 @@ describe("maxRows", () => {
     const source = (await text("camt053.xml")).replace("</Stmt>", `${entry}</Stmt>`)
     expect(refusal(() => parseCamt053(source, { maxRows: 3 }))).toBe("too-large")
   })
+
+  /**
+   * A CAMT.053 statement with one booked entry split into `count` payments of 1.00 EUR, then
+   * `unbalanced` booked entries of 1.00 EUR, each one row since its two 1.00 EUR payments do not
+   * add up to it.
+   */
+  function oneBatch(count: number, unbalanced = 0): string {
+    const payment = `<TxDtls><Amt Ccy="EUR">1.00</Amt></TxDtls>`
+    return `<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">` +
+      `<BkToCstmrStmt><Stmt><Ntry><Amt Ccy="EUR">${count}.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>` +
+      `<Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-01-05</Dt></BookgDt>` +
+      `<NtryDtls>${payment.repeat(count)}</NtryDtls></Ntry>` +
+      (`<Ntry><Amt Ccy="EUR">1.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>` +
+        `<BookgDt><Dt>2026-01-06</Dt></BookgDt><NtryDtls>${payment.repeat(2)}</NtryDtls></Ntry>`)
+        .repeat(unbalanced) +
+      `</Stmt></BkToCstmrStmt></Document>`
+  }
+
+  it("counts the rows a CAMT.053 batch entry splits into", () => {
+    expect(refusal(() => parseCamt053(oneBatch(3), { maxRows: 2 }))).toBe("too-large")
+  })
+
+  it("counts an unbalanced CAMT.053 batch entry after a split one", () => {
+    expect(refusal(() => parseCamt053(oneBatch(2, 1), { maxRows: 2 }))).toBe("too-large")
+  })
+
+  it("reads a CAMT.053 file whose rows reach exactly maxRows", () => {
+    expect(parseCamt053(oneBatch(2, 1), { maxRows: 3 }).rows.length).toBe(3)
+  })
 })
 
 describe("parseCamt053", () => {
