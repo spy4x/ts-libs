@@ -843,10 +843,11 @@ pushSubscriptionSchema	constant	@spy4x/platform/model	A browser's `PushSubscript
 pushUnsubscribeRequestSchema	constant	@spy4x/platform/model	Request body to drop a device's push subscription.
 @spy4x/platform/rate-limit	module	@spy4x/platform/rate-limit	`@spy4x/platform/rate-limit` — sliding-window rate limiting with a pluggable store.
 @spy4x/platform/rate-limit/client-ip	module	@spy4x/platform/rate-limit/client-ip	Client IP extraction from the transport peer address and optional proxy headers.
+ClientIpSourceOptions	interface	@spy4x/platform/rate-limit/client-ip	Where clientIp looks for the client: the peer address and the one header to trust.
 FORWARDED_HEADERS	constant	@spy4x/platform/rate-limit/client-ip	The three headers in which a request names the client it came from, and which clientIp reads when told to trust a proxy.
 TrustedProxyHeader	type	@spy4x/platform/rate-limit/client-ip	A single proxy header clientIp may be told to trust, in place of the default all-three-headers order.
 UNKNOWN_CLIENT_IP	constant	@spy4x/platform/rate-limit/client-ip	Fallback when no header and no peer address is available.
-clientIp	function	@spy4x/platform/rate-limit/client-ip	Resolve the client IP for a request.
+clientIp	function	@spy4x/platform/rate-limit/client-ip	Deprecated: Use `clientIp(req, { remoteAddr, trustedProxy, trustedProxies })`. Resolve the client IP for a request: `clientIp(req, { remoteAddr, trustedProxy: "x-real-ip" })`.
 clientIpBucket	function	@spy4x/platform/rate-limit/client-ip	The rate-limit identity of a client address: an IPv6 address reduced to its /64 network (`2001:db8:1:2::/64`), or to the network `options.ipv6Prefix` names, anything else unchanged.
 humanRetry	function	@spy4x/platform/rate-limit/client-ip	Milliseconds as a human retry hint: `"1 second"`, `"45 seconds"`, `"2 minutes"`.
 @spy4x/platform/rate-limit/hono	module	@spy4x/platform/rate-limit/hono	Hono middleware factory over any limiter from `memory.ts`.
@@ -2668,4 +2669,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 238cdb6face20d21abf23e6c5c215b4a7bbe00ffe6a93d73910c5a14310d5dd4
+# export surface: sha256 f67c704528e9e364b547bd651524546e6879914a2ee8b4b4520e4911b834aee9
