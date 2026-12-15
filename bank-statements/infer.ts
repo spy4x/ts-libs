@@ -384,7 +384,7 @@ function tryFormats(
     return err({ code: "invalid-reply", message: `not a profile: ${checked.summary}` })
   }
   let first: InferFailure | undefined
-  for (const pattern of patterns) {
+  for (const [index, pattern] of patterns.entries()) {
     for (const format of formats) {
       const candidate: StatementProfile = {
         ...profile,
@@ -397,7 +397,8 @@ function tryFormats(
         return ok({
           source: "model",
           profile: candidate,
-          statement: withRivals(candidate, statement, patterns, read),
+          // Every earlier pattern already failed with this format.
+          statement: withRivals(candidate, statement, patterns.slice(index + 1), read),
         })
       }
       first ??= statement.rowErrors.length > 0
@@ -411,8 +412,10 @@ function tryFormats(
 }
 
 /**
- * `statement` with `datePatterns` set when another of `patterns` also reads the file and verifies
- * but gives different row dates, so the date order is a choice the person must confirm.
+ * `statement` with `datePatterns` set when another of `patterns` also reads the same rows and
+ * verifies but gives different row dates, so the date order is a choice the person must confirm.
+ * A PDF line whose date does not fit a pattern is no row at all rather than a row error, so a
+ * rival that reads fewer rows is no rival.
  */
 function withRivals(
   profile: StatementProfile,
@@ -421,11 +424,13 @@ function withRivals(
   read: (profile: StatementProfile) => ParsedStatement,
 ): ParsedStatement {
   const datesOf = (parsed: ParsedStatement) => JSON.stringify(parsed.rows.map((row) => row.date))
+  const linesOf = (parsed: ParsedStatement) => JSON.stringify(parsed.rows.map((row) => row.line))
   const seen = new Set([datesOf(statement)])
   const rivals = patterns.filter((pattern) => {
     if (pattern === profile.date.pattern) return false
     const other = read({ ...profile, date: { ...profile.date, pattern } })
-    if (!isVerified(other) || seen.has(datesOf(other))) return false
+    if (!isVerified(other) || linesOf(other) !== linesOf(statement)) return false
+    if (seen.has(datesOf(other))) return false
     seen.add(datesOf(other))
     return true
   })

@@ -568,4 +568,27 @@ describe("inferProfile, a date order the file does not settle", () => {
     expect(result.value.source).toBe("model")
     expect(result.value.statement.datePatterns).toBeUndefined()
   })
+
+  it("lists none for a pdf whose other order reads only the rows up to day 12", async () => {
+    const days = ["01", "05", "10", "20", "25"]
+    const pages: PdfPage[] = [{
+      page: 1,
+      lines: days.map((day, index) =>
+        pdfLine(index + 1, [
+          [50, `${day}/03/2026`],
+          [120, "Shop"],
+          [300, "-1,00"],
+          [400, `${99 - index},00`],
+        ])
+      ),
+    }]
+    const result = await inferProfile(pages, {
+      currency: "EUR",
+      propose: recordingPort(PDF_PROPOSAL).propose,
+    })
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`)
+    expect(result.value.source).toBe("model")
+    expect(result.value.statement.rows).toHaveLength(5)
+    expect(result.value.statement.datePatterns).toBeUndefined()
+  })
 })
