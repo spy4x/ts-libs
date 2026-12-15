@@ -86,6 +86,7 @@
     "./universal/time": "./universal/time.ts",
     "./universal/time-constants": "./universal/time-constants.ts",
     "./universal/uuid": "./universal/uuid.ts",
+    "./universal/xml": "./universal/xml.ts",
     "./validation/predicates": "./validation/predicates.ts"
   }
 }
