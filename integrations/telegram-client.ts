@@ -517,7 +517,6 @@ export function abortableSleep(ms: number, signal: AbortSignal, wait?: Sleeper):
   })
 }
 
-/** Reads Telegram's `{ ok, result }` or `{ ok, error_code, description, parameters }` envelope. */
 /**
  * The body of a call: JSON, or a form when a top-level value is a `Blob`, which only a form can
  * carry. A `FormData` body can be sent again, so a retry resends the whole file.
@@ -535,6 +534,7 @@ function requestBody(params: object): string | FormData {
   return form
 }
 
+/** Reads Telegram's `{ ok, result }` or `{ ok, error_code, description, parameters }` envelope. */
 async function readEnvelope<T>(response: Response): Promise<Attempt<T>> {
   const retryable = isTransientStatus(response.status)
   let payload: unknown
