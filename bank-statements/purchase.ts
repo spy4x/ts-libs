@@ -86,7 +86,7 @@ export interface PurchaseRequest {
   instructions: string
   /** The user message: the page text from {@link purchasePage}. */
   page: string
-  /** The arktype schema the reply's JSON must satisfy; pass it to the model as its output format. */
+  /** The arktype schema the reply's JSON must satisfy; pass it to the model as its output. */
   schema: Type<PurchaseReply>
 }
 
