@@ -209,6 +209,15 @@ describe("asciiSlug", () => {
     expect(asciiSlug("Њујорк џеп ћуп")).toBe("njujork-dzep-cup")
   })
 
+  it("spells й, ў, ї and Tajik ҷ, which slugify keeps whole, in either case", () => {
+    expect(asciiSlug("Офлайн")).toBe("oflain")
+    expect(asciiSlug("Україна")).toBe("ukraina")
+    expect(asciiSlug("Йога")).toBe("ioga")
+    expect(asciiSlug("ўзбек Ў")).toBe("uzbek-u")
+    expect(asciiSlug("ЇЖАК")).toBe("izhak")
+    expect(asciiSlug("Тоҷикӣ Ҷ")).toBe("tojiki-j")
+  })
+
   it("removes accents from Latin letters", () => {
     expect(asciiSlug("Café déjà vu")).toBe("cafe-deja-vu")
   })
