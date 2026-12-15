@@ -1631,6 +1631,16 @@ describe("creditBalance", () => {
     expect(calls[0].init.body).toBe("amount=-2700&currency=eur")
   })
 
+  it("treats a description set to undefined as absent", async () => {
+    const { calls, fetcher } = scripted([json(await recorded("customer_balance_transaction"))])
+    const result = await billing({ fetch: fetcher }).creditBalance({
+      ...request,
+      description: undefined,
+    })
+    expect(result.ok).toBe(true)
+    expect(calls[0].init.body).toBe("amount=-2700&currency=eur")
+  })
+
   it("refuses an amount that is not a positive safe integer, without a call", async () => {
     const { calls, fetcher } = fakeFetch(() => json({}))
     const amounts = [0, -2700, 12.5, Number.NaN, Infinity, -Infinity, 2 ** 53, "2700", undefined]

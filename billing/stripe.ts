@@ -933,7 +933,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     },
 
     async creditBalance(request) {
-      const checked = creditBalanceRequestSchema(request)
+      const checked = creditBalanceRequestSchema(withoutUndefined(request))
       if (checked instanceof type.errors) {
         return failure("invalid_request", `credit request: ${checked.summary}`)
       }
