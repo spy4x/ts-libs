@@ -6,8 +6,8 @@
  * returns, so a person in Berlin with a German region format sees `17.10.2026, 15:45` on every
  * screen, and the same person travelling with "automatic" time zone sees the local time of the
  * place they are in. Everything is `Intl`; nothing reads the host `TZ` except the "automatic"
- * default, which a test replaces through `device`, and a string that is neither the `YYYY-MM-DD` form
- * {@link DateInput} names nor carries an offset, which `Date` may read in the host's zone (see {@link DateInput}).
+ * default, which a test replaces through `device`, and a string that is neither in a form
+ * {@link DateInput} names nor carries an offset, which `Date` may read in the host's zone.
  *
  * @example
  * ```ts
@@ -236,7 +236,7 @@ function supportedLocale(tag: string | null | undefined): string | undefined {
 /** A date, or a date and time, without an offset: read in the formatter's zone. */
 const WALL_CLOCK = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::([0-5]\d(?:\.\d+)?))?)?$/
 
-/** Epoch milliseconds of a value, or `null` when it is missing or unreadable. See {@link DateInput}. */
+/** A value's epoch milliseconds, or `null` when it is missing or unreadable ({@link DateInput}). */
 function toInstant(value: DateInput, timeZone: string): number | null {
   if (value === null || value === undefined || value === "") return null
   const wall = typeof value === "string" ? WALL_CLOCK.exec(value) : null
