@@ -329,6 +329,59 @@ describe("createCheckout", () => {
     expect(calls.length).toBe(0)
   })
 
+  it("treats every optional key set to undefined as absent", async () => {
+    const { calls, fetcher } = fakeFetch(() =>
+      json({ id: "cs_test_1", url: "https://checkout.stripe.com/c/pay/cs_test_1" })
+    )
+    const provider = billing({ fetch: fetcher })
+    const urls = {
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+    }
+    const absent = {
+      period: undefined,
+      customerId: undefined,
+      customerEmail: undefined,
+      reference: undefined,
+      quantity: undefined,
+      trialDays: undefined,
+      trialWithoutPaymentMethod: undefined,
+      allowPromotionCodes: undefined,
+      idempotencyKey: undefined,
+    }
+    await provider.createCheckout({ planId: "pro", ...urls })
+    const result = await provider.createCheckout({ planId: "pro", ...urls, ...absent })
+    expect(result.ok).toBe(true)
+    expect(calls.length).toBe(2)
+    expect(calls[1].init.body).toBe(calls[0].init.body)
+    expect(calls[1].init.headers).toEqual(calls[0].init.headers)
+
+    await provider.createCheckout({
+      planId: "pro",
+      ...urls,
+      customerId: undefined,
+      customerEmail: "a@example.com",
+    })
+    expect(new URLSearchParams(String(calls[2].init.body)).get("customer_email"))
+      .toBe("a@example.com")
+    expect(new URLSearchParams(String(calls[2].init.body)).has("customer")).toBe(false)
+  })
+
+  it("still refuses an empty or null customer ID, without calling Stripe", async () => {
+    const { calls, fetcher } = fakeFetch(() => json({}))
+    const provider = billing({ fetch: fetcher })
+    const urls = {
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+    }
+    for (const customerId of ["", null as unknown as string]) {
+      const result = await provider.createCheckout({ planId: "pro", ...urls, customerId })
+      expect({ customerId, code: result.ok === false && result.error.code })
+        .toEqual({ customerId, code: "invalid_request" })
+    }
+    expect(calls.length).toBe(0)
+  })
+
   it("reports Stripe's error message and status, with the secret key cut out", async () => {
     const { fetcher } = fakeFetch(() =>
       json({
@@ -478,6 +531,18 @@ describe("updateQuantity", () => {
       "Stripe-Version": STRIPE_API_VERSION,
       "Idempotency-Key": "seats-group-1-4",
     })
+  })
+
+  it("treats an idempotency key set to undefined as absent", async () => {
+    const { calls, fetcher } = scriptedFetch([json(await recorded(1)), json(await recorded(4))])
+    const result = await billing({ fetch: fetcher }).updateQuantity({
+      subscriptionId: "sub_1MowQVLkdIwHu7ixeRlqHVzs",
+      quantity: 4,
+      idempotencyKey: undefined,
+    })
+    expect(result.ok).toBe(true)
+    expect(calls.length).toBe(2)
+    expect(calls[1].init.headers).not.toHaveProperty("Idempotency-Key")
   })
 
   it("refuses a zero quantity or an ID that is not a subscription's, without calling Stripe", async () => {
@@ -947,7 +1012,7 @@ describe("parseEvent: mapping edge cases", () => {
           version,
           result: {
             ok: false,
-            reason: "malformed_payload",
+            reason: "unsupported_api_version",
             message: `${name}: API version ${
               JSON.stringify(version ?? null)
             }, expected a ".endive" version: put the webhook endpoint on that release`,

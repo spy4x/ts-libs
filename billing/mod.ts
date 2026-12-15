@@ -33,12 +33,18 @@
  * async function handleWebhook(request: Request): Promise<Response> {
  *   const raw = await readBoundedBody(request, { maxBytes: 512 * 1024 })
  *   const parsed = await billing.parseEvent(raw, request.headers)
+ *   if (!parsed.ok && parsed.reason === "unsupported_api_version") {
+ *     // Signed by Stripe, from an endpoint on another API release. Answer non-2xx so Stripe keeps
+ *     // retrying and marks the endpoint failing until it is moved to the right release.
+ *     console.error(parsed.message)
+ *     return new Response(null, { status: 500 })
+ *   }
  *   if (!parsed.ok && parsed.reason !== "malformed_payload") {
  *     return new Response(null, { status: 400 }) // not signed by Stripe with this secret: refuse it
  *   }
  *   if (!parsed.ok) {
- *     // Signed by Stripe, but in a shape this package cannot read, most often because the webhook
- *     // endpoint uses another API version. Log it and answer 2xx: a 4xx makes Stripe retry for days.
+ *     // Signed by Stripe, but in a shape this package cannot read. Log it and answer 2xx: a 4xx
+ *     // makes Stripe retry for days.
  *     console.error(parsed.message)
  *     return new Response(null, { status: 200 })
  *   }
@@ -138,8 +144,9 @@
  *   `@spy4x/integrations/webhooks` (constant-time, five-minute window) before it reads the body. A
  *   tampered, expired, replayed-after-the-window or unsigned delivery is refused with the verifier's
  *   reason: answer it with a 400. A body that is signed but unreadable is `malformed_payload`: Stripe
- *   did send it, so log it and answer with a 2xx, or Stripe retries it for days. A verified event of
- *   a type not listed below is `{ ok: true, event: null }`: answer it with a 2xx.
+ *   did send it, so log it and answer with a 2xx, or Stripe retries it for days. A signed event
+ *   from an endpoint on another API release is `unsupported_api_version` (see "API version"). A
+ *   verified event of a type not listed below is `{ ok: true, event: null }`: answer it with a 2xx.
  * - **Duplicates.** A delivery Stripe sends twice inside the window passes twice. Record `event.id`
  *   and skip an ID you have seen, as Stripe's documentation advises.
  * - **Re-read on webhook.** Stripe delivers events out of order, `occurredAt` is per second and no
@@ -162,7 +169,9 @@
  *   follows the webhook endpoint's version, so the endpoint must be on the same major release (any
  *   `….endive` version). The dashboard offers only the default or the latest version; for an older
  *   exact one, create the endpoint through Stripe's API with `api_version` set. A subscription or
- *   payment event on another major release, or with no version, parses to `malformed_payload`.
+ *   payment event on another major release, or with no version, parses to
+ *   `unsupported_api_version`, naming both versions. Answer it with a non-2xx: Stripe then shows
+ *   the endpoint as failing and retries the event for up to three days while it is fixed.
  *
  * | Stripe event                    | `BillingEventType`     |
  * | ------------------------------- | ---------------------- |

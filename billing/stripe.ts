@@ -10,7 +10,7 @@
  *   is accepted. Stripe's dashboard offers only the account's default or the latest version; for
  *   an older exact one, create the endpoint through Stripe's API with `api_version` set. A
  *   subscription or payment event on another major release, or with no version, is refused as
- *   `malformed_payload`, naming both.
+ *   `unsupported_api_version`, naming both.
  * - **Webhooks.** `Stripe-Signature` is checked by `verifyWebhookRequest` from
  *   `@spy4x/integrations/webhooks`, constant-time, with a five-minute window. The body is parsed
  *   only after the signature passes. A delivery that arrives twice inside the window passes twice:
@@ -140,6 +140,16 @@ const stripeDecimals = (currency: string): number => {
 
 /** Every {@link BillingPeriod}, the only values a period may take. */
 const billingPeriodSchema = type.enumerated(BillingPeriod.Monthly, BillingPeriod.Yearly)
+
+/**
+ * The request without its keys set to `undefined`. A schema's optional key (`"customerId?"`)
+ * accepts a missing key but refuses one present as `undefined`, which TypeScript allows for
+ * `customerId?: string`. Anything but a plain object passes through for the schema to refuse.
+ */
+const withoutUndefined = (request: unknown): unknown =>
+  typeof request === "object" && request !== null && !Array.isArray(request)
+    ? Object.fromEntries(Object.entries(request).filter(([, value]) => value !== undefined))
+    : request
 
 const checkoutRequestSchema = type({
   planId: "string > 0",
@@ -751,7 +761,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
 
   return {
     async createCheckout(request) {
-      const checked = checkoutRequestSchema(request)
+      const checked = checkoutRequestSchema(withoutUndefined(request))
       if (checked instanceof type.errors) {
         return failure("invalid_request", `checkout request: ${checked.summary}`)
       }
@@ -791,7 +801,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     },
 
     async updateQuantity(request: QuantityRequest) {
-      const checked = quantityRequestSchema(request)
+      const checked = quantityRequestSchema(withoutUndefined(request))
       if (checked instanceof type.errors) {
         return failure("invalid_request", `quantity request: ${checked.summary}`)
       }
@@ -1096,12 +1106,14 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         (subscriptionType !== undefined || paymentType !== undefined) &&
         (version === null || majorRelease(version) !== majorRelease(STRIPE_API_VERSION))
       ) {
-        return malformed(
-          `${event.type}: API version ${JSON.stringify(version)}, expected a ` +
+        return {
+          ok: false,
+          reason: "unsupported_api_version",
+          message: `${event.type}: API version ${JSON.stringify(version)}, expected a ` +
             `".${
               majorRelease(STRIPE_API_VERSION)
             }" version: put the webhook endpoint on that release`,
-        )
+        }
       }
 
       if (subscriptionType !== undefined) {
