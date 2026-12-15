@@ -503,7 +503,7 @@ describe("missedSearches", () => {
     expect(missedSearches(text, [["cron", "@spy4x/time/tz"]])).toEqual([["cron", "@spy4x/time/tz"]])
   })
 
-  it("checks every real search", () => {
+  it("misses every real search in a text with no module line", () => {
     expect(SEARCHES.length).toBeGreaterThan(0)
     expect(missedSearches(``, SEARCHES)).toEqual(SEARCHES)
   })
