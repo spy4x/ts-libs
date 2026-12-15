@@ -35,6 +35,12 @@ declare function recordEvent(id: string): Promise<void>
 
 async function handleWebhook(rawBody: Uint8Array, request: Request): Promise<Response> {
   const parsed = await billing.parseEvent(rawBody, request.headers)
+  if (!parsed.ok && parsed.reason === "unsupported_api_version") {
+    // Signed by Stripe, from an endpoint on another API release. Answer non-2xx so Stripe keeps
+    // retrying and marks the endpoint failing until it is moved to the right release.
+    console.error(parsed.message)
+    return new Response(null, { status: 500 })
+  }
   if (!parsed.ok && parsed.reason !== "malformed_payload") {
     return new Response(null, { status: 400 }) // not signed by Stripe with this secret: refuse it
   }
