@@ -8,10 +8,12 @@
  *   accents removed, `ё` read as `е`, Cyrillic spelled in Latin letters, and `kh` read as `h` and
  *   `y` and `j` as `i`. So `gosuslugi`, `gosuslugy` and `госуслуги` all find `ГосУслуги`.
  * - **The spelling typed first.** A hit whose label, aliases, keywords or detail match the query as
- *   spelled (only case and accents ignored) ranks above one that matches only after folding, so
- *   `jam` lists "Jam recipes" before "Yam recipes".
+ *   spelled (only case and accents ignored) scores up to a quarter more, so it ranks above an
+ *   otherwise equal hit that matches only after folding: `jam` lists "Jam recipes" before "Yam
+ *   recipes".
  * - **Hyphenated words.** "E-mail" is indexed as `e`, `mail` and `email`, and a hyphenated query
- *   word is read joined, so `email` and `e-mail` find both "E-mail" and "Email".
+ *   word matches joined or as all its parts, so `email` and `e-mail` find both "E-mail" and
+ *   "Email", and `sign-up` finds "Sign up".
  * - **Aliases.** An entry's other names weigh as much as its label, and a hit says which alias
  *   matched, so the UI can show why it was found. Field weights: aliases = label > keywords >
  *   detail > text.
@@ -213,9 +215,30 @@ function indexWordsOf(text: string): string[] {
   return words
 }
 
-/** The words of a query, a hyphenated word read joined, so "e-mail" is "email". */
-function queryWordsOf(text: string): string[] {
-  return wordsOf(joinHyphens(text))
+/**
+ * The words of a query, each as the parts a hyphenated one is written in (one part for a plain
+ * word), leaving out parts that fold to nothing, such as a lone `ь`.
+ */
+function queryWordsOf(text: string): string[][] {
+  return (text.match(COMPOUND) ?? [])
+    .map((compound) => wordsOf(compound).filter((part) => foldWord(part)))
+    .filter((parts) => parts.length)
+}
+
+/**
+ * `query` as MiniSearch reads it: every word must match, each through `match`, and a hyphenated
+ * word matches joined or as all its parts, so `e-mail` finds "Email" and `sign-up` "Sign up".
+ */
+function queryOf(query: string, match: (word: string) => Query = (word) => word): Query {
+  return {
+    combineWith: "AND",
+    queries: queryWordsOf(query).map((parts) =>
+      parts.length === 1 ? match(parts[0]) : {
+        combineWith: "OR",
+        queries: [match(parts.join("")), { combineWith: "AND", queries: parts.map(match) }],
+      }
+    ),
+  }
 }
 
 /** `word` with each pair of neighbouring letters swapped in turn, without repeats or `word`. */
@@ -240,7 +263,7 @@ const OPTIONS: Options<Indexed> = {
   stringifyField: (value) => Array.isArray(value) ? value.join(" ") : String(value),
   tokenize: indexWordsOf,
   processTerm: (term) => foldWord(term) || null,
-  searchOptions: { boost: BOOST, prefix: true, combineWith: "AND", tokenize: queryWordsOf },
+  searchOptions: { boost: BOOST, prefix: true, combineWith: "AND", tokenize: wordsOf },
 }
 
 const TYPO = {
@@ -248,17 +271,14 @@ const TYPO = {
 }
 
 /**
- * The typo pass's query: each word as typed with one edit allowed, or exactly with two neighbouring
- * letters swapped, which a plain edit distance counts as two edits.
+ * The typo pass's query: each word as typed with one edit allowed, or with two neighbouring letters
+ * swapped and no other edit; a plain edit distance counts a swap as two edits.
  */
 function typoQuery(query: string): Query {
-  return {
-    combineWith: "AND",
-    queries: queryWordsOf(query).map((word) => ({
-      combineWith: "OR",
-      queries: [{ ...TYPO, queries: [word] }, { fuzzy: false, queries: swapsOf(word) }],
-    })),
-  }
+  return queryOf(query, (word) => ({
+    combineWith: "OR",
+    queries: [{ ...TYPO, queries: [word] }, { fuzzy: false, queries: swapsOf(word) }],
+  }))
 }
 
 /**
@@ -313,10 +333,10 @@ class Index<E extends SearchEntry> implements SearchIndex<E> {
     if (limit !== Infinity && !(Number.isInteger(limit) && limit >= 0)) {
       throw new RangeError(`Search limit ${limit} is not a whole number of zero or more`)
     }
-    let found = this.mini.search(query)
+    let found = this.mini.search(queryOf(query))
     if (found.length) return { hits: this.hits(found, query, limit) }
     const swapped = swapLayout(query)
-    found = this.mini.search(swapped)
+    found = this.mini.search(queryOf(swapped))
     if (found.length) return { hits: this.hits(found, swapped, limit), correction: "layout" }
     found = this.mini.search(typoQuery(query))
     if (found.length) return { hits: this.hits(found, query, limit), correction: "typo" }
@@ -328,7 +348,7 @@ class Index<E extends SearchEntry> implements SearchIndex<E> {
   }
 
   private hits(found: SearchResult[], query: string, limit: number): SearchHit<E>[] {
-    const spelled = queryWordsOf(query).map(fold)
+    const spelled = queryWordsOf(query).map((parts) => parts.map(fold))
     // A hit whose score, raised by the whole bonus, stays below the limit-th score is left out
     // whatever its spelling, so its spelling is not read.
     const cutoff = limit < found.length
@@ -371,15 +391,15 @@ class Index<E extends SearchEntry> implements SearchIndex<E> {
   /**
    * The share of `spelled` query words that start a word of the short fields `result` matched in,
    * both compared after {@link fold} only, so `jam` matches "Jam" as spelled and "Yam" only folded.
+   * A hyphenated query word counts when it starts a word joined, or each of its parts does.
    */
-  private spelledShare(result: SearchResult, spelled: string[]): number {
+  private spelledShare(result: SearchResult, spelled: string[][]): number {
     if (!spelled.length) return 0
     const texts = this.spelledTexts(result.id)
     const fields = new Set(Object.values(result.match).flat())
-    const matched = SPELLED_FIELDS.filter((field) => fields.has(field) && texts[field])
-    const found = spelled.filter((word) =>
-      matched.some((field) => startsAWord(texts[field] as string, word))
-    )
+    const matched = SPELLED_FIELDS.flatMap((field) => fields.has(field) ? texts[field] ?? [] : [])
+    const starts = (word: string) => matched.some((text) => startsAWord(text, word))
+    const found = spelled.filter((parts) => starts(parts.join("")) || parts.every(starts))
     return found.length / spelled.length
   }
 

@@ -44,10 +44,12 @@ loaded.search("темная", { limit: 10 }).hits[0].labelParts
 - Index and query words fold to one form: lower case, accents removed, `ё` as `е`, Cyrillic in
   Latin letters, `kh` as `h`, and `y` and `j` as `i`.
 - A hit whose label, aliases, keywords or detail match the query as spelled (only case and accents
-  ignored) ranks above one that matches only after folding: `jam` lists "Jam recipes" before "Yam
-  recipes". The body text is left out of this comparison.
-- A hyphenated word is indexed whole and in parts, and a hyphenated query word is read joined, so
-  `email` and `e-mail` both find "E-mail" and "Email". An index built by an older version lacks the
+  ignored) scores up to a quarter more, so it ranks above an otherwise equal hit that matches only
+  after folding: `jam` lists "Jam recipes" before "Yam recipes". The body text is left out of this
+  comparison.
+- A hyphenated word is indexed whole and in parts, and a hyphenated query word matches joined or
+  as all its parts, so `email` and `e-mail` both find "E-mail" and "Email", and `sign-up` finds
+  "Sign up". An index built by an older version lacks the
   joined words until it is built again.
 - Field weights: aliases = label > keywords > detail > text.
 - Three passes, stopping at the first that finds anything: every word as a word prefix; the query
