@@ -4,9 +4,14 @@ import { expect } from "@std/expect"
 import {
   buildAllRequests,
   buildPackageRequests,
+  loadMetadata,
+  packageDifferences,
   requireApiToken,
+  runCheck,
   sendRequest,
 } from "./jsr-metadata.ts"
+import { workspaceDirs } from "./contract.ts"
+import { RUNTIME_DENO_ONLY } from "./test-runtimes.ts"
 
 const REPOSITORY = { owner: "spy4x", name: "ts-libs" }
 
@@ -152,5 +157,107 @@ describe("sendRequest", () => {
         ).rejects.toThrow("403")
       },
     )
+  })
+})
+
+const TIME = { description: `Time zones.`, runtimeCompat: { deno: true, browser: true } }
+
+describe(`packageDifferences`, () => {
+  it(`finds nothing when the live package matches the file`, () => {
+    const live = {
+      description: `Time zones.`,
+      runtimeCompat: { browser: true, deno: true, node: null },
+      githubRepository: { id: 1, owner: `spy4x`, name: `ts-libs` },
+    }
+    expect(packageDifferences(`time`, TIME, REPOSITORY, live)).toEqual([])
+  })
+
+  it(`names each field that differs`, () => {
+    const live = {
+      description: ``,
+      runtimeCompat: {},
+      githubRepository: null,
+    }
+    const differences = packageDifferences(`time`, TIME, REPOSITORY, live)
+    expect(differences).toHaveLength(3)
+    expect(differences[0]).toContain(`time: description`)
+    expect(differences[1]).toContain(`time: runtimeCompat`)
+    expect(differences[2]).toContain(`time: githubRepository`)
+  })
+
+  it(`treats a runtime marked false on JSR as different from one the file leaves out`, () => {
+    const live = {
+      description: `Time zones.`,
+      runtimeCompat: { browser: true, deno: true, node: false },
+      githubRepository: REPOSITORY,
+    }
+    expect(packageDifferences(`time`, TIME, REPOSITORY, live)).toHaveLength(1)
+  })
+})
+
+describe(`runCheck`, () => {
+  const metadata = { repository: REPOSITORY, packages: { time: TIME } }
+
+  it(`returns 0 when every package matches`, async () => {
+    const lines: string[] = []
+    await withFakeFetch(
+      () => Response.json({ ...TIME, githubRepository: REPOSITORY }),
+      async () => {
+        expect(await runCheck(metadata, (line) => lines.push(line))).toBe(0)
+      },
+    )
+  })
+
+  it(`returns 1 and prints each difference when a package differs`, async () => {
+    const lines: string[] = []
+    await withFakeFetch(
+      () => Response.json({ description: ``, runtimeCompat: {}, githubRepository: REPOSITORY }),
+      async () => {
+        expect(await runCheck(metadata, (line) => lines.push(line))).toBe(1)
+      },
+    )
+    expect(lines.join(`\n`)).toContain(`time: description`)
+    expect(lines.join(`\n`)).toContain(`time: runtimeCompat`)
+  })
+
+  it(`returns 1 when JSR does not answer with the package`, async () => {
+    const lines: string[] = []
+    await withFakeFetch(
+      () => new Response(`not found`, { status: 404 }),
+      async () => {
+        expect(await runCheck(metadata, (line) => lines.push(line))).toBe(1)
+      },
+    )
+    expect(lines.join(`\n`)).toContain(`404`)
+  })
+})
+
+describe(`infra/jsr-metadata.json`, () => {
+  const root = new URL(`../../`, import.meta.url)
+
+  it(`lists every workspace package and nothing else`, async () => {
+    const metadata = await loadMetadata(new URL(`infra/jsr-metadata.json`, root).pathname)
+    const workspace = workspaceDirs(await Deno.readTextFile(new URL(`deno.jsonc`, root)))
+    expect(Object.keys(metadata.packages).sort()).toEqual([...workspace].sort())
+  })
+
+  it(`claims Node and Bun exactly for the packages CI tests on them`, async () => {
+    const metadata = await loadMetadata(new URL(`infra/jsr-metadata.json`, root).pathname)
+    for (const [name, { runtimeCompat }] of Object.entries(metadata.packages)) {
+      const tested = !(name in RUNTIME_DENO_ONLY)
+      expect({ name, node: runtimeCompat.node === true }).toEqual({ name, node: tested })
+      expect({ name, bun: runtimeCompat.bun === true }).toEqual({ name, bun: tested })
+      expect({ name, deno: runtimeCompat.deno }).toEqual({ name, deno: true })
+    }
+  })
+
+  it(`keeps every description within JSR's 250 characters`, async () => {
+    const metadata = await loadMetadata(new URL(`infra/jsr-metadata.json`, root).pathname)
+    for (const [name, { description }] of Object.entries(metadata.packages)) {
+      expect({ name, length: description.length <= 250 && description.length > 0 }).toEqual({
+        name,
+        length: true,
+      })
+    }
   })
 })

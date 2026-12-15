@@ -275,6 +275,23 @@ steps:
           done
           exit 1
 
+  # Applies `infra/jsr-metadata.json` (descriptions, runtime flags, linked repository) to every
+  # package page on JSR, then reads the pages back and fails, listing each field, when one still
+  # differs (#1236). The publish token may update package settings, so it is reused here.
+  jsr-metadata:
+    image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
+    depends_on: [publish]
+    when:
+      event: tag
+      ref: refs/tags/v*
+    environment:
+      JSR_API_TOKEN:
+        from_secret: JSR_TOKEN
+    commands:
+      - deno task install:retry
+      - deno task jsr:metadata
+      - deno task jsr:metadata -- --check
+
   # Checks that every package lists the tag's version on JSR, and notifies the owner through ntfy
   # when one does not (#914). It runs on failure too, so a tag build that failed before or in
   # `publish` still sends the message. `$$` keeps Woodpecker from substituting the variable.

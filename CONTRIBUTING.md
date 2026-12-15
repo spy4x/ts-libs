@@ -87,13 +87,17 @@ curl -fsS -X PATCH -H "Authorization: Bearer <token>" -H 'Content-Type: applicat
 **JSR package metadata** (description, linked GitHub repository, runtime-compatibility flags) is
 config, not something clicked in the JSR UI: it lives in `infra/jsr-metadata.json` and is applied by
 `deno task jsr:metadata`, which calls JSR's package API (`PATCH
-https://api.jsr.io/scopes/spy4x/packages/<package>`). To apply it for real:
+https://api.jsr.io/scopes/spy4x/packages/<package>`). Every tag build's `jsr-metadata` step
+applies it with the publish token (the `JSR_TOKEN` secret, tag builds only), then runs
+`deno task jsr:metadata -- --check`, which reads the pages back and fails the build, listing each
+field, when JSR still differs. A change to the file therefore reaches JSR with the next release.
+To apply it sooner, or to look before a release:
 
-1. Sign in at [jsr.io](https://jsr.io), go to your user settings, and create a personal access
-   token scoped to the `spy4x` scope with permission to update packages.
-2. Export it and run the task: `JSR_API_TOKEN=<token> deno task jsr:metadata`.
-3. `deno task jsr:metadata -- --dry-run` prints the exact requests without sending them and needs
-   no token — use it to review a change to `infra/jsr-metadata.json` before applying it.
+1. `deno task jsr:metadata -- --check` compares JSR with the file and needs no token.
+2. `deno task jsr:metadata -- --dry-run` prints the exact requests without sending them and needs
+   no token.
+3. `JSR_API_TOKEN=<token> deno task jsr:metadata` applies them, with a JSR token that may update
+   packages in the `spy4x` scope.
 
 **Provenance** (JSR's cryptographically signed proof that a version was built from this repo's
 source, via Sigstore) is not something this repo's Woodpecker pipeline can produce: JSR only issues
