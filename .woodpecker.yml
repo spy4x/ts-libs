@@ -103,6 +103,7 @@ services:
       - /bin/sh
       - -c
       - |
+          set -eu
           if [ ! -f /etc/stalwart/config.json ]; then
             STALWART_RECOVERY_MODE_PORT=8081 stalwart --config /etc/stalwart/config.json &
             pid=$$!
