@@ -34,6 +34,8 @@
  * @module
  */
 
+import { parseRange } from "./http/range.ts"
+
 /** Result of resolving a request path against the static root. */
 export type StaticPathResolution =
   | { ok: true; filePath: string; relativePath: string }
@@ -560,34 +562,6 @@ export interface ServeFileOptions {
   fs?: StaticFs
   /** `Cache-Control` value to set on the response. Omitted means no header. */
   cacheControl?: string
-}
-
-/** A byte range of a file, both ends included. */
-interface ByteRange {
-  start: number
-  end: number
-}
-
-/**
- * The one range a `Range` header asks for: a {@link ByteRange}, `"unsatisfiable"` for a range
- * that starts past the end (answered `416`), or `undefined` for a header to ignore — absent,
- * malformed, not in bytes, or asking for several ranges, which is answered with the whole file.
- */
-function parseRange(header: string | null, size: number): ByteRange | "unsatisfiable" | undefined {
-  const match = header?.trim().match(/^bytes=(\d*)-(\d*)$/)
-  if (!match) return undefined
-  const [, first, last] = match
-  if (first === "" && last === "") return undefined
-  if (first === "") {
-    const suffix = Number(last)
-    if (suffix === 0 || size === 0) return "unsatisfiable"
-    return { start: Math.max(0, size - suffix), end: size - 1 }
-  }
-  const start = Number(first)
-  const end = last === "" ? Infinity : Number(last)
-  if (end < start) return undefined
-  if (start >= size) return "unsatisfiable"
-  return { start, end: Math.min(end, size - 1) }
 }
 
 /** Whether `If-None-Match` lists `etag`, compared weakly as RFC 9110 says for this header. */

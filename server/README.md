@@ -18,6 +18,7 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/server/http/cors`](http/cors.ts): CORS origin allow-listing for browser-facing APIs.
 - [`@spy4x/server/http/bearer-auth`](http/bearer-auth.ts): Bearer token verification.
 - [`@spy4x/server/http/same-origin`](http/same-origin.ts): Cross-site request forgery guard for cookie-authenticated APIs.
+- [`@spy4x/server/http/range`](http/range.ts): The `Range` request header, for a partial answer such as a video a browser seeks in.
 - [`@spy4x/server/http/security-headers`](http/security-headers.ts): Security headers for a same-origin single-page app.
 - [`@spy4x/server/http/health`](http/health.ts): A health endpoint over named checks.
 - [`@spy4x/server/http/trusted-proxy`](http/trusted-proxy.ts): Trust the forwarded-client headers only from the proxies in front of the app.
