@@ -281,11 +281,20 @@ describe("guessProfile", () => {
 
   it("takes the first numeric column when no column is named amount", () => {
     const source = rows(
-      "Date,Description,Value",
-      "2026-01-15,Coffee,-4.50",
-      "2026-01-16,Tea,-3.20",
+      "Date,Description,Value,Fee",
+      "2026-01-15,Coffee,-4.50,0.10",
+      "2026-01-16,Tea,-3.20,0.10",
     )
     expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 2 })
+  })
+
+  it("keeps a debit and credit pair over a column named amount", () => {
+    const source = rows(
+      "Date,Debit,Credit,Amount",
+      "2026-01-15,4.50,,-4.50",
+      "2026-01-16,,1500.00,1500.00",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ debit: 1, credit: 2 })
   })
 
   it("returns null for text with no date column", () => {
