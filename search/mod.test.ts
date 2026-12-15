@@ -131,6 +131,11 @@ describe("search ranks the exact spelling above a folded one", () => {
     expect(jam.score).toBeCloseTo(yam.score * 1.25)
   })
 
+  it("compares a hyphenated word joined, so e-jam ranks E-jam above E-yam", () => {
+    const pair = createIndex([{ label: "E-yam" }, { label: "E-jam" }])
+    expect(pair.search("e-jam").hits.map((hit) => hit.entry.label)).toEqual(["E-jam", "E-yam"])
+  })
+
   it("an exact prefix counts as the exact spelling", () => {
     expect(createIndex(foods).search("ja rec").hits.map((hit) => hit.entry.label))
       .toEqual(["Jam recipes", "Yam recipes"])
