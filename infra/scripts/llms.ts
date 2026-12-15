@@ -301,6 +301,7 @@ export const SEARCHES: [search: string, module: string][] = [
   ["money", "@spy4x/platform/universal/money"],
   ["cron", "@spy4x/time/cron"],
   ["webhook", "@spy4x/integrations/webhooks"],
+  ["structured logger", "@spy4x/platform/universal/logger"],
 ]
 
 /**
