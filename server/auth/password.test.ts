@@ -324,7 +324,7 @@ describe("createPasswordSignIn: checkCredentials", () => {
   })
 })
 
-describe("createPasswordSignIn: a password change during a sign-in that rehashes", () => {
+describe("createPasswordSignIn: the rehash on sign-in", () => {
   it("keeps the new password and refuses the sign-in that checked the old one", async () => {
     const paused = pausingHasher(ITERATIONS + 1)
     const { provider, store } = setup({ hasher: paused.hasher })
