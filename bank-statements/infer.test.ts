@@ -538,6 +538,16 @@ describe("inferProfile, a date order the file does not settle", () => {
     expect(result.value.statement.datePatterns).toBeUndefined()
   })
 
+  it("lists none for a proposed profile when both orders read the same dates", async () => {
+    const result = await infer(
+      unknown("03/03/2026").replace("03/07/2026", "03/03/2026").replace("03/11/2026", "03/03/2026"),
+      { currency: "EUR", propose: recordingPort(PROPOSAL).propose },
+    )
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`)
+    expect(result.value.source).toBe("model")
+    expect(result.value.statement.datePatterns).toBeUndefined()
+  })
+
   it("lists none for a proposed profile when one day is above 12", async () => {
     const result = await infer(unknown("25/03/2026"), {
       currency: "EUR",
