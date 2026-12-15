@@ -1,9 +1,9 @@
-# ts-libs 1.147.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.147.1: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.147.0 after the package>, e.g. jsr:@spy4x/net@1.147.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.147.1 after the package>, e.g. jsr:@spy4x/net@1.147.1/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -92,7 +92,8 @@ PurchaseRequest	interface	@spy4x/bank-statements/purchase	What the port is asked
 purchaseInstructions	function	@spy4x/bank-statements/purchase	The system message for the model: what to extract, the reply's JSON shape with an example, and that the page text is untrusted data.
 purchasePage	function	@spy4x/bank-statements/purchase	The user message for the model: `text` trimmed, clipped to `maxChars` and wrapped in `<page>`…`</page>`.
 readPurchase	function	@spy4x/bank-statements/purchase	Read a purchase from the visible text of a page with one call of `options.propose`.
-@spy4x/billing	module	@spy4x/billing	`@spy4x/billing` — one provider-neutral interface for taking payments: start a checkout, change how many seats a subscription bills, open the customer portal, turn a verified webhook into a BillingEvent, read a subscription as the provider holds it, and the operator actions: read and refund the last payment, give time at no charge, and cancel now or at the period's end.
+@spy4x/billing	module	@spy4x/billing	`@spy4x/billing` — one provider-neutral interface for taking payments: start a checkout, change how many seats a subscription bills, open the customer portal, turn a verified webhook into a BillingEvent, read a subscription as the provider holds it, and the operator actions: read and refund the last payment, read a customer's first payment, credit a customer's balance, give time at no charge, and cancel now or at the period's end.
+BalanceCredit	interface	@spy4x/billing	Credit the provider added to a customer's balance; the customer's next invoices use it first.
 BillingError	interface	@spy4x/billing	A failed request, safe to log: it never carries the secret key.
 BillingErrorCode	type	@spy4x/billing	Why a request to the provider failed.
 BillingEvent	type	@spy4x/billing	A verified webhook delivery, in provider-neutral terms.
@@ -104,8 +105,10 @@ CancelAtPeriodEndRequest	interface	@spy4x/billing	What BillingProvider.setCancel
 CancelRequest	interface	@spy4x/billing	What BillingProvider.cancelNow needs.
 CheckoutRequest	interface	@spy4x/billing	What BillingProvider.createCheckout needs to start a subscription checkout.
 CheckoutSession	interface	@spy4x/billing	A hosted checkout page to send the customer to.
+CreditBalanceRequest	interface	@spy4x/billing	What BillingProvider.creditBalance needs to give a customer account credit.
+FirstPaymentRequest	interface	@spy4x/billing	What BillingProvider.readFirstPayment needs.
 LastPaymentRequest	interface	@spy4x/billing	What BillingProvider.readLastPayment needs.
-PaidPayment	interface	@spy4x/billing	The newest payment that moved money for a subscription, read from the provider when asked rather than from an event, so it shows refunds made anywhere, the provider's dashboard included.
+PaidPayment	interface	@spy4x/billing	A payment that moved money, read from the provider when asked rather than from an event, so it shows refunds and disputes made anywhere, the provider's dashboard included.
 ParseEventResult	type	@spy4x/billing	Result of BillingProvider.parseEvent.
 Payment	interface	@spy4x/billing	A payment, successful or failed, as an event reports it.
 PaymentEvent	interface	@spy4x/billing	A payment that went through or failed.
@@ -586,6 +589,20 @@ verifyWebhookRequest	function	@spy4x/integrations/webhooks	Verifies one inbound 
 @spy4x/integrations/woodpecker	module	@spy4x/integrations/woodpecker	Woodpecker CI: list a repository's recent pipelines.
 WoodpeckerPipeline	interface	@spy4x/integrations/woodpecker	One pipeline run.
 readWoodpeckerPipelines	function	@spy4x/integrations/woodpecker	Lists a repository's recent pipelines, newest first.
+@spy4x/integrations/youtube	module	@spy4x/integrations/youtube	YouTube: sign the channel owner in once through Google, keep the access token fresh and read which channel signed in.
+YOUTUBE_DEFAULT_SCOPES	constant	@spy4x/integrations/youtube	Upload videos, manage captions and read the own channel, and read the channel's analytics.
+YoutubeAccessToken	interface	@spy4x/integrations/youtube	A fresh access token.
+YoutubeChannel	interface	@spy4x/integrations/youtube	The signed-in owner's channel.
+YoutubeChannelResult	type	@spy4x/integrations/youtube	Outcome of readYoutubeChannel.
+YoutubeClientOptions	interface	@spy4x/integrations/youtube	The OAuth client the token calls send.
+YoutubeRefreshErrorCode	type	@spy4x/integrations/youtube	Why a refresh failed: `"invalid_grant"` when Google no longer accepts the refresh token, so the owner must sign in again; `"failed"` for anything else, which a later attempt may get past.
+YoutubeRefreshResult	type	@spy4x/integrations/youtube	Outcome of refreshYoutubeAccessToken.
+YoutubeTokens	interface	@spy4x/integrations/youtube	The owner's tokens after signing in.
+YoutubeTokensResult	type	@spy4x/integrations/youtube	Outcome of exchangeYoutubeCode.
+exchangeYoutubeCode	function	@spy4x/integrations/youtube	Trades the callback's `code` for the owner's tokens.
+readYoutubeChannel	function	@spy4x/integrations/youtube	Reads the signed-in owner's channel.
+refreshYoutubeAccessToken	function	@spy4x/integrations/youtube	Trades the refresh token for a new access token.
+youtubeAuthorizeUrl	function	@spy4x/integrations/youtube	Builds Google's consent address, asking for offline access so the answer carries a refresh token.
 @spy4x/net	module	@spy4x/net	`@spy4x/net` — outbound-request primitives.
 @spy4x/net/bounded-body	module	@spy4x/net/bounded-body	Bounded body reading — a hard byte cap, a stall budget and an optional total deadline.
 BodyReadErrorCode	enum	@spy4x/net/bounded-body	Finite failure kinds a bounded read can raise.
@@ -1798,6 +1815,7 @@ createSqlFromEnv	function	@spy4x/server/db/postgres	Build a client from an envir
 parsePostgresEnv	function	@spy4x/server/db/postgres	Parse the Postgres connection settings from an explicit environment record.
 @spy4x/server/db/sqlite	module	@spy4x/server/db/sqlite	The SQLite adapter.
 DEFAULT_MIGRATIONS_TABLE	constant	@spy4x/server/db/sqlite	Default history table name, matching the Postgres adapter's.
+DEFAULT_SQLITE_BUSY_TIMEOUT_MS	constant	@spy4x/server/db/sqlite	How long openSqliteDb's connection waits for another connection's lock.
 DEFAULT_SQLITE_FILE	constant	@spy4x/server/db/sqlite	Default file name, used when no path option and no environment variable are set.
 DEFAULT_TRANSACTION_STATEMENTS	constant	@spy4x/server/db/sqlite	`BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK`, which both drivers accept.
 DEFAULT_TRANSACTION_WAIT_MS	constant	@spy4x/server/db/sqlite	How long a statement waits for an open transaction before it gives up.
@@ -1816,7 +1834,7 @@ SqliteStatement	interface	@spy4x/server/db/sqlite	One prepared statement.
 SqliteTransactionWaitError	class	@spy4x/server/db/sqlite	Thrown when a statement waited out SqliteDbOptions.transactionWaitMs.
 TransactionStatements	interface	@spy4x/server/db/sqlite	How a transaction is opened and closed, per driver dialect.
 applySqliteSchema	function	@spy4x/server/db/sqlite	Apply `schema` idempotently.
-openSqliteDb	function	@spy4x/server/db/sqlite	Open a connection, create its directory, and apply the two pragmas.
+openSqliteDb	function	@spy4x/server/db/sqlite	Open a connection, create its directory, and apply the pragmas: `busy_timeout`, then `foreign_keys` and `journal_mode` unless they are opted out.
 removeSqliteFiles	function	@spy4x/server/db/sqlite	Delete a database file and its `-wal`/`-shm` sidecars.
 resolveSqlitePath	function	@spy4x/server/db/sqlite	Resolve the database path.
 @spy4x/server/db/testing	module	@spy4x/server/db/testing	`@spy4x/server/db/testing` — the integration tier's Postgres settings, read so that a missing one fails the test instead of skipping it.
@@ -1919,6 +1937,7 @@ createSameOriginCheck	function	@spy4x/server/http/same-origin	Build the mutation
 createSameOriginMutationGuard	function	@spy4x/server/http/same-origin	Build a Hono middleware that refuses cross-site mutations.
 createSameOriginUpgradeGuard	function	@spy4x/server/http/same-origin	Build a Hono middleware that refuses a WebSocket upgrade from another site.
 @spy4x/server/http/security-headers	module	@spy4x/server/http/security-headers	Security headers for a same-origin single-page app: a Content-Security-Policy that allows only the app's own origin, framing denied, no referrer, no content sniffing.
+CrossOriginResourcePolicy	type	@spy4x/server/http/security-headers	A value of the `Cross-Origin-Resource-Policy` header.
 ExtraSources	type	@spy4x/server/http/security-headers	CSP directives a consumer may widen.
 inlineBlockHashes	function	@spy4x/server/http/security-headers	The base64 SHA-256 CSP source of each inline `<script>` or `<style>` block in `html`.
 nginxAddHeaders	function	@spy4x/server/http/security-headers	Renders headers as nginx configuration for an `include` file: one `add_header <name> "<value>" always;` line each, every line ended by a newline, so nginx sends them with error pages too.
@@ -2313,8 +2332,9 @@ createMemorySendLog	function	@spy4x/server/subscribers/memory	A SendLog held in 
 createMemorySubscriberStore	function	@spy4x/server/subscribers/memory	A SubscriberStore held in this process, for tests and single-process prototypes.
 @spy4x/server/subscribers/postgres	module	@spy4x/server/subscribers/postgres	The Postgres subscriber store and send log, with the schema to migrate.
 PostgresSubscribersOptions	interface	@spy4x/server/subscribers/postgres	What the Postgres subscriber store and send log are created for.
-SUBSCRIBERS_POSTGRES_SCHEMA	constant	@spy4x/server/subscribers/postgres	The three tables, as SQL text the app runs as a migration.
-createPostgresSendLog	function	@spy4x/server/subscribers/postgres	A SendLog over the `subscriber_sends` table (SUBSCRIBERS_POSTGRES_SCHEMA) for the list `listId`.
+SUBSCRIBERS_POSTGRES_SCHEMA	constant	@spy4x/server/subscribers/postgres	The four tables, as SQL text the app runs as a migration.
+SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA	constant	@spy4x/server/subscribers/postgres	The `subscriber_send_locks` table alone, as SQL text: one row per held send lock, keyed by `(list_id, issue)`, with the run that holds it (`owner`) and when it expires (`expires_at`).
+createPostgresSendLog	function	@spy4x/server/subscribers/postgres	A SendLog over the `subscriber_sends` and `subscriber_send_locks` tables (SUBSCRIBERS_POSTGRES_SCHEMA) for the list `listId`.
 createPostgresSubscriberStore	function	@spy4x/server/subscribers/postgres	A SubscriberStore over the `subscribers` and `subscriber_unsubscribes` tables (SUBSCRIBERS_POSTGRES_SCHEMA) for the list `listId`.
 @spy4x/server/user-secrets	module	@spy4x/server/user-secrets	BYOK (bring-your-own-key) secret store: validate → encrypt at rest → keep a masked hint → upsert per `(user, provider)` → delete.
 MAX_API_KEY_LENGTH	constant	@spy4x/server/user-secrets	Longest accepted api key: an unbounded string is an unbounded cipher row and an unbounded request body.

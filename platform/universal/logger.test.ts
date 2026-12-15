@@ -1,0 +1,182 @@
+import { describe, it } from "@std/testing/bdd"
+import { expect } from "@std/expect"
+
+import { createLogger, type LoggerOptions, type LogLevel } from "./logger.ts"
+
+const TIME = "2026-01-02T03:04:05.000Z"
+
+/** A logger whose lines land in `lines`, parsed, with a fixed clock. */
+function capture(options: LoggerOptions = {}) {
+  const raw: { line: string; level: LogLevel }[] = []
+  const log = createLogger({
+    now: () => Date.parse(TIME),
+    write: (line, level) => raw.push({ line, level }),
+    ...options,
+  })
+  return { log, raw, lines: () => raw.map(({ line }) => JSON.parse(line)) }
+}
+
+/** Runs `run` with `console.log` and `console.error` recorded, and puts them back afterwards. */
+function withConsole(run: () => void): { log: unknown[]; error: unknown[] } {
+  const seen = { log: [] as unknown[], error: [] as unknown[] }
+  const { log, error } = console
+  console.log = (line: unknown) => seen.log.push(line)
+  console.error = (line: unknown) => seen.error.push(line)
+  try {
+    run()
+  } finally {
+    console.log = log
+    console.error = error
+  }
+  return seen
+}
+
+describe("createLogger", () => {
+  for (const level of ["debug", "info", "warn", "error"] as const) {
+    const stream = level === "warn" || level === "error" ? "error" : "log"
+    it(`writes a ${level} line to console.${stream} by default`, () => {
+      const seen = withConsole(() => createLogger({ now: () => 0 })[level]("hi"))
+      expect(seen[stream]).toEqual([
+        `{"time":"1970-01-01T00:00:00.000Z","level":"${level}","msg":"hi"}`,
+      ])
+      expect(seen[stream === "log" ? "error" : "log"]).toEqual([])
+    })
+  }
+
+  it("sends each line and its level to the given write and leaves the console alone", () => {
+    let result: ReturnType<typeof capture> | undefined
+    const seen = withConsole(() => {
+      result = capture()
+      result.log.warn("careful")
+    })
+    expect(seen).toEqual({ log: [], error: [] })
+    expect(result?.raw).toEqual([
+      { line: `{"time":"${TIME}","level":"warn","msg":"careful"}`, level: "warn" },
+    ])
+  })
+
+  it("writes only time, level and msg when there are no fields", () => {
+    const { log, raw } = capture()
+    log.info("started")
+    expect(raw[0].line).toBe(`{"time":"${TIME}","level":"info","msg":"started"}`)
+  })
+
+  it("lets call fields win over bound fields, and bound fields over context fields", () => {
+    const { log, lines } = capture({
+      context: () => ({ a: "context", b: "context", c: "context" }),
+      fields: { b: "bound", c: "bound" },
+    })
+    log.info("x", { c: "call" })
+    expect(lines()[0]).toEqual({
+      time: TIME,
+      level: "info",
+      msg: "x",
+      a: "context",
+      b: "bound",
+      c: "call",
+    })
+  })
+
+  it("keeps both bound field sets in a child of a child, the inner one winning", () => {
+    const { log, lines } = capture({ fields: { service: "api", who: "root" } })
+    log.child({ requestId: "r1", who: "child" }).child({ job: "j1", who: "grandchild" }).info("x")
+    log.info("y")
+    expect(lines()).toEqual([
+      {
+        time: TIME,
+        level: "info",
+        msg: "x",
+        service: "api",
+        who: "grandchild",
+        requestId: "r1",
+        job: "j1",
+      },
+      { time: TIME, level: "info", msg: "y", service: "api", who: "root" },
+    ])
+  })
+
+  it("keeps time, level and msg first and renames a field of that name to field.<name>", () => {
+    const { log, raw } = capture({
+      context: () => ({ level: "context" }),
+      fields: { msg: "bound" },
+    })
+    log.error("real", { time: "call" })
+    expect(raw[0].line).toBe(
+      `{"time":"${TIME}","level":"error","msg":"real",` +
+        `"field.level":"context","field.msg":"bound","field.time":"call"}`,
+    )
+  })
+
+  it("writes no context fields when context returns undefined", () => {
+    const { log, lines } = capture({ context: () => undefined, fields: { service: "api" } })
+    log.info("x")
+    expect(lines()[0]).toEqual({ time: TIME, level: "info", msg: "x", service: "api" })
+  })
+
+  it("still writes the line, without context fields, when context throws", () => {
+    const { log, lines } = capture({
+      context: () => {
+        throw new Error("no request")
+      },
+    })
+    log.info("x", { a: 1 })
+    expect(lines()[0]).toEqual({ time: TIME, level: "info", msg: "x", a: 1 })
+  })
+
+  it("writes an Error, in a field or nested deeper, as name, message, stack and cause", () => {
+    const cause = new TypeError("socket")
+    const error = new Error("db down", { cause })
+    const { log, lines } = capture()
+    log.error("x", { error, nested: { list: [error] } })
+    const expected = {
+      name: "Error",
+      message: "db down",
+      stack: error.stack,
+      cause: { name: "TypeError", message: "socket", stack: cause.stack },
+    }
+    expect(lines()[0].error).toEqual(expected)
+    expect(lines()[0].nested).toEqual({ list: [expected] })
+  })
+
+  it("writes a BigInt as its decimal string", () => {
+    const { log, lines } = capture()
+    log.info("x", { amount: 12345678901234567890n })
+    expect(lines()[0].amount).toBe("12345678901234567890")
+  })
+
+  it("writes a cycle as [Circular], also via an Error's cause, and a shared object twice", () => {
+    const loop: Record<string, unknown> = { name: "loop" }
+    loop.self = loop
+    const error = new Error("again")
+    error.cause = error
+    const shared = { v: 1 }
+    const { log, lines } = capture()
+    log.info("x", { loop, error, a: shared, b: shared })
+    const line = lines()[0]
+    expect(line.loop).toEqual({ name: "loop", self: "[Circular]" })
+    expect(line.error.cause).toBe("[Circular]")
+    expect([line.a, line.b]).toEqual([{ v: 1 }, { v: 1 }])
+  })
+
+  it("leaves out an undefined field", () => {
+    const { log, raw } = capture({ fields: { gone: undefined } })
+    log.info("x", { also: undefined })
+    expect(raw[0].line).toBe(`{"time":"${TIME}","level":"info","msg":"x"}`)
+  })
+
+  it("writes exactly one line even when msg and a field contain newlines", () => {
+    const { log, raw, lines } = capture()
+    log.info("one\ntwo", { text: "a\r\nb" })
+    expect(raw[0].line).not.toMatch(/[\n\r]/)
+    expect(lines()[0]).toMatchObject({ msg: "one\ntwo", text: "a\r\nb" })
+  })
+
+  it("writes only time, level, msg and logError when the fields cannot be serialised", () => {
+    let deep: Record<string, unknown> = {}
+    for (let i = 0; i < 1_000_000; i++) deep = { deep }
+    const { log, lines } = capture()
+    log.warn("x", { deep, kept: "no" })
+    expect(Object.keys(lines()[0])).toEqual(["time", "level", "msg", "logError"])
+    expect(lines()[0].logError).toMatch(/^RangeError: /)
+  })
+})

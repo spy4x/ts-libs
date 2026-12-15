@@ -68,6 +68,8 @@ Deno.test("refuses an empty query, a reversed range or a bad limit, sending noth
   const bad = [
     { query: " ", start: START, end: END },
     { query: "*", start: END, end: START },
+    // `end` is exclusive, so a range that ends where it starts is empty.
+    { query: "*", start: START, end: START },
     { query: "*", start: NaN, end: END },
     { query: "*", start: START, end: END, limit: 0 },
     { query: "*", start: START, end: END, limit: 10_001 },

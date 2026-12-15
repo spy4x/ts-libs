@@ -19,10 +19,10 @@
  */
 
 import { type } from "arktype"
+import { cleanText, failure } from "./_json-request.ts"
 import {
   isoFromText,
   type OpsConnection,
-  opsFailure,
   opsGet,
   type OpsReadResult,
   opsSuccess,
@@ -88,14 +88,14 @@ export const readGlitchTipIssues = async (
   options: ReadGlitchTipIssuesOptions,
 ): Promise<OpsReadResult<GlitchTipIssue[]>> => {
   if (typeof options !== "object" || options === null) {
-    return opsFailure("invalid options: expected an options object")
+    return failure("invalid options: expected an options object")
   }
   const { organization, project } = options
   if (typeof organization !== "string" || !SLUG.test(organization)) {
-    return opsFailure("invalid options: organization must be a slug")
+    return failure("invalid options: organization must be a slug")
   }
   if (typeof project !== "string" || !SLUG.test(project)) {
-    return opsFailure("invalid options: project must be a slug")
+    return failure("invalid options: project must be a slug")
   }
   const read = await opsGet({
     service: "glitchtip",
@@ -105,15 +105,17 @@ export const readGlitchTipIssues = async (
     query: { query: "is:unresolved", sort: "-count" },
     maxBytes: MAX_BYTES,
   })
-  if (!read.ok) return opsFailure(read.error)
+  if (!read.ok) return failure(read.error)
   const answer = Issues(read.body)
-  if (answer instanceof type.errors) return opsFailure("glitchtip answer is not an issue list")
+  if (answer instanceof type.errors) return failure("glitchtip answer is not an issue list")
   const issues: GlitchTipIssue[] = []
   for (const issue of answer) {
     const firstSeen = isoFromText(issue.firstSeen)
     const lastSeen = isoFromText(issue.lastSeen)
     if (firstSeen === undefined || lastSeen === undefined) {
-      return opsFailure(`glitchtip issue ${issue.id} has no valid firstSeen or lastSeen`)
+      return failure(
+        `glitchtip issue ${cleanText(String(issue.id), [])} has no valid firstSeen or lastSeen`,
+      )
     }
     issues.push({
       id: String(issue.id),

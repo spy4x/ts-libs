@@ -785,6 +785,114 @@ describe("delete of a task whose create the server never confirmed", () => {
   })
 })
 
+describe("update of a task whose create the server never confirmed", () => {
+  const PATH = new URL(`${CALENDAR}e1.ics`).pathname
+
+  /** A transport whose create of `e1` was sent as "milk"; `arrived` says whether it got there. */
+  async function lostCreate(arrived: boolean) {
+    const t = setup()
+    if (arrived) t.state.dropAnswerOnce = true
+    else t.state.status = 503
+    expect(await t.failureOf(t.send("create", "e1", "milk", 0))).toEqual({ kind: "unreachable" })
+    t.state.status = 0
+    t.seen.length = 0
+    const edit = (ownCreates: string[] = ["milk"], payload = "bread") =>
+      t.transport.send(
+        { kind: "update", entityId: "e1", payload, baseVersion: 1, ownCreates },
+        "key",
+      )
+    return { ...t, edit }
+  }
+
+  it("updates with the known etag, without a read, when the app has one", async () => {
+    const { send, transport, seen, objects } = setup()
+    await send("create", "e1", "milk", 0)
+    seen.length = 0
+    await transport.send(
+      {
+        kind: "update",
+        entityId: "e1",
+        payload: "bread",
+        baseVersion: 1,
+        ownCreates: ["milk"],
+      },
+      "key",
+    )
+    expect(seen.map((s) => [s.method, s.headers.get("If-Match")])).toEqual([["PUT", `"1"`]])
+    expect(objects.get(PATH)?.ics).toBe(ics("bread", "e1"))
+  })
+
+  it("reports not-found, sending only a read, when the create never arrived", async () => {
+    const { edit, seen, objects, failureOf } = await lostCreate(false)
+    expect(await failureOf(edit())).toEqual({ kind: "not-found" })
+    expect(seen.map((s) => s.method)).toEqual(["GET"])
+    expect(objects.size).toBe(0)
+  })
+
+  it("updates with the etag just read when the object is the text this device sent", async () => {
+    const { edit, seen, objects } = await lostCreate(true)
+    await edit()
+    expect(seen.map((s) => s.method)).toEqual(["GET", "PUT"])
+    expect(seen[1].headers.get("If-Match")).toBe(`"1"`)
+    expect(objects.get(PATH)?.ics).toBe(ics("bread", "e1"))
+  })
+
+  it("is settled, writing nothing, when the object already holds this update's text", async () => {
+    const { edit, seen, objects } = await lostCreate(true)
+    objects.set(PATH, { ics: ics("bread", "e1"), etag: 5 })
+    const entity = await edit()
+    expect(entity?.etag).toBe(`"5"`)
+    expect(seen.map((s) => s.method)).toEqual(["GET"])
+  })
+
+  it("reports a version conflict and writes nothing when another device edited it", async () => {
+    const { edit, seen, objects, failureOf } = await lostCreate(true)
+    objects.set(PATH, { ics: ics("rival", "e1"), etag: 2 })
+    expect(await failureOf(edit())).toEqual({ kind: "version" })
+    expect(seen.map((s) => s.method)).toEqual(["GET"])
+    expect(objects.get(PATH)?.ics).toBe(ics("rival", "e1"))
+  })
+
+  it("reports a version conflict and writes nothing when another task sits there", async () => {
+    const { edit, seen, objects, failureOf } = await lostCreate(false)
+    objects.set(PATH, { ics: ics("milk", "someone-else"), etag: 2 })
+    expect(await failureOf(edit())).toEqual({ kind: "version" })
+    expect(seen.map((s) => s.method)).toEqual(["GET"])
+    expect(objects.get(PATH)?.ics).toBe(ics("milk", "someone-else"))
+  })
+
+  it("stays queued, writing nothing, when the server cannot be read", async () => {
+    const { edit, objects, state, failureOf } = await lostCreate(true)
+    state.down = true
+    expect(await failureOf(edit())).toEqual({ kind: "unreachable" })
+    state.down = false
+    state.status = 503
+    expect(await failureOf(edit())).toEqual({ kind: "unreachable" })
+    expect(objects.get(PATH)?.ics).toBe(ics("milk", "e1"))
+  })
+
+  it("reports a version conflict when another device edits it between read and write", async () => {
+    const { edit, seen, objects, state, failureOf } = await lostCreate(true)
+    state.afterGet = () => {
+      state.afterGet = undefined
+      objects.set(PATH, { ics: ics("rival", "e1"), etag: 6 })
+    }
+    expect(await failureOf(edit())).toEqual({ kind: "version" })
+    expect(seen.map((s) => s.method)).toEqual(["GET", "PUT", "GET"])
+    expect(objects.get(PATH)?.ics).toBe(ics("rival", "e1"))
+  })
+
+  it("is settled when it becomes this update's text between read and write", async () => {
+    const { edit, seen, objects, state } = await lostCreate(true)
+    state.afterGet = () => {
+      state.afterGet = undefined
+      objects.set(PATH, { ics: ics("bread", "e1"), etag: 6 })
+    }
+    expect((await edit())?.etag).toBe(`"6"`)
+    expect(seen.map((s) => s.method)).toEqual(["GET", "PUT", "GET"])
+  })
+})
+
 describe("answers", () => {
   const statuses: [number, SendFailure["kind"]][] = [
     [500, "unreachable"],
@@ -1097,7 +1205,7 @@ describe("with the outbox", () => {
     expect(objects.get(path)!.ics).toContain("edited on the phone")
   })
 
-  it("shows an edit made after a create's answer was lost as a conflict with the server's copy, and keepMine puts the edit on the server", async () => {
+  it("sends an edit made after a create's answer was lost, with no conflict", async () => {
     const { outbox, state, objects } = queue()
     state.dropAnswerOnce = true
     await outbox.submit({ kind: "create", entityId: "e1", payload: "milk" })
@@ -1107,17 +1215,42 @@ describe("with the outbox", () => {
     await outbox.submit({ kind: "update", entityId: "e1", payload: "bread", version: 0 })
     state.down = false
     await outbox.flush()
-    const [entry] = await outbox.entries()
-    expect([entry.status, entry.conflict?.reason, entry.payload]).toEqual([
+    expect(objects.get(path)!.ics).toBe(ics("bread", "e1"))
+    expect(outbox.entries()).toEqual([])
+  })
+
+  it("sends an edit of a task whose create met a 503 then an outage, no conflict", async () => {
+    const { outbox, state, objects } = queue()
+    state.status = 503
+    await outbox.submit({ kind: "create", entityId: "e1", payload: "milk" })
+    state.status = 0
+    state.down = true
+    await outbox.submit({ kind: "update", entityId: "e1", payload: "bread", version: 0 })
+    state.down = false
+    await outbox.flush()
+    expect(objects.size).toBe(1)
+    expect([...objects.values()][0].ics).toBe(ics("bread", "e1"))
+    expect(outbox.entries()).toEqual([])
+  })
+
+  it("shows an edit of a lost create that another device changed as a conflict", async () => {
+    const { outbox, state, objects } = queue()
+    state.dropAnswerOnce = true
+    await outbox.submit({ kind: "create", entityId: "e1", payload: "milk" })
+    const path = new URL(`${CALENDAR}e1.ics`).pathname
+    objects.set(path, { ics: ics("rival", "e1"), etag: 9 })
+    state.down = true
+    await outbox.submit({ kind: "update", entityId: "e1", payload: "bread", version: 0 })
+    state.down = false
+    await outbox.flush()
+    const [entry] = outbox.entries()
+    expect([entry.kind, entry.status, entry.conflict?.reason]).toEqual([
+      "update",
       "conflict",
       "version",
-      "bread",
     ])
-    expect(entry.conflict?.server?.ics).toBe(ics("milk", "e1"))
-    expect(objects.get(path)!.ics).toBe(ics("milk", "e1"))
-    await outbox.keepMine(entry)
-    expect(objects.get(path)!.ics).toBe(ics("bread", "e1"))
-    expect(await outbox.entries()).toEqual([])
+    expect(entry.conflict?.server?.ics).toContain("rival")
+    expect(objects.get(path)?.ics).toContain("rival")
   })
 
   it("makes a write refused with a 403 condition a rejected conflict and sends the writes queued behind it", async () => {
