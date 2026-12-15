@@ -75,16 +75,17 @@ inflates into hundreds of megabytes of drawing commands is refused as `"too-larg
 `timeoutMs` outside 1 to 2^31 - 1 rejects with a `RangeError`. The read stops at the deadline, CPU
 work included, only in a module worker on the `pdf-worker` entry, which is then terminated; each
 read pays about 0.3 seconds to start it. `extractPdfLines` starts that worker by itself when it
-runs from source (`deno run`, `deno test`, `deno compile`). In a bundle (`deno bundle`, Vite,
-esbuild) it cannot find the entry, so the app bundles the entry as a second file and passes its
-URL:
+runs from source (`deno run`, `deno test`), and reads in the calling thread when that worker cannot
+load (a `deno compile` binary run where its source files are gone). In a bundle (`deno bundle`,
+Vite, esbuild) it cannot find the entry, so the app bundles the entry as a second file and passes
+its URL; a `worker` that cannot load refuses every file as `"malformed"`, so a missing file shows:
 
 ```ts ignore
 // deno bundle --platform deno -o dist/pdf-worker.js jsr:@spy4x/bank-statements/pdf-worker
 const lines = await extractPdfLines(upload, { worker: new URL("./pdf-worker.js", import.meta.url) })
 ```
 
-Without that worker, and on Node, which has no `Worker`, the read runs in the calling thread: a
+Without a worker, and on Node, which has no `Worker`, the read runs in the calling thread: a
 page crafted to be slow holds the thread and the CPU until pdf.js finishes it (12 to 25 seconds
 for the 100 MiB test file), and only then is the file refused as `"too-large"`. pdf.js loads with
 `isEvalSupported: false` and no fonts, and renders nothing. A scan without a text layer is refused

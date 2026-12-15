@@ -19,20 +19,11 @@
  * @module
  */
 
-import {
-  DEFAULT_TIMEOUT_MS,
-  type PdfPage,
-  type PdfRefusal,
-  readPdfLines,
-  tooSlow,
-} from "./pdf-read.ts"
-import { openWithUnpdf, type ReadRequest } from "./pdf-open.ts"
-import type { Result } from "@spy4x/platform/universal/result"
+import { DEFAULT_TIMEOUT_MS, readPdfLines, tooSlow } from "./pdf-read.ts"
+import { openWithUnpdf, type ReadRequest, WORKER_LOADED, type WorkerMessage } from "./pdf-open.ts"
 
 if ("WorkerGlobalScope" in globalThis) {
-  const scope = globalThis as unknown as {
-    postMessage(message: Result<PdfPage[], PdfRefusal>): void
-  }
+  const scope = globalThis as unknown as { postMessage(message: WorkerMessage): void }
   addEventListener("message", async (event) => {
     const { bytes, options, deadline } = (event as MessageEvent<ReadRequest>).data
     const late = throwOnClockPast(deadline)
@@ -40,6 +31,7 @@ if ("WorkerGlobalScope" in globalThis) {
     // A page the throw ended reads as empty, so the answer past the deadline is the time limit.
     scope.postMessage(late() ? tooSlow(options.timeoutMs ?? DEFAULT_TIMEOUT_MS) : result)
   })
+  scope.postMessage(WORKER_LOADED)
 }
 
 /**

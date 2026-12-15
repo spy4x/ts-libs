@@ -38,7 +38,7 @@ import {
   refuseMalformed,
   tooSlow,
 } from "./pdf-read.ts"
-import { openWithUnpdf, type ReadRequest } from "./pdf-open.ts"
+import { openWithUnpdf, type ReadRequest, WORKER_LOADED, type WorkerMessage } from "./pdf-open.ts"
 import { DEFAULT_MAX_BYTES } from "./statement.ts"
 import type { Result } from "@spy4x/platform/universal/result"
 
@@ -68,28 +68,32 @@ const MAX_TIMEOUT_MS = 2 ** 31 - 1
  *
  * pdf.js parses a page without yielding to a timer, so only a read in a worker stops a page
  * crafted to take minutes. The read runs in a module worker started on `options.worker` when it
- * is given, and on `pdf-worker.ts` beside this file when this file runs from source (its URL ends
- * in `/pdf.ts`); each read then pays about 0.3 seconds to start it. In a bundle this file's URL is
- * the bundle's, and a worker started there would run the whole app again, so a bundled app gets
- * the worker only by passing `worker`. Otherwise, and on a runtime without `Worker`, the read runs
- * in this thread: a page crafted to be slow holds the thread and the CPU until pdf.js finishes
- * it, and only then is the file refused as `"too-large"`. A worker that fails to start or load, or options that cannot be copied to
- * it, refuse the file as `"malformed"`.
+ * is given; one that cannot start or load refuses every file as `"malformed"`. Without it, the
+ * worker starts on `pdf-worker.ts` beside this file when this file runs from source (its URL ends
+ * in `/pdf.ts`), and the read falls back to this thread when that worker cannot start or load
+ * (a `deno compile` binary, for one). Each read in a worker pays about 0.3 seconds to start it. In
+ * a bundle this file's URL is the bundle's, and a worker started there would run the whole app
+ * again, so a bundled app gets the worker only by passing `worker`. Read in this thread, and on a
+ * runtime without `Worker`, a page crafted to be slow holds the thread and the CPU until pdf.js
+ * finishes it, and only then is the file refused as `"too-large"`. Options that cannot be copied
+ * to a worker refuse the file as `"malformed"`.
  */
 export async function extractPdfLines(
   bytes: Uint8Array,
   options: ExtractPdfLinesOptions = {},
 ): Promise<Result<PdfPage[], PdfRefusal>> {
-  const { worker = sourceWorker(), ...limits } = options
+  const { worker, ...limits } = options
   const timeoutMs = limits.timeoutMs ?? DEFAULT_TIMEOUT_MS
   if (typeof timeoutMs !== "number" || !(timeoutMs >= 1 && timeoutMs <= MAX_TIMEOUT_MS)) {
     throw new RangeError(`timeoutMs must be a number from 1 to ${MAX_TIMEOUT_MS}: ${timeoutMs}.`)
   }
+  const inThread = () => readPdfLines(bytes, limits, openWithUnpdf)
   // A file over maxBytes is refused here before any worker starts or any byte is copied.
-  if (!worker || bytes.length > (limits.maxBytes ?? DEFAULT_MAX_BYTES)) {
-    return await readPdfLines(bytes, limits, openWithUnpdf)
-  }
-  return await readInWorker(worker, bytes, limits, timeoutMs)
+  if (bytes.length > (limits.maxBytes ?? DEFAULT_MAX_BYTES)) return await inThread()
+  const request = { bytes, options: limits, timeoutMs }
+  if (worker) return await readInWorker(worker, request, refuseMalformed)
+  const source = sourceWorker()
+  return await (source ? readInWorker(source, request, inThread) : inThread())
 }
 
 /**
@@ -102,36 +106,49 @@ function sourceWorker(): URL | undefined {
     : undefined
 }
 
-/** Reads `bytes` in a new worker on `url`, which is terminated on every way out. */
+/**
+ * Reads in a new worker on `url`, which is terminated on every way out. The request is sent once
+ * the worker says it loaded; a worker that cannot start or load answers with `unloaded()`.
+ */
 function readInWorker(
   url: URL,
-  bytes: Uint8Array,
-  options: ReadRequest["options"],
-  timeoutMs: number,
+  { bytes, options, timeoutMs }: Omit<ReadRequest, "deadline"> & { timeoutMs: number },
+  unloaded: () => Result<PdfPage[], PdfRefusal> | Promise<Result<PdfPage[], PdfRefusal>>,
 ): Promise<Result<PdfPage[], PdfRefusal>> {
   return new Promise((resolve) => {
-    let worker: Worker | undefined
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const finish = (result: Result<PdfPage[], PdfRefusal>) => {
-      clearTimeout(timer)
-      worker?.terminate()
-      resolve(result)
-    }
-    // The worker failed to load or crashed: nothing was read.
-    const failed = (event: Event) => {
-      event.preventDefault()
-      finish(refuseMalformed())
-    }
+    // Counted from the start, so a slow load leaves the read less time, never more.
+    const deadline = Date.now() + timeoutMs
+    let worker: Worker
     try {
       worker = new Worker(url, { type: "module" })
-      timer = setTimeout(() => finish(tooSlow(timeoutMs)), timeoutMs)
-      worker.onmessage = (event: MessageEvent<Result<PdfPage[], PdfRefusal>>) => finish(event.data)
-      worker.onerror = failed
-      worker.onmessageerror = failed
-      worker.postMessage({ bytes, options, deadline: Date.now() + timeoutMs } satisfies ReadRequest)
     } catch {
-      // No worker could start on `url`, or an option is not data that can be copied to it.
-      finish(refuseMalformed())
+      return resolve(unloaded())
     }
+    let loaded = false
+    const finish = (
+      result: Result<PdfPage[], PdfRefusal> | Promise<Result<PdfPage[], PdfRefusal>>,
+    ) => {
+      clearTimeout(timer)
+      worker.terminate()
+      resolve(result)
+    }
+    const timer = setTimeout(() => finish(tooSlow(timeoutMs)), timeoutMs)
+    // Before it loaded, the worker's file is missing or broken; after, the worker crashed.
+    const failed = (event: Event) => {
+      event.preventDefault()
+      finish(loaded ? refuseMalformed() : unloaded())
+    }
+    worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
+      if (event.data !== WORKER_LOADED) return finish(event.data)
+      loaded = true
+      try {
+        worker.postMessage({ bytes, options, deadline } satisfies ReadRequest)
+      } catch {
+        // An option is not data that can be copied to the worker.
+        finish(refuseMalformed())
+      }
+    }
+    worker.onerror = failed
+    worker.onmessageerror = failed
   })
 }
