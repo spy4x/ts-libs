@@ -183,9 +183,10 @@ describe("search reads a hyphenated word as one word too", () => {
   const mail = createIndex([hyphenated, joined, { label: "Wi‑Fi", href: "/c" }])
   const hrefs = (query: string) => mail.search(query).hits.map((hit) => hit.entry.href)
 
-  it("email finds E-mail notifications, and e-mail finds Email notifications", () => {
+  it("email finds E-mail notifications, and e-mail finds Email notifications, as typed", () => {
     expect(hrefs("email").sort()).toEqual(["/a", "/b"])
     expect(hrefs("e-mail").sort()).toEqual(["/a", "/b"])
+    expect(mail.search("email").correction).toBeUndefined()
     expect(mail.search("e-mail").correction).toBeUndefined()
   })
 
