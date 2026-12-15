@@ -20,8 +20,10 @@
  * `<script>` and `<style>` block in it is allowed, so the policy needs no `unsafe-inline`. A service
  * worker from the app's own origin needs nothing extra. `extraSources` appends sources per directive
  * (`scriptSrc`, `styleSrc`, `imgSrc`, `connectSrc`, `fontSrc`, `mediaSrc`, `workerSrc`,
- * `manifestSrc`, `formAction`) and never replaces the defaults. `formAction` also limits where a
- * form's post may be redirected, so a page whose form ends on another origin names that origin there.
+ * `manifestSrc`, `formAction`, `frameSrc`) and never replaces the defaults. `formAction` also
+ * limits where a form's post may be redirected, so a page whose form ends on another origin names
+ * that origin there. `frameSrc` writes `frame-src 'self' <sources>` for a page that embeds another
+ * origin in a frame, such as a bot-check widget; without it frames fall back to `default-src`.
  * `styleSrcAttr` writes a `style-src-attr` directive, only when it lists a source:
  * `["'unsafe-inline'"]` allows `style` attributes (colours a component sets from data) while
  * `<style>` blocks and stylesheets stay on `style-src`. Each value is one source: an empty value, or one with whitespace, `;`, `,` or a character outside
@@ -103,6 +105,7 @@ export type ExtraSources = Partial<
     | "workerSrc"
     | "manifestSrc"
     | "formAction"
+    | "frameSrc"
     | "styleSrcAttr",
     readonly string[]
   >
@@ -119,7 +122,9 @@ export interface SecurityHeadersOptions {
    * Sources to allow beyond `'self'`, such as `https://cdn.example.com` in `imgSrc`. A service
    * worker served from the app's own origin needs none: `workerSrc` falls back to `script-src`.
    * `formAction` also limits where a form's post may be redirected, so a page whose form ends on
-   * another origin names that origin there. `styleSrcAttr` adds a `style-src-attr` directive, which
+   * another origin names that origin there. `frameSrc` adds a `frame-src` directive for a page
+   * that frames another origin; without it frames fall back to `default-src 'self'`.
+   * `styleSrcAttr` adds a `style-src-attr` directive, which
    * has no default and is written only when the list is not empty: `["'unsafe-inline'"]` allows
    * `style` attributes, such as colours a component sets from data, while `<style>` blocks and
    * stylesheets stay on `style-src`.
@@ -186,6 +191,7 @@ export async function securityHeaderList(
       ...optional(`mediaSrc`),
       ...optional(`workerSrc`),
       ...optional(`manifestSrc`),
+      ...optional(`frameSrc`),
       ...(extra.styleSrcAttr?.length ? { styleSrcAttr: more(`styleSrcAttr`) } : {}),
     },
     xFrameOptions: `DENY`,

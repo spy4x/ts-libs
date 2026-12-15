@@ -86,6 +86,18 @@ Deno.test(`widening workerSrc, mediaSrc or manifestSrc keeps the app's own origi
   expect(csp).toContain(`manifest-src 'self' https://cdn.example.com`)
 })
 
+Deno.test(`frameSrc lets the page frame another origin and keeps its own`, async () => {
+  const csp = (await policy({ extraSources: { frameSrc: [`https://widget.example.com`] } }))
+    .headers.get(`content-security-policy`) ?? ``
+  expect(csp).toContain(`frame-src 'self' https://widget.example.com`)
+  expect(csp).toContain(`frame-ancestors 'none'`)
+})
+
+Deno.test(`without frameSrc no frame-src is added: frames fall back to default-src`, async () => {
+  const csp = (await policy()).headers.get(`content-security-policy`) ?? ``
+  expect(csp).not.toMatch(/(^|; )frame-src /)
+})
+
 const OPTION_SETS: Parameters<typeof securityHeaders>[0][] = [
   undefined,
   {},
@@ -102,6 +114,7 @@ const OPTION_SETS: Parameters<typeof securityHeaders>[0][] = [
       workerSrc: [`blob:`],
       manifestSrc: [`https://cdn.example.com`],
       formAction: [`https://app.example.com`],
+      frameSrc: [`https://widget.example.com`],
     },
   },
 ]
@@ -220,6 +233,7 @@ Deno.test(`refuses a value that is not one source in every directive, in the lis
     `workerSrc`,
     `manifestSrc`,
     `formAction`,
+    `frameSrc`,
     `styleSrcAttr`,
   ] as const
   for (const key of keys) {

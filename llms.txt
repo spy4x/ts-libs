@@ -1,9 +1,9 @@
-# ts-libs 1.143.1: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.146.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.143.1 after the package>, e.g. jsr:@spy4x/net@1.143.1/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.146.0 after the package>, e.g. jsr:@spy4x/net@1.146.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -85,7 +85,7 @@ parsePdfStatement	function	@spy4x/bank-statements/pdf	Read the lines of a PDF st
 BillingError	interface	@spy4x/billing	A failed request, safe to log: it never carries the secret key.
 BillingErrorCode	type	@spy4x/billing	Why a request to the provider failed.
 BillingEvent	type	@spy4x/billing	A verified webhook delivery, in provider-neutral terms.
-BillingEventRejectReason	type	@spy4x/billing	Why a delivery was refused: the signature check's reasons, or a payload it cannot read.
+BillingEventRejectReason	type	@spy4x/billing	Why a delivery was refused: the signature check's reasons, a payload it cannot read (`malformed_payload`), or an event from a webhook endpoint on an API release the adapter does not read (`unsupported_api_version`).
 BillingEventType	enum	@spy4x/billing	What happened, as the discriminant of BillingEvent.
 BillingPeriod	enum	@spy4x/billing	How often a price bills.
 BillingProvider	interface	@spy4x/billing	One payment provider behind one interface.
@@ -1920,6 +1920,15 @@ PROXY_LOOKUP_TIMEOUT_MS	constant	@spy4x/server/http/trusted-proxy	The longest a 
 RequireProxyOptions	interface	@spy4x/server/http/trusted-proxy	Options for requireProxyForForwardedHeaders.
 createProxyPeers	function	@spy4x/server/http/trusted-proxy	The trusted proxies, by address.
 requireProxyForForwardedHeaders	function	@spy4x/server/http/trusted-proxy	Hono middleware that refuses, with 403 and `{ error: message }`, a request that carries one of the FORWARDED_HEADERS and whose peer is not a trusted proxy (or is unknown).
+@spy4x/server/http/turnstile	module	@spy4x/server/http/turnstile	Cloudflare Turnstile token check for forms that a bot could abuse, such as one that sends mail.
+TURNSTILE_ORIGIN	constant	@spy4x/server/http/turnstile	The origin that serves the Turnstile script and frames, for a page's CSP.
+TURNSTILE_TIMEOUT_MS	constant	@spy4x/server/http/turnstile	How long createTurnstileCheck waits for Cloudflare by default, in milliseconds.
+TURNSTILE_VERIFY_URL	constant	@spy4x/server/http/turnstile	Cloudflare's endpoint that checks a Turnstile token.
+TurnstileCheck	interface	@spy4x/server/http/turnstile	The check a route calls before it acts on a form.
+TurnstileResult	enum	@spy4x/server/http/turnstile	What the check made of a form's token.
+TurnstileSetup	interface	@spy4x/server/http/turnstile	The two Turnstile keys.
+createTurnstileCheck	function	@spy4x/server/http/turnstile	Makes the check that asks Cloudflare's siteverify about a form's token.
+readTurnstileSetup	function	@spy4x/server/http/turnstile	Reads `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`: both unset or blank is off (`null`), both set is on.
 @spy4x/server/idempotency	module	@spy4x/server/idempotency	`@spy4x/server/idempotency` — commands that are safe to send twice: a CQRS middleware that replays the stored result of a command retried with the same key, and the stores behind it.
 BeginOutcome	type	@spy4x/server/idempotency	What IdempotencyStore.begin found for a key.
 IDEMPOTENCY_LEASE_SECONDS	constant	@spy4x/server/idempotency	Default for how long an unfinished run keeps its claim.
@@ -2114,7 +2123,7 @@ requestLog	function	@spy4x/server/request-log	Build the request-log middleware.
 BaseMiddlewareOptions	interface	@spy4x/server/request-log/base-middleware	What applyBaseMiddleware needs.
 DEFAULT_REQUEST_ID_MAX_LENGTH	constant	@spy4x/server/request-log/base-middleware	Longest `X-Request-Id` kept when BaseMiddlewareOptions.requestIdMaxLength is unset.
 MIN_REQUEST_ID_MAX_LENGTH	constant	@spy4x/server/request-log/base-middleware	Smallest `requestIdMaxLength` allowed: the length of the shortest generated id.
-applyBaseMiddleware	function	@spy4x/server/request-log/base-middleware	Installs the base middleware on `app`, in this order: `contextStorage`, the request id (the caller's up to the length cap, otherwise 8 random base64url characters), failure reporting, the request log, then `parseAuth`.
+applyBaseMiddleware	function	@spy4x/server/request-log/base-middleware	Installs the base middleware on `app`, in this order: `contextStorage`, the request id (the caller's up to the length cap, otherwise a UUID v7, or 8 random base64url characters when the cap is below 36), failure reporting, the request log, then `parseAuth`.
 @spy4x/server/sign-in	module	@spy4x/server/sign-in	`@spy4x/server/sign-in` — the building blocks a sign-in method stands on: server-side sessions behind an app-supplied store, the signed session cookie, Hono middleware and guards, password hashing with a pepper, and authenticator-app codes.
 Auth	interface	@spy4x/server/sign-in	The middleware and request helpers createAuth returns.
 AuthEnv	interface	@spy4x/server/sign-in	The Hono environment the middleware reads and writes.
@@ -2234,7 +2243,7 @@ resolveObjectKey	function	@spy4x/server/storage	Validate a bucket and an object 
 resolveStoragePath	function	@spy4x/server/storage	Build `${basePath}/${bucket}/${path}` for the local provider.
 signS3Request	function	@spy4x/server/storage	Build a SigV4 query-string presigned URL for one S3 request.
 storageEnvNames	function	@spy4x/server/storage	Every variable this package reads, for a startup configuration check.
-@spy4x/server/subscribers	module	@spy4x/server/subscribers	Double opt-in mailing lists: signed confirm and unsubscribe links that keep the address out of the URL, a store port with the replay rule, and the subscribe, confirm and unsubscribe flows.
+@spy4x/server/subscribers	module	@spy4x/server/subscribers	Double opt-in mailing lists: signed confirm and unsubscribe links (the unsubscribe link keeps the address out of the URL; the confirm link carries it), a store port with the replay rule, and the subscribe, confirm and unsubscribe flows.
 CONFIRM_TTL_MS	constant	@spy4x/server/subscribers	How long a confirm link works: three days.
 ConfirmOutcome	type	@spy4x/server/subscribers	What confirming led to.
 ConfirmPreview	type	@spy4x/server/subscribers	What a confirm link leads to, before anything is stored.
@@ -2327,6 +2336,14 @@ registrationOptions	function	@spy4x/server/webauthn	Options for `navigator.crede
 registrationResponseSchema	constant	@spy4x/server/webauthn	A registration response, as `PublicKeyCredential.toJSON()` makes it after `create()`.
 verifyAuthentication	function	@spy4x/server/webauthn	Checks an authentication response against the challenge taken from the store and the stored credential whose id is `response.id`.
 verifyRegistration	function	@spy4x/server/webauthn	Checks a registration response against the challenge taken from the store.
+@spy4x/server/webauthn/testing	module	@spy4x/server/webauthn/testing	A software authenticator for passkey tests: it makes real keys with Web Crypto and builds the bytes a browser sends for `navigator.credentials.create()` and `get()`, so a test runs the relying party's checks end to end.
+BE	constant	@spy4x/server/webauthn/testing	The backup-eligible flag of the authenticator data: the passkey can be synced.
+BS	constant	@spy4x/server/webauthn/testing	The backed-up flag of the authenticator data: the passkey is synced right now.
+Bend	interface	@spy4x/server/webauthn/testing	What a ceremony may bend.
+SoftAuthenticator	class	@spy4x/server/webauthn/testing	A software passkey for tests, kept in memory.
+SoftAuthenticatorAlgorithm	type	@spy4x/server/webauthn/testing	A COSE algorithm id, `"-7/P-384"` for a key that claims ES256 on the wrong curve, `"-7/off-curve"` for a P-256 key whose point was moved off the curve, or `"-257/1024"` for an RS256 key with a 1024-bit modulus.
+UP	constant	@spy4x/server/webauthn/testing	The user-present flag of the authenticator data.
+UV	constant	@spy4x/server/webauthn/testing	The user-verified flag of the authenticator data.
 @spy4x/tasks/edit	module	@spy4x/tasks/edit	Writes a task back to CalDAV: `createTask` builds a new task or subtask, `editTask` applies an editor change as a lossless patch, `completeTask` and `reopenTask` complete and reopen, and `rebaseEdit`, `keepMine` and `keepMineText` re-apply an edit after the server's copy changed.
 COMPLETE_REFUSED_BY_RULE	constant	@spy4x/tasks/edit	The codes that mean the repeat rule or the dates are outside what can be reproduced, as opposed to a broken text.
 CompleteError	interface	@spy4x/tasks/edit	Why completeTask or reopenTask refused.
@@ -2436,6 +2453,24 @@ startOfMonth	function	@spy4x/time/date	First day of the month `date` falls in.
 startOfQuarter	function	@spy4x/time/date	First day of the calendar quarter `date` falls in.
 startOfWeek	function	@spy4x/time/date	First day of the week `date` falls in: the Monday, or whichever day the week opens on.
 startOfYear	function	@spy4x/time/date	First day of the calendar year `date` falls in.
+@spy4x/time/date-range	module	@spy4x/time/date-range	Named date ranges such as "last 7 days" or "this quarter", resolved in a time zone.
+DateRangePreset	type	@spy4x/time/date-range	Every named calendar range a preset menu can offer, such as `"today"` or `"last-30-days"`, plus `"custom"`; rangeForPreset turns one into from/to days.
+DateTimeOccurrences	interface	@spy4x/time/date-range	The occurrence chosen for each end of a range; an end left out means `"earlier"`.
+DateTimeRange	interface	@spy4x/time/date-range	Inclusive wall-clock range, minute precision, in the caller's zone.
+ExactDateTimeRange	interface	@spy4x/time/date-range	A DateTimeRange that always carries the exact instant behind each end, so a caller never has to guess which of a repeated hour a wall-clock string meant.
+ResolvedDateTime	interface	@spy4x/time/date-range	What resolveDateTime found for one wall-clock value in one zone.
+TimeRangePreset	type	@spy4x/time/date-range	The named ranges shorter than a day, `"last-hour"` and `"last-24-hours"`, which rangeForTimePreset turns into a range with times of day, not calendar days.
+WallClockOccurrence	type	@spy4x/time/date-range	Which of the two instants a repeated wall-clock time names: before or after the clocks go back.
+dateRangePresets	constant	@spy4x/time/date-range	Canonical presentation order: single days and rolling day counts, then the last 12 months, then calendar periods from the shortest (weeks) to the longest, then custom.
+exactDateTimeRange	function	@spy4x/time/date-range	A wall-clock range resolved to the exact instants it means in `timeZone`.
+isValidDateTimeRange	function	@spy4x/time/date-range	Whether a DateTimeRange is two well-formed wall-clock values, in order — not necessarily two real ones: nothing here checks whether a named local time actually occurs in any zone, since this function is not handed one.
+occurrenceOf	function	@spy4x/time/date-range	Which pass of its wall clock an instant is: `"later"` when `value` is a repeated time in `timeZone` and `instant` is its second occurrence, `"earlier"` otherwise — including when either argument cannot be resolved.
+presetForRange	function	@spy4x/time/date-range	The first preset whose range equals `range`, or `undefined` when none does.
+presetForTimeRange	function	@spy4x/time/date-range	The first sub-day preset whose range equals `range`, or `undefined` when none does — the TimeRangePreset counterpart of presetForRange.
+rangeForPreset	function	@spy4x/time/date-range	The inclusive range a preset describes.
+rangeForTimePreset	function	@spy4x/time/date-range	The inclusive wall-clock range a sub-day preset describes, minute precision.
+resolveDateTime	function	@spy4x/time/date-range	Whether a `YYYY-MM-DDTHH:mm` wall-clock value happens once, never or twice in `timeZone`, with the instants behind it — `resolveWallClock` from `@spy4x/time/tz`, taking this module's value shape and answering in its string instants.
+timeRangePresets	constant	@spy4x/time/date-range	Canonical presentation order — the TimeRangePreset counterpart of dateRangePresets.
 @spy4x/time/format	module	@spy4x/time/format	One set of formatters for a person's settings: their region format, their time zone and their 12- or 24-hour clock, each "automatic" (the device's own) when not set.
 DateInput	type	@spy4x/time/format	A value a formatter accepts: a `Date`, epoch milliseconds or a string `Date` can parse.
 DateLength	type	@spy4x/time/format	A date's length, as `Intl.DateTimeFormat`'s `dateStyle`: `17/10/2026` … `Saturday 17 October 2026`.
@@ -2659,4 +2694,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 aeee890ff321124eb9f177e6e184cc2580ecd8856979d18fa53560221279f23f
+# export surface: sha256 524813050e6f1eca28a9abe0e635f857e85341f1e7feef7ee39ef8746e277962

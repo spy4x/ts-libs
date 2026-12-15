@@ -449,19 +449,18 @@ export function isPublicAddress(addr: string): boolean {
  * True if `addr` is a globally routable IPv4 address.
  *
  * Only canonical dotted-decimal form is classified. Non-canonical spellings of
- * an IPv4 address (`127.1`, `2130706433`, `0x7f000001`, `0177.0.0.1`) are
- * refused rather than parsed: the WHATWG `URL` parser already canonicalises
- * every one of those spellings before the policy sees a host, so nothing this
- * module can be handed reaches this function in that form.
+ * an IPv4 address (`127.1`, `2130706433`, `0x7f000001`, `012.0.0.1`) are
+ * refused rather than parsed. The WHATWG `URL` parser canonicalises them, but a
+ * caller that checks a raw host string and then connects would otherwise see
+ * `012.0.0.1` classified as public while the connection goes to `10.0.0.1`.
  */
 export function isPublicIpv4(addr: string): boolean {
   const m = CANONICAL_DOTTED_IPV4.exec(addr)
   if (!m) return false
-  const octets = [m[1], m[2], m[3], m[4]].map(Number)
-  if (octets.some((n) => n < 0 || n > 255)) return false
-  // Rebuilt from the numbers: `010.0.0.1` is 10.0.0.1 here, and `ipInRanges`
-  // refuses a leading zero, so the written form would read as no range at all.
-  return !ipInRanges(octets.join("."), NON_PUBLIC_IPV4_RANGES)
+  const written = [m[1], m[2], m[3], m[4]]
+  if (written.some((octet) => octet.length > 1 && octet.startsWith(`0`))) return false
+  if (written.some((octet) => Number(octet) > 255)) return false
+  return !ipInRanges(addr, NON_PUBLIC_IPV4_RANGES)
 }
 
 /** True if the IPv6 address (with optional embedded IPv4) is globally routable. */
