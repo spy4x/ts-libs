@@ -5,8 +5,8 @@
  * The page text goes to the model as given, clipped to {@link PURCHASE_MAX_CHARS} and wrapped in
  * `<page>` tags it cannot close; nothing is masked, so send only text the person chose to share.
  * The instructions tell the model that the page is untrusted data. The reply is checked here: the
- * currency must be an ISO 4217 code and every amount a positive decimal with no more fraction
- * digits than the currency has.
+ * currency must be an ISO 4217 code, the total a decimal above zero and each item amount zero or
+ * more, none with more fraction digits than the currency has.
  *
  * The model is a port, so this module imports no HTTP client. `chatJson` from
  * `@spy4x/integrations/llm` fits it in a few lines:
