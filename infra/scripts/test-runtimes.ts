@@ -19,19 +19,25 @@ export type Runtime = "node" | "bun"
 
 const RUNTIMES: Runtime[] = ["node", "bun"]
 
-/** The folders whose unit tests run on Node and Bun. */
+/**
+ * The folders, and single test files, whose unit tests run on Node and Bun. A file that is gone
+ * fails the run.
+ */
 export const RUNTIME_TEST_ROOTS = [
   "bank-statements",
   "net",
+  "platform/rate-limit",
   "platform/server",
   "platform/universal",
   "search",
+  "server/db/sqlite-runtime.test.ts",
+  "server/subscribers/file-store-runtime.test.ts",
   "time",
   "validation",
 ]
 
 /**
- * Workspace packages with no folder in {@link RUNTIME_TEST_ROOTS}, each with the reason. A
+ * Workspace packages with no root in {@link RUNTIME_TEST_ROOTS}, each with the reason. A
  * package that is in neither list fails the run, so a new package is run on Node and Bun or named
  * here, never left out unseen.
  */
@@ -41,7 +47,6 @@ export const RUNTIME_DENO_ONLY: Record<string, string> = {
   email: "its tests have not been moved onto Node and Bun yet",
   integrations: "its tests have not been moved onto Node and Bun yet",
   realtime: "its tests have not been moved onto Node and Bun yet",
-  server: "its tests have not been moved onto Node and Bun yet",
   tasks: "its tests have not been moved onto Node and Bun yet",
 }
 
@@ -330,8 +335,9 @@ export const prepareBundle = (bundle: string, skips: Record<string, RuntimeSkip>
   return `${header}\n${bundle.replaceAll(/\bDeno\.test\b/g, HOST_TEST)}\n${footer}\n`
 }
 
-/** Every file under `root`, as paths relative to the working directory. */
-async function listFiles(root: string): Promise<string[]> {
+/** Every file under `root`, or `root` itself when it is a file, relative to the working folder. */
+export async function listFiles(root: string): Promise<string[]> {
+  if ((await Deno.stat(root)).isFile) return [root]
   const files: string[] = []
   for await (const entry of Deno.readDir(root)) {
     const path = `${root}/${entry.name}`

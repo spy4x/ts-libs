@@ -2,27 +2,35 @@ import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
 import {
+  clearShellRuntimeEntries,
   installOfflineShell,
   isUnderPath,
   linkedPaths,
   type OfflineShellOptions,
   type ShellCache,
+  type ShellEntryCache,
   type ShellFetchEvent,
   type ShellScope,
 } from "./offline-shell.ts"
 
 const ORIGIN = "https://app.example.com"
 
-/** Cache key as a string: a request and its URL are the same entry. */
+/** Cache key as a string, query included: a request and its URL are the same entry. */
 function keyOf(input: Request | string): string {
-  if (typeof input === "string") return new URL(input, ORIGIN).pathname
-  return new URL(input.url).pathname
+  const url = new URL(typeof input === "string" ? input : input.url, ORIGIN)
+  return url.pathname + url.search
 }
 
 /** An in-memory cache whose `add` fetches through the fake network. */
-class FakeCache implements ShellCache {
+class FakeCache implements ShellCache, ShellEntryCache {
   entries = new Map<string, Response>()
   constructor(private network: (url: string) => Promise<Response>) {}
+  keys(): Promise<readonly Request[]> {
+    return Promise.resolve([...this.entries.keys()].map((key) => new Request(new URL(key, ORIGIN))))
+  }
+  delete(input: Request | string): Promise<boolean> {
+    return Promise.resolve(this.entries.delete(keyOf(input)))
+  }
   match(input: Request | string): Promise<Response | undefined> {
     return Promise.resolve(this.entries.get(keyOf(input))?.clone())
   }
@@ -118,7 +126,18 @@ function setup(options: Partial<OfflineShellOptions> = {}) {
     const c = stores.get(options.cacheName ?? "shell-v1")
     return c ? c.entries : new Map<string, Response>()
   }
-  return { net, scope, listeners, state, stores, lifecycle, request, cache }
+
+  /** The page's side: clear the shell cache with the options the worker got. */
+  const clear = (): Promise<number> =>
+    clearShellRuntimeEntries({
+      location: { origin: ORIGIN },
+      caches: {
+        has: (name) => Promise.resolve(stores.has(name)),
+        open: (name) => scope.caches.open(name) as Promise<FakeCache>,
+      },
+    }, { shellUrls: ["/"], ...options })
+
+  return { net, scope, listeners, state, stores, lifecycle, request, cache, clear }
 }
 
 describe("isUnderPath", () => {
@@ -286,8 +305,8 @@ describe("fetch", () => {
     expect([...s.cache().keys()]).toEqual(["/assets/new.js"])
   })
 
-  it("prefers the network for other files, so a deploy shows at once", async () => {
-    const s = setup()
+  it("prefers the network for a shell URL, so a deploy shows at once, and stores it", async () => {
+    const s = setup({ shellUrls: ["/", "/manifest.json"] })
     const cache = await s.scope.caches.open("shell-v1")
     await cache.put("/manifest.json", new Response("old"))
     const { response } = await s.request("/manifest.json")
@@ -405,8 +424,87 @@ describe("fetch", () => {
     const s = setup()
     const cache = await s.scope.caches.open("shell-v1")
     cache.put = () => Promise.reject(new Error("quota"))
-    const { response } = await s.request("/other.json")
-    expect(await response!.text()).toBe("net:/other.json")
+    const { response } = await s.request("/assets/other.js")
+    expect(await response!.text()).toBe("net:/assets/other.js")
+  })
+
+  it("stores a shell URL that is fetched with its exact query", async () => {
+    const s = setup({ shellUrls: ["/", "/config.json"] })
+    await s.request("/config.json")
+    expect([...s.cache().keys()]).toEqual(["/config.json"])
+  })
+
+  it("does not store a shell URL's path fetched with another query", async () => {
+    const s = setup({ shellUrls: ["/", "/config.json"] })
+    const { response } = await s.request("/config.json?x=1")
+    expect(await response!.text()).toBe("net:/config.json")
+    expect(s.cache().size).toBe(0)
+  })
+
+  it("stores nothing for another path fetched twice with different query strings", async () => {
+    const s = setup()
+    const first = await s.request("/files/a?sig=1")
+    const second = await s.request("/files/a?sig=2")
+    expect([await first.response!.text(), await second.response!.text()])
+      .toEqual(["net:/files/a", "net:/files/a"])
+    expect([...s.cache().keys()]).toEqual([])
+  })
+
+  it("answers a linked file from its install copy offline, never re-storing it", async () => {
+    const s = setup()
+    s.net.responses.set(
+      "/",
+      () =>
+        new Response(`<link rel="icon" href="/favicon.svg">`, {
+          headers: { "content-type": "text/html" },
+        }),
+    )
+    await s.lifecycle("install")
+    s.net.responses.set("/favicon.svg", () => new Response("new icon"))
+    const online = await s.request("/favicon.svg")
+    expect(await online.response!.text()).toBe("new icon")
+    s.net.online = false
+    const offline = await s.request("/favicon.svg")
+    expect(await offline.response!.text()).toBe("net:/favicon.svg")
+  })
+})
+
+describe("clearShellRuntimeEntries", () => {
+  /** A shell cache as an older worker left it: shell files plus runtime entries. */
+  async function seeded(options: Partial<OfflineShellOptions> = {}) {
+    const s = setup({ shellUrls: ["/", "/config.json"], ...options })
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put(
+      "/",
+      new Response(`<link rel="icon" href="/favicon.svg">`, {
+        headers: { "content-type": "text/html" },
+      }),
+    )
+    for (
+      const path of ["/config.json", "/assets/x.js", "/favicon.svg", "/files/a?sig=1", "/api/x"]
+    ) {
+      await cache.put(path, new Response(path))
+    }
+    return s
+  }
+
+  it("keeps the page, shell URLs, assets and linked files, and deletes the rest", async () => {
+    const s = await seeded()
+    expect(await s.clear()).toBe(2)
+    expect([...s.cache().keys()].sort())
+      .toEqual(["/", "/assets/x.js", "/config.json", "/favicon.svg"])
+  })
+
+  it("deletes a linked file that is not an asset when precacheLinkedFiles is off", async () => {
+    const s = await seeded({ precacheLinkedFiles: false })
+    expect(await s.clear()).toBe(3)
+    expect([...s.cache().keys()].sort()).toEqual(["/", "/assets/x.js", "/config.json"])
+  })
+
+  it("returns 0 and creates no cache when the worker never installed one", async () => {
+    const s = setup()
+    expect(await s.clear()).toBe(0)
+    expect(s.stores.size).toBe(0)
   })
 })
 

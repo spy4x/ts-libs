@@ -21,6 +21,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/server/http/security-headers`](http/security-headers.ts): Security headers for a same-origin single-page app.
 - [`@spy4x/server/http/health`](http/health.ts): A health endpoint over named checks.
 - [`@spy4x/server/http/trusted-proxy`](http/trusted-proxy.ts): Trust the forwarded-client headers only from the proxies in front of the app.
+- [`@spy4x/server/http/turnstile`](http/turnstile.ts): Cloudflare Turnstile token check for forms
+  that a bot could abuse, such as one that sends mail.
 - [`@spy4x/server/export`](export.ts): Versioned data-export envelopes and download responses.
 - [`@spy4x/server/static`](static.ts): Static-file serving for a single root directory.
 - [`@spy4x/server/healthcheck`](healthcheck.ts): Loopback healthcheck for containers with no shell and no HTTP client.
@@ -37,6 +39,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/server/sign-in`](sign-in/mod.ts): The building blocks a sign-in method stands on.
 - [`@spy4x/server/sign-in/password-hash`](sign-in/password-hash.ts): Prints the hash of a password, as `createPasswordHasher` makes it, for an app's config (such as the `ownerPassword.hash` of `@spy4x/server/mcp-oauth`).
 - [`@spy4x/server/webauthn`](webauthn/mod.ts): Passkeys (WebAuthn level 3) for a relying party.
+- [`@spy4x/server/webauthn/testing`](webauthn/testing.ts): A software authenticator for passkey
+  tests, with real Web Crypto keys and the bytes a browser sends.
 - [`@spy4x/server/config`](config/index.ts): Environment to typed config, over an injected `EnvReader`.
 - [`@spy4x/server/config/env`](config/env.ts): Reading environment values without touching the process environment at import time.
 - [`@spy4x/server/request-log`](request-log/log.ts): Request-logging middleware for Hono.

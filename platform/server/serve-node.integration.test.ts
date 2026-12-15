@@ -1,7 +1,7 @@
-import { assert } from "@std/assert"
+import { assert, assertEquals } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 
-import { currentServeHost, serveOver, upgradeOver } from "./_serve-host.ts"
+import { currentServeHost, type ServeHost, serveOver, upgradeOver } from "./_serve-host.ts"
 
 /** A handshake from a client that then reads nothing and never answers a close frame. */
 const SILENT_HANDSHAKE = [
@@ -14,6 +14,41 @@ const SILENT_HANDSHAKE = [
   ``,
   ``,
 ].join("\r\n")
+
+/** Calls `shutdown()` while a request is being handled, and returns the client's answer. */
+async function shutDownMidRequest(host: ServeHost): Promise<unknown[]> {
+  let port = 0
+  let arrived = () => {}
+  const handling = new Promise<void>((resolve) => arrived = resolve)
+  const server = await serveOver(host)(async () => {
+    arrived()
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    return new Response("done")
+  }, { hostname: "127.0.0.1", port: 0, onListen: (addr) => port = addr.port })
+  try {
+    const read = async (response: Response) => [response.status, await response.text()]
+    const answer = fetch(`http://127.0.0.1:${port}/`).then(read)
+    await handling
+    await server.shutdown()
+    return await answer
+  } finally {
+    await server.shutdown()
+  }
+}
+
+describe("serve's shutdown, over a real connection", () => {
+  it("answers a request still being handled in full, on Deno's branch", async () => {
+    const answer = await shutDownMidRequest({ Deno: currentServeHost().Deno })
+
+    assertEquals(answer, [200, "done"])
+  })
+
+  it("answers a request still being handled in full, on Node's branch", async () => {
+    const answer = await shutDownMidRequest({ process: {}, loadNode: currentServeHost().loadNode })
+
+    assertEquals(answer, [200, "done"])
+  })
+})
 
 describe("serve on Node, over a real connection", () => {
   it("does not let a client that never answers the close hold shutdown for 30 seconds", async () => {

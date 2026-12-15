@@ -709,7 +709,9 @@ describe("writes", () => {
     assertEquals(output(await client.updateObject(TASK, ICS, `"1"`)).etag, null)
   })
 
-  it("sends If-Match exactly as received, quotes and W/ included", async () => {
+  it("sends a strong etag in If-Match as received and a weak one without its W/", async () => {
+    // A compressing proxy weakens the etag, and If-Match compares strongly (RFC 9110 §13.1.1):
+    // sent with its `W/`, it never matches and every update and delete answers 412.
     const { client, seen } = setup(() => new Response(null, { status: 204 }))
     for (const etag of [`"2636778518"`, `W/"abc"`, `"a b"`]) {
       output(await client.updateObject(TASK, ICS, etag))
@@ -718,8 +720,8 @@ describe("writes", () => {
     assertEquals(seen.map((request) => request.headers.get("If-Match")), [
       `"2636778518"`,
       `"2636778518"`,
-      `W/"abc"`,
-      `W/"abc"`,
+      `"abc"`,
+      `"abc"`,
       `"a b"`,
       `"a b"`,
     ])
