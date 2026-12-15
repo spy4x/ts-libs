@@ -271,6 +271,8 @@ const optionSets = {
   },
   isoDate: { year: "numeric", month: "2-digit", day: "2-digit" },
   shortWeekday: { weekday: "short" },
+  longGeneric: { timeZoneName: "longGeneric" },
+  longOffset: { timeZoneName: "longOffset" },
 } as const satisfies Record<string, Intl.DateTimeFormatOptions>
 
 type OptionSetName = keyof typeof optionSets
@@ -986,12 +988,24 @@ export interface ZoneLabelParts {
   area: string
   /** The offset at the given instant, e.g. `GMT-4` ({@link zoneOffsetLabel}). */
   offset: string
+  /**
+   * The zone's name in the `locale` option's language, e.g. `Mitteleuropäische Zeit`; empty
+   * without a locale, or when `Intl` has no name for the zone but an offset or the city.
+   */
+  name: string
 }
 
 /** Options for {@link zoneLabel}. */
 export interface ZoneLabelOptions {
   /** The offset word, as in {@link zoneOffsetLabel}. Default `GMT`. */
   prefix?: "UTC" | "GMT"
+  /**
+   * A language tag (`de`, `de-DE`; `de_DE` reads as `de-DE`) to name the zone in. The default
+   * label then reads `Mitteleuropäische Zeit (Berlin) · GMT+2`, or the city and the offset when
+   * the zone has no name, because the area is English. The city stays as IANA spells it, because
+   * `Intl` has no API for a city's name. A malformed tag reads as none.
+   */
+  locale?: string
   /**
    * Joins the parts. Default: `"Berlin, Europe\u00a0· GMT+2"`, or `"UTC\u00a0· GMT+0"` without an
    * area.
@@ -1010,12 +1024,44 @@ export interface ZoneLabelOptions {
 export function zoneLabel(tz: string, at: Date, options: ZoneLabelOptions = {}): string {
   if (!isValidTimeZone(tz)) return unknownZone(tz)
   const slash = tz.indexOf("/")
+  const locale = localeTag(options.locale)
+  const city = zoneCity(tz)
   const parts = {
-    city: zoneCity(tz),
+    city,
     area: slash === -1 ? "" : tz.slice(0, slash).replaceAll("_", " "),
     offset: zoneOffsetLabel(tz, at, options.prefix ?? "GMT"),
+    name: zoneName(tz, at, city, locale),
   }
-  return (options.join ?? joinZoneLabel)(parts)
+  if (options.join) return options.join(parts)
+  if (locale === undefined) return joinZoneLabel(parts)
+  // The area is English, so a localized label leaves it out.
+  return joinZoneLabel({ ...parts, city: parts.name ? `${parts.name} (${city})` : city, area: "" })
+}
+
+/**
+ * The generic name of `tz` in `locale` (`Mitteleuropäische Zeit`), or `""` without a locale or
+ * when `Intl` answers only the zone's offset or its city. The offset is compared with `Intl`'s own
+ * offset name, because ICU builds write it differently: `GMT+00:00` in Node, `GMT` in Deno.
+ */
+function zoneName(tz: string, at: Date, city: string, locale: string | undefined): string {
+  if (locale === undefined) return ""
+  const name = intlZoneName("longGeneric", tz, at, locale)
+  return name === city || name === intlZoneName("longOffset", tz, at, locale) ? "" : name
+}
+
+function intlZoneName(set: OptionSetName, tz: string, at: Date, locale: string): string {
+  return zonedFormatter(set, tz, locale).formatToParts(at)
+    .find((part) => part.type === "timeZoneName")?.value ?? ""
+}
+
+/** A caller's locale as a canonical tag, `_` read as `-`; `undefined` when missing or malformed. */
+function localeTag(locale: unknown): string | undefined {
+  if (typeof locale !== "string") return undefined
+  try {
+    return Intl.getCanonicalLocales(locale.replaceAll("_", "-"))[0]
+  } catch {
+    return undefined
+  }
 }
 
 function joinZoneLabel({ city, area, offset }: ZoneLabelParts): string {
@@ -1044,11 +1090,17 @@ export interface TimeZoneOption {
   offsetMinutes: number
   /** The offset as text, e.g. `GMT+2` ({@link zoneOffsetLabel}). */
   offset: string
-  /** What the option shows: `Berlin, GMT+2`. */
+  /**
+   * What the option shows: `Berlin, GMT+2`, or `Mitteleuropäische Zeit (Berlin), GMT+2` with a
+   * `locale`.
+   */
   label: string
+  /** The zone's name in the `locale` option's language, as in {@link ZoneLabelParts}; or `""`. */
+  name: string
   /**
    * Lower-case text to match a search against: the name, city, area and offset, the offset written
-   * against both GMT and UTC, so `utc+2` and `gmt+2` both find `Europe/Berlin` in summer.
+   * against both GMT and UTC, so `utc+2` and `gmt+2` both find `Europe/Berlin` in summer, and the
+   * localized name, so `mitteleuro` finds it in German.
    */
   searchText: string
 }
@@ -1059,6 +1111,11 @@ export interface TimeZoneOptionsOptions {
   prefix?: "UTC" | "GMT"
   /** The zone names to list. Default: every zone the runtime knows, plus `UTC`. */
   zones?: readonly string[]
+  /**
+   * A language tag to name each zone in, as in {@link ZoneLabelOptions}. The city stays as IANA
+   * spells it, because `Intl` has no API for a city's name.
+   */
+  locale?: string
 }
 
 /**
@@ -1073,6 +1130,7 @@ export interface TimeZoneOptionsOptions {
 export function timeZoneOptions(at: Date, options: TimeZoneOptionsOptions = {}): TimeZoneOption[] {
   const prefix = options.prefix ?? "GMT"
   const zones = options.zones ?? runtimeTimeZones()
+  const locale = localeTag(options.locale)
   return [...new Set(zones)].filter(isValidTimeZone).map((value) => {
     const city = zoneCity(value)
     const slash = value.indexOf("/")
@@ -1080,9 +1138,11 @@ export function timeZoneOptions(at: Date, options: TimeZoneOptionsOptions = {}):
     const offsetMinutes = tzOffsetMinutes(at, value)
     const offset = offsetLabel(offsetMinutes, prefix)
     const otherOffset = offsetLabel(offsetMinutes, prefix === "GMT" ? "UTC" : "GMT")
+    const name = zoneName(value, at, city, locale)
     const searchText = [value.replaceAll("_", " "), city, area, offset, otherOffset].join(" ")
-      .toLowerCase()
-    return { value, city, area, offsetMinutes, offset, label: `${city}, ${offset}`, searchText }
+      .toLowerCase() + (name ? ` ${name.toLocaleLowerCase(locale)}` : "")
+    const label = name ? `${name} (${city}), ${offset}` : `${city}, ${offset}`
+    return { value, city, area, offsetMinutes, offset, label, name, searchText }
   }).sort((a, b) => a.offsetMinutes - b.offsetMinutes || a.city.localeCompare(b.city, "en"))
 }
 

@@ -26,7 +26,7 @@ function event(overrides: Partial<OutboxEvent> = {}): OutboxEvent {
 
 class FakeRepository implements OutboxRepository {
   processed: string[] = []
-  retries: { id: string; delaySeconds: number; errorCode: string }[] = []
+  retries: { id: string; delaySeconds: number; errorCode: string; attemptCount?: number }[] = []
   claims: { limit: number; maxAttempts: number; leaseSeconds: number }[] = []
 
   constructor(
@@ -50,8 +50,9 @@ class FakeRepository implements OutboxRepository {
     id: string,
     delaySeconds: number,
     errorCode: string,
+    attemptCount?: number,
   ): Promise<void> {
-    this.retries.push({ id, delaySeconds, errorCode })
+    this.retries.push({ id, delaySeconds, errorCode, attemptCount })
     return Promise.resolve()
   }
 }
@@ -150,7 +151,7 @@ describe("OutboxProcessor.drainOnce", () => {
     expect(repository.processed).toEqual(["healthy"])
     // attempt 3 -> base * 2^2 = 4000ms, recorded in seconds
     expect(repository.retries).toEqual([
-      { id: "poison", delaySeconds: 4, errorCode: "TypeError" },
+      { id: "poison", delaySeconds: 4, errorCode: "TypeError", attemptCount: 3 },
     ])
   })
 
@@ -176,7 +177,7 @@ describe("OutboxProcessor.drainOnce", () => {
     expect(published).toEqual(["healthy"])
     expect(repository.processed).toEqual(["healthy"])
     expect(repository.retries).toEqual([
-      { id: "poison", delaySeconds: 1, errorCode: "Error" },
+      { id: "poison", delaySeconds: 1, errorCode: "Error", attemptCount: 1 },
     ])
   })
 

@@ -1,6 +1,40 @@
-// A software authenticator for the WebAuthn tests: it makes real keys with WebCrypto and builds the
-// bytes a browser would send, so the tests run the module's checks end to end. Each option bends
-// one thing a hostile or broken client could bend.
+/**
+ * A software authenticator for passkey tests: it makes real keys with Web Crypto and builds the
+ * bytes a browser sends for `navigator.credentials.create()` and `get()`, so a test runs the
+ * relying party's checks end to end. Each {@link Bend} field bends one thing a hostile or broken
+ * client could bend.
+ *
+ * ```ts
+ * import {
+ *   authenticationOptions,
+ *   registrationOptions,
+ *   verifyAuthentication,
+ *   verifyRegistration,
+ * } from "@spy4x/server/webauthn"
+ * import { SoftAuthenticator } from "@spy4x/server/webauthn/testing"
+ *
+ * const rp = { id: "app.test", name: "Test app", origins: ["https://app.test"] }
+ * const device = new SoftAuthenticator()
+ *
+ * const created = registrationOptions(rp, { user: { id: "user-1", name: "ada@example.test" } })
+ * const registered = await verifyRegistration(rp, {
+ *   response: await device.create(created.options),
+ *   challenge: created.challenge,
+ * })
+ * if (!registered.ok) throw new Error(registered.reason)
+ *
+ * // With no user handle passed, `get()` sends the one `create()` saw, as a passkey does.
+ * const requested = authenticationOptions(rp)
+ * const signedIn = await verifyAuthentication(rp, {
+ *   response: await device.get(requested.options),
+ *   challenge: requested.challenge,
+ *   credential: { ...registered.credential, userId: "user-1" },
+ * })
+ * if (!signedIn.ok) throw new Error(signedIn.reason)
+ * ```
+ *
+ * @module
+ */
 
 import { isoCBOR } from "@simplewebauthn/server/helpers"
 import { decodeBase64Url, encodeBase64Url } from "@std/encoding/base64url"
@@ -11,21 +45,33 @@ import type {
   RegistrationResponse,
 } from "./mod.ts"
 
+/** The user-present flag of the authenticator data. */
 export const UP = 1
+/** The user-verified flag of the authenticator data. */
 export const UV = 4
+/** The backup-eligible flag of the authenticator data: the passkey can be synced. */
 export const BE = 8
+/** The backed-up flag of the authenticator data: the passkey is synced right now. */
 export const BS = 16
 const AT = 64
 
 /** What a ceremony may bend. Every field defaults to what an honest browser and device send. */
 export interface Bend {
+  /** The origin in the client data, instead of the device's own. */
   origin?: string
+  /** The relying party id whose hash goes into the authenticator data. */
   rpId?: string
+  /** The ceremony type in the client data, such as `"webauthn.get"` during a registration. */
   type?: string
+  /** The challenge in the client data, instead of the one in the options. */
   challenge?: string
+  /** The flags byte exactly (registration still adds the attested-data flag). */
   flags?: number
+  /** The signature counter, instead of the device's own. */
   counter?: number
+  /** The client data's `crossOrigin`. */
   crossOrigin?: boolean
+  /** The client data's `topOrigin`, left out when not given. */
   topOrigin?: string
 }
 
@@ -34,21 +80,55 @@ export interface Bend {
  * `"-7/off-curve"` for a P-256 key whose point was moved off the curve, or `"-257/1024"` for an
  * RS256 key with a 1024-bit modulus.
  */
-type Algorithm = -7 | -257 | -8 | "-7/P-384" | "-7/off-curve" | "-257/1024"
+export type SoftAuthenticatorAlgorithm =
+  | -7
+  | -257
+  | -8
+  | "-7/P-384"
+  | "-7/off-curve"
+  | "-257/1024"
 
+/** Settings for a {@link SoftAuthenticator}; each defaults to an honest ES256 device. */
+export interface SoftAuthenticatorOptions {
+  /** The key's algorithm. Default `-7` (ES256). */
+  alg?: SoftAuthenticatorAlgorithm
+  /** The signature counter to start from; `0`, the default, never counts up. */
+  counter?: number
+  /** The origin the device reports in the client data. Default `"https://app.test"`. */
+  origin?: string
+  /** The length of the random credential id in bytes. Default `32`. */
+  idBytes?: number
+}
+
+/**
+ * A software passkey for tests, kept in memory. `create()` answers registration options and
+ * `get()` authentication options with the response a browser would send for them.
+ */
 export class SoftAuthenticator {
+  /** The key's algorithm. */
+  readonly alg: SoftAuthenticatorAlgorithm
+  /** The origin the device reports in the client data. */
+  readonly origin: string
+  /** The credential id's bytes. */
   readonly credentialId: Uint8Array
+  /** The signature counter; when above `0`, each `get()` counts it up first. */
   counter: number
+  /** The `user.id` of the last `create()`, sent by `get()` when no user handle is passed. */
+  userHandle: string | null = null
+  /** Sets the backup-eligible and backed-up flags by default, as a synced passkey does. */
+  synced = true
   #keys: CryptoKeyPair | null = null
 
-  constructor(
-    readonly alg: Algorithm = -7,
-    counter = 0,
-    readonly origin = "https://app.test",
-    idBytes = 32,
-  ) {
-    this.counter = counter
-    this.credentialId = crypto.getRandomValues(new Uint8Array(idBytes))
+  /** Makes a device with a fresh random credential id; its key is made on first use. */
+  constructor(options: SoftAuthenticatorOptions = {}) {
+    this.alg = options.alg ?? -7
+    this.counter = options.counter ?? 0
+    this.origin = options.origin ?? "https://app.test"
+    this.credentialId = crypto.getRandomValues(new Uint8Array(options.idBytes ?? 32))
+  }
+
+  get #flags(): number {
+    return this.synced ? UP | UV | BE | BS : UP | UV
   }
 
   get #rsa(): boolean {
@@ -59,14 +139,17 @@ export class SoftAuthenticator {
     return this.alg === -7 || this.alg === "-7/off-curve"
   }
 
+  /** The credential id, base64url. */
   get id(): string {
     return encodeBase64Url(this.credentialId)
   }
 
+  /** Answers registration options as `navigator.credentials.create()` would; keeps `user.id`. */
   async create(
     options: PublicKeyCredentialCreationOptionsJSON,
     bend: Bend = {},
   ): Promise<RegistrationResponse> {
+    this.userHandle = options.user.id
     const key = await this.#coseKey()
     const idLength = new Uint8Array([
       this.credentialId.byteLength >> 8,
@@ -75,7 +158,7 @@ export class SoftAuthenticator {
     const authData = concat(
       await this.#authDataHeader(
         bend.rpId ?? options.rp.id!,
-        (bend.flags ?? UP | UV | BE | BS) | AT,
+        (bend.flags ?? this.#flags) | AT,
         bend.counter,
       ),
       new Uint8Array(16),
@@ -101,15 +184,19 @@ export class SoftAuthenticator {
     }
   }
 
+  /**
+   * Answers authentication options, as `navigator.credentials.get()` would. `userHandle` left out
+   * sends {@link SoftAuthenticator.userHandle}; `null` sends none.
+   */
   async get(
     options: PublicKeyCredentialRequestOptionsJSON,
-    userHandle: string | null,
+    userHandle: string | null = this.userHandle,
     bend: Bend = {},
   ): Promise<AuthenticationResponse> {
     if (bend.counter === undefined && this.counter > 0) this.counter++
     const authData = await this.#authDataHeader(
       bend.rpId ?? options.rpId!,
-      bend.flags ?? UP | UV | BE | BS,
+      bend.flags ?? this.#flags,
       bend.counter ?? this.counter,
     )
     const clientDataJSON = this.#clientData("webauthn.get", options.challenge, bend)
@@ -210,7 +297,7 @@ function derSignature(raw: Uint8Array): Uint8Array {
   return concat(new Uint8Array([0x30, body.length]), body)
 }
 
-export function concat(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+function concat(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0))
   let offset = 0
   for (const part of parts) {

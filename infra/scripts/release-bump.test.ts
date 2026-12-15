@@ -1,8 +1,7 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { workspaceDirs } from "./contract.ts"
-import { header } from "./llms.ts"
-import { bumpLlmsHeader, currentVersion, isGreater, planBumps, setVersion } from "./release-bump.ts"
+import { isGreater, planBumps, planRelease, setVersion } from "./release-bump.ts"
 
 const root = new URL("../../", import.meta.url)
 
@@ -85,28 +84,34 @@ describe("planBumps", () => {
   })
 })
 
-describe("bumpLlmsHeader", () => {
-  const body =
-    "@spy4x/net\tmodule\tjsr:@spy4x/net\tNetwork helpers.\n# export surface: sha256 abc\n"
-  const at = (version: string) => header(version).join("\n") + "\n" + body
+describe("planRelease", () => {
+  const configs = new Map([["net", CONFIG]])
 
-  it("swaps the header to the new version and keeps every other byte", () => {
-    expect(bumpLlmsHeader(at("1.130.0"), "1.130.0", "1.131.0")).toBe(at("1.131.0"))
+  it("renders llms.txt at the new version and plans that text with the configs", async () => {
+    const versions: string[] = []
+    const render = (version: string) => {
+      versions.push(version)
+      return Promise.resolve(`llms at ${version}\n`)
+    }
+    expect(await planRelease("1.131.0", configs, render)).toEqual({
+      configs: new Map([["net", config("net", "1.131.0")]]),
+      llms: "llms at 1.131.0\n",
+    })
+    expect(versions).toEqual(["1.131.0"])
   })
 
-  it("refuses a header at another version than the current one", () => {
-    expect(() => bumpLlmsHeader(at("1.129.0"), "1.130.0", "1.131.0")).toThrow("deno task llms")
+  it("refuses a bad version before it renders anything", async () => {
+    let rendered = false
+    const render = () => {
+      rendered = true
+      return Promise.resolve("")
+    }
+    await expect(planRelease("1.130.0", configs, render)).rejects.toThrow("not greater")
+    expect(rendered).toBe(false)
   })
 
-  it("refuses a text with no header", () => {
-    expect(() => bumpLlmsHeader("", "1.130.0", "1.131.0")).toThrow("deno task llms")
-    expect(() => bumpLlmsHeader(body, "1.130.0", "1.131.0")).toThrow("deno task llms")
-  })
-
-  it("bumps the real llms.txt to a header llms.test.ts accepts", async () => {
-    const text = await Deno.readTextFile(new URL("llms.txt", root))
-    const current = currentVersion(await Deno.readTextFile(new URL("net/deno.json", root)))
-    const bumped = bumpLlmsHeader(text, current, "999.0.0")
-    expect(bumped.startsWith(header("999.0.0").join("\n") + "\n")).toBe(true)
+  it("returns no plan when the render fails, so nothing is written", async () => {
+    const render = () => Promise.reject(new Error("blank summary"))
+    await expect(planRelease("1.131.0", configs, render)).rejects.toThrow("blank summary")
   })
 })
