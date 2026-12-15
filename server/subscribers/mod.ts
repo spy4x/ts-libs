@@ -204,7 +204,8 @@
  *   unsubscribeLink: deps.links.unsubscribe,
  *   sender,
  * }, createFileSendLog({ path: `data/newsletter-log.json` }))
- * // { status: "sent", sent, failed, skipped } | "already-sent" | "in-progress" | "no-subscribers"
+ * // { status: "sent", sent, failed, skipped } | "partial" | "already-sent" | "in-progress" |
+ * // "no-subscribers"
  * ```
  *
  * - A job with a time limit passes `deadline` (Unix milliseconds): the run stops before the next mail
