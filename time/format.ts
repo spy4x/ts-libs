@@ -6,8 +6,8 @@
  * returns, so a person in Berlin with a German region format sees `17.10.2026, 15:45` on every
  * screen, and the same person travelling with "automatic" time zone sees the local time of the
  * place they are in. Everything is `Intl`; nothing reads the host `TZ` except the "automatic"
- * default, which a test replaces through `device`, and a string that is neither ISO 8601 nor
- * carries an offset, which `Date` reads in the host's zone (see {@link DateInput}).
+ * default, which a test replaces through `device`, and a string that is neither the `YYYY-MM-DD` form
+ * {@link DateInput} names nor carries an offset, which `Date` may read in the host's zone (see {@link DateInput}).
  *
  * @example
  * ```ts
@@ -61,9 +61,10 @@ export interface CreateFormattersOptions {
  * A string without an offset is read in the formatter's zone, never the host's: a plain
  * `YYYY-MM-DD` date as midnight of that calendar day, so it prints as written in every zone, and a
  * `YYYY-MM-DDTHH:MM` date and time (a space for the `T`, seconds and a fraction allowed) as that
- * wall time there. A wall time the clock skips reads as the first time after the jump, and a date
- * or time the calendar does not have formats as `-`. Any other string goes to `Date`: give it an
- * offset (`Z`, `+02:00`), or `Date` reads it in the host's zone.
+ * wall time there. A wall time the clock skips reads as the first time after the jump, one it shows
+ * twice as the earlier, and a date or time the calendar does not have formats as `-`. Any other
+ * string goes to `Date`: give it an offset (`Z`, `+02:00`), or `Date` may read it in the host's
+ * zone.
  */
 export type DateInput = Date | number | string | null | undefined
 
@@ -233,7 +234,7 @@ function supportedLocale(tag: string | null | undefined): string | undefined {
 }
 
 /** A date, or a date and time, without an offset: read in the formatter's zone. */
-const WALL_CLOCK = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::(\d{2}(?:\.\d+)?))?)?$/
+const WALL_CLOCK = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::([0-5]\d(?:\.\d+)?))?)?$/
 
 /** Epoch milliseconds of a value, or `null` when it is missing or unreadable. See {@link DateInput}. */
 function toInstant(value: DateInput, timeZone: string): number | null {

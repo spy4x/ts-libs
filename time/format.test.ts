@@ -103,6 +103,8 @@ describe("createFormatters", () => {
       fixed,
     )
     expect(newYork.dateTime("2026-03-08T02:30")).toBe("8 Mar 2026, 03:30")
+    // 01:30 happens twice on 1 November 2026, first in daylight time (GMT-4): the earlier wins.
+    expect(newYork.exact("2026-11-01T01:30")).toBe("1 Nov 2026, 01:30:00 GMT-4")
     const santiago = createFormatters(
       { locale: "en-GB", timeZone: "America/Santiago", hourCycle: "h23" },
       fixed,
@@ -112,7 +114,15 @@ describe("createFormatters", () => {
 
   it("writes a plain date or wall time the calendar does not have as a dash", () => {
     const format = createFormatters({ timeZone: "America/New_York" }, fixed)
-    for (const value of ["2026-02-30", "2026-13-01", "2026-03-01T25:00", "2026-03-01T10:60"]) {
+    for (
+      const value of [
+        "2026-02-30",
+        "2026-13-01",
+        "2026-03-01T25:00",
+        "2026-03-01T10:60",
+        "2026-03-01T10:00:60",
+      ]
+    ) {
       expect(format.date(value)).toBe("-")
       expect(format.dateTime(value)).toBe("-")
     }
