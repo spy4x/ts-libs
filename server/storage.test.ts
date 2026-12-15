@@ -819,6 +819,16 @@ describe("object key validation", () => {
     }
   })
 
+  it("rejects a `.` segment, which a URL parser would drop after signing", async () => {
+    for (const path of ["a/./b", "./a", "a/.", "."]) {
+      assertEquals(isSafeObjectPath(path), false, `${path} must be rejected`)
+      await rejectsWithCode("invalid_path", () => resolveObjectKey("examplebucket", path))
+    }
+    for (const path of ["a/.b", ".hidden", "a/b.", "a/.../b"]) {
+      assertEquals(isSafeObjectPath(path), true, `${path} must be accepted`)
+    }
+  })
+
   it("rejects an invalid bucket name", () => {
     for (const bucket of ["", "AB", "has_underscore", "-leading", "trailing-", "a"]) {
       assertEquals(

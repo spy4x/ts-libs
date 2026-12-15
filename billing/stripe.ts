@@ -163,6 +163,7 @@ const checkoutRequestSchema = type({
   "trialDays?": "number.integer > 0",
   "trialWithoutPaymentMethod?": "boolean",
   "allowPromotionCodes?": "boolean",
+  "automaticTax?": "boolean",
   "idempotencyKey?": "0 < string <= 255",
 })
 
@@ -314,6 +315,12 @@ const stripePaidChargeSchema = stripeChargeSchema.and({
     "card?": type({ "fingerprint?": "string | null" }).or("null"),
   }).or("null"),
 })
+
+/**
+ * How many paid invoices each page of {@link BillingProvider.readFirstPayment} reads (Stripe's
+ * max).
+ */
+const FIRST_PAYMENT_PAGE_SIZE = 100
 
 /** How many pages of paid invoices {@link BillingProvider.readFirstPayment} reads at most. */
 const FIRST_PAYMENT_PAGES = 20
@@ -469,6 +476,15 @@ const checkoutForm = (request: CheckoutRequest, priceId: string): URLSearchParam
     form.set("subscription_data[trial_settings][end_behavior][missing_payment_method]", "cancel")
   }
   if (request.allowPromotionCodes === true) form.set("allow_promotion_codes", "true")
+  if (request.automaticTax === true) {
+    form.set("automatic_tax[enabled]", "true")
+    form.set("billing_address_collection", "required")
+    form.set("tax_id_collection[enabled]", "true")
+    if (request.customerId !== undefined) {
+      form.set("customer_update[address]", "auto")
+      form.set("customer_update[name]", "auto")
+    }
+  }
   return form
 }
 
@@ -892,7 +908,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         const query = new URLSearchParams()
         query.set("customer", checked.customerId)
         query.set("status", "paid")
-        query.set("limit", String(PAID_INVOICES_READ))
+        query.set("limit", String(FIRST_PAYMENT_PAGE_SIZE))
         query.append("expand[]", "data.payments")
         if (startingAfter !== undefined) query.set("starting_after", startingAfter)
         const answer = await send("GET", `/invoices?${query}`, undefined, undefined)
@@ -927,8 +943,8 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       }
       // An answer from part of the list could name a later payment as the first one.
       return failure(
-        "invalid_request",
-        `the customer has more than ${FIRST_PAYMENT_PAGES * PAID_INVOICES_READ} paid invoices`,
+        "provider_error",
+        `the customer has more than ${FIRST_PAYMENT_PAGES * FIRST_PAYMENT_PAGE_SIZE} paid invoices`,
       )
     },
 
