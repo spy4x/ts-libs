@@ -216,6 +216,69 @@ describe("PostgresOutboxRepository against a real server", () => {
     })
   })
 
+  it("scheduleRetry leaves a processed row alone, with or without the attempt", async () => {
+    await withOutboxSchema(async (sql) => {
+      await insertRow(sql, ROW_A, "group.created", ROW_A)
+      const repository = new PostgresOutboxRepository(sql)
+      const [claimed] = await repository.claimBatch(10, 5, 60)
+      await repository.markProcessed(claimed.id)
+      const before = await rowStates(sql)
+
+      await repository.scheduleRetry(claimed.id, 3600, "TypeError", claimed.attemptCount)
+      await repository.scheduleRetry(claimed.id, 3600, "TypeError")
+
+      assertEquals(await rowStates(sql), before)
+      assertEquals(before.map((row) => [row.done, row.error]), [[true, null]])
+    })
+  })
+
+  it("scheduleRetry by a stale attempt leaves a row another claim took alone", async () => {
+    await withOutboxSchema(async (sql) => {
+      await insertRow(sql, ROW_A, "group.created", ROW_A)
+      const repository = new PostgresOutboxRepository(sql)
+      // A lease of 0 lets the second claim take the row at once, as after an expired lease.
+      const [stale] = await repository.claimBatch(10, 5, 0)
+      const [current] = await repository.claimBatch(10, 5, 0)
+      assertEquals([stale.attemptCount, current.attemptCount], [1, 2])
+
+      await repository.scheduleRetry(stale.id, 3600, "TypeError", stale.attemptCount)
+      assertEquals(
+        (await rowStates(sql)).map((row) => [row.attempts, row.error, row.hours]),
+        [[2, null, 0]],
+      )
+
+      await repository.scheduleRetry(current.id, 3600, "RangeError", current.attemptCount)
+      assertEquals(
+        (await rowStates(sql)).map((row) => [row.attempts, row.error, row.hours]),
+        [[2, "RangeError", 1]],
+      )
+    })
+  })
+
+  it("a second markProcessed keeps the first outcome and its time", async () => {
+    await withOutboxSchema(async (sql) => {
+      await insertRow(sql, ROW_A, "group.created", ROW_A)
+      await insertRow(sql, ROW_B, "group.renamed", ROW_A)
+      const repository = new PostgresOutboxRepository(sql)
+      await repository.claimBatch(10, 1, 0)
+      assertEquals(await repository.giveUp(ROW_A, "TypeError"), true)
+      await repository.markProcessed(ROW_B)
+      const closedAt = () =>
+        sql<{ id: string; processedAt: Date; error: string | null }[]>`
+          SELECT id, processed_at AS "processedAt", last_error_code AS error
+          FROM outbox_events ORDER BY id
+        `
+      const before = await closedAt()
+      await sql`SELECT pg_sleep(0.01)`
+
+      await repository.markProcessed(ROW_A)
+      await repository.markProcessed(ROW_B)
+
+      assertEquals(await closedAt(), before)
+      assertEquals(before.map((row) => row.error), ["TypeError", null])
+    })
+  })
+
   it("never claims the same row from two connections at once", async () => {
     await withOutboxSchema(async (sql, schema) => {
       await insertRow(sql, ROW_A, "group.created", ROW_A)
