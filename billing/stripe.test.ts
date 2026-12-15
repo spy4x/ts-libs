@@ -1012,7 +1012,7 @@ describe("parseEvent: mapping edge cases", () => {
           version,
           result: {
             ok: false,
-            reason: "malformed_payload",
+            reason: "unsupported_api_version",
             message: `${name}: API version ${
               JSON.stringify(version ?? null)
             }, expected a ".endive" version: put the webhook endpoint on that release`,
