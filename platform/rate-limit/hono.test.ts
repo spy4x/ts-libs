@@ -653,7 +653,10 @@ describe("skipSuccessful", () => {
   })
 
   /** A limiter whose `refund` always throws, as one over a store that just went down. */
-  function failingRefundApp(onRefundError?: (error: unknown, key: string) => unknown) {
+  function failingRefundApp(
+    onRefundError?: (error: unknown, key: string) => unknown,
+    response?: () => Response,
+  ) {
     const limiter = createMemoryRateLimiter({ windowMs: 60_000, limit: 3, clock: () => T0 })
     const app = new Hono()
     app.use(
@@ -672,11 +675,24 @@ describe("skipSuccessful", () => {
       ),
     )
     app.get("/check", (c) => {
+      if (response !== undefined) return response()
       c.header("Set-Cookie", "session=new; HttpOnly")
       return c.text("yes")
     })
     return () => app.request(new Request("http://localhost/check"))
   }
+
+  it("sends every RateLimit header on Response.redirect() when the refund fails", async () => {
+    const send = failingRefundApp(undefined, () => Response.redirect("http://localhost/there", 302))
+
+    const res = await send()
+
+    assertEquals(res.status, 302)
+    assertEquals(res.headers.get("location"), "http://localhost/there")
+    assertEquals(res.headers.get("RateLimit-Limit"), "3")
+    assertEquals(res.headers.get("RateLimit-Remaining"), "2")
+    assertEquals(res.headers.get("RateLimit-Reset"), "60")
+  })
 
   it("keeps a successful response and its Set-Cookie when the refund fails", async () => {
     const errors: string[] = []
@@ -829,6 +845,18 @@ describe("headers on a response the handler built itself", () => {
     assertEquals(res.headers.get("RateLimit-Limit"), "2")
     assertEquals(res.headers.get("RateLimit-Remaining"), "1")
     assertEquals(res.headers.get("RateLimit-Reset"), "60")
+  })
+
+  it("sends fresh RateLimit headers each time a handler returns one shared Response", async () => {
+    const shared = new Response(null, { status: 204 })
+    const send = app(() => shared)
+
+    const first = await send()
+    const second = await send()
+
+    assertEquals(first.headers.get("RateLimit-Remaining"), "1")
+    assertEquals(second.headers.get("RateLimit-Remaining"), "0")
+    assertEquals(shared.headers.has("RateLimit-Remaining"), false)
   })
 
   it("keeps a RateLimit header the handler set itself", async () => {

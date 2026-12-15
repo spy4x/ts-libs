@@ -175,7 +175,7 @@
  * The default is **no ACL at all**, so an object uploaded through a returned URL is
  * never world-readable: the canonical request contains no `x-amz-acl` parameter, the
  * object inherits the bucket's private default, and `X-Amz-SignedHeaders` is
- * `host` alone. Both are asserted in `storage.test.ts`.
+ * `host` alone. Both are asserted in `server/storage.test.ts`.
  *
  * `public-read` remains available as a deliberate, per-call opt-in:
  *

@@ -68,6 +68,15 @@ export interface AuthStore {
   proveKey(keyId: number, now: Date): Promise<AuthKey>
   /** Replaces the key's secret. false when the key does not exist. */
   updateKeySecret(keyId: number, secret: string): Promise<boolean>
+  /**
+   * Replaces the key's secret only while it still equals `expected`, in one atomic step. A
+   * caller that verified a password against `expected` writes through this, so a password change
+   * or reset that lands between its check and its write is kept, not overwritten. false when the
+   * key does not exist or its secret is no longer `expected`. Throws TypeError on an invalid
+   * `secret`, as `updateKeySecret` does. Optional until 2.0: an app's own store or test double
+   * may lack it.
+   */
+  replaceKeySecret?(keyId: number, expected: string, secret: string): Promise<boolean>
   /** Deletes exactly this key of this user and nothing else. false when no such key. */
   deleteKey(userId: number, keyId: number): Promise<boolean>
   /**
