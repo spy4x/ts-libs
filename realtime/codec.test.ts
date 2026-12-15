@@ -555,6 +555,42 @@ describe("request and response frames", () => {
     }
   })
 
+  it("refuses a sync cursor or hint whose group id is empty, too long or unstorable", () => {
+    const frames = [
+      (groupId: string) => ({
+        kind: "client.sync",
+        cursors: [{ groupId, sequence: 1 }],
+        fromStart: false,
+      }),
+      (groupId: string) => ({ kind: "change.hint", groupId, sequence: 1 }),
+    ]
+    for (const frame of frames) {
+      expect(codec.decode(JSON.stringify(frame("g".repeat(128)))).ok).toBe(true)
+      for (const groupId of ["", "g".repeat(129), "a\u0000b", "a\ud800b"]) {
+        const raw = JSON.stringify(frame(groupId))
+        expect(codec.decode(raw).ok, raw).toBe(false)
+      }
+    }
+  })
+
+  it("refuses a sequence above the largest safe integer", () => {
+    const frames = [
+      (sequence: number) => ({
+        kind: "client.sync",
+        cursors: [{ groupId: "group-1", sequence }],
+        fromStart: false,
+      }),
+      (sequence: number) => ({ kind: "change.hint", groupId: "group-1", sequence }),
+    ]
+    for (const frame of frames) {
+      expect(codec.decode(JSON.stringify(frame(Number.MAX_SAFE_INTEGER))).ok).toBe(true)
+      for (const sequence of [Number.MAX_SAFE_INTEGER + 1, 1e300]) {
+        const raw = JSON.stringify(frame(sequence))
+        expect(codec.decode(raw).ok, raw).toBe(false)
+      }
+    }
+  })
+
   it("refuses to encode a frame whose id holds a NUL", () => {
     expect(() => codec.encode({ kind: "client.ping", id: "ping\u00001" })).toThrow("NUL")
     expect(() => codec.encode({ kind: "server.ack", ackId: "ack\u00001" })).toThrow("NUL")

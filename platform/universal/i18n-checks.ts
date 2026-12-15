@@ -59,7 +59,8 @@ const LOCK_HASH_LENGTH = 16
 /**
  * Check translated catalogs against the English source and its locks. Reports, per language and
  * key, a missing, extra or empty message; a stale one, whose English changed after its lock line
- * was stamped; placeholders or tags that differ from the English; and plural categories that
+ * was stamped; placeholders or tags that differ from the English, or that a plural form drops from
+ * the English `other` form (unless the form covers exactly one number); and plural categories that
  * differ from those `Intl.PluralRules` lists for the language, or that are no CLDR category at all,
  * such as a misspelt `otehr`, named as such. A lock line whose key neither the English nor the
  * translation has any more is an orphan; a key the translation still has is reported as extra
@@ -173,15 +174,32 @@ export async function checkCatalogs(options: CheckCatalogsOptions): Promise<Cata
         const wrong = pluralMismatch(translated, language)
         if (wrong) add("plural", key, wrong)
       }
-      const want = placeholdersOf(texts(english))
-      const have = placeholdersOf(texts(translated))
-      if (!sameSet(want, have)) {
-        add("placeholder", key, `has placeholders ${list(have)}, the English has ${list(want)}`)
-      }
-      const wantTags = tagsOf(texts(english))
-      const haveTags = tagsOf(texts(translated))
-      if (!sameSet(wantTags, haveTags)) {
-        add("tag", key, `has tags ${list(haveTags)}, the English has ${list(wantTags)}`)
+      const parts = [["placeholder", "placeholders", placeholdersOf], [
+        "tag",
+        "tags",
+        tagsOf,
+      ]] as const
+      for (const [kind, noun, partsOf] of parts) {
+        const want = partsOf(texts(english))
+        const have = partsOf(texts(translated))
+        if (!sameSet(want, have)) {
+          add(kind, key, `has ${noun} ${list(have)}, the English has ${list(want)}`)
+          continue
+        }
+        if (typeof english === "string" || typeof translated === "string") continue
+        const wantEach = partsOf(english.other ?? "")
+        for (const category of PLURAL_CATEGORIES) {
+          const form = translated[category]
+          if (form === undefined || oneNumberCategories(language).has(category)) continue
+          const haveForm = partsOf(form)
+          if (wantEach.every((part) => haveForm.includes(part))) continue
+          add(
+            kind,
+            key,
+            `has ${noun} ${list(haveForm)} in its ${category} form, ` +
+              `the English other form has ${list(wantEach)}`,
+          )
+        }
       }
     }
   }
@@ -301,6 +319,28 @@ function pluralMismatch(message: Exclude<Message, string>, language: string): st
   const have = PLURAL_CATEGORIES.filter((category) => Object.hasOwn(message, category))
   if (sameSet(want, have)) return undefined
   return `has plural forms ${list(have)}, ${language} needs ${list(want)}`
+}
+
+const oneNumberCache = new Map<string, Set<string>>()
+
+/**
+ * The plural categories of `language` that exactly one whole number falls in (English `one`,
+ * Arabic `zero` and `two`). Such a form may name its number in words and leave out `{count}`;
+ * every other form must keep each placeholder and tag of the English `other` form. The rules
+ * repeat every 100 numbers, so 0 to 199 reaches every category a whole number can.
+ */
+function oneNumberCategories(language: string): Set<string> {
+  let categories = oneNumberCache.get(language)
+  if (categories) return categories
+  const rules = new Intl.PluralRules(language)
+  const counts = new Map<string, number>()
+  for (let n = 0; n < 200; n++) {
+    const category = rules.select(n)
+    counts.set(category, (counts.get(category) ?? 0) + 1)
+  }
+  categories = new Set([...counts].filter(([, count]) => count === 1).map(([category]) => category))
+  oneNumberCache.set(language, categories)
+  return categories
 }
 
 /** Every text of a message joined, so placeholders and tags of all plural forms are compared. */

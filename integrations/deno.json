@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/integrations",
-  "version": "1.147.0",
+  "version": "1.147.1",
   "exports": {
     ".": "./mod.ts",
     "./webhooks": "./webhooks.ts",
@@ -22,8 +22,10 @@
     "./push-file-store": "./push-file-store.ts",
     "./push-reminders": "./push-reminders.ts",
     "./telegram": "./telegram.ts",
+    "./slack": "./slack.ts",
     "./llm": "./llm.ts",
     "./exchange-rates": "./exchange-rates.ts",
+    "./security-prices": "./security-prices.ts",
     "./victorialogs": "./victorialogs.ts",
     "./victoriametrics": "./victoriametrics.ts",
     "./glitchtip": "./glitchtip.ts",

@@ -37,9 +37,6 @@ export type OpsReadResult<T> =
   | { success: true; output: T; error: "" }
   | { success: false; output: null; error: string }
 
-/** The failure half of {@link OpsReadResult}. */
-export const opsFailure = (error: string) => ({ success: false as const, output: null, error })
-
 /** The success half of {@link OpsReadResult}. */
 export const opsSuccess = <T>(output: T) => ({ success: true as const, output, error: "" as const })
 

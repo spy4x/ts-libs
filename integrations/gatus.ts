@@ -18,11 +18,11 @@
  */
 
 import { type } from "arktype"
+import { cleanText, failure } from "./_json-request.ts"
 import {
   isoFromText,
   type OpsAuth,
   type OpsConnection,
-  opsFailure,
   opsGet,
   type OpsReadResult,
   opsSuccess,
@@ -84,7 +84,7 @@ export const readGatusStatuses = async (
   options: ReadGatusStatusesOptions,
 ): Promise<OpsReadResult<GatusEndpoint[]>> => {
   if (typeof options !== "object" || options === null) {
-    return opsFailure("invalid options: expected an options object")
+    return failure("invalid options: expected an options object")
   }
   const read = await opsGet({
     service: "gatus",
@@ -93,16 +93,16 @@ export const readGatusStatuses = async (
     path: "/api/v1/endpoints/statuses",
     maxBytes: MAX_BYTES,
   })
-  if (!read.ok) return opsFailure(read.error)
+  if (!read.ok) return failure(read.error)
   const answer = Statuses(read.body)
-  if (answer instanceof type.errors) return opsFailure("gatus answer is not a list of statuses")
+  if (answer instanceof type.errors) return failure("gatus answer is not a list of statuses")
   const endpoints: GatusEndpoint[] = []
   for (const endpoint of answer) {
     const results: GatusResult[] = []
     for (const result of endpoint.results ?? []) {
       const timestamp = isoFromText(result.timestamp)
       if (timestamp === undefined) {
-        return opsFailure(`gatus result of ${endpoint.key} has no valid timestamp`)
+        return failure(`gatus result of ${cleanText(endpoint.key, [])} has no valid timestamp`)
       }
       results.push({ success: result.success, timestamp, durationMs: result.duration / 1e6 })
     }
