@@ -10,8 +10,7 @@
  * never throws because of its fields or its context: a throwing `context()` adds no fields, a
  * bound field whose getter throws is left out (the others stay, and a `Proxy` whose keys cannot be
  * listed binds none), and a line that still cannot be serialised is written as
- * `{ time, level, msg, logError }`. A huge field
- * is written whole; nothing is truncated.
+ * `{ time, level, msg, logError }`. A huge field is written whole; nothing is truncated.
  *
  * Web standards only, so it runs on Deno, Node, Bun and in a browser.
  *
