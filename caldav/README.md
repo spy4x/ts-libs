@@ -13,6 +13,13 @@ deno add jsr:@spy4x/caldav
 
 Runs on: shared — both the server and a browser bundle. Its sources use no `Deno.*` API.
 
+## A server address from a user
+
+`createCalDavClient` sends requests to the `serverUrl` it is given, whatever host that is. An app
+that takes the address from a user checks it first with `validatePublicUrl` from
+`@spy4x/net/url-policy`, which refuses private, loopback and link-local targets, so a user cannot
+point the server at the app's own network.
+
 ## Ending one call early
 
 Every method of the client takes an options object last with an optional `signal`. The client's
