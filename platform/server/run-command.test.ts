@@ -188,7 +188,10 @@ interface FakeNodeChild {
  * A fake `node:child_process` whose child, pid 7, ends as `finish` says, recording the spawn call,
  * each `kill`, after which it calls `onKill`, and each stream the spawner destroys.
  */
-function fakeNode(finish: (child: FakeNodeChild) => void, onKill = () => {}) {
+function fakeNode(
+  finish: (child: FakeNodeChild) => void,
+  onKill: (signal: OsSignal) => void = () => {},
+) {
   const calls: { command: string; args: string[]; options: Record<string, unknown> }[] = []
   const kills: [number, OsSignal][] = []
   const destroyed: string[] = []
@@ -196,7 +199,7 @@ function fakeNode(finish: (child: FakeNodeChild) => void, onKill = () => {}) {
     signals: { SIGTERM: 15, SIGKILL: 9 },
     kill(pid, signal) {
       kills.push([pid, signal])
-      onKill()
+      onKill(signal)
     },
     spawn(command, args, options) {
       calls.push({ command, args, options })
@@ -205,6 +208,10 @@ function fakeNode(finish: (child: FakeNodeChild) => void, onKill = () => {}) {
         void (listeners[event] ??= []).push(listener)
       const child = {
         pid: 7,
+        kill: (signal: OsSignal) => {
+          kills.push([7, signal])
+          onKill(signal)
+        },
         stdout: {
           on: (_: string, listener: (chunk: Uint8Array) => void) => on("out")(listener),
           destroy: () => destroyed.push("stdout"),
@@ -233,8 +240,7 @@ function fakeNode(finish: (child: FakeNodeChild) => void, onKill = () => {}) {
 
 /**
  * A fake Deno whose child, pid 42, dies on the first signal in `diesOn` or on `finish()`,
- * recording the spawn options, each kill and each output stream the spawner cancels. Deno's own
- * kill on abort, when the spawner passes `signal`, is recorded as `SIGTERM` to pid 42. A group
+ * recording the spawn options, each kill and each output stream the spawner cancels. A group
  * kill throws `groupError` when given; the child's own kill is recorded with its positive pid.
  * With `holdPipes`, the output streams stay open after the child dies, as when a grandchild holds
  * them. `run` is `runCommand` with `killGroup` (unless the test sets it) while the fake stands in
@@ -277,8 +283,6 @@ function fakeDeno(diesOn: OsSignal[], { groupError, holdPipes = false }: {
           }
         },
       )
-      const signal = this.options.signal as AbortSignal | undefined
-      signal?.addEventListener("abort", () => record(42, "SIGTERM"))
       return {
         pid: 42,
         status,
@@ -549,6 +553,107 @@ describe("an abort returns at once while a grandchild holds the output", () => {
   })
 })
 
+/**
+ * A child run without `killGroup` on the fake Deno (pid 42) or the fake Node (pid 7), dying on the
+ * first signal in `diesOn`. `exit` is the child ending on its own with code 0.
+ */
+function leaderRig(runtime: "Deno" | "Node", diesOn: OsSignal[]) {
+  if (runtime === "Deno") {
+    const fake = fakeDeno(diesOn)
+    return {
+      pid: 42,
+      kills: fake.kills,
+      run: (signal: AbortSignal) => fake.run(["x"], { killGroup: false, signal }),
+      exit: fake.finish,
+    }
+  }
+  let child!: FakeNodeChild
+  const end = (signal: OsSignal | null, code: number | null) => {
+    child.emit("exit", code, signal)
+    child.emit("close", code, signal)
+  }
+  const fake = fakeNode(
+    (c) => (child = c),
+    // A real child exits after `kill` returns, never inside it.
+    (signal) => diesOn.includes(signal) && queueMicrotask(() => end(signal, null)),
+  )
+  return {
+    pid: 7,
+    kills: fake.kills,
+    run: (signal: AbortSignal) => runCommand(["x"], { spawn: fake.spawn, signal }),
+    exit: () => end(null, 0),
+  }
+}
+
+// spy4x/ts-libs#1349: without `killGroup` the abort used to send SIGTERM only.
+describe("an abort without killGroup", () => {
+  for (const runtime of ["Deno", "Node"] as const) {
+    it(`${runtime}: sends SIGTERM to a child that dies on it, and no SIGKILL after`, async () => {
+      using time = new FakeTime()
+      const { pid, kills, run } = leaderRig(runtime, ["SIGTERM"])
+      const controller = new AbortController()
+      const pending = run(controller.signal)
+      await time.tickAsync(0)
+      controller.abort()
+      expect(await pending).toMatchObject({ success: false, signal: "SIGTERM" })
+      await time.tickAsync(KILL_GRACE_MS)
+      expect(kills).toEqual([[pid, "SIGTERM"]])
+    })
+
+    it(`${runtime}: sends SIGKILL once the grace period ends to a child that ignores SIGTERM`, async () => {
+      using time = new FakeTime()
+      const { pid, kills, run } = leaderRig(runtime, ["SIGKILL"])
+      const controller = new AbortController()
+      const pending = run(controller.signal)
+      await time.tickAsync(0)
+      controller.abort()
+      await time.tickAsync(KILL_GRACE_MS - 1)
+      expect(kills).toEqual([[pid, "SIGTERM"]])
+      await time.tickAsync(1)
+      expect(await pending).toMatchObject({ success: false, signal: "SIGKILL" })
+      expect(kills).toEqual([[pid, "SIGTERM"], [pid, "SIGKILL"]])
+    })
+
+    it(`${runtime}: reports success false for a child that ignores SIGTERM and exits 0`, async () => {
+      using time = new FakeTime()
+      const { pid, kills, run, exit } = leaderRig(runtime, [])
+      const controller = new AbortController()
+      const pending = run(controller.signal)
+      await time.tickAsync(0)
+      controller.abort()
+      await time.tickAsync(1_000)
+      exit()
+      expect(await pending).toMatchObject({ success: false, code: 0 })
+      await time.tickAsync(KILL_GRACE_MS)
+      expect(kills).toEqual([[pid, "SIGTERM"]])
+    })
+
+    it(`${runtime}: signals nothing and keeps the exit when the abort comes after the child`, async () => {
+      using time = new FakeTime()
+      const { kills, run, exit } = leaderRig(runtime, [])
+      const controller = new AbortController()
+      const pending = run(controller.signal)
+      await time.tickAsync(0)
+      exit()
+      expect(await pending).toMatchObject({ success: true, code: 0 })
+      controller.abort()
+      await time.tickAsync(KILL_GRACE_MS)
+      expect(kills).toEqual([])
+    })
+  }
+
+  it("Node: signals nothing when no signal is given", async () => {
+    let child!: FakeNodeChild
+    const { kills, spawn } = fakeNode((c) => (child = c))
+    const pending = runCommand(["x"], { spawn })
+    await tick()
+    child.emit("exit", 0, null)
+    child.emit("close", 0, null)
+    expect(await pending).toMatchObject({ success: true, code: 0 })
+    expect(kills).toEqual([])
+  })
+})
+
 describe("nodeSpawner", () => {
   it("collects both streams and the exit code of a child that exits", async () => {
     const { spawn } = fakeNode((child) => {
@@ -591,7 +696,6 @@ describe("nodeSpawner", () => {
 
   it("reports a killed child as Deno does: the signal, and 128 plus its number", async () => {
     const { spawn } = fakeNode((child) => {
-      child.emit("error", Object.assign(new Error("aborted"), { name: "AbortError" }))
       child.emit("close", null, "SIGTERM")
     })
     const result = await runCommand(["tool"], { spawn })
@@ -611,11 +715,10 @@ describe("nodeSpawner", () => {
     })
   })
 
-  it("hands the abort signal to node's spawn", async () => {
+  it("keeps the abort signal from node's spawn, whose own kill has no SIGKILL", async () => {
     const { calls, spawn } = fakeNode((child) => child.emit("close", 0, null))
-    const signal = new AbortController().signal
-    await runCommand(["tool"], { spawn, signal })
-    expect(calls[0].options.signal).toBe(signal)
+    await runCommand(["tool"], { spawn, signal: new AbortController().signal })
+    expect(calls[0].options.signal).toBeUndefined()
   })
 })
 
