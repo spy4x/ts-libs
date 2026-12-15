@@ -600,7 +600,7 @@ describe("an abort without killGroup", () => {
       expect(kills).toEqual([[pid, "SIGTERM"]])
     })
 
-    it(`${runtime}: sends SIGKILL once the grace period ends to a child that ignores SIGTERM`, async () => {
+    it(`${runtime}: sends SIGKILL after the grace to a child that ignores SIGTERM`, async () => {
       using time = new FakeTime()
       const { pid, kills, run } = leaderRig(runtime, ["SIGKILL"])
       const controller = new AbortController()
@@ -614,7 +614,7 @@ describe("an abort without killGroup", () => {
       expect(kills).toEqual([[pid, "SIGTERM"], [pid, "SIGKILL"]])
     })
 
-    it(`${runtime}: reports success false for a child that ignores SIGTERM and exits 0`, async () => {
+    it(`${runtime}: reports failure for a child that ignores SIGTERM and exits 0`, async () => {
       using time = new FakeTime()
       const { pid, kills, run, exit } = leaderRig(runtime, [])
       const controller = new AbortController()
@@ -628,7 +628,7 @@ describe("an abort without killGroup", () => {
       expect(kills).toEqual([[pid, "SIGTERM"]])
     })
 
-    it(`${runtime}: signals nothing and keeps the exit when the abort comes after the child`, async () => {
+    it(`${runtime}: keeps the exit and signals nothing on an abort after it`, async () => {
       using time = new FakeTime()
       const { kills, run, exit } = leaderRig(runtime, [])
       const controller = new AbortController()

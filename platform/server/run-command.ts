@@ -191,7 +191,7 @@ async function loadNodeChildProcess(): Promise<NodeChildProcess> {
   }
 }
 
-/** How long a child, or its group with `killGroup`, has after `SIGTERM` before it gets `SIGKILL`. */
+/** How long a child (its group with `killGroup`) has after `SIGTERM` before it gets `SIGKILL`. */
 export const KILL_GRACE_MS = 5_000
 
 /** Whether `error` says the process is gone: `NotFound` on Deno, `ESRCH` on Node. */
