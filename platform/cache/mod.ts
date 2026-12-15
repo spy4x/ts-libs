@@ -25,9 +25,9 @@
  *   caller's `fn()` for the same key is still running awaits that same call instead of starting its
  *   own. Two different keys never share a call.
  *
- * `failOpen(storage, onError, retryMs?, now?)` wraps any `ICacheStorage` so an outage of the cache
- * server never fails a request. Reads are misses and writes are skipped while the cache server is
- * down. The wrapper starts untrusted, and the first failed operation makes it untrusted again,
+ * `failOpen(storage, { onError, retryMs?, now? })` wraps any `ICacheStorage` so an outage of the
+ * cache server never fails a request. Reads are misses and writes are skipped while the cache
+ * server is down. The wrapper starts untrusted, and the first failed operation makes it untrusted again,
  * because a skipped write or delete would otherwise let a restarted server serve a stale row. Trust
  * returns only after `reset()` of the real storage succeeds, tried at most once per `retryMs` (5 s),
  * on the next operation, with no timer. `CacheService.wrap` has no such mode.
@@ -54,4 +54,5 @@ export {
   type CacheOperation,
   DEFAULT_CACHE_RECOVERY_MS,
   failOpen,
+  type FailOpenOptions,
 } from "./fail-open.ts"
