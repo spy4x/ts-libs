@@ -40,11 +40,17 @@ declare const billing: Required<BillingProvider> // from createStripeBilling
 declare const friend: string, referrer: string, rewardId: string
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000
-const first = await billing.readFirstPayment({ customerId: friend })
-const payment = first.ok ? first.value : null
+const [friendFirst, referrerFirst] = await Promise.all([
+  billing.readFirstPayment({ customerId: friend }),
+  billing.readFirstPayment({ customerId: referrer }),
+])
+const payment = friendFirst.ok ? friendFirst.value : null
+const referrerCard = referrerFirst.ok ? referrerFirst.value?.cardFingerprint ?? null : null
+const sameCard = payment !== null && payment.cardFingerprint !== null &&
+  payment.cardFingerprint === referrerCard
 if (
-  payment !== null && !payment.disputed && payment.amountRefunded === 0 &&
-  Date.now() - payment.paidAt.getTime() > THIRTY_DAYS_MS
+  payment !== null && referrerFirst.ok && !payment.disputed && payment.amountRefunded === 0 &&
+  !sameCard && Date.now() - payment.paidAt.getTime() > THIRTY_DAYS_MS
 ) {
   await billing.creditBalance({
     customerId: referrer,
@@ -61,6 +67,14 @@ if (
 Pass `allowPromotionCodes: true` to `createCheckout` and Stripe Checkout shows a code field. Create
 the codes and their limits (first-time customers only, how many, until when) in Stripe's dashboard,
 under Product catalog, Coupons.
+
+## Tax
+
+Pass `automaticTax: true` to `createCheckout` and Stripe Tax adds the tax from the buyer's address.
+Checkout then always asks for the billing address and lets a business enter its VAT number. With
+`customerId`, Checkout may update the customer's address and name from what was typed. Set
+up Stripe Tax and your tax registrations in Stripe's dashboard first; registering and filing stay
+yours.
 
 ## Re-read on webhook
 

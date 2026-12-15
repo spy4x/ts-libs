@@ -18,7 +18,7 @@ import {
   serveOver,
   upgradeOver,
 } from "./_serve-host.ts"
-import type { ServeHandler, ServeInfo } from "./serve.ts"
+import { serve, type ServeHandler, type ServeInfo } from "./serve.ts"
 
 const OPTIONS = { hostname: "127.0.0.1", port: 8000, onListen: () => {} }
 
@@ -87,8 +87,12 @@ describe("serve on Deno", () => {
   })
 })
 
-/** A fake `Bun.serve`: keeps the options and answers as a server with this peer. */
-function fakeBun() {
+/**
+ * A fake `Bun.serve`: keeps the options and answers as a server with this peer. A stop without
+ * force settles with `drained`, as Bun's settles once the open connections end; a forced one at
+ * once.
+ */
+function fakeBun(drained: Promise<void> = Promise.resolve()) {
   const upgrades: unknown[] = []
   const stops: unknown[] = []
   let options: BunServeOptions | undefined
@@ -98,7 +102,10 @@ function fakeBun() {
       upgrades.push(upgrade.headers)
       return true
     },
-    stop: (force) => void stops.push(force),
+    stop: (force) => {
+      stops.push(force)
+      return force ? undefined : drained
+    },
   }
   const host: ServeHost = {
     Bun: {
@@ -175,7 +182,7 @@ describe("serve on Bun", () => {
     assertEquals(bun.stops(), 1)
   })
 
-  it("closes open sockets with 1001 and drops their connections on shutdown", async () => {
+  it("closes open sockets with 1001 on shutdown and stops without dropping any", async () => {
     const bun = fakeBun()
     let socket: BridgedSocket | undefined
     const server = await serveOver(bun.host)((request) => {
@@ -190,7 +197,34 @@ describe("serve on Bun", () => {
     await server.shutdown()
 
     assertEquals(ws.closed, [[1001, "server shutting down"]])
-    assertEquals(bun.forced(), [true])
+    assertEquals(bun.forced(), [undefined])
+  })
+
+  it("drops the connections still open 2 seconds into shutdown", async () => {
+    const bun = fakeBun(new Promise(() => {}))
+    const server = await serveOver(bun.host)(echoPeer, OPTIONS)
+
+    using time = new FakeTime()
+    let done = false
+    const shutdown = server.shutdown().then(() => done = true)
+    await time.tickAsync(1999)
+    assertEquals([done, bun.forced()], [false, [undefined]])
+    await time.tickAsync(1)
+
+    assert(await shutdown)
+    assertEquals(bun.forced(), [undefined, true])
+  })
+
+  it("drops no connection when they all end before the 2 seconds", async () => {
+    const bun = fakeBun()
+    const server = await serveOver(bun.host)(echoPeer, OPTIONS)
+
+    using time = new FakeTime()
+    await server.shutdown()
+    // Past the 2 seconds: a timer left running would force the stop and hold the runtime open.
+    await time.tickAsync(2100)
+
+    assertEquals(bun.forced(), [undefined])
   })
 })
 
@@ -207,6 +241,7 @@ function fakeNode(closed?: Promise<void>) {
   const handled: NodeWs[] = []
   let chooseProtocol: (req: NodeIncoming) => string | false = () => false
   let closes = 0
+  let idleCloses = 0
   const modules: NodeModules = {
     createServer: () => ({
       on: (event: string, listener: (...args: never[]) => unknown) => {
@@ -223,7 +258,7 @@ function fakeNode(closed?: Promise<void>) {
         if (closed) closed.then(done)
         else done()
       },
-      closeIdleConnections: () => {},
+      closeIdleConnections: () => void idleCloses++,
     }),
     STATUS_CODES: { 403: "Forbidden" },
     toWeb: () => new ReadableStream(),
@@ -247,6 +282,7 @@ function fakeNode(closed?: Promise<void>) {
     host,
     handled,
     closes: () => closes,
+    idleCloses: () => idleCloses,
     chooseProtocol: (req: NodeIncoming) => chooseProtocol(req),
     request: listeners.get.bind(listeners, "request") as () => (
       req: NodeIncoming,
@@ -267,6 +303,8 @@ interface FakeOutgoing extends NodeOutgoing {
   destroyed: boolean
   /** Fires the listener `serve` gave for "close", as Node does when the client hangs up. */
   hangUp(): void
+  /** Fires the "close" listener once the response is written, as Node does. */
+  finish(): void
 }
 
 function incoming(headers: Record<string, string>, url = "/socket"): NodeIncoming {
@@ -298,6 +336,10 @@ function outgoing(): FakeOutgoing {
     on: (_event, listener) => void (onClose = listener),
     hangUp: () => {
       res.destroyed = true
+      onClose()
+    },
+    finish: () => {
+      Object.assign(res, { writableFinished: true })
       onClose()
     },
   }
@@ -598,6 +640,39 @@ describe("serve on Node", () => {
     assertEquals(outcome, "left alone")
   })
 
+  it("closes a connection a response leaves idle during shutdown, not keeping it", async () => {
+    let closeServer = () => {}
+    const node = fakeNode(new Promise((resolve) => closeServer = resolve))
+    let answer = (_response: Response) => {}
+    const server = await serveOver(node.host)(
+      () => new Promise((resolve) => answer = resolve),
+      OPTIONS,
+    )
+    const res = outgoing()
+    const request = node.request()(incoming({ host: "app.test" }, "/slow"), res)
+    const shutdown = server.shutdown()
+    const atShutdown = node.idleCloses()
+
+    answer(new Response(null))
+    await request
+    res.finish()
+
+    assertEquals([atShutdown, node.idleCloses()], [1, 2])
+    closeServer()
+    await shutdown
+  })
+
+  it("keeps a connection alive after its response while the server runs", async () => {
+    const node = fakeNode(Promise.resolve())
+    await serveOver(node.host)(() => new Response(null), OPTIONS)
+    const res = outgoing()
+
+    await node.request()(incoming({ host: "app.test" }, "/"), res)
+    res.finish()
+
+    assertEquals(node.idleCloses(), 0)
+  })
+
   it("closes the server once, when the signal aborts and again on shutdown", async () => {
     const node = fakeNode()
     const controller = new AbortController()
@@ -639,5 +714,49 @@ describe("BridgedSocket", () => {
     })
 
     assertEquals([closed, seen, socket.readyState], [[[4000, "gone"]], [], 2])
+  })
+})
+
+/** Whether this runtime may open a connection: Deno's unit tier runs without `--allow-net`. */
+const NET = typeof Deno === "undefined" ||
+  Deno.permissions.querySync({ name: "net", host: "127.0.0.1" }).state === "granted"
+
+// Last in the file: Node's `fetch` finishes with its connection after the test ends, and the
+// timers it sets then must not be the `FakeTime` of a later test, which have no `unref`.
+describe("serve, over a real connection", () => {
+  it({
+    name: "answers a request still being handled at shutdown in full, then stops without lingering",
+    // Deno's unit tier has no net permission; `serve-node.integration.test.ts` runs this check
+    // on Deno's branch and Node's there. `deno task test:runtimes` runs it on Node and Bun.
+    ignore: !NET,
+    fn: async () => {
+      let port = 0
+      let arrived = () => {}
+      const handling = new Promise<void>((resolve) => arrived = resolve)
+      const server = await serve(async () => {
+        arrived()
+        await new Promise((resolve) => setTimeout(resolve, 400))
+        return new Response("done")
+      }, { hostname: "127.0.0.1", port: 0, onListen: (addr) => port = addr.port })
+      try {
+        let answeredAt = 0
+        const answer = fetch(`http://127.0.0.1:${port}/`).then(async (response) => {
+          const answer = [response.status, await response.text()]
+          answeredAt = Date.now()
+          return answer
+        })
+        await handling
+        await server.shutdown()
+        const stoppedAt = Date.now()
+
+        assertEquals(await answer, [200, "done"])
+        const lingered = stoppedAt - answeredAt
+        // Node's keep-alive connection, left open, held a shutdown about 3 seconds past the
+        // answer; closed, it takes milliseconds, so 2 seconds is slack for a loaded machine.
+        assert(lingered < 2000, `shutdown resolved ${lingered} ms after the answer`)
+      } finally {
+        await server.shutdown()
+      }
+    },
   })
 })

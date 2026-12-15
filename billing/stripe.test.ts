@@ -281,6 +281,70 @@ describe("createCheckout", () => {
     expect(sent).toEqual([["true"], [], []])
   })
 
+  it("sends the Stripe Tax fields, and customer_update only with a customer ID", async () => {
+    const { calls, fetcher } = fakeFetch(() =>
+      json({ id: "cs_test_7", url: "https://checkout.stripe.com/c/pay/cs_test_7" })
+    )
+    const provider = billing({ fetch: fetcher })
+    const urls = {
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+    }
+    await provider.createCheckout({ planId: "pro", ...urls, automaticTax: true })
+    await provider.createCheckout({
+      planId: "pro",
+      ...urls,
+      customerId: "cus_1",
+      automaticTax: true,
+    })
+    const base = [
+      ["mode", "subscription"],
+      ["line_items[0][price]", "price_1MowQULkdIwHu7ixraBm864M"],
+      ["line_items[0][quantity]", "1"],
+      ["success_url", "https://app.example.com/ok"],
+      ["cancel_url", "https://app.example.com/no"],
+    ]
+    const tax = [
+      ["automatic_tax[enabled]", "true"],
+      ["billing_address_collection", "required"],
+      ["tax_id_collection[enabled]", "true"],
+    ]
+    expect([...new URLSearchParams(String(calls[0].init.body)).entries()])
+      .toEqual([...base, ...tax])
+    expect([...new URLSearchParams(String(calls[1].init.body)).entries()]).toEqual([
+      ...base,
+      ["customer", "cus_1"],
+      ...tax,
+      ["customer_update[address]", "auto"],
+      ["customer_update[name]", "auto"],
+    ])
+  })
+
+  it("sends the same form body as before when automatic tax is off or left out", async () => {
+    const { calls, fetcher } = fakeFetch(() =>
+      json({ id: "cs_test_8", url: "https://checkout.stripe.com/c/pay/cs_test_8" })
+    )
+    const provider = billing({ fetch: fetcher })
+    const request = {
+      planId: "pro",
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+      customerId: "cus_1",
+    }
+    await provider.createCheckout(request)
+    await provider.createCheckout({ ...request, automaticTax: false })
+    expect(calls[1].init.body).toBe(calls[0].init.body)
+    const form = new URLSearchParams(String(calls[1].init.body))
+    const taxKeys = [
+      "automatic_tax[enabled]",
+      "billing_address_collection",
+      "tax_id_collection[enabled]",
+      "customer_update[address]",
+      "customer_update[name]",
+    ]
+    expect(taxKeys.filter((key) => form.has(key))).toEqual([])
+  })
+
   it("sends a new customer's e-mail as customer_email", async () => {
     const { calls, fetcher } = fakeFetch(() =>
       json({ id: "cs_test_3", url: "https://checkout.stripe.com/c/pay/cs_test_3" })
@@ -319,6 +383,7 @@ describe("createCheckout", () => {
       { planId: "pro", ...urls, trialDays: 1.5 },
       { planId: "pro", ...urls, trialWithoutPaymentMethod: true },
       { planId: "pro", ...urls, allowPromotionCodes: "yes" as unknown as boolean },
+      { planId: "pro", ...urls, automaticTax: "yes" as unknown as boolean },
       { planId: "pro", ...urls, customerId: "cus_1", customerEmail: "jenny@example.com" },
     ]
     for (const request of requests) {
@@ -347,6 +412,7 @@ describe("createCheckout", () => {
       trialDays: undefined,
       trialWithoutPaymentMethod: undefined,
       allowPromotionCodes: undefined,
+      automaticTax: undefined,
       idempotencyKey: undefined,
     }
     await provider.createCheckout({ planId: "pro", ...urls })
@@ -1435,7 +1501,7 @@ describe("readLastPayment", () => {
 describe("readFirstPayment", () => {
   const CUSTOMER_ID = "cus_NffrFeUfNV2Hib"
   const listUrl = (startingAfter?: string) =>
-    `https://api.stripe.com/v1/invoices?customer=${CUSTOMER_ID}&status=paid&limit=10` +
+    `https://api.stripe.com/v1/invoices?customer=${CUSTOMER_ID}&status=paid&limit=100` +
     `&expand%5B%5D=data.payments${
       startingAfter === undefined ? "" : `&starting_after=${startingAfter}`
     }`
@@ -1577,7 +1643,7 @@ describe("readFirstPayment", () => {
       return json({ has_more: true, data: [paidInvoice(`in_${page}`, 2700, pi(`pi_${page}`))] })
     })
     const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
-    expect(!result.ok && result.error.code).toBe("invalid_request")
+    expect(!result.ok && result.error.code).toBe("provider_error")
     expect(calls.length).toBe(20)
   })
 

@@ -11,6 +11,7 @@
     "./devto": "./devto.ts",
     "./hashnode": "./hashnode.ts",
     "./linkedin": "./linkedin.ts",
+    "./youtube": "./youtube.ts",
     "./mastodon": "./mastodon.ts",
     "./bluesky": "./bluesky.ts",
     "./share-results": "./share-results.ts",
