@@ -337,15 +337,6 @@ function assertAddrSpec(address: string): string {
 }
 
 /**
- * Strip the quotes from a display name, rejecting a quote that does not wrap it.
- *
- * `"Doe, Jane"` becomes `Doe, Jane`, and `"a\"b"` becomes `a"b`. A quote inside an
- * unquoted phrase throws — `Doe "JJ" Smith` is exactly the shape a hand-rolled
- * header builder gets wrong, and guessing at the intent would put an unescaped `"`
- * in a header. The bare-quote scan runs before the escapes are resolved, so
- * `"a\"b"` survives while `"a"b"` still fails.
- */
-/**
  * The index just past the closing quote when `value` opens with a quoted string,
  * else 0. A backslash escapes the next character, as in an RFC 5322 quoted-string.
  */
@@ -358,6 +349,15 @@ function quotedPrefixEnd(value: string): number {
   return 0
 }
 
+/**
+ * Strip the quotes from a display name, rejecting a quote that does not wrap it.
+ *
+ * `"Doe, Jane"` becomes `Doe, Jane`, and `"a\"b"` becomes `a"b`. A quote inside an
+ * unquoted phrase throws — `Doe "JJ" Smith` is exactly the shape a hand-rolled
+ * header builder gets wrong, and guessing at the intent would put an unescaped `"`
+ * in a header. The bare-quote scan runs before the escapes are resolved, so
+ * `"a\"b"` survives while `"a"b"` still fails.
+ */
 function unquoteDisplayName(rawName: string): string {
   const startsQuoted = rawName.startsWith('"')
   const endsQuoted = rawName.endsWith('"')
