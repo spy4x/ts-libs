@@ -321,7 +321,12 @@ describe("createFileSubscriberStore", () => {
 })
 
 Deno.test("file-store.ts calls no Deno API directly, so it runs on Node and Bun", async () => {
+  const strip = (text: string) =>
+    text.replaceAll(
+      /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/.*$/gm,
+      (match) => (match.startsWith("/") ? "" : match),
+    )
+  expect(strip(`const u = "https://x"; Deno.exit(1)`).match(/\bDeno\.\w+/g)).toEqual(["Deno.exit"])
   const source = await Deno.readTextFile(new URL("./file-store.ts", import.meta.url))
-  const code = source.replaceAll(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "")
-  expect(code.match(/\bDeno\.\w+/g)).toBe(null)
+  expect(strip(source).match(/\bDeno\.\w+/g)).toBe(null)
 })

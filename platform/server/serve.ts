@@ -23,6 +23,9 @@
  *   longer than that. A large message still on its way to a slow client can lose its tail then.
  *   A socket still in its handshake is not closed by `shutdown()`; it ends when its connection
  *   does.
+ * - On Bun, `shutdown()` gives every open connection 2 seconds, then drops those still open, a
+ *   request still being answered included. Node drops only its sockets then, and Deno waits for
+ *   every pending request.
  *
  * @example
  * ```ts

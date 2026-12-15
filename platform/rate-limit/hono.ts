@@ -34,6 +34,12 @@
  * rounded up, because rounding down advertises a retry that the limiter still rejects. Draft-7's
  * combined `RateLimit` field is not emitted.
  *
+ * A `RateLimit-*` header already on the handler's response wins: the middleware adds only the ones
+ * missing, so a handler can override a value. The one exception is `RateLimit-Remaining` after a
+ * refund under `skipSuccessful`, which always shows the slot given back. The headers go on a copy
+ * of the response, never on the handler's own instance, so a handler may return one shared
+ * module-level `Response` to every request.
+ *
  * ## Counting failures only
  *
  * `skipSuccessful: true` on `createRateLimitMiddleware` spends the budget on failed requests only
@@ -403,21 +409,18 @@ export function createRateLimitMiddleware<E extends Env = Record<string, never>>
         }
       }
       // A response the handler returned itself (`new Response()`, `Response.redirect()`) drops the
-      // headers set above; put them back. A 1xx such as a `101` WebSocket upgrade passes untouched:
-      // the constructor refuses its status, and Deno ties the socket to that exact instance.
+      // headers set above; put them back on a copy. Never on the handler's own instance: it may be
+      // a shared one, reused by the next request, or carry immutable headers. A 1xx such as a `101`
+      // WebSocket upgrade passes untouched: the constructor refuses its status, and Deno ties the
+      // socket to that exact instance.
       const res = c.res
       if (res.status < 200 || res.status > 599) return
       const missing = Object.entries(out).filter(([name]) =>
         replace.has(name) || !res.headers.has(name)
       )
       if (missing.length === 0) return
-      try {
-        for (const [name, value] of missing) res.headers.set(name, value)
-      } catch {
-        // Immutable headers, as on `Response.redirect()` or `fetch()`: rebuild, then set.
-        c.res = new Response(res.body, res)
-        for (const [name, value] of missing) c.res.headers.set(name, value)
-      }
+      c.res = new Response(res.body, res)
+      for (const [name, value] of missing) c.res.headers.set(name, value)
       return
     }
     return c.json({ error: message }, status)

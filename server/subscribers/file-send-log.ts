@@ -1,7 +1,7 @@
 import { atomicWriteJson, readJsonFile, tempPathFor } from "@spy4x/platform/server/atomic-json"
-import { denoFileSystem } from "@spy4x/platform/server/deno-fs"
 import { FileLock } from "@spy4x/platform/server/file-lock"
 import { processId } from "@spy4x/platform/server/process"
+import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import type { FileSystemPort } from "@spy4x/platform/server/ports"
 import type { SendLog, SendLogEntry } from "./send-log.ts"
 
@@ -68,7 +68,7 @@ function fromStored(row: StoredEntry): SendLogEntry {
 export function createFileSendLog(options: FileSendLogOptions): SendLog {
   const { path } = options
   const journal = `${path}.journal`
-  const fs = options.fs ?? denoFileSystem
+  const fs = options.fs ?? runtimeFileSystem
   let sequence = 0
   let queue: Promise<unknown> = Promise.resolve()
   /** Issues this object has seen started, so `record` appends without reading the whole log. */
