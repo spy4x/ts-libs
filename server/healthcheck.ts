@@ -87,7 +87,12 @@ export interface ProbeFetcher {
   fetch: (url: string, init: RequestInit) => Promise<Response>
 }
 
-/** Timer used for deadlines. Injected so a test never waits on the wall clock. */
+/**
+ * Timer used for deadlines. Injected so a test never waits on the wall clock.
+ *
+ * Not an alias of `TimerPort` from `@spy4x/platform/universal/time` because its members are named
+ * `setTimer`/`clearTimer`, not `set`/`clear`; 2.0 (#1215) replaces it with `TimerPort`.
+ */
 export interface ProbeTimer {
   /** Calls `handler` once after `ms` milliseconds and returns a handle for `clearTimer`. */
   setTimer: (handler: () => void, ms: number) => ReturnType<typeof setTimeout>
