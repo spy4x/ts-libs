@@ -6,8 +6,9 @@
  * someone touches it, and a PR never has to rewrap its neighbours.
  *
  * "Added" means the diff from the merge base with `origin/main` to the working tree, staged and
- * unstaged changes included. With `LINE_WIDTH_DIFF` set, the script reads that unified diff file
- * instead of running git: CI's Deno image has no git, so the `added-lines` step writes the diff.
+ * unstaged changes and files git does not track yet included. With `LINE_WIDTH_DIFF` set, the
+ * script reads that unified diff file instead of running git: CI's Deno image has no git, so the
+ * `added-lines` step writes the diff.
  * No base and no diff file is a failure, never a pass.
  */
 
@@ -88,20 +89,46 @@ async function git(...args: string[]): Promise<string> {
   return decoder.decode(stdout)
 }
 
-async function readDiff(): Promise<string> {
-  const file = Deno.env.get("LINE_WIDTH_DIFF")
-  if (file) return await Deno.readTextFile(file)
-  const base = (await git("merge-base", "origin/main", "HEAD")).trim()
-  return await git(
+/**
+ * The arguments of the diff from `base` to the working tree. `--default-prefix` keeps the `b/`
+ * that {@link longAddedLines} reads a path from, even with git's `diff.noprefix` on.
+ */
+export function diffArgs(base: string): string[] {
+  return [
     "-c",
     "core.quotePath=false",
     "diff",
     "--no-color",
     "--no-ext-diff",
+    "--default-prefix",
     "-M",
     "-U0",
     base,
+  ]
+}
+
+/** A file git does not track yet, as a unified diff that adds every line of `text`. */
+export function newFileDiff(path: string, text: string): string {
+  const lines = text.split("\n")
+  const hunk = `@@ -0,0 +1,${lines.length} @@`
+  return [`+++ b/${path}`, hunk, ...lines.map((line) => `+${line}`), ""].join("\n")
+}
+
+/**
+ * The added lines: the diff from the merge base with `origin/main`, plus every checked file git
+ * does not track yet, since `git diff` leaves those out until `git add`.
+ */
+async function readDiff(): Promise<string> {
+  const file = Deno.env.get("LINE_WIDTH_DIFF")
+  if (file) return await Deno.readTextFile(file)
+  const base = (await git("merge-base", "origin/main", "HEAD")).trim()
+  const diff = await git(...diffArgs(base))
+  const untracked = await git("ls-files", "--others", "--exclude-standard", "-z")
+  const added = untracked.split("\0").filter((path) => path !== "" && isChecked(path))
+  const files = await Promise.all(
+    added.map(async (path) => newFileDiff(path, await Deno.readTextFile(path))),
   )
+  return diff + files.join("")
 }
 
 if (import.meta.main) {
