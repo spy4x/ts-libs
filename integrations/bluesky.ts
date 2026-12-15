@@ -38,6 +38,16 @@
  *   both replaced by `<REDACTED:TOKEN>`.
  * - **Answers are checked.** Bodies are read under a byte cap and validated with arktype; every
  *   host setting must be a bare `https` origin.
+ * - **Hosts must be public.** Without a caller's `fetch`, every function first checks that its
+ *   host (`service`, `session.service` or `appView`) resolves only to public addresses, so a
+ *   host setting that a user typed, or one that names a private host, cannot reach a private
+ *   network. A caller that passes `fetch` owns that check.
+ * - **The check does not stop DNS rebinding.** The request that follows hands the host name to
+ *   `fetch`, which looks it up again, and the platform `fetch` cannot be pinned to the address
+ *   that was checked. A host whose DNS answers a public address first and a private one second
+ *   passes the check. An app that takes a host setting from its users runs with Deno's
+ *   `--deny-net` list (`denyNetFlag()` from `@spy4x/net/url-policy`; "The second lookup, and
+ *   how to close it" in `@spy4x/net/safe-fetch`) or sends these requests through an egress proxy.
  * - `429` is waited out with `Retry-After`, up to 30 s; reads, sign-in and uploads also retry
  *   `5xx` and timeouts. Three attempts at most. Every function answers `{ success, output, error }`
  *   and never throws.
@@ -74,6 +84,7 @@ import {
   webUrl,
 } from "./_json-request.ts"
 import type { PostTransport } from "./_post.ts"
+import { checkPublicOrigin } from "./_public-host.ts"
 import type { ShareResults } from "./share-results.ts"
 
 const SERVICE = "bluesky"
@@ -341,8 +352,12 @@ const utf8 = (text: string): number => new TextEncoder().encode(text).byteLength
  */
 const URL_END = /^[.,;:!?)\]}'"]*(?:$|\s|[<>…]|\p{Extended_Pictographic})/u
 
-/** What may come before a whole URL: the start or a space, then opening punctuation, if any. */
-const URL_START = /(?:^|\s)[(\[{'"<]*$/u
+/**
+ * What may come before a whole URL: the start or a space, then opening punctuation, if any. A `(`
+ * may also follow a word (`見て(`, `docs:(`), as long as that word holds no `://`, so a link glued
+ * into a longer URL (`…?to=(…`) still does not count.
+ */
+const URL_START = /(?:^|\s)(?:(?:(?!:\/\/)\S)*\()?[(\[{'"<]*$/u
 
 /**
  * A link facet over the first whole occurrence of `uri` in `text`, or `undefined`. An occurrence
@@ -376,6 +391,21 @@ const checkSession = (session: unknown) => {
   return { service, did: parsed.did, accessJwt: parsed.accessJwt }
 }
 
+/**
+ * Without a caller's `fetch`, refuses a host that is not a public address, so a host setting taken
+ * from a user cannot reach a private network. The DNS lookup gets the request timeout. A caller
+ * that passes `fetch` owns this check. It does not stop DNS rebinding: see the module doc. Returns
+ * why it failed, or `undefined`.
+ */
+const checkPublicHost = (
+  origin: string,
+  field: string,
+  options: JsonClientOptions,
+): Promise<string | undefined> =>
+  options.fetch !== undefined
+    ? Promise.resolve(undefined)
+    : checkPublicOrigin(origin, field, options.requestTimeoutMs ?? 30_000)
+
 const authorized = (accessJwt: string): Headers =>
   new Headers({ Accept: "application/json", Authorization: `Bearer ${accessJwt}` })
 
@@ -393,6 +423,8 @@ export const createBlueskySession = async (
   if (typeof options.appPassword !== "string" || options.appPassword === "") {
     return failure("invalid options: appPassword must be a non-empty string")
   }
+  const notPublic = await checkPublicHost(service, "service", options)
+  if (notPublic !== undefined) return failure(notPublic)
   const outcome = await sendJson(transport, {
     service: SERVICE,
     method: "POST",
@@ -431,6 +463,8 @@ export const uploadBlueskyBlob = async (
   if (typeof options.mimeType !== "string" || !/^image\/[a-z0-9.+-]+$/.test(options.mimeType)) {
     return failure("invalid options: mimeType must be an image type")
   }
+  const notPublic = await checkPublicHost(session.service, "session.service", options)
+  if (notPublic !== undefined) return failure(notPublic)
   const headers = authorized(session.accessJwt)
   headers.set("Content-Type", options.mimeType)
   const outcome = await sendJson(transport, {
@@ -480,6 +514,9 @@ export const postBlueskyLink = async (
   if (typeof createdAt !== "string" || Number.isNaN(Date.parse(createdAt))) {
     return failure("invalid post: createdAt must be an ISO 8601 timestamp")
   }
+
+  const notPublic = await checkPublicHost(session.service, "session.service", options)
+  if (notPublic !== undefined) return failure(notPublic)
 
   const facet = linkFacet(text, link.uri)
   const record = {
@@ -572,6 +609,8 @@ export const findBlueskyPostByLink = async (
   if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > MAX_PAGES_LIMIT) {
     return failure(`invalid options: maxPages must be an integer from 1 to ${MAX_PAGES_LIMIT}`)
   }
+  const notPublic = await checkPublicHost(appView, "appView", options)
+  if (notPublic !== undefined) return failure(notPublic)
 
   const isAuthor = (author: { did: string; handle: string }) =>
     author.did === actor || author.handle.toLowerCase() === actor.toLowerCase()
@@ -628,6 +667,8 @@ export const resolveBlueskyHandle = async (
   if (typeof options.handle !== "string" || !HANDLE.test(options.handle)) {
     return failure("invalid options: handle must be a handle such as name.bsky.social")
   }
+  const notPublic = await checkPublicHost(appView, "appView", options)
+  if (notPublic !== undefined) return failure(notPublic)
   const resolved = await resolveHandle(transport, appView, options.handle.toLowerCase())
   if ("error" in resolved) return failure(resolved.error)
   return { success: true, output: resolved.did, error: "" }
@@ -649,6 +690,8 @@ export const readBlueskyPostResults = async (
   if (!DID.test(authority) && !HANDLE.test(authority)) {
     return failure("invalid options: uri must be an at:// post address")
   }
+  const notPublic = await checkPublicHost(appView, "appView", options)
+  if (notPublic !== undefined) return failure(notPublic)
   let did = authority
   if (!DID.test(authority)) {
     const resolved = await resolveHandle(transport, appView, authority.toLowerCase())

@@ -46,7 +46,7 @@ const GUARD_BOUND_MS = 5000
  * the caller must still let it settle — see the `finally` block below.
  */
 const withGuard = async <T>(promise: Promise<T>, boundMs: number): Promise<T> => {
-  let timer: number | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   const guard = new Promise<never>((_, reject) => {
     timer = setTimeout(
       () => reject(new Error(`the client did not give up within ${boundMs}ms`)),

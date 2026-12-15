@@ -485,19 +485,24 @@ export interface RateLimitConsumeResult {
  * Same window semantics as {@link MemoryRateLimiter}, so a single instance can start in-process and
  * move to Deno KV or a custom store without changing behaviour.
  *
- * Over a store without {@link RateLimitStore.consume} the check is read, filter, write, and that
- * loses writes across instances: two requests that read the same window both pass and the later
- * write overwrites the earlier, so under lockstep bursts the effective limit approaches
+ * Over a store without {@link RateLimitStore.consume} the check is read, filter, write. One
+ * instance still holds the limit exactly: it runs the `check`, `refund` and `reset` calls for one
+ * key one after another, so a parallel burst cannot read the window before an earlier check has
+ * written it. Calls for different keys still run in parallel. Across instances that read, filter,
+ * write loses writes: two requests that read the same window both pass and the later write
+ * overwrites the earlier, so under lockstep bursts the effective limit approaches
  * `limit × instances`. A store that implements `consume` (the Redis one in `@spy4x/server/kv`)
- * makes the check one atomic step and holds the limit exactly. Likewise `refund` is atomic only
- * over a store that implements {@link RateLimitStore.release}; otherwise it is read-modify-write,
- * and a refund that overlaps other instances' checks can erase their recorded events.
+ * makes the check one atomic step and holds the limit exactly across instances. Likewise `refund`
+ * is atomic across instances only over a store that implements {@link RateLimitStore.release};
+ * otherwise a refund that overlaps other instances' checks can erase their recorded events.
  */
 export class StoreRateLimiter {
   private readonly store: RateLimitStore
   private readonly windowMs: number
   private readonly limit: number
   private readonly clock: NowFn
+  /** Last queued store call per key; an entry lives only while a call for its key is in flight. */
+  private readonly queues = new Map<string, Promise<unknown>>()
 
   /** Creates a limiter that keeps its buckets in `store`. */
   constructor(store: RateLimitStore, options: RateLimitOptions) {
@@ -517,6 +522,26 @@ export class StoreRateLimiter {
       // Same cut as the fallback path: only the newest `limit` events decide `retryAfterMs`.
       return this.decision(outcome.allowed, outcome.events.slice(-this.limit), now)
     }
+    return await this.inTurn(key, () => this.readFilterWrite(key, now))
+  }
+
+  /**
+   * Run `step` once every earlier queued call for `key` on this instance has settled, failed ones
+   * included, so the read and write of one call never interleave with another's for that key.
+   */
+  private inTurn<T>(key: string, step: () => Promise<T>): Promise<T> {
+    const run = (this.queues.get(key) ?? Promise.resolve()).then(step)
+    const settled = run.then(() => {}, () => {})
+    this.queues.set(key, settled)
+    // Forget the key once nothing is queued behind this call, so idle keys hold no memory.
+    void settled.then(() => {
+      if (this.queues.get(key) === settled) this.queues.delete(key)
+    })
+    return run
+  }
+
+  /** The check over a store without `consume`: read the window, then record `now` if it fits. */
+  private async readFilterWrite(key: string, now: number): Promise<RateLimitDecision> {
     const cutoff = now - this.windowMs
     const recorded = await this.store.read(key, now)
     const events = (recorded ?? []).filter((event) => event > cutoff).slice(-this.limit)
@@ -562,13 +587,18 @@ export class StoreRateLimiter {
    * Give back the slot an allowed `check` for `key` took, as {@link MemoryRateLimiter.refund}:
    * drops the event recorded at `at`, or the newest one without `at`. Atomic when the store
    * implements {@link RateLimitStore.release}; otherwise read-modify-write like the fallback
-   * `check`, and as (non-)atomic across instances.
+   * `check`, queued behind this instance's other calls for `key`, and not atomic across instances.
    */
   async refund(key: string, at?: number): Promise<void> {
     if (this.store.release !== undefined) {
       await this.store.release(key, at)
       return
     }
+    await this.inTurn(key, () => this.readSpliceWrite(key, at))
+  }
+
+  /** The refund over a store without `release`: read the window, drop one event, write it back. */
+  private async readSpliceWrite(key: string, at: number | undefined): Promise<void> {
     const now = this.clock()
     const cutoff = now - this.windowMs
     const recorded = await this.store.read(key, now)
@@ -580,9 +610,12 @@ export class StoreRateLimiter {
     else await this.store.write(key, events, now, storeTtlMs(events, this.windowMs, now))
   }
 
-  /** Drop the recorded window for `key`. */
+  /**
+   * Drop the recorded window for `key`, after this instance's calls for `key` already in flight,
+   * so a check that read the window before the reset cannot write it back afterwards.
+   */
   async reset(key: string): Promise<void> {
-    await this.store.delete(key)
+    await this.inTurn(key, () => this.store.delete(key))
   }
 }
 

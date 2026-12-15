@@ -89,7 +89,7 @@ async function openSocket(socket: ManagedSocket, peer: SocketPeer): Promise<void
 
 /** Rejects, rather than hanging, when `promise` has not settled within `ms`. */
 function within<T>(promise: Promise<T>, ms = 2_000): Promise<T> {
-  let timer: number | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`no event within ${ms}ms`)), ms)
   })

@@ -31,7 +31,13 @@ export interface ObjectUrlAdapter {
   revoke: (url: string) => void
 }
 
-/** Timer surface, injected so a test never waits on a real delay. */
+/**
+ * Timer surface, injected so a test never waits on a real delay.
+ *
+ * Not an alias of `TimerPort` from `@spy4x/platform/universal/time` because it has a lone
+ * `setTimeout` member returning `unknown` and no way to clear; 2.0 (#1215) replaces it with
+ * `TimerPort`.
+ */
 export interface TimerAdapter {
   /** Schedule `callback` to run after `delayMs` milliseconds. Mirrors `setTimeout`. */
   setTimeout: (callback: () => void, delayMs: number) => unknown

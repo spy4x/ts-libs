@@ -4,10 +4,10 @@
  * @module
  */
 
-import { parseXml, type XmlElement, XmlErrorCode } from "@spy4x/caldav/xml"
+import { parseXml, type XmlElement, XmlErrorCode } from "@spy4x/platform/universal/xml"
 import { isCurrencyCode, parseAmount } from "@spy4x/platform/universal/money-core"
 import { err, type Result } from "@spy4x/platform/universal/result"
-import { parseDateWithPattern } from "@spy4x/time/date"
+import { type DatePattern, parseDateWithPattern } from "@spy4x/time/date"
 
 /** A file format {@link detectFormat} can name. */
 export type StatementFormat =
@@ -71,6 +71,12 @@ export interface ParsedStatement {
   closingBalance?: StatementBalance
   /** Rows that could not be read. A statement with any is never verified. */
   rowErrors: RowError[]
+  /**
+   * Set when the reader chose how dates are written and several patterns fit every date but read
+   * them differently, as in a QIF whose days are all 12 or lower. The first is the one the rows
+   * were read with; an app asks the person which is right and reads the file again with it.
+   */
+  datePatterns?: DatePattern[]
 }
 
 /** Why a whole file was refused. */
@@ -195,7 +201,10 @@ export function readDecimal(
   return read.ok ? read : err(`amount ${quote(text)} is not a number`)
 }
 
-/** `text` parsed by `@spy4x/caldav/xml`, which refuses a DTD; a refusal is a {@link StatementError}. */
+/**
+ * `text` parsed by `@spy4x/platform/universal/xml`, which refuses a DTD; a refusal is a
+ * {@link StatementError}.
+ */
 export function readXml(
   text: string,
   maxBytes = DEFAULT_MAX_BYTES,

@@ -57,8 +57,7 @@
 import { type } from "arktype"
 import { type DueReminder, dueReminders } from "@spy4x/time/ical-tasks-reminders"
 import { isValidTimeZone } from "@spy4x/time/tz"
-import { type Clock, systemClock } from "../universal/time.ts"
-import { systemTimerPort, type TimerPort } from "./throttled-saver.ts"
+import { type Clock, systemClock, systemTimerPort, type TimerPort } from "../universal/time.ts"
 
 /** How often the runner ticks unless `intervalMs` says otherwise: once a minute. */
 export const DEFAULT_REMINDER_INTERVAL_MS = 60_000
@@ -239,7 +238,7 @@ export function createReminderRunner(options: ReminderRunnerOptions): ReminderRu
   /** The state in memory once it was loaded; the port is read once per process. */
   let memory: { lastRunAt: number | undefined; sent: Map<string, number> } | undefined
   let running: Promise<void> | undefined
-  let handle: number | undefined
+  let handle: ReturnType<TimerPort["set"]> | undefined
   let started = false
   /** Fires the signal of the running tick, for `stop()`. */
   let cutShort: (() => void) | undefined

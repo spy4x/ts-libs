@@ -22,7 +22,8 @@
 ```ts
 import { type } from "arktype"
 import { validate } from "@spy4x/validation"
-import { formatDateTimeLong } from "@spy4x/time/tz"
+import { zonedDateTime } from "@spy4x/time/tz"
+import { createFormatters } from "@spy4x/time/format"
 import { createSmtpSender } from "@spy4x/email/smtp"
 
 const Booking = type({ email: "string.email", date: /^\d{4}-\d\d-\d\d$/, time: /^\d\d:\d\d$/ })
@@ -38,7 +39,9 @@ Deno.serve(async (request) => {
   const { error, data } = validate(Booking, await request.json())
   if (error) return Response.json(error.errors, { status: 400 })
 
-  const when = formatDateTimeLong(data.date, data.time, "Europe/Berlin")
+  const zone = "Europe/Berlin"
+  const when = createFormatters({ locale: "en-GB", timeZone: zone })
+    .dateTime(zonedDateTime(data.date, data.time, zone), "full")
   const sent = await mail.send({ to: [data.email], subject: "Booked", text: `See you ${when}.` })
   return sent.ok ? new Response("Booked") : new Response(sent.error, { status: 502 })
 })

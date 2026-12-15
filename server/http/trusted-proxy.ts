@@ -111,6 +111,8 @@ export interface ProxyPeersOptions {
   /**
    * Calls `callback` after `ms` milliseconds and returns a function that cancels it; it bounds the
    * wait for a lookup. Defaults to `setTimeout`. A test passes a fake one together with `now`.
+   * Not `TimerPort` from `@spy4x/platform/universal/time` because it returns a cancel function
+   * instead of a handle; 2.0 (#1215) replaces it with `TimerPort`.
    */
   setTimer?: (callback: () => void, ms: number) => () => void
   /**

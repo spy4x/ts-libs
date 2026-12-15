@@ -92,7 +92,7 @@ const build = async (
 
 /** Fails the test instead of hanging the runner when `promise` does not settle in time. */
 const within = async <T>(promise: Promise<T>, ms: number): Promise<T> => {
-  let timer: number | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
       promise,
@@ -465,6 +465,18 @@ describe("web push sender", () => {
     const { sender, requests } = await build([await subscription("a")], answering(201))
     const result = await sender.send(USER, MESSAGE, { topic: "a\nb" })
     expect(result.error).toBe("urgency or topic is not a valid header value")
+    expect(requests).toEqual([])
+  })
+
+  it("reports a cancel before a bad timeout, and a bad timeout before a bad topic", async () => {
+    const { sender, requests } = await build([await subscription("a")], answering(201), {
+      requestTimeoutMs: 0,
+    })
+    const topic = "a\nb"
+    const cancelled = await sender.send(USER, MESSAGE, { topic, signal: AbortSignal.abort() })
+    expect(cancelled.error).toBe("request cancelled by the caller")
+    const timedOut = await sender.send(USER, MESSAGE, { topic })
+    expect(timedOut.error).toBe("requestTimeoutMs must be a positive number of milliseconds")
     expect(requests).toEqual([])
   })
 

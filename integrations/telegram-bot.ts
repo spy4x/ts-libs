@@ -383,7 +383,10 @@ const answered = new WeakSet<TelegramContext>()
 export interface TelegramWebhookOptions {
   /** The `secret_token` given to `setWebhook`: 1-256 of `A-Z a-z 0-9 _ -`. */
   secretToken: string
-  /** Receives every valid update, for example `bot.handleUpdate`. */
+  /**
+   * Receives every valid update, for example `bot.handleUpdate`. Returns within a few seconds:
+   * Telegram sends the update again when the answer is late. Slow work goes into a queue.
+   */
   onUpdate: (update: TelegramUpdate) => unknown | Promise<unknown>
   /** Receives an error `onUpdate` threw. */
   onError: (error: unknown, update: TelegramUpdate) => void
@@ -401,6 +404,12 @@ const SECRET_SHAPE = /^[A-Za-z0-9_-]{1,256}$/
  * 400 for a body that is not an update, and 200 once `onUpdate` has run. It answers 200 even
  * when `onUpdate` threw: any other status makes Telegram send the update again, and a handler
  * that already acted half-way would act twice.
+ *
+ * **`onUpdate` must return within a few seconds.** The answer is sent only after it returns, and
+ * Telegram waits a limited time for that answer, a limit its documentation does not state. When
+ * the wait runs out, Telegram counts the delivery as failed and sends the same update again, so a
+ * slow handler acts twice. Slow work (a network call, an AI answer, a file upload) goes into a
+ * queue that `onUpdate` fills and returns from, keyed by `update_id` so a repeat is dropped.
  *
  * @throws {TypeError} When `secretToken` is not a valid Telegram secret.
  */
