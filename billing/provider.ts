@@ -163,8 +163,15 @@ export interface PaymentEvent {
 /** A verified webhook delivery, in provider-neutral terms. Narrow it on `type`. */
 export type BillingEvent = SubscriptionEvent | PaymentEvent
 
-/** Why a delivery was refused: the signature check's reasons, or a payload it cannot read. */
-export type BillingEventRejectReason = WebhookRejectReason | "malformed_payload"
+/**
+ * Why a delivery was refused: the signature check's reasons, a payload it cannot read
+ * (`malformed_payload`), or an event from a webhook endpoint on an API release the adapter does
+ * not read (`unsupported_api_version`).
+ */
+export type BillingEventRejectReason =
+  | WebhookRejectReason
+  | "malformed_payload"
+  | "unsupported_api_version"
 
 /**
  * Result of {@link BillingProvider.parseEvent}. `event: null` is a verified delivery of a type this
