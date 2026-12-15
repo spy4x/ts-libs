@@ -8,6 +8,7 @@ interface Call {
   method: string
   body: unknown
   authorization: string | null
+  redirect: RequestRedirect | undefined
 }
 
 const json = (body: unknown, status = 200): Response =>
@@ -22,6 +23,7 @@ const stub = (respond: (call: Call, index: number) => Response | Promise<Respons
       method: init?.method ?? "GET",
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
       authorization: new Headers(init?.headers).get("authorization"),
+      redirect: init?.redirect,
     }
     calls.push(call)
     return Promise.resolve(respond(call, calls.length - 1))
@@ -349,3 +351,69 @@ Deno.test("cancels an oversized answer body instead of leaving it open", async (
   assertEquals(result.success, false)
   assert(cancelled, "the oversized body was left open")
 })
+
+const redirectAnswer = (
+  kind: 301 | 302 | 307 | "opaqueredirect",
+  payload: unknown,
+  onCancel: () => void,
+): Response => {
+  let sent = false
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sent) return
+      sent = true
+      controller.enqueue(new TextEncoder().encode(JSON.stringify(payload)))
+      controller.close()
+    },
+    cancel: onCancel,
+  })
+  const status = kind === "opaqueredirect" ? 200 : kind
+  const response = new Response(body, {
+    status,
+    headers: { location: "https://evil.example/steal" },
+  })
+  if (kind === "opaqueredirect") {
+    Object.defineProperty(response, "type", { value: "opaqueredirect" })
+  }
+  return response
+}
+
+for (const kind of [301, 302, 307, "opaqueredirect"] as const) {
+  Deno.test(`fails closed on ${kind} during zone lookup without calling purge`, async () => {
+    let cancelled = 0
+    const { calls, fetcher } = stub(() =>
+      redirectAnswer(kind, { success: true, result: [{ id: "zone1" }] }, () => void cancelled++)
+    )
+    const result = await purgeUrls({
+      token: TOKEN,
+      zoneName: "example.com",
+      urls: urlsOf(1),
+      fetch: fetcher,
+    })
+    assertEquals(result.success, false)
+    assertEquals(cancelled, 1)
+    assertEquals(calls.length, 1)
+    assertEquals(calls[0].redirect, "manual")
+    assert(!result.error.includes("evil.example"), result.error)
+    assert(!result.error.includes(TOKEN), result.error)
+  })
+
+  Deno.test(`fails closed on ${kind} during purge without issuing a second batch`, async () => {
+    let cancelled = 0
+    const { calls, fetcher } = stub(() =>
+      redirectAnswer(kind, { success: true, result: { id: "purge1" } }, () => void cancelled++)
+    )
+    const result = await purgeUrls({
+      token: TOKEN,
+      zoneId: "zone1",
+      urls: urlsOf(31),
+      fetch: fetcher,
+    })
+    assertEquals(result.success, false)
+    assertEquals(cancelled, 1)
+    assertEquals(calls.length, 1)
+    assertEquals(calls[0].redirect, "manual")
+    assert(!result.error.includes("evil.example"), result.error)
+    assert(!result.error.includes(TOKEN), result.error)
+  })
+}

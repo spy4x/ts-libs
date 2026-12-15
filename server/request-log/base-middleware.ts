@@ -1,6 +1,7 @@
 /**
  * The middleware every Hono API passes first: a request id, `contextStorage`, a request log line,
- * an optional auth parser, and a report for every error answered with 500 or more.
+ * with the client's address when the app passes one, an optional auth parser, and a report for
+ * every error answered with 500 or more.
  *
  * Reports carry the request id, the method and the path, never the query, a header or a body.
  *
@@ -10,7 +11,8 @@
  * Options: `requestIdMaxLength` (default 128; a longer `X-Request-Id` is replaced by a generated id, so it
  * cannot overflow a database column; the id is a version 7 UUID, or 8 random URL-safe characters
  * when the cap is below 36), `skipLogPaths` (default none), `parseAuth` (optional) and `reportError` (optional, takes the
- * `ReportContext` of `@spy4x/platform`'s error reporter). The app type is generic (`Hono<E>`).
+ * `ReportContext` of `@spy4x/platform`'s error reporter) and `clientIp` (optional; the address it
+ * returns ends both request log lines). The app type is generic (`Hono<E>`).
  *
  * Every error answered with 500 or more is logged through `write` and handed to `reportError` with
  * the request id, the method and the path, never the query, a header or a body, including an error a
@@ -23,7 +25,7 @@
  * @module
  */
 
-import type { Env, Hono, MiddlewareHandler } from "hono"
+import type { Context, Env, Hono, MiddlewareHandler } from "hono"
 import { contextStorage } from "hono/context-storage"
 import { HTTPException } from "hono/http-exception"
 import { requestId } from "hono/request-id"
@@ -65,11 +67,18 @@ export interface BaseMiddlewareOptions {
   requestIdMaxLength?: number
   /** Paths left out of the request log, such as a health check. Defaults to none. */
   skipLogPaths?: readonly string[]
+  /**
+   * The client's address, written last on both request log lines. Passed to `requestLog`; the app
+   * decides where the address comes from, such as a trusted proxy's `X-Real-IP`. Omitted, the
+   * lines carry no address.
+   */
+  clientIp?: (c: Context) => string | undefined
 }
 
 /**
  * Installs the base middleware on `app`, in this order: `contextStorage`, the request id (the
- * caller's up to the length cap, otherwise 8 random base64url characters), failure reporting, the
+ * caller's up to the length cap, otherwise a UUID v7, or 8 random base64url characters when
+ * the cap is below 36), failure reporting, the
  * request log, then `parseAuth`.
  *
  * It also sets `app.onError`: an `HTTPException` is answered as it asks, anything else with a
@@ -88,7 +97,8 @@ export interface BaseMiddlewareOptions {
  */
 export function applyBaseMiddleware<E extends Env>(
   app: Hono<E>,
-  { write, parseAuth, reportError, requestIdMaxLength, skipLogPaths }: BaseMiddlewareOptions,
+  { write, parseAuth, reportError, requestIdMaxLength, skipLogPaths, clientIp }:
+    BaseMiddlewareOptions,
 ): void {
   if (
     requestIdMaxLength !== undefined &&
@@ -131,7 +141,7 @@ export function applyBaseMiddleware<E extends Env>(
       limitLength,
     }),
     reportFailures,
-    requestLog({ write, skipPaths: skipLogPaths }),
+    requestLog({ write, skipPaths: skipLogPaths, clientIp }),
     ...(parseAuth ? [parseAuth] : []),
   )
 }

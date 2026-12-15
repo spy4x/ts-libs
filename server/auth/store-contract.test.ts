@@ -37,6 +37,17 @@ function releaseKeyEmail(store: AuthStore, userId: number, keyId: number): Promi
   return store.releaseKeyEmail(userId, keyId)
 }
 
+/** The store's `replaceKeySecret`, which every store held to this contract has. */
+function replaceKeySecret(
+  store: AuthStore,
+  keyId: number,
+  expected: string,
+  secret: string,
+): Promise<boolean> {
+  if (!store.replaceKeySecret) throw new TypeError("the store has no replaceKeySecret")
+  return store.replaceKeySecret(keyId, expected, secret)
+}
+
 async function expectConflict(promise: Promise<unknown>, reason: string): Promise<void> {
   const error = await promise.then(() => null, (caught: unknown) => caught)
   expect(error).toBeInstanceOf(AuthConflictError)
@@ -94,6 +105,7 @@ export function describeAuthStoreContract(
           "listKeys",
           "proveKey",
           "releaseKeyEmail",
+          "replaceKeySecret",
           "updateKeySecret",
         ])
         for (const name of methods) expect(typeof prototype[name]).toBe("function")
@@ -217,6 +229,7 @@ export function describeAuthStoreContract(
           expect(await store.findKeyById(id)).toBeNull()
           expect(await store.listKeys(id)).toEqual([])
           expect(await store.updateKeySecret(id, "hash")).toBe(false)
+          expect(await replaceKeySecret(store, id, "hash", "hash-2")).toBe(false)
           expect(await store.deleteKey(id, 1)).toBe(false)
           expect(await releaseKeyEmail(store, id, 1)).toBe(false)
         }
@@ -341,6 +354,23 @@ export function describeAuthStoreContract(
         expect((await store.findKeyById(key.id))?.secret).toBe("hash-2")
         expect(await store.updateKeySecret(key.id + 100, "hash-3")).toBe(false)
         await expectRejects(store.updateKeySecret(key.id, ""), TypeError)
+      }))
+
+    it("replaces a key's secret only while it still equals the expected one", () =>
+      withStore(async (store) => {
+        const { key } = await store.createUserWithKey({
+          ...emailKey("password", "ann@example.com"),
+          secret: "hash-1",
+        })
+        expect(await replaceKeySecret(store, key.id, "hash-1", "hash-2")).toBe(true)
+        expect((await store.findKeyById(key.id))?.secret).toBe("hash-2")
+        // A concurrent change already replaced "hash-1": the stale write changes nothing.
+        expect(await replaceKeySecret(store, key.id, "hash-1", "hash-3")).toBe(false)
+        expect((await store.findKeyById(key.id))?.secret).toBe("hash-2")
+        expect(await replaceKeySecret(store, key.id + 100, "hash-2", "hash-3")).toBe(false)
+        await expectRejects(replaceKeySecret(store, key.id, "hash-2", ""), TypeError)
+        await expectRejects(replaceKeySecret(store, key.id, "hash-2", "h\u0000"), TypeError)
+        expect((await store.findKeyById(key.id))?.secret).toBe("hash-2")
       }))
   })
 

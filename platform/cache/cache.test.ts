@@ -16,6 +16,8 @@ class MemoryCacheStorage implements ICacheStorage {
   private values = new Map<string, string>()
   /** `set` calls this suite made, as `[key, ttlSec]`, so a test can assert on the TTL storage saw. */
   setCalls: Array<[string, number]> = []
+  /** Keys this suite passed to `del`, so a test can assert a key was removed, not overwritten. */
+  delCalls: string[] = []
 
   get(key: string): Promise<string | null> {
     return Promise.resolve(this.values.get(key) ?? null)
@@ -23,11 +25,14 @@ class MemoryCacheStorage implements ICacheStorage {
 
   set(key: string, value: string, ttlSec: number): Promise<void> {
     this.setCalls.push([key, ttlSec])
-    this.values.set(key, value)
+    // Coerce to text as a real storage does (Redis stores `undefined` as "undefined"), so a
+    // non-string value that slips past the type reads back as broken JSON, not as a miss.
+    this.values.set(key, String(value))
     return Promise.resolve()
   }
 
   del(key: string): Promise<void> {
+    this.delCalls.push(key)
     this.values.delete(key)
     return Promise.resolve()
   }
@@ -126,6 +131,36 @@ describe("CacheService", () => {
     expect(storage.setCalls).toEqual([])
   })
 
+  // https://github.com/spy4x/ts-libs/issues/1241
+  it("reads an absent key set to undefined as a miss instead of throwing", async () => {
+    const cache = new CacheService(new MemoryCacheStorage())
+
+    await cache.set("key", undefined, 60)
+
+    expect(await cache.get("key")).toBeNull()
+  })
+
+  it("deletes an earlier value when set to undefined", async () => {
+    const storage = new MemoryCacheStorage()
+    const cache = new CacheService(storage)
+    await cache.set("key", "old", 60)
+
+    await cache.set("key", undefined, 60)
+
+    expect(await cache.get("key")).toBeNull()
+    expect(storage.delCalls).toEqual(["key"])
+  })
+
+  it("rejects an invalid TTL for undefined before deleting the earlier value", async () => {
+    const storage = new MemoryCacheStorage()
+    const cache = new CacheService(storage)
+    await cache.set("key", "old", 60)
+
+    await expect(cache.set("key", undefined, 0)).rejects.toThrow(RangeError)
+    await expect(cache.set("key", undefined, NaN)).rejects.toThrow(RangeError)
+    expect(await cache.get("key")).toBe("old")
+  })
+
   describe("wrap", () => {
     it("calls fn on a miss and caches the result", async () => {
       const cache = new CacheService(new MemoryCacheStorage())
@@ -199,6 +234,52 @@ describe("CacheService", () => {
 
       expect(result).toBeNull()
       expect(calls).toBe(0)
+    })
+
+    // https://github.com/spy4x/ts-libs/issues/1241
+    it("never stores undefined, even when shouldSaveFalsy is true", async () => {
+      const storage = new MemoryCacheStorage()
+      const cache = new CacheService(storage)
+      let calls = 0
+      const load = () => {
+        calls += 1
+        return Promise.resolve(undefined)
+      }
+
+      const first = await cache.wrap("key", load, 60, { shouldSaveFalsy: true })
+      const second = await cache.wrap("key", load, 60, { shouldSaveFalsy: true })
+
+      expect(first).toBeUndefined()
+      expect(second).toBeUndefined()
+      expect(calls).toBe(2)
+      expect(storage.setCalls).toEqual([])
+      expect(await cache.get("key")).toBeNull()
+    })
+
+    it("does not store undefined by default", async () => {
+      const storage = new MemoryCacheStorage()
+      const cache = new CacheService(storage)
+
+      await cache.wrap("key", () => Promise.resolve(undefined), 60)
+
+      expect(storage.setCalls).toEqual([])
+    })
+
+    it("stores null as a hit when shouldSaveFalsy is true", async () => {
+      const storage = new MemoryCacheStorage()
+      const cache = new CacheService(storage)
+      let calls = 0
+      const load = () => {
+        calls += 1
+        return Promise.resolve(null)
+      }
+
+      await cache.wrap("key", load, 60, { shouldSaveFalsy: true })
+      const second = await cache.wrap("key", load, 60, { shouldSaveFalsy: true })
+
+      expect(await storage.get("key")).toBe("null")
+      expect(second).toBeNull()
+      expect(calls).toBe(1)
     })
 
     it("coalesces concurrent calls for the same key into one fn call", async () => {

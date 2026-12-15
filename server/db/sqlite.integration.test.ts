@@ -9,7 +9,7 @@
 import { assertEquals } from "@std/assert"
 import { join } from "@std/path"
 import { createScratchFolder, removeScratchFolder } from "@integration-testing"
-import { openSqliteDb } from "./sqlite.ts"
+import { openSqliteDb, removeSqliteFiles } from "./sqlite.ts"
 import { createNodeSqliteDriver } from "./testing/node-sqlite-driver.ts"
 
 /**
@@ -49,7 +49,6 @@ Deno.test("a transaction that reads, then writes after another connection tried 
   const path = join(folder, "lock.sqlite")
   const db = await openSqliteDb({ createDriver: createNodeSqliteDriver, path })
   try {
-    await db.exec("PRAGMA busy_timeout = 5000")
     await db.exec("CREATE TABLE counter (id INTEGER PRIMARY KEY, value INTEGER NOT NULL)")
     await db.execute("INSERT INTO counter (id, value) VALUES (1, 0)")
 
@@ -74,6 +73,67 @@ Deno.test("a transaction that reads, then writes after another connection tried 
   } finally {
     worker.terminate()
     await db.close()
+    await removeScratchFolder(folder)
+  }
+})
+
+Deno.test("a write waits for a lock another connection holds instead of failing", async () => {
+  const folder = await createScratchFolder("it_sqlite_busy")
+  const worker = new Worker(new URL("./testing/sqlite-writer-worker.ts", import.meta.url), {
+    type: "module",
+  })
+  const messages: unknown[] = []
+  let notify = () => {}
+  worker.onmessage = (event) => {
+    messages.push(event.data)
+    notify()
+  }
+  /** Resolve once the worker has sent `count` messages. */
+  const received = (count: number) =>
+    new Promise<void>((resolve) => {
+      notify = () => {
+        if (messages.length >= count) resolve()
+      }
+      notify()
+    })
+
+  const path = join(folder, "busy.sqlite")
+  // No hand-written `PRAGMA busy_timeout`: the default `openSqliteDb` applies is under test.
+  const db = await openSqliteDb({ createDriver: createNodeSqliteDriver, path })
+  try {
+    await db.exec("CREATE TABLE counter (id INTEGER PRIMARY KEY, value INTEGER NOT NULL)")
+    await db.execute("INSERT INTO counter (id, value) VALUES (1, 0)")
+    worker.postMessage({ path })
+    await received(1)
+    worker.postMessage("hold")
+    await received(2)
+    assertEquals(messages, ["ready", "holding"])
+
+    // The worker commits 200 ms after "holding"; until then this write meets a held lock.
+    await db.transaction(async (transaction) => {
+      await transaction.execute("UPDATE counter SET value = value + 1 WHERE id = 1")
+    })
+
+    assertEquals(await db.queryOne("SELECT value FROM counter WHERE id = 1"), { value: 1 })
+    assertEquals(messages, ["ready", "holding"])
+  } finally {
+    worker.terminate()
+    await db.close()
+    await removeScratchFolder(folder)
+  }
+})
+
+Deno.test("default directory creator and remover touch only what exists", async () => {
+  const folder = await createScratchFolder("it_sqlite_files")
+  try {
+    const path = join(folder, "nested", "deeper", "app.sqlite")
+    const db = await openSqliteDb({ createDriver: createNodeSqliteDriver, path })
+    await db.exec("CREATE TABLE note (id INTEGER PRIMARY KEY)")
+    await db.close()
+    // A clean close checkpoints the WAL and removes both sidecars, so only the file is left.
+    assertEquals(await removeSqliteFiles(path), [path])
+    assertEquals(await removeSqliteFiles(path), [])
+  } finally {
     await removeScratchFolder(folder)
   }
 })

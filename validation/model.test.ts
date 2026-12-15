@@ -110,6 +110,37 @@ describe("setFieldIssue", () => {
 
     expect(before.name).toBeUndefined()
   })
+
+  it("preserves Object.prototype keys and __proto__ without mutating prototypes", () => {
+    for (const key of ["__proto__", "toString", "constructor", "hasOwnProperty"]) {
+      const vl = setFieldIssue(
+        {} as ValidationModel<Record<string, unknown>>,
+        key,
+        ValidationType.SCHEMA,
+        "bad",
+      )
+      expect(Object.getPrototypeOf(vl)).toBe(Object.prototype)
+      expect(Object.hasOwn(vl, key)).toBe(true)
+      expect(Object.keys(vl)).toEqual([key])
+      expect(Object.getOwnPropertyDescriptor(vl, key)?.enumerable).toBe(true)
+      expect(isValid(vl)).toBe(false)
+
+      const both = setFieldIssue(vl, key, "NON_UNIQUE", "taken")
+      expect(Object.getPrototypeOf(both)).toBe(Object.prototype)
+      expect(both[key]?.[ValidationType.SCHEMA]?.message).toBe("bad")
+      expect(both[key]?.NON_UNIQUE?.message).toBe("taken")
+
+      const clearedSchema = setFieldIssue(both, key, ValidationType.SCHEMA, undefined)
+      expect(isValid(clearedSchema)).toBe(false)
+      expect(clearedSchema[key]?.NON_UNIQUE?.message).toBe("taken")
+
+      const clearedAll = setFieldIssue(clearedSchema, key, "NON_UNIQUE", undefined)
+      expect(Object.getPrototypeOf(clearedAll)).toBe(Object.prototype)
+      expect(Object.hasOwn(clearedAll, key)).toBe(false)
+      expect(Object.keys(clearedAll)).toEqual([])
+      expect(isValid(clearedAll)).toBe(true)
+    }
+  })
 })
 
 describe("schemaIssues", () => {
@@ -169,6 +200,46 @@ describe("schemaIssues", () => {
 
     expect(issues[FORM_FIELD]?.[ValidationType.SCHEMA]?.message).toBeTruthy()
     expect(isValid(issues as ValidationModel<Person>)).toBe(false)
+  })
+
+  it("preserves Object.prototype keys and __proto__ without mutating prototypes", () => {
+    const protoKeysSchema = type({
+      toString: "number > 5 & number % 2",
+      constructor: "string",
+      hasOwnProperty: "number",
+    })
+    const protoKeyIssues = schemaIssues(
+      protoKeysSchema,
+      JSON.parse(`{"toString":3,"constructor":1,"hasOwnProperty":"x"}`),
+    )
+    expect(Object.getPrototypeOf(protoKeyIssues)).toBe(Object.prototype)
+    expect(Object.keys(protoKeyIssues).sort()).toEqual([
+      "constructor",
+      "hasOwnProperty",
+      "toString",
+    ])
+    expect(isValid(protoKeyIssues)).toBe(false)
+
+    const flatProto = schemaIssues(
+      type({ "[string]": "number" }),
+      JSON.parse(`{"__proto__":"bad"}`),
+    )
+    expect(Object.getPrototypeOf(flatProto)).toBe(Object.prototype)
+    expect(Object.hasOwn(flatProto, "__proto__")).toBe(true)
+    expect(Object.keys(flatProto)).toEqual(["__proto__"])
+    expect(isValid(flatProto)).toBe(false)
+
+    const nestedProto = schemaIssues(
+      type({ "[string]": { x: "number", y: "number" } }),
+      JSON.parse(`{"__proto__":{"x":"bad","y":"bad"}}`),
+    )
+    expect(Object.getPrototypeOf(nestedProto)).toBe(Object.prototype)
+    expect(Object.hasOwn(nestedProto, "__proto__")).toBe(true)
+    expect(Object.keys(nestedProto)).toEqual(["__proto__"])
+    const protoKey = "__proto__"
+    expect(nestedProto[protoKey]?.[ValidationType.SCHEMA]?.message).toContain("__proto__.x")
+    expect(nestedProto[protoKey]?.[ValidationType.SCHEMA]?.message).toContain("__proto__.y")
+    expect(isValid(nestedProto)).toBe(false)
   })
 })
 
@@ -249,6 +320,50 @@ describe("validateSchema", () => {
     expect(isValid(invalid)).toBe(false)
     expect(invalid.age?.[ValidationType.SCHEMA]?.message).toContain("age must be a number")
   })
+
+  it("marks nested __proto__.x and Object.prototype key failures invalid", () => {
+    const nestedSchema = type({ "[string]": { x: "number" } })
+    const invalid = validateSchema(nestedSchema, JSON.parse(`{"__proto__":{"x":"bad"}}`), {})
+
+    expect(Object.getPrototypeOf(invalid)).toBe(Object.prototype)
+    expect(Object.hasOwn(invalid, "__proto__")).toBe(true)
+    expect(Object.keys(invalid)).toEqual(["__proto__"])
+    expect(isValid(invalid)).toBe(false)
+
+    const cleared = validateSchema(nestedSchema, JSON.parse(`{"__proto__":{"x":1}}`), invalid)
+    expect(Object.getPrototypeOf(cleared)).toBe(Object.prototype)
+    expect(Object.hasOwn(cleared, "__proto__")).toBe(false)
+    expect(isValid(cleared)).toBe(true)
+
+    const withDomain = setFieldIssue(invalid, "__proto__", "NON_UNIQUE", "taken")
+    const keptDomain = validateSchema(
+      nestedSchema,
+      JSON.parse(`{"__proto__":{"x":1}}`),
+      withDomain,
+    )
+    expect(Object.getPrototypeOf(keptDomain)).toBe(Object.prototype)
+    expect(Object.hasOwn(keptDomain, "__proto__")).toBe(true)
+    expect(keptDomain["__proto__"]?.[ValidationType.SCHEMA]).toBeUndefined()
+    expect(keptDomain["__proto__"]?.NON_UNIQUE?.message).toBe("taken")
+    expect(isValid(keptDomain)).toBe(false)
+
+    const protoKeysSchema = type({
+      toString: "number",
+      constructor: "number",
+      hasOwnProperty: "number",
+    })
+    const keyInvalid = validateSchema(
+      protoKeysSchema,
+      JSON.parse(`{"toString":"x","constructor":"x","hasOwnProperty":"x"}`),
+      {},
+    )
+    expect(Object.keys(keyInvalid).sort()).toEqual([
+      "constructor",
+      "hasOwnProperty",
+      "toString",
+    ])
+    expect(isValid(keyInvalid)).toBe(false)
+  })
 })
 
 describe("sameValidation", () => {
@@ -285,5 +400,21 @@ describe("sameValidation", () => {
     const b = setFieldIssue(clean(), "name", "NON_UNIQUE", "already in use", 2)
 
     expect(sameValidation(a, b)).toBe(false)
+  })
+
+  it("compares models containing __proto__ and Object.prototype keys", () => {
+    const a = setFieldIssue(
+      setFieldIssue({} as ValidationModel<Record<string, unknown>>, "__proto__", "SCHEMA", "bad"),
+      "toString",
+      "SCHEMA",
+      "bad",
+    )
+    const b = setFieldIssue(
+      setFieldIssue({} as ValidationModel<Record<string, unknown>>, "toString", "SCHEMA", "bad"),
+      "__proto__",
+      "SCHEMA",
+      "bad",
+    )
+    expect(sameValidation(a, b)).toBe(true)
   })
 })

@@ -1,7 +1,8 @@
 import { type } from "arktype"
 import { atomicWriteJson, readJsonFile } from "@spy4x/platform/server/atomic-json"
-import { denoFileSystem } from "@spy4x/platform/server/deno-fs"
 import { FileLock, LockUnavailableError } from "@spy4x/platform/server/file-lock"
+import { processId } from "@spy4x/platform/server/process"
+import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import type { FileSystemPort } from "@spy4x/platform/server/ports"
 import { sleep } from "@spy4x/platform/universal/async"
 import type { SubscriptionCrypto } from "./crypto.ts"
@@ -104,7 +105,7 @@ function copy(row: Subscriber): Subscriber {
 export function createFileSubscriberStore(
   options: FileSubscriberStoreOptions,
 ): FileSubscriberStore {
-  const fs = options.fs ?? denoFileSystem
+  const fs = options.fs ?? runtimeFileSystem
   const log = options.log ?? console
   const path = options.path
   const marksPath = `${path}.unsubscribed`
@@ -241,7 +242,7 @@ export function createFileSubscriberStore(
     return enqueue(path, () => withFileLock(task))
   }
 
-  const nextTemp = () => ({ pid: Deno.pid, sequence: ++writeSequence })
+  const nextTemp = () => ({ pid: processId() ?? 0, sequence: ++writeSequence })
 
   async function writeRows(rows: Subscriber[]): Promise<void> {
     const stored = rows.map((row) => ({

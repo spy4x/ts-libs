@@ -231,6 +231,51 @@ describe("validate — the error envelope", () => {
     expect(Object.keys(error.errors)).toEqual([FORM_FIELD])
     expect(error.errors[FORM_FIELD]?.[0]?.message).toContain("must be an object")
   })
+
+  it("handles Object.prototype property names without throwing TypeError", () => {
+    const schema = type({
+      toString: "number > 5 & number % 2",
+      constructor: "string",
+      hasOwnProperty: "number",
+    })
+    const input = JSON.parse(`{"toString":3,"constructor":1,"hasOwnProperty":"x"}`)
+    const { error } = validate(schema, input)
+
+    if (error === null) throw new Error("expected a validation error")
+    expect(Object.getPrototypeOf(error.errors)).toBe(Object.prototype)
+    expect(Object.keys(error.errors).sort()).toEqual([
+      "constructor",
+      "hasOwnProperty",
+      "toString",
+    ])
+    const get = (key: string) => error.errors[key]
+    expect(get("toString")?.map((issue) => issue.code)).toEqual(["divisor", "min"])
+    expect(get("constructor")?.[0]?.code).toBe("domain")
+    expect(get("hasOwnProperty")?.[0]?.code).toBe("domain")
+  })
+
+  it("preserves __proto__ as an own enumerable key without mutating prototypes", () => {
+    const flat = validate(type({ "[string]": "number" }), JSON.parse(`{"__proto__":"bad"}`))
+    if (flat.error === null) throw new Error("expected a validation error")
+    expect(Object.getPrototypeOf(flat.error.errors)).toBe(Object.prototype)
+    expect(Object.hasOwn(flat.error.errors, "__proto__")).toBe(true)
+    expect(Object.keys(flat.error.errors)).toEqual(["__proto__"])
+    const protoKey = "__proto__"
+    expect(flat.error.errors[protoKey]).toEqual([
+      { code: "domain", path: "__proto__", message: "must be a number (was a string)" },
+    ])
+
+    const nested = validate(
+      type({ "[string]": { x: "number" } }),
+      JSON.parse(`{"__proto__":{"x":"bad"}}`),
+    )
+    if (nested.error === null) throw new Error("expected a validation error")
+    expect(Object.getPrototypeOf(nested.error.errors)).toBe(Object.prototype)
+    expect(Object.keys(nested.error.errors)).toEqual(["__proto__.x"])
+    expect(nested.error.errors["__proto__.x"]).toEqual([
+      { code: "domain", path: "__proto__.x", message: "must be a number (was a string)" },
+    ])
+  })
 })
 
 describe("toValidationError", () => {

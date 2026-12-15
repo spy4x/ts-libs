@@ -125,4 +125,47 @@ describe("redactIssues", () => {
     const own = type("string").narrow((_, ctx) => ctx.reject({ message: "Pick another word" }))
     expect(redactIssues(rejection(own, "x")).summary).toBe("Pick another word")
   })
+
+  it("handles Object.prototype property names without throwing TypeError", () => {
+    const schema = type({
+      toString: "number > 5 & number % 2",
+      constructor: "string",
+      hasOwnProperty: "number",
+    })
+    const input = JSON.parse(`{"toString":3,"constructor":1,"hasOwnProperty":"x"}`)
+    const { errors, fields } = redactIssues(rejection(schema, input))
+
+    expect(Object.getPrototypeOf(errors)).toBe(Object.prototype)
+    expect(Object.getPrototypeOf(fields)).toBe(Object.prototype)
+    expect(Object.keys(errors).sort()).toEqual(["constructor", "hasOwnProperty", "toString"])
+    expect(Object.keys(fields).sort()).toEqual(["constructor", "hasOwnProperty", "toString"])
+    const getErr = (key: string) => errors[key]
+    expect(getErr("toString")?.map((issue) => issue.code)).toEqual(["divisor", "min"])
+    expect(getErr("constructor")?.[0]?.code).toBe("domain")
+    expect(getErr("hasOwnProperty")?.[0]?.code).toBe("domain")
+  })
+
+  it("preserves __proto__ as an own enumerable key without mutating prototypes", () => {
+    const flat = redactIssues(
+      rejection(type({ "[string]": "number" }), JSON.parse(`{"__proto__":"bad"}`)),
+    )
+    expect(flat.summary).toBe("__proto__ must be a number (was a string)")
+    expect(Object.getPrototypeOf(flat.errors)).toBe(Object.prototype)
+    expect(Object.getPrototypeOf(flat.fields)).toBe(Object.prototype)
+    expect(Object.hasOwn(flat.errors, "__proto__")).toBe(true)
+    expect(Object.hasOwn(flat.fields, "__proto__")).toBe(true)
+    expect(Object.keys(flat.errors)).toEqual(["__proto__"])
+    expect(Object.keys(flat.fields)).toEqual(["__proto__"])
+    const protoKey = "__proto__"
+    expect(flat.fields[protoKey]).toEqual({ code: "domain" })
+
+    const nested = redactIssues(
+      rejection(type({ "[string]": { x: "number" } }), JSON.parse(`{"__proto__":{"x":"bad"}}`)),
+    )
+    expect(nested.summary).toBe("__proto__.x must be a number (was a string)")
+    expect(Object.getPrototypeOf(nested.errors)).toBe(Object.prototype)
+    expect(Object.getPrototypeOf(nested.fields)).toBe(Object.prototype)
+    expect(Object.keys(nested.errors)).toEqual(["__proto__.x"])
+    expect(Object.keys(nested.fields)).toEqual(["__proto__.x"])
+  })
 })

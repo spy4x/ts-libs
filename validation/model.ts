@@ -86,16 +86,8 @@ export function setFieldIssue<M extends object>(
 ): ValidationModel<M> {
   const issue: FieldIssue | undefined = message === undefined ? undefined : { message, payload }
   const next: ValidationModel<M> = { ...vl }
-  const field_ = pruned({ ...vl[field], [type]: issue })
-
-  // A field with nothing left to report is dropped, so `vl.name` is `undefined` rather than `{}`
-  // — the difference a caller sees when it asks whether a field has any issue at all.
-  if (Object.keys(field_).length === 0) {
-    delete next[field]
-    return next
-  }
-
-  next[field] = field_
+  const field_ = pruned({ ...ownField(vl, field), [type]: issue })
+  updateModelField(next, field, field_)
   return next
 }
 
@@ -118,17 +110,17 @@ export function schemaIssues<S extends Type>(
   const outcome = schema(value)
   if (!isArkErrors(outcome)) return {}
 
-  const issues: Record<string, FieldValidation> = {}
+  const issues = new Map<string, FieldValidation>()
   for (const issue of flatIssues(outcome)) {
     const field = issue.field ?? FORM_FIELD
-    const previous = issues[field]?.[ValidationType.SCHEMA]?.message
-    issues[field] = {
+    const previous = issues.get(field)?.[ValidationType.SCHEMA]?.message
+    issues.set(field, {
       [ValidationType.SCHEMA]: {
         message: previous === undefined ? issue.message : `${previous} ${issue.message}`,
       },
-    }
+    })
   }
-  return issues
+  return Object.fromEntries(issues)
 }
 
 /**
@@ -145,16 +137,15 @@ export function validateSchema<S extends Type, M extends object>(
   vl: ValidationModel<M>,
 ): ValidationModel<M> {
   const issues = schemaIssues(schema, value)
-  let next: ValidationModel<M> = { ...vl }
+  const next: ValidationModel<M> = { ...vl }
 
   for (const field of new Set([...Object.keys(vl), ...Object.keys(issues)])) {
-    const message = issues[field]?.[ValidationType.SCHEMA]?.message
+    const message = ownField(issues, field)?.[ValidationType.SCHEMA]?.message
     const current = pruned({
-      ...next[field],
+      ...ownField(next, field),
       [ValidationType.SCHEMA]: message === undefined ? undefined : { message },
     })
-    if (Object.keys(current).length === 0) delete next[field]
-    else next = { ...next, [field]: current }
+    updateModelField(next, field, current)
   }
   return next
 }
@@ -179,13 +170,46 @@ export function sameValidation<M extends object>(
 function issueKeys<M extends object>(vl: ValidationModel<M>): string[] {
   const lines: string[] = []
   for (const field of Object.keys(vl).sort()) {
-    for (const type of Object.keys(vl[field] ?? {}).sort()) {
-      const issue = vl[field]?.[type]
+    const entry = ownField(vl, field)
+    if (entry === undefined) continue
+    for (const type of Object.keys(entry).sort()) {
+      const issue = Object.hasOwn(entry, type) ? entry[type] : undefined
       if (issue === undefined) continue
       lines.push(`${field}\u0000${type}\u0000${issue.message}\u0000${issue.payload ?? ""}`)
     }
   }
   return lines
+}
+
+/** Read an own field's validation map without falling back to `Object.prototype`. */
+function ownField<M extends object>(
+  model: Readonly<Record<string, FieldValidation | undefined>> | ValidationModel<M>,
+  field: string,
+): FieldValidation | undefined {
+  return Object.hasOwn(model, field) ? model[field] : undefined
+}
+
+/**
+ * Write or delete a field's validation map as an own enumerable property without invoking
+ * `Object.prototype.__proto__` on Node or Bun.
+ */
+function updateModelField<M extends object>(
+  next: ValidationModel<M>,
+  field: string,
+  issues: FieldValidation,
+): void {
+  // A field with nothing left to report is dropped, so `vl.name` is `undefined` rather than `{}`
+  // — the difference a caller sees when it asks whether a field has any issue at all.
+  if (Object.keys(issues).length === 0) {
+    delete next[field]
+    return
+  }
+  Object.defineProperty(next, field, {
+    value: issues,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
 }
 
 /** Whether a field carries at least one live issue. */

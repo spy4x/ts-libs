@@ -2,20 +2,19 @@ import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 import { fromFileUrl } from "@std/path"
 
-import { loadEntries, resolveEntry } from "./contract.ts"
+import { loadEntries } from "./contract.ts"
 import {
   deprecatedSummary,
   describesParameters,
   exportLine,
   exportsFromDocJson,
-  exportSurface,
-  FINGERPRINT_PREFIX,
   firstSentence,
   header,
+  missedSearches,
   moduleSummary,
   packageVersion,
   renderLlms,
-  surfaceFingerprint,
+  SEARCHES,
 } from "./llms.ts"
 
 describe("firstSentence", () => {
@@ -232,19 +231,18 @@ describe("renderLlms", () => {
     { name: "parseIp", kind: "function", summary: "Parse one address." },
   ]
 
-  it("writes the header, a module line, one line per export and the fingerprint, and nothing else", () => {
-    expect(renderLlms([{ entry, summary, exports }], "abc", "1.2.3").split("\n")).toEqual([
+  it("writes the header, a module line and one line per export, and nothing else", () => {
+    expect(renderLlms([{ entry, summary, exports }], "1.2.3").split("\n")).toEqual([
       ...header("1.2.3"),
       "@spy4x/net/ip\tmodule\t@spy4x/net/ip\tIP address parsing.",
       "ParseIpResult\ttype\t@spy4x/net/ip\tWhat parseIp returns.",
       "parseIp\tfunction\t@spy4x/net/ip\tParse one address.",
-      `${FINGERPRINT_PREFIX}abc`,
       "",
     ])
   })
 
-  it("starts every header line and the fingerprint line with #, so none reads as an export", () => {
-    for (const line of [...header("1.2.3"), FINGERPRINT_PREFIX]) {
+  it("starts every header line with #, so none reads as an export", () => {
+    for (const line of header("1.2.3")) {
       expect(line.startsWith("# ")).toBe(true)
       expect(line).not.toContain("\t")
     }
@@ -264,7 +262,6 @@ describe("renderLlms", () => {
         { entry, summary, exports },
         { entry: other, summary: "Shared types.", exports: [exports[0]] },
       ],
-      "abc",
       "1.2.3",
     )
     expect(text).not.toContain("ParseIpOptions\tinterface\t@spy4x/net/ip\t")
@@ -288,7 +285,6 @@ describe("renderLlms", () => {
         },
         { entry, summary, exports: [at("net/ip.ts:1:0", "parseIp")] },
       ],
-      "abc",
       "1.2.3",
     )
     const rows = text.split("\n").filter((line) => line.startsWith("parseIp\t"))
@@ -304,7 +300,6 @@ describe("renderLlms", () => {
         { entry, summary, exports: [options, exports[2]] },
         { entry: types, summary: "Shared types.", exports: [options] },
       ],
-      "abc",
       "1.2.3",
     )
     expect(text).not.toContain("ParseIpOptions")
@@ -327,7 +322,6 @@ describe("renderLlms", () => {
           exports: [named("TaskStatus"), named("TodoStatus")],
         },
       ],
-      "abc",
       "1.2.3",
     )
     expect(text).toContain("\nTodoStatus\ttype\t@spy4x/net/ip\t")
@@ -356,7 +350,6 @@ describe("renderLlms", () => {
         },
         { entry: old, summary: "Old.", exports: [item("Parses.")] },
       ],
-      "abc",
       "1.2.3",
     )
     expect(text).toContain("\nparseIp\tfunction\t@spy4x/old/ip\tParses.")
@@ -365,7 +358,6 @@ describe("renderLlms", () => {
         { entry: barrel, summary: "Everything.", exports: [item("Parses.")] },
         { entry, file: "net/ip.ts", summary, exports: [item("Parses."), other] },
       ],
-      "abc",
       "1.2.3",
     )
     expect(own).toContain("\nparseIp\tfunction\t@spy4x/net/ip\tParses.")
@@ -385,7 +377,6 @@ describe("renderLlms", () => {
           exports: [{ ...item, summary: "Deprecated flags are dropped." }],
         },
       ],
-      "abc",
       "1.2.3",
     )
     expect(text).toContain("\ndrop\tfunction\t@spy4x/net/ip\tDeprecated flags are dropped.")
@@ -404,7 +395,6 @@ describe("renderLlms", () => {
         { entry: other, summary: "Clocks.", exports: [clock("clock/a.ts:1:0")] },
         { entry, summary, exports: [clock("net/b.ts:1:0")] },
       ],
-      "abc",
       "1.2.3",
     )
     expect(text.split("\n").filter((line) => line.startsWith("Clock\t")).length).toBe(2)
@@ -413,7 +403,7 @@ describe("renderLlms", () => {
   it("refuses an export whose summary is empty or only its name, naming it and its file", () => {
     const render =
       (item: { name: string; kind: string; summary: string; declaredAt: string }) => () =>
-        renderLlms([{ entry, summary, exports: [item] }], "abc", "1.2.3")
+        renderLlms([{ entry, summary, exports: [item] }], "1.2.3")
     expect(render({ name: "Bare", kind: "type", summary: "", declaredAt: "net/a.ts:3:0" }))
       .toThrow("Bare (net/a.ts:3:0)")
     expect(render({ name: "Bare", kind: "type", summary: "`Bare`.", declaredAt: "net/a.ts:3:0" }))
@@ -421,7 +411,7 @@ describe("renderLlms", () => {
   })
 
   it("refuses an entry point without a module doc", () => {
-    expect(() => renderLlms([{ entry, summary: "", exports }], "abc", "1.2.3"))
+    expect(() => renderLlms([{ entry, summary: "", exports }], "1.2.3"))
       .toThrow("@spy4x/net/ip (its module doc)")
   })
 })
@@ -487,108 +477,60 @@ describe("exportsFromDocJson declaredAt", () => {
   })
 })
 
-describe("exportSurface", () => {
-  it("changes when an export is added or its summary changes, not when a body changes", () => {
-    const base = `/** Adds. */\nexport function add(a: number) {\n  return a + 1\n}\n`
-    const surface = exportSurface(base)
-    expect(exportSurface(base.replace("a + 1", "a + 2"))).toBe(surface)
-    expect(exportSurface(base + `export const X = 1\n`)).not.toBe(surface)
-    expect(exportSurface(base.replace("Adds.", "Adds one."))).not.toBe(surface)
+describe("missedSearches", () => {
+  const text = [
+    ...header("1.2.3"),
+    "@spy4x/time/cron\tmodule\t@spy4x/time/cron\tParses CRON expressions.",
+    "@spy4x/net/ip\tmodule\t@spy4x/net/ip\tIP address parsing.",
+    "slugify\tfunction\t@spy4x/net/ip\tMakes a slug.",
+    "",
+  ].join("\n")
+
+  it("finds nothing missed when the module line holds the words, in any case", () => {
+    expect(missedSearches(text, [["cron", "@spy4x/time/cron"]])).toEqual([])
   })
 
-  it("changes when a module's own JSDoc gains or loses @deprecated", () => {
-    const module = (tag: string) =>
-      `/**\n * Old home.\n *${tag}\n * @module\n */\n\nimport "./a.ts"\n`
-    const plain = exportSurface(module(""))
-    const deprecated = exportSurface(module(" @deprecated Import from `@spy4x/tasks`."))
-    expect(deprecated).not.toBe(plain)
-    expect(exportSurface(module(" @deprecated Import from `@spy4x/time`."))).not.toBe(deprecated)
+  it("returns a search whose words its module line lacks", () => {
+    expect(missedSearches(text, [["rate limit", "@spy4x/net/ip"]]))
+      .toEqual([["rate limit", "@spy4x/net/ip"]])
   })
 
-  it("changes when a module doc changes, since its first sentence is the module line", () => {
-    const module = (text: string) => `/**\n * ${text}\n * @module\n */\n\nimport "./a.ts"\n`
-    expect(exportSurface(module("Rate limits."))).not.toBe(exportSurface(module("Limits.")))
+  it("does not count a hit on a line that is not the module's own line", () => {
+    expect(missedSearches(text, [["slug", "@spy4x/net/ip"]])).toEqual([["slug", "@spy4x/net/ip"]])
   })
 
-  it("reads a multi-line braced re-export in full", () => {
-    const text = `export {\n  a,\n  b,\n} from "./x.ts"\n`
-    expect(exportSurface(text)).toContain("b,")
+  it("returns a search whose module has no line at all", () => {
+    expect(missedSearches(text, [["cron", "@spy4x/time/tz"]])).toEqual([["cron", "@spy4x/time/tz"]])
+  })
+
+  it("misses every real search in a text with no module line", () => {
+    expect(SEARCHES.length).toBeGreaterThan(0)
+    expect(missedSearches(``, SEARCHES)).toEqual(SEARCHES)
   })
 })
 
+// `llms.txt` is regenerated only by `deno task release:bump`, so between releases it lists the
+// last release's exports. These checks hold for it all the same.
 describe("generated files", () => {
   const root = fromFileUrl(import.meta.resolve("../../"))
-  const fix = "Run `deno task llms` and commit llms.txt."
+  const fix = "Restore it with `git checkout origin/main -- llms.txt`; only a release rewrites it."
 
-  it("llms.txt has a four-field line for every entry point and matches the export surface", async () => {
+  it("llms.txt has four tab-separated fields on every line that is not a # line", async () => {
     const text = await Deno.readTextFile(`${root}/llms.txt`)
-    const entries = await loadEntries(root)
     const lines = text.split("\n").filter((line) => line !== "" && !line.startsWith("#"))
+    expect(lines.length).toBeGreaterThan(0)
     for (const line of lines) {
       if (line.split("\t").length !== 4) {
         throw new Error(`llms.txt: not four fields: ${line}. ${fix}`)
       }
     }
-    const listed = new Set(lines.map((line) => line.split("\t")[2]))
-    for (const entry of entries) {
-      // An entry point that exports nothing (a command-line script) has no line.
-      const source = await Deno.readTextFile(`${root}/${await resolveEntry(entry.specifier, root)}`)
-      if (exportSurface(source) !== "" && !listed.has(entry.specifier)) {
-        throw new Error(`llms.txt has no line for ${entry.specifier}. ${fix}`)
-      }
-    }
-    if (!text.startsWith(`${header(await packageVersion(root, entries)).join("\n")}\n`)) {
-      throw new Error(`llms.txt: the header or the version is out of date. ${fix}`)
-    }
-    const fingerprint = await surfaceFingerprint(root, entries)
-    if (!text.endsWith(`\n${FINGERPRINT_PREFIX}${fingerprint}\n`)) {
-      throw new Error(
-        `llms.txt is out of date: an export, its JSDoc or an entry point changed. ${fix}`,
-      )
-    }
   })
 
-  it("llms.txt has a module line for every entry point", async () => {
+  it("llms.txt starts with the header at the packages' version", async () => {
     const text = await Deno.readTextFile(`${root}/llms.txt`)
-    for (const entry of await loadEntries(root)) {
-      if (!text.includes(`\n${entry.specifier}\tmodule\t${entry.specifier}\t`)) {
-        throw new Error(`llms.txt has no module line for ${entry.specifier}. ${fix}`)
-      }
+    const version = await packageVersion(root, await loadEntries(root))
+    if (!text.startsWith(`${header(version).join("\n")}\n`)) {
+      throw new Error(`llms.txt: the header is not at ${version}. ${fix}`)
     }
   })
-
-  // Real searches an agent in another repository runs before writing code, each with the entry
-  // point whose module line must answer it. A miss means the agent writes a second copy.
-  const searches: [string, string][] = [
-    ["rate limit", "@spy4x/platform/rate-limit"],
-    ["send email", "@spy4x/email/sender"],
-    ["csrf", "@spy4x/server/http/same-origin"],
-    ["time zone", "@spy4x/time/tz"],
-    ["retry", "@spy4x/integrations"],
-    ["uuid", "@spy4x/platform/universal/uuid"],
-    ["markdown", "@spy4x/platform/universal/markdown"],
-    ["push notification", "@spy4x/integrations/push"],
-    ["idempotency", "@spy4x/server/idempotency"],
-    ["sitemap", "@spy4x/platform/universal/seo"],
-    ["slug", "@spy4x/platform/universal/text"],
-    ["money", "@spy4x/platform/universal/money"],
-    ["cron", "@spy4x/time/cron"],
-    ["webhook", "@spy4x/integrations/webhooks"],
-    ["structured logger", "@spy4x/platform/universal/logger"],
-  ]
-
-  for (const [search, module] of searches) {
-    it(`a case-insensitive grep for "${search}" finds the module line of ${module}`, async () => {
-      const text = await Deno.readTextFile(`${root}/llms.txt`)
-      const hits = text.split("\n").filter((line) =>
-        line.toLowerCase().includes(search.toLowerCase())
-      )
-      const moduleLine = hits.find((line) => line.startsWith(`${module}\tmodule\t`))
-      if (moduleLine === undefined) {
-        throw new Error(
-          `grep -i '${search}' llms.txt misses ${module}: put the words in the first sentence of its module doc, then run \`deno task llms\`.`,
-        )
-      }
-    })
-  }
 })
