@@ -737,6 +737,40 @@ describe("the checks on a request and its reply", () => {
     assertEquals(result.success ? null : result.error.code, "timeout")
   })
 
+  it("clears its deadline timer when the fetch answers or fails in time", async () => {
+    const original = { set: globalThis.setTimeout, clear: globalThis.clearTimeout }
+    const started = new Set<unknown>()
+    const cleared = new Set<unknown>()
+    globalThis.setTimeout = ((fn: () => void, delay?: number) => {
+      const id = original.set(fn, delay)
+      if (delay === 4_321) started.add(id)
+      return id
+    }) as typeof setTimeout
+    globalThis.clearTimeout = ((id?: number) => {
+      cleared.add(id)
+      original.clear(id)
+    }) as typeof clearTimeout
+    try {
+      for (
+        const respond of [
+          () => new Response("", { status: 500 }),
+          () => Promise.reject(new Error("reset")),
+        ]
+      ) {
+        const { fetcher } = stub(respond)
+        const source = createFrankfurterRates({ fetch: fetcher, timeoutMs: 4_321 })
+        const result = await source.daily("2026-10-30", "EUR", ["USD"])
+        assertEquals(result.success, false)
+      }
+    } finally {
+      globalThis.setTimeout = original.set
+      globalThis.clearTimeout = original.clear
+    }
+    // One fetch deadline per call; a body read that starts in the same millisecond adds its own.
+    assert(started.size >= 2, `started ${started.size} deadline timers`)
+    assertEquals([...started].filter((id) => !cleared.has(id)), [])
+  })
+
   it("releases the body of a reply that arrives after the deadline", async () => {
     let answer: (response: Response) => void = () => {}
     let cancelled = false

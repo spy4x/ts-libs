@@ -468,6 +468,18 @@ describe("web push sender", () => {
     expect(requests).toEqual([])
   })
 
+  it("reports a cancel before a bad timeout, and a bad timeout before a bad topic", async () => {
+    const { sender, requests } = await build([await subscription("a")], answering(201), {
+      requestTimeoutMs: 0,
+    })
+    const topic = "a\nb"
+    const cancelled = await sender.send(USER, MESSAGE, { topic, signal: AbortSignal.abort() })
+    expect(cancelled.error).toBe("request cancelled by the caller")
+    const timedOut = await sender.send(USER, MESSAGE, { topic })
+    expect(timedOut.error).toBe("requestTimeoutMs must be a positive number of milliseconds")
+    expect(requests).toEqual([])
+  })
+
   it("refuses an endpoint that is not public HTTPS and never contacts it", async () => {
     const bad = { ...(await subscription("a")), endpoint: "http://169.254.169.254/x" }
     const { sender, requests, calls } = await build([bad], answering(201))

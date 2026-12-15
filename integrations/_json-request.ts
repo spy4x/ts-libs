@@ -111,8 +111,8 @@ export type JsonOutcome =
 
 /**
  * Replaces `secret` in `text` with `marker`: as it is, URL-encoded and form-encoded (`+` for a
- * space, `%7E` for `~`), with upper- or lower-case escapes, since a provider that echoes a query
- * string or a form body echoes an encoded form.
+ * space, `%7E` for `~`), with escapes in any case, mixed within one value too, since a provider
+ * that echoes a query string or a form body echoes an encoded form.
  */
 export const redactSecret = (text: string, secret: string, marker: string = REDACTED): string => {
   if (secret === "") return text
@@ -120,13 +120,20 @@ export const redactSecret = (text: string, secret: string, marker: string = REDA
     encodeURIComponent(secret),
     new URLSearchParams({ s: secret }).toString().slice(2),
   ]
-  const lower = encoded.map((form) =>
-    form.replace(/%[0-9A-F]{2}/g, (escape) => escape.toLowerCase())
-  )
   // Longest first, so a form that holds a shorter one is replaced whole.
-  const forms = [...new Set([secret, ...encoded, ...lower])].sort((a, b) => b.length - a.length)
-  return forms.reduce((clean, form) => clean.split(form).join(marker), text)
+  const forms = [...new Set([secret, ...encoded])].sort((a, b) => b.length - a.length)
+  return text.replace(new RegExp(forms.map(formPattern).join("|"), "g"), () => marker)
 }
+
+/**
+ * `form` as a literal pattern whose `%XX` escapes match in either case; its letters keep theirs.
+ */
+const formPattern = (form: string): string =>
+  form.split(/(%[0-9A-F]{2})/).map((part, index) =>
+    index % 2 === 1
+      ? part.replace(/[A-F]/g, (hex) => `[${hex}${hex.toLowerCase()}]`)
+      : part.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")
+  ).join("")
 
 /** Removes control characters from provider text, replaces every secret with `marker`, caps it. */
 export const cleanText = (

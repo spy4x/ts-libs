@@ -236,6 +236,19 @@ Deno.test("puts the facet on a link in brackets after a space", async () => {
   assertEquals(facets?.[0].index, { byteStart: 5, byteEnd: 5 + LINK.length })
 })
 
+for (const before of ["見て(", "docs:(", "see (["]) {
+  Deno.test(`puts the facet on a link right after ${JSON.stringify(before)}`, async () => {
+    const facets = await facetsOf(`${before}${LINK}) now`)
+    const byteStart = new TextEncoder().encode(before).byteLength
+    assertEquals(facets?.[0].index, { byteStart, byteEnd: byteStart + LINK.length })
+  })
+}
+
+Deno.test("adds no facet when the link follows ( glued to a longer URL", async () => {
+  assertEquals(await facetsOf(`See https://evil.example/a(${LINK}`), undefined)
+  assertEquals(await facetsOf(`See https://evil.example/a:(${LINK}`), undefined)
+})
+
 Deno.test("adds no facet when the link appears only inside a longer URL", async () => {
   const { calls, fetcher } = stub(created)
   await postBlueskyLink({

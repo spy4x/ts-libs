@@ -341,8 +341,12 @@ const utf8 = (text: string): number => new TextEncoder().encode(text).byteLength
  */
 const URL_END = /^[.,;:!?)\]}'"]*(?:$|\s|[<>…]|\p{Extended_Pictographic})/u
 
-/** What may come before a whole URL: the start or a space, then opening punctuation, if any. */
-const URL_START = /(?:^|\s)[(\[{'"<]*$/u
+/**
+ * What may come before a whole URL: the start or a space, then opening punctuation, if any. A `(`
+ * may also follow a word (`見て(`, `docs:(`), as long as that word holds no `://`, so a link glued
+ * into a longer URL (`…?to=(…`) still does not count.
+ */
+const URL_START = /(?:^|\s)(?:(?:(?!:\/\/)\S)*\()?[(\[{'"<]*$/u
 
 /**
  * A link facet over the first whole occurrence of `uri` in `text`, or `undefined`. An occurrence
