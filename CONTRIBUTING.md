@@ -71,8 +71,8 @@ PR that added this section for the exact commands run).
 
 **CI cancel setting.** Woodpecker's repository setting "Cancel previous pipelines" lives only in its
 UI and API, so it is written down here (#1238). It is set to cancel on `pull_request` and
-`pull_request_metadata` (#1368), so two quick edits of a ready pull request leave one run, never on
-`push`: the push pipeline on `main` is the first run of the merged tree, and two green PRs can break
+`pull_request_metadata` (#1368), so two quick edits of a ready pull request leave one run. It never
+cancels on `push`: the push pipeline on `main` is the first run of the merged tree, and two green PRs can break
 `main` together, which shows only when that pipeline finishes. A token with admin rights on the
 repository applies it:
 
