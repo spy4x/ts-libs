@@ -1,7 +1,7 @@
 /**
- * Double opt-in mailing lists: signed confirm and unsubscribe links that keep the address out of
- * the URL, a store port with the replay rule, and the subscribe, confirm and unsubscribe flows. The
- * app keeps its wording, pages and routes.
+ * Double opt-in mailing lists: signed confirm and unsubscribe links (the unsubscribe link keeps
+ * the address out of the URL; the confirm link carries it), a store port with the replay rule, and
+ * the subscribe, confirm and unsubscribe flows. The app keeps its wording, pages and routes.
  *
  * `createSubscriptionCrypto`, `createListSubscriptionCrypto`, `CONFIRM_TTL_MS`, the `SubscriberStore` port, the flows
  * `requestSubscription` (or `queueSubscription` for an outbox), `previewConfirmation`, `confirmSubscription`, `previewUnsubscribe` and
@@ -72,7 +72,8 @@
  * lowercased address, where the app writes its outbox row. The worker that drains the outbox builds
  * the confirm link with `crypto.confirmToken(email)`. A `queue` that throws answers 500.
  *
- * **Links.** A confirm link (version 2) carries the address and its issue time, binds the address as
+ * **Links.** A confirm link (version 2) carries the address, base64url-encoded and readable by
+ * anyone who sees the URL, and its issue time, binds the address as
  * the signed context, and expires after three days. An unsubscribe link (version 2) carries the
  * row's 16-byte keyed `subscriberKey` and binds the address as context, so it costs one store lookup
  * and one HMAC, and the URL holds no address. Both are `@spy4x/platform/signed-payload` tokens. One
