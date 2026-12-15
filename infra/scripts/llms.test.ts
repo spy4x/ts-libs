@@ -112,6 +112,33 @@ describe("exportsFromDocJson", () => {
     ])
     expect(exportsFromDocJson(json).map((item) => item.deprecated)).toEqual([true, true, undefined])
   })
+
+  it("marks an overloaded function deprecated only when every documented overload is", () => {
+    const overload = (doc: string, deprecated?: string) => ({
+      kind: "function",
+      jsDoc: { doc, ...(deprecated && { tags: [{ kind: "deprecated", doc: deprecated }] }) },
+    })
+    const json = {
+      nodes: {
+        "file:///a.ts": {
+          symbols: [
+            { name: "mixed", declarations: [overload("New form."), overload("Old.", "Use new")] },
+            {
+              name: "old",
+              declarations: [overload("Old A.", "Use x"), overload("Old B.", "Use y")],
+            },
+            { name: "undocumented", declarations: [{ kind: "function" }, overload("B.", "Use z")] },
+          ],
+        },
+      },
+    }
+    expect(exportsFromDocJson(json).map(({ summary, deprecated }) => [summary, deprecated]))
+      .toEqual([
+        ["New form.", undefined],
+        ["Deprecated: Use x. Old A.", true],
+        ["Deprecated: Use z. B.", true],
+      ])
+  })
 })
 
 describe("deprecatedSummary", () => {
