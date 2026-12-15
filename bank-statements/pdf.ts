@@ -81,24 +81,27 @@ const scope = globalThis as unknown as {
 if (scope.name === WORKER_NAME) {
   addEventListener("message", async (event) => {
     const { bytes, options, deadline } = (event as MessageEvent<ReadRequest>).data
-    throwOnClockPast(deadline)
-    scope.postMessage(await readPdfLines(bytes, options, openWithUnpdf))
+    const late = throwOnClockPast(deadline)
+    const result = await readPdfLines(bytes, options, openWithUnpdf)
+    // A page the throw ended reads as empty, so the answer past the deadline is the time limit.
+    scope.postMessage(late() ? tooSlow(options.timeoutMs ?? DEFAULT_TIMEOUT_MS) : result)
   })
 }
 
 /**
- * Makes `Date.now` throw once `deadline` passes, in the worker's own global only. Deno's
- * `terminate()` waits for the worker's event loop, which pdf.js never reaches while it parses a
- * page, so it cannot stop one. pdf.js reads `Date.now` every 100 operators to share its time, and
- * the throw there ends the page.
+ * Makes `Date.now` throw once `deadline` passes, in the worker's own global only, and returns
+ * whether it has passed. Deno's `terminate()` waits for the worker's event loop, which pdf.js
+ * never reaches while it parses a page, so it cannot stop one. pdf.js reads `Date.now` every 100
+ * operators to share its time, and the throw there ends the page.
  */
-function throwOnClockPast(deadline: number) {
+function throwOnClockPast(deadline: number): () => boolean {
   const now = Date.now
   Date.now = () => {
     const time = now()
     if (time > deadline) throw new Error("The PDF read passed its deadline.")
     return time
   }
+  return () => now() > deadline
 }
 
 /**
