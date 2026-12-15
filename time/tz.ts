@@ -272,6 +272,7 @@ const optionSets = {
   isoDate: { year: "numeric", month: "2-digit", day: "2-digit" },
   shortWeekday: { weekday: "short" },
   longGeneric: { timeZoneName: "longGeneric" },
+  longOffset: { timeZoneName: "longOffset" },
 } as const satisfies Record<string, Intl.DateTimeFormatOptions>
 
 type OptionSetName = keyof typeof optionSets
@@ -1039,13 +1040,18 @@ export function zoneLabel(tz: string, at: Date, options: ZoneLabelOptions = {}):
 
 /**
  * The generic name of `tz` in `locale` (`Mitteleuropäische Zeit`), or `""` without a locale or
- * when `Intl` answers only an offset (`GMT+00:00`, so a digit of any script) or the city itself.
+ * when `Intl` answers only the zone's offset or its city. The offset is compared with `Intl`'s own
+ * offset name, because ICU builds write it differently: `GMT+00:00` in Node, `GMT` in Deno.
  */
 function zoneName(tz: string, at: Date, city: string, locale: string | undefined): string {
   if (locale === undefined) return ""
-  const name = zonedFormatter("longGeneric", tz, locale).formatToParts(at)
+  const name = intlZoneName("longGeneric", tz, at, locale)
+  return name === city || name === intlZoneName("longOffset", tz, at, locale) ? "" : name
+}
+
+function intlZoneName(set: OptionSetName, tz: string, at: Date, locale: string): string {
+  return zonedFormatter(set, tz, locale).formatToParts(at)
     .find((part) => part.type === "timeZoneName")?.value ?? ""
-  return /\p{Nd}/u.test(name) || name === city ? "" : name
 }
 
 /** A caller's locale as a canonical tag, `_` read as `-`; `undefined` when missing or malformed. */
