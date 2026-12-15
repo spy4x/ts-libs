@@ -208,9 +208,9 @@
  * // "no-subscribers"
  * ```
  *
- * - A job with a time limit passes `deadline` (Unix milliseconds): the run stops before the next mail
- *   once it is reached and answers `{ status: "partial", sent, failed, skipped, remaining }` with the
- *   issue still open. Re-queue the send until it answers `sent`; a rerun mails only the people not
+ * - A job with a time limit passes `deadline` (Unix milliseconds): the run stops before the next
+ *   mail once it is reached and answers `{ status: "partial", sent, failed, skipped, remaining }`
+ *   with the issue still open. Re-queue the send until it answers `sent`; a rerun mails only the people not
  *   yet reached.
  * - The first run records the audience, the marks of everyone on the list then. A rerun after a
  *   partial failure mails only the audience members the log does not list as reached. A subscriber

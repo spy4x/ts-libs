@@ -438,7 +438,7 @@ describe("sendIssue", () => {
       expect((await log.find("a-post"))?.completedAt).toEqual(new Date(NOW + 3))
     })
 
-    it("stops at the deadline, answers partial with who is left, keeps the issue open and frees the lock", async () => {
+    it("stops at the deadline with partial, the issue open and the lock free", async () => {
       const { log, input } = setup()
       const relay = tickingRelay()
       const subscribers = [await row(ONE), await row(TWO), await row(THREE)]
@@ -454,7 +454,7 @@ describe("sendIssue", () => {
       expect(await log.lock("a-post")).toBeDefined()
     })
 
-    it("finishes the list over several calls with later deadlines, mailing each person once", async () => {
+    it("finishes the list over calls with later deadlines, mailing each once", async () => {
       const { log, input } = setup()
       const relay = tickingRelay()
       const subscribers = [await row(ONE), await row(TWO), await row(THREE)]
@@ -490,7 +490,7 @@ describe("sendIssue", () => {
       expect((await log.find("a-post"))?.completedAt).toEqual(new Date(NOW + 1))
     })
 
-    it("mails nobody and counts the whole audience as remaining when the deadline already passed", async () => {
+    it("mails nobody and counts the audience as remaining once the deadline passed", async () => {
       const { log, input } = setup()
       const relay = tickingRelay()
       const subscribers = [await row(ONE), await row(TWO), await row(THREE), notBare]

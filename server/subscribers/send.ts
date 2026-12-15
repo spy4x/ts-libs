@@ -34,10 +34,12 @@ export interface SendIssueInput {
   sender: EmailSender
   /** Defaults to `console`. */
   log?: SendIssueLog
-  /** Clock in Unix milliseconds, for the log's timestamps and the deadline. Defaults to `Date.now`. */
+  /** Clock in Unix milliseconds, for the log's timestamps and the deadline. Defaults to
+   * `Date.now`. */
   now?: () => number
   /** Unix milliseconds on the `now` clock. Once reached, the run sends no further mail and answers
-   * `partial`, such as before a job's lease runs out. Without it the run goes through the audience. */
+   * `partial`, such as before a job's lease runs out. Without it the run goes through the
+   * audience. */
   deadline?: number
 }
 
