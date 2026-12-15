@@ -601,11 +601,11 @@ const MAX_TIMER_MS = 2 ** 31 - 1
 /**
  * A timeout option, or its default when omitted.
  *
- * @throws {RangeError} when the value is not a positive number of at most {@link MAX_TIMER_MS}.
+ * @throws {RangeError} when the value is not between 1 and {@link MAX_TIMER_MS}.
  */
 function timeout(value: number | undefined, name: string, fallback: number): number {
   if (value === undefined) return fallback
-  if (!(value > 0 && value <= MAX_TIMER_MS)) {
+  if (!(value >= 1 && value <= MAX_TIMER_MS)) {
     throw new RangeError(`SmtpOptions.${name} must be 1–${MAX_TIMER_MS} ms, got ${value}`)
   }
   return value

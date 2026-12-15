@@ -177,7 +177,7 @@ Deno.test("bounds every timeout by default, well under nodemailer's minutes", as
 
 Deno.test("refuses a timeout that is not a positive number a timer can hold", () => {
   const keys = [`connectionTimeoutMs`, `greetingTimeoutMs`, `socketTimeoutMs`] as const
-  const values = [-1, 0, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31]
+  const values = [-1, 0, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31]
   for (const key of keys) {
     for (const value of values) {
       assertThrows(
