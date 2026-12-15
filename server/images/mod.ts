@@ -39,6 +39,10 @@
  *   open files while reading the header, or failing to write a variant. A job keeps the original
  *   until the variants exist. Variants written before the failure stay in `outputDir`; remove the
  *   folder or run again, which writes the same names.
+ * - **An unknown fault is final while reading, worth a retry while writing.** A header read that
+ *   fails with a message other than those above refuses (`ImageRefusal.Unreadable`): a damaged or
+ *   hostile upload prints messages no list can name, and retrying it repeats the same work. Once
+ *   the header was read, any failure to write a variant throws, since the file proved readable.
  * - **Check the bytes first.** Run `matchesContentType` on the upload before `processImage`:
  *   libvips picks a loader by content and ignores the type the browser claimed.
  * - **Header fields are read one at a time** (`vipsheader -f`), since `vipsheader -a` also prints

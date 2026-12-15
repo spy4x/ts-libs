@@ -156,6 +156,12 @@ describe("processImage", () => {
     }
   })
 
+  it("refuses a file when a header read fails with a message it does not know", async () => {
+    const vips = fakeVips({}, { failure: { stderr: "vips: something broke" } })
+    const result = await processImage("/in", "/out", { spawn: vips.spawn })
+    assertEquals(result, { success: false, error: ImageRefusal.Unreadable })
+  })
+
   it("refuses a file whose path, not the fault, names a resource fault", async () => {
     const stderr = `VipsForeignLoad: "/in/photo-ENOMEM.jpg" is not a known file format\n`
     const vips = fakeVips({}, { failure: { stderr } })
