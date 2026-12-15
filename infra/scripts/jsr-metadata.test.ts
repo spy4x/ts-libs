@@ -10,6 +10,7 @@ import {
   runCheck,
   sendRequest,
 } from "./jsr-metadata.ts"
+import { withProperties } from "@integration-testing"
 import { workspaceDirs } from "./contract.ts"
 import { RUNTIME_DENO_ONLY } from "./test-runtimes.ts"
 
@@ -101,14 +102,10 @@ function withFakeFetch(
   handler: (input: RequestInfo | URL, init?: RequestInit) => Response | Promise<Response>,
   run: () => Promise<void>,
 ): Promise<void> {
-  const real = globalThis.fetch
   function fetch(...args: [input: RequestInfo | URL, init?: RequestInit]): Promise<Response> {
     return Promise.resolve(handler(args[0], args[1]))
   }
-  globalThis.fetch = fetch
-  return run().finally(() => {
-    globalThis.fetch = real
-  })
+  return withProperties(globalThis, { fetch }, run)
 }
 
 describe("sendRequest", () => {
