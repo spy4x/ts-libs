@@ -52,7 +52,8 @@ loaded.search("темная", { limit: 10 }).hits[0].labelParts
 - Field weights: aliases = label > keywords > detail > text.
 - Three passes, stopping at the first that finds anything: every word as a word prefix; the query
   read in the other keyboard layout (ЙЦУКЕН and QWERTY); one typo in words of four letters or
-  more, a swap of two neighbouring letters counting as one (`settigns` finds "Settings"). `correction` says which pass answered.
+  more, a swap of two neighbouring letters counting as one (`settigns` finds "Settings").
+  `correction` says which pass answered.
 - Equal scores keep the order the entries were passed in.
 - A hit names an alias only when the alias matched a query word the label does not hold.
 - Words keep their combining marks, so Hindi and Thai labels are marked word by word.
