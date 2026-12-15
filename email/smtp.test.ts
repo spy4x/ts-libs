@@ -166,6 +166,41 @@ Deno.test("passes the optional timeouts and EHLO name through", async () => {
   assertEquals(recorded.configs[0].socketTimeout, 7000)
 })
 
+Deno.test("bounds every timeout by default, well under nodemailer's minutes", async () => {
+  const { sender, recorded } = makeSender()
+  await sender.send(MESSAGE)
+
+  assertEquals(recorded.configs[0].connectionTimeout, 10_000)
+  assertEquals(recorded.configs[0].greetingTimeout, 10_000)
+  assertEquals(recorded.configs[0].socketTimeout, 60_000)
+})
+
+Deno.test("refuses a timeout that is not a positive number a timer can hold", () => {
+  const keys = [`connectionTimeoutMs`, `greetingTimeoutMs`, `socketTimeoutMs`] as const
+  const values = [-1, 0, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31]
+  for (const key of keys) {
+    for (const value of values) {
+      assertThrows(
+        () =>
+          createSmtpSender(
+            { ...BASE_OPTIONS, [key]: value },
+            recorder({ configs: [], messages: [] }),
+          ),
+        RangeError,
+        `SmtpOptions.${key} must be`,
+      )
+    }
+  }
+})
+
+Deno.test("accepts the largest timeout a timer can hold", async () => {
+  const { sender, recorded } = makeSender({ socketTimeoutMs: 2 ** 31 - 1, greetingTimeoutMs: 1 })
+  await sender.send(MESSAGE)
+
+  assertEquals(recorded.configs[0].socketTimeout, 2 ** 31 - 1)
+  assertEquals(recorded.configs[0].greetingTimeout, 1)
+})
+
 // ---------- no module-scope state ----------
 
 Deno.test("creates no transport until the first send", () => {

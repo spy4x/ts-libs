@@ -33,7 +33,7 @@ import {
   uniqueSuffix,
   waitForMail,
 } from "@integration-testing"
-import { createSmtpSender } from "./smtp.ts"
+import { createSmtpSender, type SmtpOptions } from "./smtp.ts"
 
 /** The password the adapter is configured with; no error may ever carry it. */
 const SENDER_PASSWORD = "integration-test-only"
@@ -48,6 +48,9 @@ const GREETING_TIMEOUT_MS = 500
  * is the failure this test exists to catch.
  */
 const GREETING_BOUND_MS = 10_000
+
+/** How long a send with no timeout options may take: the 10-second defaults plus slack. */
+const DEFAULT_GREETING_BOUND_MS = 15_000
 
 describe("smtp transport against a real mail server", () => {
   it("delivers a message the server hands back with the same subject and body", async () => {
@@ -167,68 +170,87 @@ describe("smtp transport against a real mail server", () => {
   })
 
   it("gives up on a server that accepts the connection and never greets", async () => {
-    // A server that completes the TCP handshake and then says nothing is the case
-    // the timeout options exist for, and the only way to produce it reliably is to
-    // be that server. This listener accepts on loopback and never writes the 220
-    // greeting, so the send can only end through the greeting timeout.
-    //
     // The previous version of this test dialled 192.0.2.1, which left loopback and
     // depended on the routing of whatever machine ran it. It also passed with the
     // timeouts unwired, because nodemailer's own 30-second default produced the
     // same failure two minutes later. The bound below is 10 seconds against an
     // injected 500 ms: generous for a loaded machine, and well under that default.
-    const silent = Deno.listen({ hostname: "127.0.0.1", port: 0 })
-    const address = silent.addr as Deno.NetAddr
-    const accepted: Deno.Conn[] = []
-    const accepting = (async () => {
-      for await (const connection of silent) accepted.push(connection)
-    })().catch(() => {})
+    await assertSilentServerFails(
+      { connectionTimeoutMs: GREETING_TIMEOUT_MS, greetingTimeoutMs: GREETING_TIMEOUT_MS },
+      GREETING_BOUND_MS,
+    )
+  })
 
-    const sender = createSmtpSender({
-      host: address.hostname,
-      port: address.port,
-      user: "integration-test-only",
-      pass: SENDER_PASSWORD,
-      from: `ts-libs <no-reply@${RESERVED_EMAIL_DOMAIN}>`,
-      requireTls: false,
-      connectionTimeoutMs: GREETING_TIMEOUT_MS,
-      greetingTimeoutMs: GREETING_TIMEOUT_MS,
-    })
-
-    try {
-      const started = performance.now()
-      const result = await sender.send({
-        to: uniqueRecipient("smtp-silent"),
-        subject: "never delivered",
-        text: "never delivered",
-      })
-      const elapsed = performance.now() - started
-
-      assertFalse(result.ok, "a server that never greets must not report a successful send")
-      if (result.ok) return
-      assertStringIncludes(result.error, "SMTP send failed")
-      assertStringIncludes(result.error, address.hostname)
-      assertEquals(result.accepted, [])
-      assertFalse(
-        result.error.includes(SENDER_PASSWORD),
-        `the password must not reach the error: ${result.error}`,
-      )
-      assertEquals(accepted.length, 1, "the transport must have reached the listener")
-      assert(
-        elapsed < GREETING_BOUND_MS,
-        `the send took ${Math.round(elapsed)}ms with a ${GREETING_TIMEOUT_MS}ms greeting ` +
-          `timeout, so the timeout did not reach the transport`,
-      )
-    } finally {
-      silent.close()
-      await accepting
-      for (const connection of accepted) {
-        try {
-          connection.close()
-        } catch {
-          // The transport may have closed its end first; nothing left to do.
-        }
-      }
-    }
+  it("gives up on a silent server within the default timeouts", async () => {
+    // No timeout passed: the documented 10-second connect and greeting defaults have
+    // to end the send (nodemailer counts the greeting against the connect timeout).
+    // Five seconds of slack, and still far below nodemailer's own defaults.
+    await assertSilentServerFails({}, DEFAULT_GREETING_BOUND_MS)
   })
 })
+
+/**
+ * Send to a server that completes the TCP handshake and then says nothing, and
+ * assert the send fails within `boundMs`.
+ *
+ * That server is the case the timeout options exist for, and the only way to
+ * produce it reliably is to be that server: this listener accepts on loopback and
+ * never writes the 220 greeting, so the send can only end through a timeout.
+ */
+async function assertSilentServerFails(
+  timeouts: Pick<SmtpOptions, `connectionTimeoutMs` | `greetingTimeoutMs`>,
+  boundMs: number,
+): Promise<void> {
+  const silent = Deno.listen({ hostname: "127.0.0.1", port: 0 })
+  const address = silent.addr as Deno.NetAddr
+  const accepted: Deno.Conn[] = []
+  const accepting = (async () => {
+    for await (const connection of silent) accepted.push(connection)
+  })().catch(() => {})
+
+  const sender = createSmtpSender({
+    host: address.hostname,
+    port: address.port,
+    user: "integration-test-only",
+    pass: SENDER_PASSWORD,
+    from: `ts-libs <no-reply@${RESERVED_EMAIL_DOMAIN}>`,
+    requireTls: false,
+    ...timeouts,
+  })
+
+  try {
+    const started = performance.now()
+    const result = await sender.send({
+      to: uniqueRecipient("smtp-silent"),
+      subject: "never delivered",
+      text: "never delivered",
+    })
+    const elapsed = performance.now() - started
+
+    assertFalse(result.ok, "a server that never greets must not report a successful send")
+    if (result.ok) return
+    assertStringIncludes(result.error, "SMTP send failed")
+    assertStringIncludes(result.error, address.hostname)
+    assertEquals(result.accepted, [])
+    assertFalse(
+      result.error.includes(SENDER_PASSWORD),
+      `the password must not reach the error: ${result.error}`,
+    )
+    assertEquals(accepted.length, 1, "the transport must have reached the listener")
+    assert(
+      elapsed < boundMs,
+      `the send took ${Math.round(elapsed)}ms against a ${boundMs}ms bound, so the timeout ` +
+        `did not reach the transport`,
+    )
+  } finally {
+    silent.close()
+    await accepting
+    for (const connection of accepted) {
+      try {
+        connection.close()
+      } catch {
+        // The transport may have closed its end first; nothing left to do.
+      }
+    }
+  }
+}

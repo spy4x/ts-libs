@@ -49,9 +49,14 @@
  * | `secure`              | `port === 465`         | Implicit TLS before EHLO.                                       |
  * | `requireTls`          | `true` when not secure | Force STARTTLS; `false` allows sending in the clear.            |
  * | `name`                | nodemailer's           | EHLO name.                                                      |
- * | `connectionTimeoutMs` | nodemailer's           | TCP connect timeout.                                            |
- * | `greetingTimeoutMs`   | nodemailer's           | Server greeting timeout.                                        |
- * | `socketTimeoutMs`     | nodemailer's           | Socket inactivity timeout.                                      |
+ * | `connectionTimeoutMs` | `10_000`               | TCP connect timeout.                                            |
+ * | `greetingTimeoutMs`   | `10_000`               | Server greeting timeout.                                        |
+ * | `socketTimeoutMs`     | `60_000`               | Socket inactivity timeout.                                      |
+ *
+ * The timeouts are bounded because nodemailer's own defaults are two minutes to connect and ten
+ * minutes of silence, which would hold a request that awaits `send()` just as long. Each must be a
+ * positive number of milliseconds no larger than `2 ** 31 - 1`, the most a timer holds: a larger
+ * one fires at once on Node.
  *
  * **The library never reads the environment** — no `Deno.env`, at module scope or
  * anywhere else. Read your configuration in the application and pass it in.
@@ -139,11 +144,11 @@ export interface SmtpOptions {
   requireTls?: boolean
   /** Name announced in EHLO. Defaults to nodemailer's. */
   name?: string
-  /** Milliseconds before the TCP connect is abandoned. */
+  /** Milliseconds before the TCP connect is abandoned. Defaults to 10 000. */
   connectionTimeoutMs?: number
-  /** Milliseconds to wait for the server greeting. */
+  /** Milliseconds to wait for the server greeting. Defaults to 10 000. */
   greetingTimeoutMs?: number
-  /** Milliseconds of socket inactivity before the connection is dropped. */
+  /** Milliseconds of socket inactivity before the connection is dropped. Defaults to 60 000. */
   socketTimeoutMs?: number
 }
 
@@ -310,11 +315,9 @@ function transportConfig(options: SmtpOptions): SMTPTransportOptions {
   // already TLS before EHLO.
   if (!secure && (options.requireTls ?? true)) config.requireTLS = true
   if (options.name !== undefined) config.name = options.name
-  if (options.connectionTimeoutMs !== undefined) {
-    config.connectionTimeout = options.connectionTimeoutMs
-  }
-  if (options.greetingTimeoutMs !== undefined) config.greetingTimeout = options.greetingTimeoutMs
-  if (options.socketTimeoutMs !== undefined) config.socketTimeout = options.socketTimeoutMs
+  config.connectionTimeout = timeout(options.connectionTimeoutMs, `connectionTimeoutMs`, 10_000)
+  config.greetingTimeout = timeout(options.greetingTimeoutMs, `greetingTimeoutMs`, 10_000)
+  config.socketTimeout = timeout(options.socketTimeoutMs, `socketTimeoutMs`, 60_000)
 
   return config
 }
@@ -592,6 +595,22 @@ function describeError(error: unknown): string {
 }
 
 /** Reject a configuration value the transport cannot use. */
+/** The most milliseconds a timer holds; Node fires a larger delay after 1 ms. */
+const MAX_TIMER_MS = 2 ** 31 - 1
+
+/**
+ * A timeout option, or its default when omitted.
+ *
+ * @throws {RangeError} when the value is not a positive number of at most {@link MAX_TIMER_MS}.
+ */
+function timeout(value: number | undefined, name: string, fallback: number): number {
+  if (value === undefined) return fallback
+  if (!(value > 0 && value <= MAX_TIMER_MS)) {
+    throw new RangeError(`SmtpOptions.${name} must be 1–${MAX_TIMER_MS} ms, got ${value}`)
+  }
+  return value
+}
+
 function requireSetting(value: string, name: string): void {
   if (typeof value !== "string" || value.trim() === "") {
     throw new TypeError(`SmtpOptions.${name} is required`)
