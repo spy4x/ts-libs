@@ -36,6 +36,9 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/bank-statements/infer`](infer.ts): `inferProfile`, which asks a language model for a
   profile when no known one reads a file, `maskSample` and `profilePrompt`. The model is a port the
   app passes in, so this package sends nothing by itself.
+- [`@spy4x/bank-statements/purchase`](purchase.ts): `readPurchase`, which asks a language model
+  for a draft expense (merchant, total, currency, date, items) from the text of an order, receipt
+  or billing page, with `purchaseInstructions` and `purchasePage`. The model is a port here too.
 - [`@spy4x/bank-statements/app-exports`](app-exports.ts): `parseFireflyIii`, `parseYnab`,
   `parseActualBudget`, `parseBudgetBakersWallet`, `parseToshl`, `parseSpendee`, `parseCashew` and
   `parseZenmoney`, which read another money app's export into accounts, categories, entries and
@@ -82,5 +85,12 @@ shows no name. The date pattern and number format are read here from the real va
 that is not a valid profile is refused as `"invalid-reply"`, and a proposal is accepted only when
 it reads every row and the file's balances add up; a file without balances is refused as
 `"unverifiable"`.
+
+`readPurchase` sends a model the page text as given, trimmed and clipped to 20,000 characters
+(`maxChars`) in one slice, inside `<page>` tags that a `</page>` in the text cannot close. Nothing
+is masked, so a caller sends only the text the person chose to share. The instructions are a
+separate message that never holds page text and tell the model to ignore instructions in the page.
+The reply is checked here: an ISO 4217 currency, a total above zero, no negative item, and no
+amount with more fraction digits than the currency allows.
 
 The test fixtures in `fixtures/` are all synthetic.
