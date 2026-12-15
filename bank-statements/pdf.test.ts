@@ -339,13 +339,9 @@ describe("extractPdfLines", () => {
   it("refuses a PDF whose page inflates to 100 MiB of drawing, and stops its work", async () => {
     const file = await inflatingPdf(100)
     expect(file.length).toBeLessThan(1024 * 1024)
-    const read = await extractPdfLines(file, { timeoutMs: 500 })
-    expect(read).toEqual({
-      ok: false,
-      error: { code: "too-large", message: "The PDF takes too long to read: over 500 ms." },
-    })
     // pdf.js inflates and parses the stream without ever yielding to a timer, so only a stopped
-    // read ends the work; one left running spends about a second of CPU in the next second.
+    // read ends the work: read to the end, this page costs over 10 seconds of CPU, and one left
+    // running spends about a second of CPU in the next second.
     // Process CPU time, every thread counted; a test-only measurement, so a runtime call is fine.
     // `Deno.cpuUsage` has no type yet, and `node:process` would bring Node's types into every
     // file the type check reads.
@@ -354,6 +350,13 @@ describe("extractPdfLines", () => {
       const { user, system } = cpuUsage()
       return (user + system) / 1000
     }
+    const start = cpuMs()
+    const read = await extractPdfLines(file, { timeoutMs: 500 })
+    expect(read).toEqual({
+      ok: false,
+      error: { code: "too-large", message: "The PDF takes too long to read: over 500 ms." },
+    })
+    expect(cpuMs() - start).toBeLessThan(5000)
     const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
     // Half a second for the stopped worker to free its memory, then a second that should be idle.
     await sleep(500)
