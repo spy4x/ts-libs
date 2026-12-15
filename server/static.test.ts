@@ -221,6 +221,13 @@ Deno.test("static: an unknown extension is never served as html", () => {
   assertEquals(contentTypeFor("dir.d/file"), "application/octet-stream")
 })
 
+Deno.test("static: an Object.prototype name as the extension is unknown", () => {
+  // The extension is lowercased first, so only all-lowercase members can reach the lookup.
+  for (const name of [`constructor`, `CONSTRUCTOR`, `__proto__`]) {
+    assertEquals(contentTypeFor(`file.${name}`), `application/octet-stream`)
+  }
+})
+
 Deno.test("static: every text type in the MIME table declares a charset", () => {
   for (const extension of KNOWN_EXTENSIONS) {
     const type = contentTypeFor(`file.${extension}`)

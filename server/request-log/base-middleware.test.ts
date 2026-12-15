@@ -144,6 +144,22 @@ describe("the rest of the base middleware", () => {
     expect(lines.some((l) => l.includes("/api/health"))).toBe(false)
   })
 
+  it("puts the client IP the app's clientIp returns at the end of both log lines", async () => {
+    const lines: string[] = []
+    const app = new Hono<APIContext>().basePath("/api")
+    applyBaseMiddleware(app, {
+      write: (...data) => lines.push(String(data[0])),
+      clientIp: () => "203.0.113.5",
+    })
+    app.get("/x", (c) => c.text("ok"))
+
+    await app.request("/api/x")
+
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toBe("<-- GET /api/x 203.0.113.5")
+    expect(lines[1].endsWith(" 203.0.113.5")).toBe(true)
+  })
+
   it("answers a plain 500 for an unhandled exception even with no reportError", async () => {
     const app = new Hono<APIContext>().basePath("/api")
     applyBaseMiddleware(app, { write: () => {} })

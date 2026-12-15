@@ -40,6 +40,7 @@
  */
 
 import { readBoundedJson } from "@spy4x/net/bounded-body"
+import { readRedirectFailure } from "./_redirect.ts"
 import { DEFAULT_REQUEST_TIMEOUT_MS, describeTransportError, isRequestTimeout } from "./retry.ts"
 
 /** Cloudflare's purge-by-URL endpoint accepts at most this many files per call. */
@@ -189,8 +190,12 @@ export const purgeUrls = async (
       const name = zoneName!.trim()
       const response = await doFetch(`${API}/zones?name=${encodeURIComponent(name)}`, {
         headers,
+        // Following a redirect would carry the bearer token to wherever `Location` points.
+        redirect: "manual",
         signal: AbortSignal.timeout(requestTimeoutMs),
       })
+      const redirected = await readRedirectFailure(response)
+      if (redirected !== undefined) return failure(`zone lookup for ${name} failed (${redirected})`)
       const body = await readJson(response)
       const result = (body as { result?: unknown } | undefined)?.result
       const matches = Array.isArray(result) ? result : []
@@ -213,8 +218,13 @@ export const purgeUrls = async (
         method: "POST",
         headers,
         body: JSON.stringify({ files }),
+        redirect: "manual",
         signal: AbortSignal.timeout(requestTimeoutMs),
       })
+      const redirected = await readRedirectFailure(response)
+      if (redirected !== undefined) {
+        return failure(`purge failed after ${purged} of ${urls.length} URL(s) (${redirected})`)
+      }
       const body = await readJson(response)
       if (!response.ok || (body as { success?: unknown } | undefined)?.success !== true) {
         return failure(

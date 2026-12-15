@@ -1,6 +1,7 @@
 import { expect } from "@std/expect"
 import { IcalDateKind } from "./ical.ts"
 import { editTask } from "./ical-tasks-edit.ts"
+import { AlarmRelated, AlarmTriggerKind } from "./ical-tasks.ts"
 import { TaskStatus } from "./ical-tasks-model.ts"
 import {
   COMPLETE_FIXTURES,
@@ -173,6 +174,26 @@ Deno.test(`clearing due, start, notes and tags removes their lines`, () => {
   })
   expect(after).not.toMatch(/^(DUE|DTSTART|CATEGORIES)/m)
   expect([read.notes, read.due, read.start, read.tags]).toEqual([``, undefined, undefined, []])
+})
+
+Deno.test(`a reminder added next to one with an empty DESCRIPTION keeps that line`, () => {
+  const ics = task(`1`, `Empty`, [
+    `DUE;VALUE=DATE:20261009`,
+    `BEGIN:VALARM`,
+    `TRIGGER;RELATED=END:-PT1H`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:`,
+    `END:VALARM`,
+  ])
+  const end = (duration: string) => ({
+    trigger: { kind: AlarmTriggerKind.Relative as const, duration, related: AlarmRelated.End },
+  })
+  const { ics: after, task: read } = edited(ics, {
+    reminders: [end(`-PT1H`), end(`PT0S`), end(`-PT2H`)],
+  })
+  expect(read.reminders).toHaveLength(3)
+  expect(lines(after)).toContain(`DESCRIPTION:`)
+  expect(lines(after)).toContain(`TRIGGER;RELATED=END:-PT2H`)
 })
 
 Deno.test(`empty notes on a task without notes write no empty DESCRIPTION line`, () => {

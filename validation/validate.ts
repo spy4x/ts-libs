@@ -50,7 +50,7 @@
  */
 
 import type { ArkErrors, Type } from "arktype"
-import { flatIssues } from "./flat-issues.ts"
+import { appendToList, flatIssues } from "./flat-issues.ts"
 // `model.ts` imports `isArkErrors` from here, so the two modules import each other. That is safe:
 // neither reads the other's binding at load time, only inside a function call.
 import { FORM_FIELD } from "./model.ts"
@@ -167,8 +167,9 @@ export function validate<T extends Type>(schema: T, value: unknown): ValidationR
  * across packages is enough — an error built by one copy fails `instanceof` against the other's
  * class, and gets read as a successful value instead of a rejection. This checks the public shape
  * of a rejection instead: an array of issues with a `summary` string and a `throw` method.
- * {@link toValidationError} also reads the rejection's `flatByPath`, which arktype has from 2.1.10
- * on, so the copy that built the rejection must be arktype 2.1.10 or later.
+ * {@link toValidationError} also reads the rejection's `byPath` (falling back to `flatByPath`),
+ * which arktype has from 2.1.10 on, so the copy that built the rejection must be arktype 2.1.10 or
+ * later.
  */
 export function isArkErrors(value: unknown): value is ArkErrors {
   return (
@@ -187,15 +188,15 @@ export function isArkErrors(value: unknown): value is ArkErrors {
  * and `description` is the flat summary those issues render to.
  */
 export function toValidationError(issues: ArkErrors): ValidationError {
-  const errors: ValidationIssues = {}
+  const errors = new Map<string, ValidationIssue[]>()
   for (const { path, code, problem } of flatIssues(issues)) {
     const key = path === "" ? FORM_FIELD : path
-    errors[key] = [...(errors[key] ?? []), { code, path, message: problem }]
+    appendToList(errors, key, { code, path, message: problem })
   }
   return {
     type: ErrType.Validation,
     message: VALIDATION_MESSAGE,
-    errors,
+    errors: Object.fromEntries(errors),
     description: issues.summary,
     details: issues,
   }

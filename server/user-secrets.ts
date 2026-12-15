@@ -94,9 +94,7 @@
  * **Every secret is bound to its row.** The store passes
  * `user-secret:v1:<len>:<userId>:<len>:<provider>` — length-prefixed, so no two pairs encode the same
  * way — as the cipher's context, which AES-GCM authenticates. A ciphertext copied into another user's
- * row, or into another provider's, no longer opens. **Values stored before this change cannot be
- * opened**, because they carry no bound context; no project uses this store yet, so there is nothing
- * to migrate.
+ * row, or into another provider's, no longer opens.
  *
  * @module
  */
@@ -556,9 +554,8 @@ async function callPort<T>(
  * `"DOMException"`, `"TypeError"`, `"RangeError"`, `"SyntaxError"`, `"Error"`, or a primitive
  * `typeof` such as `"string"`.
  *
- * The house rule, once written down in the since-deleted `server/http/redact.ts`: identify a
- * failure by type, never by `message`, `stack`, `cause` or any field of the error. Nothing else
- * from the rejection is copied.
+ * The rule: identify a failure by type, never by `message`, `stack`, `cause` or any field of the
+ * error. Nothing else from the rejection is copied.
  */
 function rejectionNameOf(error: unknown): string {
   if (error instanceof CryptoError) return "CryptoError"

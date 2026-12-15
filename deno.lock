@@ -53,7 +53,7 @@
     "npm:reflect-metadata@~0.2.2": "0.2.2",
     "npm:sql.js@1.16.0": "1.16.0",
     "npm:unpdf@2.1.0": "2.1.0",
-    "npm:ws@8.22.1": "8.22.1"
+    "npm:ws@8.23.1": "8.23.1"
   },
   "jsr": {
     "@age/age-encryption@0.3.1": {
@@ -433,8 +433,8 @@
     "unpdf@2.1.0": {
       "integrity": "sha512-G/Hsrm++g0EoubUhV8TDFItq6oQ+FUu9EMvIRtHUwseKXB0iJoCvaLvBGOpYUBqyvggv/XfxhYYtohL2QpE3xQ=="
     },
-    "ws@8.22.1": {
-      "integrity": "sha512-oyL6OPYme/CmiFvNuGzeoxCJ4nOrZE2O1FwM9MWM1AsGri6nLXB2pg+lNA8aLeXMSav0J6eIVS1j6vUPzUtK9g=="
+    "ws@8.23.1": {
+      "integrity": "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA=="
     }
   },
   "workspace": {
@@ -463,7 +463,7 @@
       "npm:postgres@4.2.0",
       "npm:sql.js@1.16.0",
       "npm:unpdf@2.1.0",
-      "npm:ws@8.22.1"
+      "npm:ws@8.23.1"
     ],
     "members": {
       "email": {
