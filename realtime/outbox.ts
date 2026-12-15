@@ -199,7 +199,10 @@ function mayHaveReachedServer<P>(entry: OutboxEntrySnapshot<P>): boolean {
   return false
 }
 
-/** The payloads of the create sends started before `entry` became a delete, oldest first. */
+/**
+ * The payloads of the create sends started before `entry` became an update or a delete, oldest
+ * first.
+ */
 function startedCreates<P>(entry: OutboxEntrySnapshot<P>): P[] {
   const payloads: P[] = []
   for (let step = entry.before; step; step = step.before) {
