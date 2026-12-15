@@ -72,8 +72,8 @@ const MAX_TIMEOUT_MS = 2 ** 31 - 1
  * in `/pdf.ts`); each read then pays about 0.3 seconds to start it. In a bundle this file's URL is
  * the bundle's, and a worker started there would run the whole app again, so a bundled app gets
  * the worker only by passing `worker`. Otherwise, and on a runtime without `Worker`, the read runs
- * in this thread: the answer still comes at `timeoutMs`, but a slow page keeps the CPU busy until
- * pdf.js finishes it. A worker that fails to start or load, or options that cannot be copied to
+ * in this thread: a page crafted to be slow holds the thread and the CPU until pdf.js finishes
+ * it, and only then is the file refused as `"too-large"`. A worker that fails to start or load, or options that cannot be copied to
  * it, refuse the file as `"malformed"`.
  */
 export async function extractPdfLines(
