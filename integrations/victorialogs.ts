@@ -20,11 +20,11 @@
  */
 
 import { type } from "arktype"
+import { failure } from "./_json-request.ts"
 import {
   isoTime,
   type OpsAuth,
   type OpsConnection,
-  opsFailure,
   opsGet,
   type OpsReadResult,
   opsSuccess,
@@ -45,7 +45,10 @@ export interface VictoriaLogsRange extends OpsConnection {
   query: string
   /** The range's start, in milliseconds since the epoch. */
   start: number
-  /** The range's end, exclusive, in milliseconds since the epoch. */
+  /**
+   * The range's end, in milliseconds since the epoch. Exclusive, as VictoriaLogs reads it: an entry
+   * at exactly `end` is not matched, so a range whose `end` equals its `start` is refused as empty.
+   */
   end: number
   /** Credentials, for a VictoriaLogs behind a proxy; none by default. */
   auth?: OpsAuth
@@ -124,10 +127,10 @@ export const queryVictoriaLogs = async (
   options: QueryVictoriaLogsOptions,
 ): Promise<OpsReadResult<VictoriaLogsEntry[]>> => {
   const params = rangeQuery(options)
-  if (typeof params === "string") return opsFailure(params)
+  if (typeof params === "string") return failure(params)
   const limit = options.limit ?? VICTORIALOGS_DEFAULT_LIMIT
   if (!Number.isInteger(limit) || limit < 1 || limit > VICTORIALOGS_MAX_LIMIT) {
-    return opsFailure(
+    return failure(
       `invalid options: limit must be an integer from 1 to ${VICTORIALOGS_MAX_LIMIT}`,
     )
   }
@@ -140,7 +143,7 @@ export const queryVictoriaLogs = async (
     maxBytes: MAX_BYTES,
     as: "text",
   })
-  if (!read.ok) return opsFailure(read.error)
+  if (!read.ok) return failure(read.error)
   const entries: VictoriaLogsEntry[] = []
   for (const line of String(read.body).split("\n")) {
     if (line.trim() === "") continue
@@ -148,11 +151,11 @@ export const queryVictoriaLogs = async (
     try {
       parsed = JSON.parse(line)
     } catch {
-      return opsFailure("victorialogs answer is not JSON lines")
+      return failure("victorialogs answer is not JSON lines")
     }
     const entry = Entry(parsed)
     if (entry instanceof type.errors) {
-      return opsFailure("victorialogs entry is not an object of strings with _time")
+      return failure("victorialogs entry is not an object of strings with _time")
     }
     const { _time, _msg, ...fields } = entry
     entries.push({ time: _time, message: _msg ?? "", fields })
@@ -181,10 +184,10 @@ export const countVictoriaLogsHits = async (
   options: CountVictoriaLogsHitsOptions,
 ): Promise<OpsReadResult<VictoriaLogsHits[]>> => {
   const params = rangeQuery(options)
-  if (typeof params === "string") return opsFailure(params)
+  if (typeof params === "string") return failure(params)
   const { field } = options
   if (typeof field !== "string" || field.trim() === "") {
-    return opsFailure("invalid options: field is empty")
+    return failure("invalid options: field is empty")
   }
   // One bucket as wide as the range; the sum below also covers a range split across two.
   const step = `${Math.max(Math.ceil((options.end - options.start) / 1000), 1)}s`
@@ -196,9 +199,9 @@ export const countVictoriaLogsHits = async (
     query: { ...params, step, field },
     maxBytes: MAX_BYTES,
   })
-  if (!read.ok) return opsFailure(read.error)
+  if (!read.ok) return failure(read.error)
   const answer = Hits(read.body)
-  if (answer instanceof type.errors) return opsFailure("victorialogs answer is not a hits result")
+  if (answer instanceof type.errors) return failure("victorialogs answer is not a hits result")
   const counts = new Map<string, number>()
   for (const group of answer.hits) {
     const value = group.fields?.[field] ?? ""
