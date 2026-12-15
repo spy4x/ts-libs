@@ -139,6 +139,16 @@ const stripeDecimals = (currency: string): number => {
 /** Every {@link BillingPeriod}, the only values a period may take. */
 const billingPeriodSchema = type.enumerated(BillingPeriod.Monthly, BillingPeriod.Yearly)
 
+/**
+ * The request without its keys set to `undefined`. A schema's optional key (`"customerId?"`)
+ * accepts a missing key but refuses one present as `undefined`, which TypeScript allows for
+ * `customerId?: string`. Anything but a plain object passes through for the schema to refuse.
+ */
+const withoutUndefined = (request: unknown): unknown =>
+  typeof request === "object" && request !== null && !Array.isArray(request)
+    ? Object.fromEntries(Object.entries(request).filter(([, value]) => value !== undefined))
+    : request
+
 const checkoutRequestSchema = type({
   planId: "string > 0",
   "period?": billingPeriodSchema,
@@ -642,7 +652,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
 
   return {
     async createCheckout(request) {
-      const checked = checkoutRequestSchema(request)
+      const checked = checkoutRequestSchema(withoutUndefined(request))
       if (checked instanceof type.errors) {
         return failure("invalid_request", `checkout request: ${checked.summary}`)
       }
@@ -682,7 +692,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     },
 
     async updateQuantity(request: QuantityRequest) {
-      const checked = quantityRequestSchema(request)
+      const checked = quantityRequestSchema(withoutUndefined(request))
       if (checked instanceof type.errors) {
         return failure("invalid_request", `quantity request: ${checked.summary}`)
       }
