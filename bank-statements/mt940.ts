@@ -71,6 +71,9 @@ export function parseMt940(
   let last: StatementRow | undefined
   for (const field of fields) {
     const { tag, value, line } = field
+    // A `:86:` belongs only to the `:61:` right before it: any other field ends that row.
+    const previous = last
+    last = undefined
     if (tag === "25") {
       if (account !== undefined && account !== value.trim()) {
         throw new StatementError(
@@ -95,10 +98,9 @@ export function parseMt940(
       last = row.ok ? row.value : undefined
       if (row.ok) result.rows.push(row.value)
       else rowErrors.push({ line, reason: row.error })
-    } else if (tag === "86" && last) {
-      last.memo = value.replaceAll("\n", "").trim() || undefined
-      definedOnly(last)
-      last = undefined
+    } else if (tag === "86" && previous) {
+      previous.memo = value.replaceAll("\n", "").trim() || undefined
+      definedOnly(previous)
     }
   }
   return result

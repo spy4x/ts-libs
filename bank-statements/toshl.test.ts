@@ -94,6 +94,15 @@ Deno.test("the short column names Expense and Income read too", () => {
   ])
 })
 
+Deno.test("a negative income, such as a refund taken back, takes money out", () => {
+  const history = parseToshl(exportOf(
+    `"2024-03-01","Bank","Salary","","0.00","-10.00","EUR","-10.00","EUR","Reversed"`,
+    `"2024-03-02","Cash","Food","","-10.00","0.00","EUR","10.00","EUR","Lunch"`,
+  ))
+  assertEquals(history.rowErrors, [])
+  assertEquals(history.entries.map((entry) => entry.amount), [-1000, -1000])
+})
+
 Deno.test("a header that is not Toshl's is refused, naming what is missing", () => {
   const error = assertThrows(() => parseToshl("Date,Wallet,Type,Amount,Currency\n"), StatementError)
   assertEquals(error.code, "malformed")
