@@ -414,9 +414,9 @@ const BASE64_RUN_PATTERN = /[A-Za-z0-9+/=_-]{12,}/g
  * Every textual form of the credentials that could reach an error string.
  *
  * The blob list is the fix for the bug this shipped with. AUTH LOGIN sends
- * `base64(pass)` on its own — `nodemailer@10.0.10 dist/esm/smtp-connection/index.js:520-530`
- * — so covering it looked sufficient. But `:1301-1306` offers PLAIN *first*, `:422`
- * selects `_supportedAuth[0] || 'PLAIN'`, and the PLAIN payload is
+ * `base64(pass)` on its own, so covering it looked sufficient. But nodemailer's
+ * `smtp-connection` lists PLAIN *first* among the advertised mechanisms, picks the
+ * first one it can run or falls back to `'PLAIN'`, and the PLAIN payload is
  * `base64("\0" + user + "\0" + pass)`. Base64 groups by three bytes, so
  * `base64(pass)` is a substring of the PLAIN blob only when `len(user) ≡ 1 (mod 3)`
  * — for every other username length the password was recoverable from the error
