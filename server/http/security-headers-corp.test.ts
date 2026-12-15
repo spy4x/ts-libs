@@ -25,7 +25,7 @@ Deno.test(`without the option Cross-Origin-Resource-Policy stays same-origin`, a
 })
 
 for (const value of [`same-origin`, `same-site`, `cross-origin`] as const) {
-  Deno.test(`crossOriginResourcePolicy ${value} sets the header in the list, the middleware and nginx`, async () => {
+  Deno.test(`crossOriginResourcePolicy ${value} reaches list, middleware, nginx`, async () => {
     const options = { crossOriginResourcePolicy: value }
     const list = await securityHeaderList(options)
     expect(list.filter(([name]) => name === CORP)).toEqual([[CORP, value]])
@@ -35,7 +35,7 @@ for (const value of [`same-origin`, `same-site`, `cross-origin`] as const) {
 }
 
 for (const value of [``, `Cross-Origin`, `cross-origin\r\nx-evil: 1`, true, 1]) {
-  Deno.test(`refuses crossOriginResourcePolicy ${JSON.stringify(value)}, without repeating it`, async () => {
+  Deno.test(`refuses CORP ${JSON.stringify(value)} without repeating it`, async () => {
     const options = { crossOriginResourcePolicy: value } as unknown as SecurityHeadersOptions
     const error = await securityHeaderList(options).then(() => null, (e: Error) => e)
     expect(error?.message).toBe(
