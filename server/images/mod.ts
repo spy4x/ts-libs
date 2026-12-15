@@ -39,6 +39,13 @@
  *   open files while reading the header, or failing to write a variant. A job keeps the original
  *   until the variants exist. Variants written before the failure stay in `outputDir`; remove the
  *   folder or run again, which writes the same names.
+ * - **An unknown fault is final while reading, worth a retry while writing.** A header read that
+ *   fails with a message other than those above is taken as the file's fault and never throws. The
+ *   loader is read once more with libheif's limits lifted, and only a HEIC passes that way; a
+ *   failed orientation read means the photo is upright; any other such failure refuses
+ *   (`ImageRefusal.Unreadable`). A damaged or hostile upload prints messages no list can name, and
+ *   retrying it repeats the same work. Once the header was read, any failure to write a variant
+ *   throws, since the fault may be the machine's.
  * - **Check the bytes first.** Run `matchesContentType` on the upload before `processImage`:
  *   libvips picks a loader by content and ignores the type the browser claimed.
  * - **Header fields are read one at a time** (`vipsheader -f`), since `vipsheader -a` also prints
@@ -83,7 +90,7 @@ const LOADERS = new Set(["jpegload", "uhdrload", "pngload", "webpload", "heifloa
  * What a failed `vipsheader` prints when the machine failed it, not the file: memory or file
  * handles ran out (`out of memory`, `Cannot allocate memory`, `ENOMEM`, `Too many open files`,
  * `EMFILE`), in any case, outside the input path it repeats. Such a read throws, since a retry may
- * pass; any other failure refuses.
+ * pass; any other failure is taken as the file's and does not throw (see the module doc).
  */
 const RESOURCE_FAULT = /out of memory|cannot allocate memory|enomem|too many open files|emfile/i
 

@@ -35,7 +35,8 @@ const HEADER_NAME_RE = /^[!-9;-~]+$/
 
 const WSP = /[ \t]/
 const WSP_OR_SEPARATOR = /[ \t\r\n;]/
-const TAG_NAME_CHAR = /[A-Za-z0-9-]/
+/** RFC 6376 section 3.2 `ALNUMPUNC` (letters, digits, `_`), plus `-`, accepted as before. */
+const TAG_NAME_CHAR = /[A-Za-z0-9_-]/
 
 /**
  * Scan a `tag-list` (RFC 6376 §3.2) into pairs.

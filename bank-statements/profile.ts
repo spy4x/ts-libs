@@ -307,8 +307,9 @@ export function readRow(
     if (debit.value !== 0 && credit.value !== 0) {
       return "both a debit and a credit"
     }
-    // Some banks write a debit as negative, some as positive: either way it takes money out.
-    amount = Math.abs(credit.value) - Math.abs(debit.value)
+    // Some banks write a debit as negative, some as positive: either way it takes money out. A
+    // credit keeps its sign, so a reversal written as a negative credit takes money out too.
+    amount = credit.value - Math.abs(debit.value)
   }
 
   const row: StatementRow = definedOnly({

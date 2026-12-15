@@ -73,6 +73,13 @@ describe("parseHotkey", () => {
       .toEqual(["f1", "f24", "pagedown", "home"])
   })
 
+  it("reads an Object.prototype name as an unknown key or modifier", () => {
+    expect(() => parseHotkey("constructor")).toThrow('unknown key "constructor"')
+    expect(() => parseHotkey("__proto__")).toThrow('unknown key "__proto__"')
+    expect(() => parseHotkey("constructor+k")).toThrow('unknown modifier "constructor"')
+    expect(() => parseHotkey("__proto__+k")).toThrow('unknown modifier "__proto__"')
+  })
+
   it("refuses shift with a symbol, which no key press can report", () => {
     expect(() => parseHotkey("shift+/")).toThrow("can never fire")
     expect(parseHotkey("shift+n").shift).toBe(true)

@@ -263,6 +263,106 @@ describe(`TelegramClient`, () => {
   })
 })
 
+/**
+ * A fake Bot API that keeps every request as `fetch` would send it: the body is serialized into a
+ * `Request` per attempt, so a body that cannot be sent twice fails the second attempt.
+ */
+function fakeUploadTelegram(answer?: (attempt: number) => Response) {
+  const requests: Request[] = []
+  const fetcher: typeof fetch = (input, init = {}) => {
+    requests.push(new Request(String(input), init))
+    return Promise.resolve(
+      answer ? answer(requests.length) : Response.json({ ok: true, result: true }),
+    )
+  }
+  const client = new TelegramClient({ token: TOKEN }, {
+    fetcher,
+    sleep: () => Promise.resolve(),
+    random: () => 0.5,
+  })
+  return { client, requests }
+}
+
+const VIDEO_BYTES = new Uint8Array([0, 1, 2, 3, 250, 251, 252, 253])
+const video = () => new File([VIDEO_BYTES], `short.mp4`, { type: `video/mp4` })
+
+describe(`TelegramClient file uploads`, () => {
+  it(`sends the same JSON as before, as application/json, when no value is a Blob`, async () => {
+    const { client, requests } = fakeUploadTelegram()
+    const params = { chat_id: 42, video: `https://example.com/short.mp4`, reply_markup: { a: 1 } }
+    await client.call(`sendVideo`, params)
+    expect(requests[0].headers.get(`content-type`)).toBe(`application/json`)
+    expect(await requests[0].text()).toBe(JSON.stringify(params))
+  })
+
+  it(`sends a Blob value as a file part of a multipart body with fetch's boundary`, async () => {
+    const { client, requests } = fakeUploadTelegram()
+    const result = await client.call(`sendVideo`, { chat_id: 42, video: video() })
+    expect(result).toEqual({ ok: true, result: true, attempts: 1 })
+    expect(requests.length).toBe(1)
+    expect(requests[0].headers.get(`content-type`)).toMatch(/^multipart\/form-data; boundary=/)
+    const part = (await requests[0].formData()).get(`video`)
+    expect(part).toBeInstanceOf(File)
+    expect((part as File).name).toBe(`short.mp4`)
+    expect(new Uint8Array(await (part as File).arrayBuffer())).toEqual(VIDEO_BYTES)
+  })
+
+  it(`sends a string value next to a Blob as it is`, async () => {
+    const { client, requests } = fakeUploadTelegram()
+    await client.call(`sendVideo`, { video: video(), caption: `New Short: "a" & b` })
+    expect((await requests[0].formData()).get(`caption`)).toBe(`New Short: "a" & b`)
+  })
+
+  it(`sends a number or boolean value next to a Blob as its text`, async () => {
+    const { client, requests } = fakeUploadTelegram()
+    await client.call(`sendVideo`, { video: video(), chat_id: -100123, supports_streaming: true })
+    const form = await requests[0].formData()
+    expect(form.get(`chat_id`)).toBe(`-100123`)
+    expect(form.get(`supports_streaming`)).toBe(`true`)
+  })
+
+  it(`sends an object or array value next to a Blob as JSON`, async () => {
+    const { client, requests } = fakeUploadTelegram()
+    const reply_markup = { inline_keyboard: [[{ text: `Read`, url: `https://example.com` }]] }
+    const caption_entities = [{ type: `bold`, offset: 0, length: 3 }]
+    await client.call(`sendVideo`, { video: video(), reply_markup, caption_entities })
+    const form = await requests[0].formData()
+    expect(form.get(`reply_markup`)).toBe(JSON.stringify(reply_markup))
+    expect(form.get(`caption_entities`)).toBe(JSON.stringify(caption_entities))
+  })
+
+  it(`leaves out an undefined or null value next to a Blob`, async () => {
+    const { client, requests } = fakeUploadTelegram()
+    await client.call(`sendVideo`, { video: video(), caption: undefined, reply_markup: null })
+    expect([...(await requests[0].formData()).keys()]).toEqual([`video`])
+  })
+
+  it(`sends the whole file again when a failed upload is retried`, async () => {
+    const { client, requests } = fakeUploadTelegram((attempt) =>
+      attempt === 1
+        ? Response.json(
+          { ok: false, error_code: 429, description: `Too Many Requests` },
+          { status: 429 },
+        )
+        : Response.json({ ok: true, result: true })
+    )
+    const result = await client.call(`sendVideo`, { chat_id: 42, video: video() })
+    expect(result).toEqual({ ok: true, result: true, attempts: 2 })
+    const part = (await requests[1].formData()).get(`video`)
+    expect(part).toBeInstanceOf(File)
+    expect(new Uint8Array(await (part as File).arrayBuffer())).toEqual(VIDEO_BYTES)
+  })
+
+  it(`refuses a redirect on an upload instead of following it`, async () => {
+    const { client, requests } = fakeUploadTelegram(() =>
+      new Response(null, { status: 302, headers: { location: `https://elsewhere.example` } })
+    )
+    const result = await client.call(`sendVideo`, { chat_id: 42, video: video() })
+    expect(result).toMatchObject({ ok: false, code: `redirected`, status: 302 })
+    expect(requests.length).toBe(1)
+  })
+})
+
 describe(`TelegramBot behind the webhook handler`, () => {
   function setup(options: { username?: string } = {}) {
     const telegram = fakeTelegram()

@@ -1,58 +1,110 @@
 {
-  "$comment": "Applied by `deno task jsr:metadata` (infra/scripts/jsr-metadata.ts) via JSR's PATCH package API. Each package gets its own description, its GitHub repository link, and the runtime flags this repo can back with evidence: `deno: true` everywhere (every package is type-checked and tested on Deno in CI), plus `browser: true` only for the packages with zero `Deno.*` usage anywhere in their sources (validation, time, caldav, bank-statements). See CONTRIBUTING.md 'Maintaining' for how to run this against the real API.",
-  "repository": { "owner": "spy4x", "name": "ts-libs" },
+  "$comment": "Applied to JSR by `deno task jsr:metadata` (infra/scripts/jsr-metadata.ts) in every tag build, which then fails when JSR still differs (`-- --check`). Runtime flags: `deno` everywhere; `node` and `bun` for each package not in `RUNTIME_DENO_ONLY` of infra/scripts/test-runtimes.ts, the list CI's Node and Bun run follows (a test keeps the two in step); `browser` for the packages whose README 'Runs on' line names a browser, which no CI step tests. See CONTRIBUTING.md 'Maintaining'.",
+  "repository": {
+    "owner": "spy4x",
+    "name": "ts-libs"
+  },
   "packages": {
     "bank-statements": {
       "description": "Bank statements read into signed amounts in minor units: OFX, QIF, CAMT.053, MT940, and bank CSVs and PDFs through profiles, with balance checks; exports of eight money apps as accounts and entries.",
-      "runtimeCompat": { "deno": true, "browser": true }
+      "runtimeCompat": {
+        "deno": true,
+        "node": true,
+        "bun": true,
+        "browser": true
+      }
     },
     "billing": {
       "description": "Provider-neutral payments: checkout, customer portal and verified webhook events, with a Stripe adapter.",
-      "runtimeCompat": { "deno": true }
+      "runtimeCompat": {
+        "deno": true
+      }
     },
     "caldav": {
-      "description": "CalDAV building blocks: a safe WebDAV multistatus reader, escaped request bodies, and href and origin rules.",
-      "runtimeCompat": { "deno": true, "browser": true }
+      "description": "CalDAV client: find a user's calendars, read or change tasks and events without overwriting others' edits, a sync engine and a safe WebDAV multistatus reader.",
+      "runtimeCompat": {
+        "deno": true,
+        "browser": true
+      }
     },
     "email": {
       "description": "SMTP sending, address parsing, an HTML mail wrapper, and a DKIM signature checker for incoming mail.",
-      "runtimeCompat": { "deno": true }
+      "runtimeCompat": {
+        "deno": true
+      }
     },
     "integrations": {
-      "description": "Ntfy and healthchecks.io clients, an inbound webhook signature checker, and retry backoff.",
-      "runtimeCompat": { "deno": true }
+      "description": "Outbound API clients (ntfy, Telegram, Umami, Cloudflare, logs, metrics, errors, uptime, CI and more), Web Push, and inbound webhook signature checks.",
+      "runtimeCompat": {
+        "deno": true
+      }
     },
     "net": {
-      "description": "Guards for outbound requests to user-supplied URLs: SSRF checks, a redirect-safe fetch, and size-capped body readers.",
-      "runtimeCompat": { "deno": true }
+      "description": "Safe outbound requests to user-supplied URLs: an SSRF guard, a redirect-safe fetch, size-capped body readers and IP and CIDR checks.",
+      "runtimeCompat": {
+        "deno": true,
+        "node": true,
+        "bun": true,
+        "browser": true
+      }
     },
     "platform": {
-      "description": "Shared and per-runtime primitives: a command/query/event bus, a cache, API result types, rate limiting, tokens, and browser storage.",
-      "runtimeCompat": { "deno": true }
+      "description": "Helpers for servers and browsers: UUID v7 ids, a command, query and event bus, a cache, API result types, tokens, rate limiting and runtime adapters.",
+      "runtimeCompat": {
+        "deno": true,
+        "node": true,
+        "bun": true,
+        "browser": true
+      }
     },
     "realtime": {
-      "description": "Hint-only WebSocket transport: connection registry, heartbeat, reconnect, and cursor-based sync.",
-      "runtimeCompat": { "deno": true }
+      "description": "Realtime connections over WebSocket and HTTP: requests, an offline outbox, synced collections, a read cache and cursor-based sync.",
+      "runtimeCompat": {
+        "deno": true,
+        "browser": true
+      }
     },
     "search": {
       "description": "Forgiving full-text search on MiniSearch: aliases, typos, wrong keyboard layout, Cyrillic in Latin letters, and a prebuilt index.",
-      "runtimeCompat": { "deno": true, "browser": true }
+      "runtimeCompat": {
+        "deno": true,
+        "node": true,
+        "bun": true,
+        "browser": true
+      }
     },
     "server": {
-      "description": "Deno-server primitives for a small SaaS backend: sign-in, Postgres, S3-compatible storage, Redis, outbox, request logging.",
-      "runtimeCompat": { "deno": true }
+      "description": "Server building blocks: sign-in and passkeys, Postgres and SQLite, Redis, an outbox, file storage and env encryption.",
+      "runtimeCompat": {
+        "deno": true,
+        "node": true,
+        "bun": true
+      }
     },
     "tasks": {
       "description": "The to-do model CalDAV task apps share: the task a screen shows, list views, quick-add parsing, and a reminder runner.",
-      "runtimeCompat": { "deno": true }
+      "runtimeCompat": {
+        "deno": true,
+        "browser": true
+      }
     },
     "time": {
-      "description": "IANA time-zone arithmetic on Intl, and an iCalendar (.ics) writer.",
-      "runtimeCompat": { "deno": true, "browser": true }
+      "description": "Time and calendar primitives on Intl: IANA time zones, date math and formats, iCalendar, recurrence rules and cron.",
+      "runtimeCompat": {
+        "deno": true,
+        "node": true,
+        "bun": true,
+        "browser": true
+      }
     },
     "validation": {
       "description": "arktype `validate` with one result shape, and the form-validation state model.",
-      "runtimeCompat": { "deno": true, "browser": true }
+      "runtimeCompat": {
+        "deno": true,
+        "node": true,
+        "bun": true,
+        "browser": true
+      }
     }
   }
 }
