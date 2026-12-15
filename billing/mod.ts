@@ -166,8 +166,9 @@
  * - **Promotion codes.** With `allowPromotionCodes`, checkout shows a code field
  *   (`allow_promotion_codes=true`). The codes and their limits are created in Stripe's dashboard.
  * - **Tax.** With `automaticTax`, Stripe Tax calculates the tax (`automatic_tax[enabled]=true`),
- *   checkout always asks for the billing address and accepts a tax ID. With `customerId`, it saves
- *   the typed address and name onto the customer (`customer_update[address]=auto`, `[name]=auto`).
+ *   checkout always asks for the billing address and accepts a tax ID. With `customerId`, it may
+ *   update the customer's address and name from the session (`customer_update[address]=auto`,
+ *   `[name]=auto`).
  * - **API version.** Requests send `STRIPE_API_VERSION` (`2026-09-30.endive`). A webhook payload
  *   follows the webhook endpoint's version, so the endpoint must be on the same major release (any
  *   `….endive` version). The dashboard offers only the default or the latest version; for an older
