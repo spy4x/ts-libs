@@ -14,6 +14,7 @@ const TASKS = [
   "ts:check",
   "doc:examples",
   "doc:lint",
+  "llms:check",
   "test",
   "test:bundle",
   "test:heavy",

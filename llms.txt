@@ -1,9 +1,9 @@
-# ts-libs 1.143.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.147.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.143.0 after the package>, e.g. jsr:@spy4x/net@1.143.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.147.0 after the package>, e.g. jsr:@spy4x/net@1.147.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -32,7 +32,7 @@ guessProfile	function	@spy4x/bank-statements	Build a candidate profile for a CSV
 matchProfile	function	@spy4x/bank-statements	Rank `profiles` by how well `sample`, the start of a decoded CSV file, fits their fingerprint: the header line split on the profile's delimiter must have its column count, and the score is the share of header names equal in the same place.
 parseCamt053	function	@spy4x/bank-statements	Read a CAMT.053 file: its booked entries (`Ntry` with status `BOOK`; pending and informational ones are not in the balances, so they are left out), its opening balance (`OPBD`, or `PRCD`, the previous closing) and its closing balance (`CLBD`).
 parseMt940	function	@spy4x/bank-statements	Read an MT940 file.
-parseOfx	function	@spy4x/bank-statements	Read an OFX or QFX file: its transactions (`STMTTRN`), in the statement currency (`CURDEF`), and its closing balance (`LEDGERBAL`).
+parseOfx	function	@spy4x/bank-statements	Read an OFX or QFX file: its transactions (`STMTTRN`), in the statement currency (`CURDEF`) or in the transaction's own `CURRENCY` when it names one, and its closing balance (`LEDGERBAL`).
 parseQif	function	@spy4x/bank-statements	Read a QIF file's transactions.
 parseWithProfile	function	@spy4x/bank-statements	Read CSV text with a profile.
 payeeKey	function	@spy4x/bank-statements	Reduce the payee text of a statement row to a stable key, so rows from one payee on different days get the same key.
@@ -81,11 +81,22 @@ PdfRefusalCode	type	@spy4x/bank-statements/pdf	Why extractPdfLines refused a fil
 PdfWord	interface	@spy4x/bank-statements/pdf	A word on a PDF line.
 extractPdfLines	function	@spy4x/bank-statements/pdf	The lines of every page of a PDF, top to bottom, each line's words left to right with their x.
 parsePdfStatement	function	@spy4x/bank-statements/pdf	Read the lines of a PDF statement with a profile that has a `pdf` layout.
+@spy4x/bank-statements/purchase	module	@spy4x/bank-statements/purchase	Read a purchase (merchant, total, currency, date, items) from the text of an order, receipt or billing page with a language model, into a draft expense in the currency's smallest unit.
+PURCHASE_MAX_CHARS	constant	@spy4x/bank-statements/purchase	How many characters of the page text the model sees by default.
+ProposePurchase	type	@spy4x/bank-statements/purchase	The language model, as a port: resolves to the parsed JSON of the reply, or `null` when there is none.
+PurchaseDraft	interface	@spy4x/bank-statements/purchase	A purchase read from a page: amounts are integers in the currency's smallest unit.
+PurchaseFailure	interface	@spy4x/bank-statements/purchase	Why no draft was made.
+PurchaseRepeat	type	@spy4x/bank-statements/purchase	How often a purchase repeats, for a subscription.
+PurchaseReply	interface	@spy4x/bank-statements/purchase	The model's reply.
+PurchaseRequest	interface	@spy4x/bank-statements/purchase	What the port is asked: two messages to send, and the schema the reply's JSON must satisfy.
+purchaseInstructions	function	@spy4x/bank-statements/purchase	The system message for the model: what to extract, the reply's JSON shape with an example, and that the page text is untrusted data.
+purchasePage	function	@spy4x/bank-statements/purchase	The user message for the model: `text` trimmed, clipped to `maxChars` and wrapped in `<page>`…`</page>`.
+readPurchase	function	@spy4x/bank-statements/purchase	Read a purchase from the visible text of a page with one call of `options.propose`.
 @spy4x/billing	module	@spy4x/billing	`@spy4x/billing` — one provider-neutral interface for taking payments: start a checkout, change how many seats a subscription bills, open the customer portal, turn a verified webhook into a BillingEvent, read a subscription as the provider holds it, and the operator actions: read and refund the last payment, give time at no charge, and cancel now or at the period's end.
 BillingError	interface	@spy4x/billing	A failed request, safe to log: it never carries the secret key.
 BillingErrorCode	type	@spy4x/billing	Why a request to the provider failed.
 BillingEvent	type	@spy4x/billing	A verified webhook delivery, in provider-neutral terms.
-BillingEventRejectReason	type	@spy4x/billing	Why a delivery was refused: the signature check's reasons, or a payload it cannot read.
+BillingEventRejectReason	type	@spy4x/billing	Why a delivery was refused: the signature check's reasons, a payload it cannot read (`malformed_payload`), or an event from a webhook endpoint on an API release the adapter does not read (`unsupported_api_version`).
 BillingEventType	enum	@spy4x/billing	What happened, as the discriminant of BillingEvent.
 BillingPeriod	enum	@spy4x/billing	How often a price bills.
 BillingProvider	interface	@spy4x/billing	One payment provider behind one interface.
@@ -174,32 +185,17 @@ CALENDARSERVER_NS	constant	@spy4x/caldav/xml	The CalendarServer namespace, home 
 CalendarProps	interface	@spy4x/caldav/xml	Calendar collection properties written by mkcalendarBody and proppatchBody.
 CalendarQueryOptions	interface	@spy4x/caldav/xml	Options of calendarQueryBody.
 DAV_NS	constant	@spy4x/caldav/xml	The WebDAV namespace (RFC 4918).
-DEFAULT_MAX_XML_BYTES	constant	@spy4x/caldav/xml	Default size limit of parseXml and parseMultistatus: 10 MiB of UTF-8.
-DEFAULT_MAX_XML_DEPTH	constant	@spy4x/caldav/xml	Default nesting limit of parseXml and parseMultistatus.
 DavPropstat	interface	@spy4x/caldav/xml	One `propstat` of a `response`: its HTTP status and the property elements under it.
 DavResponse	interface	@spy4x/caldav/xml	One `response` of a multistatus.
-XmlAttribute	interface	@spy4x/caldav/xml	An attribute with its namespace resolved.
-XmlElement	interface	@spy4x/caldav/xml	An element with its namespace resolved.
-XmlError	interface	@spy4x/caldav/xml	A refused document: the code to branch on and a message for logs.
-XmlErrorCode	enum	@spy4x/caldav/xml	Why a document was refused.
-XmlName	interface	@spy4x/caldav/xml	A namespace-qualified name.
-XmlNode	type	@spy4x/caldav/xml	A child of an element: another element, or decoded text.
-XmlParseOptions	interface	@spy4x/caldav/xml	Limits for parseXml and parseMultistatus.
-XmlResult	type	@spy4x/caldav/xml	The outcome of a parse: the value, or why the document was refused.
 calendarMultigetBody	function	@spy4x/caldav/xml	A `calendar-multiget` REPORT body (RFC 4791 §7.9) for `hrefs`, written as given.
 calendarQueryBody	function	@spy4x/caldav/xml	A `calendar-query` REPORT body (RFC 4791 §7.8).
-childElement	function	@spy4x/caldav/xml	The first child element of `element` named `namespace`/`name`.
-childElements	function	@spy4x/caldav/xml	The child elements of `element` named `namespace`/`name`, in document order.
-escapeXml	function	@spy4x/caldav/xml	Escape text for an XML element body or a double-quoted attribute value.
 getProp	function	@spy4x/caldav/xml	The property `namespace`/`name` from a 2xx propstat of `response`; never from a 404 one.
 getPropText	function	@spy4x/caldav/xml	The text of getProp, untrimmed, or `undefined` when the property is not there.
 mkcalendarBody	function	@spy4x/caldav/xml	A `MKCALENDAR` body (RFC 4791 §5.3.1).
 parseMultistatus	function	@spy4x/caldav/xml	Parse a `207 Multi-Status` body into its responses.
-parseXml	function	@spy4x/caldav/xml	Parse an XML document into a tree of elements with resolved namespaces.
 propfindBody	function	@spy4x/caldav/xml	A `PROPFIND` body asking for `props`.
 proppatchBody	function	@spy4x/caldav/xml	A `PROPPATCH` body that sets the given calendar properties (RFC 4918 §9.2).
 serializeXml	function	@spy4x/caldav/xml	Serialise an element tree as an XML document.
-textContent	function	@spy4x/caldav/xml	All text under `element`, in document order, with nothing trimmed.
 xmlElement	function	@spy4x/caldav/xml	Build an element.
 @spy4x/email	module	@spy4x/email	Barrel entry point for `@spy4x/email`: the whole public surface, both halves.
 @spy4x/email/address	module	@spy4x/email/address	Mailbox parsing for the `From` header and the recipient list.
@@ -493,37 +489,6 @@ findRedditPostsByUrl	function	@spy4x/integrations/reddit	Lists the Reddit submis
 readRedditPostResults	function	@spy4x/integrations/reddit	Reads a Reddit post's comments, score and upvote ratio.
 @spy4x/integrations/share-results	module	@spy4x/integrations/share-results	The numbers a channel reports for one shared copy of a post, in one shape for every channel.
 ShareResults	interface	@spy4x/integrations/share-results	How one shared copy did.
-@spy4x/integrations/slack	module	@spy4x/integrations/slack	Slack apps: the install link and OAuth v2 code exchange, a Web API client for the bot token, the request signature check, and readers for button presses and the Events API.
-SLACK_API_BASE_URL	constant	@spy4x/integrations/slack	Where every Web API method lives: `https://slack.com/api/<method>`.
-SLACK_MAX_INTERACTION_CHARS	constant	@spy4x/integrations/slack	The largest form body parseSlackInteraction reads, in UTF-16 code units: 1 MiB.
-SlackAction	interface	@spy4x/integrations/slack	One element a person used, such as a button.
-SlackAuthTest	interface	@spy4x/integrations/slack	`auth.test`'s answer.
-SlackBlockActions	interface	@spy4x/integrations/slack	A button press or another interactive element used in a message, modal or Home tab.
-SlackClient	class	@spy4x/integrations/slack	Slack Web API client acting as one bot.
-SlackConversation	interface	@spy4x/integrations/slack	One conversation, with the fields a channel picker needs.
-SlackConversationsList	interface	@spy4x/integrations/slack	`conversations.list`'s answer.
-SlackConversationsListParams	interface	@spy4x/integrations/slack	Parameters of `conversations.list`, named as in Slack's docs.
-SlackEvent	type	@spy4x/integrations/slack	An Events API delivery this module reads, or one it saw and leaves alone.
-SlackEventResult	type	@spy4x/integrations/slack	What parseSlackEvent answers.
-SlackFailure	interface	@spy4x/integrations/slack	The call failed.
-SlackInteractionReason	type	@spy4x/integrations/slack	Why parseSlackInteraction refused a body.
-SlackInteractionResult	type	@spy4x/integrations/slack	What parseSlackInteraction answers.
-SlackOAuthV2Access	interface	@spy4x/integrations/slack	`oauth.v2.access` for a bot install.
-SlackOAuthV2AccessOptions	interface	@spy4x/integrations/slack	Options for SlackClient.oauthV2Access.
-SlackPostMessage	interface	@spy4x/integrations/slack	Parameters of `chat.postMessage`, named as in Slack's docs.
-SlackPostedMessage	interface	@spy4x/integrations/slack	`chat.postMessage`'s answer.
-SlackResult	type	@spy4x/integrations/slack	What every SlackClient call resolves with.
-SlackRevoked	interface	@spy4x/integrations/slack	`auth.revoke`'s answer.
-SlackSuccess	interface	@spy4x/integrations/slack	Slack accepted the call.
-SlackUpdateMessage	interface	@spy4x/integrations/slack	Parameters of `chat.update`, named as in Slack's docs.
-SlackUpdatedMessage	interface	@spy4x/integrations/slack	`chat.update`'s answer.
-SlackVerifyOptions	interface	@spy4x/integrations/slack	Options for verifySlackRequest.
-SlackVerifyReason	type	@spy4x/integrations/slack	Why a request was refused.
-SlackVerifyResult	type	@spy4x/integrations/slack	What verifySlackRequest answers: the body as text, or why it was refused.
-parseSlackEvent	function	@spy4x/integrations/slack	Reads an Events API delivery, already parsed from JSON: the URL check, and an `event_callback` carrying `app_uninstalled` or `tokens_revoked`.
-parseSlackInteraction	function	@spy4x/integrations/slack	Reads a button press from the form Slack posts to the Interactivity Request URL: one `payload` field holding JSON.
-slackInstallUrl	function	@spy4x/integrations/slack	Builds the "Add to Slack" address that asks a workspace to install the app with `scopes`.
-verifySlackRequest	function	@spy4x/integrations/slack	Checks that a request came from Slack, and returns its body as text only then, so nothing unverified gets parsed.
 @spy4x/integrations/telegram	module	@spy4x/integrations/telegram	Telegram bots: the Bot API client, a router for commands and button presses, conversations kept in a store the caller passes in, a webhook handler and a long-polling loop.
 TELEGRAM_API_BASE_URL	constant	@spy4x/integrations/telegram	Where the Bot API lives unless a config names a local Bot API server.
 TELEGRAM_RETRY_POLICY	constant	@spy4x/integrations/telegram	Default retry policy: 3 attempts, 1s doubling, at most 30s per wait (Telegram's `retry_after` on a 429 is honoured up to that), 60s for the whole call, +/-20% jitter.
@@ -768,10 +733,14 @@ OfflineShellOptions	interface	@spy4x/platform/browser/offline-shell	Options of i
 SKIP_WAITING_MESSAGE	constant	@spy4x/platform/browser/offline-shell	The message `SWUpdater` posts to a waiting worker; installOfflineShell acts on it.
 ShellCache	interface	@spy4x/platform/browser/offline-shell	Cache surface this module needs; a real `Cache` fits.
 ShellCacheStorage	interface	@spy4x/platform/browser/offline-shell	Cache storage surface; a real `CacheStorage` fits.
+ShellClearScope	interface	@spy4x/platform/browser/offline-shell	The parts of a page's global scope clearShellRuntimeEntries uses; `window` fits.
+ShellEntryCache	interface	@spy4x/platform/browser/offline-shell	Cache surface clearShellRuntimeEntries needs; a real `Cache` fits.
+ShellEntryCacheStorage	interface	@spy4x/platform/browser/offline-shell	Cache storage surface clearShellRuntimeEntries needs; a real `CacheStorage` fits.
 ShellEvent	interface	@spy4x/platform/browser/offline-shell	The parts of an `ExtendableEvent` this module uses.
 ShellFetchEvent	interface	@spy4x/platform/browser/offline-shell	The parts of a `FetchEvent` this module uses.
 ShellMessageEvent	interface	@spy4x/platform/browser/offline-shell	The parts of a `message` event this module uses.
 ShellScope	interface	@spy4x/platform/browser/offline-shell	The parts of the service-worker global scope this module uses; `self` fits.
+clearShellRuntimeEntries	function	@spy4x/platform/browser/offline-shell	Delete every entry of the shell cache that is not a shell file, for an app's sign-out: anything but the page-load key, the `shellUrls`, files under `assetsPrefix`, and (unless `precacheLinkedFiles` is `false`) the same-origin files the cached shell pages link to.
 installOfflineShell	function	@spy4x/platform/browser/offline-shell	Register the install, activate, fetch and message listeners that keep the app shell offline.
 isUnderPath	function	@spy4x/platform/browser/offline-shell	Whether `pathname` is `base` or below it (`/api` matches `/api` and `/api/x`, not `/apix`).
 linkedPaths	function	@spy4x/platform/browser/offline-shell	Same-origin paths named by `src="..."` and `href="..."` in `html`.
@@ -1376,6 +1345,22 @@ UUID_V7_PATTERN	constant	@spy4x/platform/universal/uuid	A lower-case UUID of ver
 UuidVersion	type	@spy4x/platform/universal/uuid	The version digit of a UUID: `4` is the random one, `7` the time-ordered one.
 isUuid	function	@spy4x/platform/universal/uuid	True for a lower-case UUID string.
 uuidV7	function	@spy4x/platform/universal/uuid	Returns a new lower-case UUID version 7.
+@spy4x/platform/universal/xml	module	@spy4x/platform/universal/xml	XML reader and text escaper: a namespace-aware parser for untrusted documents, with size and depth limits, and an escaper for text and attribute values.
+DEFAULT_MAX_XML_BYTES	constant	@spy4x/platform/universal/xml	Default size limit of parseXml: 10 MiB of UTF-8.
+DEFAULT_MAX_XML_DEPTH	constant	@spy4x/platform/universal/xml	Default nesting limit of parseXml.
+XmlAttribute	interface	@spy4x/platform/universal/xml	An attribute with its namespace resolved.
+XmlElement	interface	@spy4x/platform/universal/xml	An element with its namespace resolved.
+XmlError	interface	@spy4x/platform/universal/xml	A refused document: the code to branch on and a message for logs.
+XmlErrorCode	enum	@spy4x/platform/universal/xml	Why a document was refused.
+XmlName	interface	@spy4x/platform/universal/xml	A namespace-qualified name.
+XmlNode	type	@spy4x/platform/universal/xml	A child of an element: another element, or decoded text.
+XmlParseOptions	interface	@spy4x/platform/universal/xml	Limits for parseXml.
+XmlResult	type	@spy4x/platform/universal/xml	The outcome of a parse: the value, or why the document was refused.
+childElement	function	@spy4x/platform/universal/xml	The first child element of `element` named `namespace`/`name`.
+childElements	function	@spy4x/platform/universal/xml	The child elements of `element` named `namespace`/`name`, in document order.
+escapeXml	function	@spy4x/platform/universal/xml	Escape text for an XML element body or a double-quoted attribute value.
+parseXml	function	@spy4x/platform/universal/xml	Parse an XML document into a tree of elements with resolved namespaces.
+textContent	function	@spy4x/platform/universal/xml	All text under `element`, in document order, with nothing trimmed.
 @spy4x/platform/validation/predicates	module	@spy4x/platform/validation/predicates	Reusable arktype predicates for untrusted text: the two control-character refinements, the honeypot field, and the time-zone probe.
 DEL_CODE_POINT	constant	@spy4x/platform/validation/predicates	ASCII `DEL`.
 HEADER_MAX_CODE_POINT	constant	@spy4x/platform/validation/predicates	Highest ASCII control code point, inclusive: the C0 block.
@@ -1951,6 +1936,15 @@ PROXY_LOOKUP_TIMEOUT_MS	constant	@spy4x/server/http/trusted-proxy	The longest a 
 RequireProxyOptions	interface	@spy4x/server/http/trusted-proxy	Options for requireProxyForForwardedHeaders.
 createProxyPeers	function	@spy4x/server/http/trusted-proxy	The trusted proxies, by address.
 requireProxyForForwardedHeaders	function	@spy4x/server/http/trusted-proxy	Hono middleware that refuses, with 403 and `{ error: message }`, a request that carries one of the FORWARDED_HEADERS and whose peer is not a trusted proxy (or is unknown).
+@spy4x/server/http/turnstile	module	@spy4x/server/http/turnstile	Cloudflare Turnstile token check for forms that a bot could abuse, such as one that sends mail.
+TURNSTILE_ORIGIN	constant	@spy4x/server/http/turnstile	The origin that serves the Turnstile script and frames, for a page's CSP.
+TURNSTILE_TIMEOUT_MS	constant	@spy4x/server/http/turnstile	How long createTurnstileCheck waits for Cloudflare by default, in milliseconds.
+TURNSTILE_VERIFY_URL	constant	@spy4x/server/http/turnstile	Cloudflare's endpoint that checks a Turnstile token.
+TurnstileCheck	interface	@spy4x/server/http/turnstile	The check a route calls before it acts on a form.
+TurnstileResult	enum	@spy4x/server/http/turnstile	What the check made of a form's token.
+TurnstileSetup	interface	@spy4x/server/http/turnstile	The two Turnstile keys.
+createTurnstileCheck	function	@spy4x/server/http/turnstile	Makes the check that asks Cloudflare's siteverify about a form's token.
+readTurnstileSetup	function	@spy4x/server/http/turnstile	Reads `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`: both unset or blank is off (`null`), both set is on.
 @spy4x/server/idempotency	module	@spy4x/server/idempotency	`@spy4x/server/idempotency` — commands that are safe to send twice: a CQRS middleware that replays the stored result of a command retried with the same key, and the stores behind it.
 BeginOutcome	type	@spy4x/server/idempotency	What IdempotencyStore.begin found for a key.
 IDEMPOTENCY_LEASE_SECONDS	constant	@spy4x/server/idempotency	Default for how long an unfinished run keeps its claim.
@@ -2138,14 +2132,14 @@ quotaKey	function	@spy4x/server/quota	Derive the counter identity for a principa
 quotaStatusCode	function	@spy4x/server/quota	200 for Allowed, 429 for Exhausted, 503 for Unavailable — the status a caller answers with, as a value.
 resolveQuotaPrincipal	function	@spy4x/server/quota	Resolve the principal a counter is billed to.
 sessionPoolKey	function	@spy4x/server/quota	The key of the shared session pool inside the window containing `nowMs`.
-@spy4x/server/request-log	module	@spy4x/server/request-log	Request-logging middleware for Hono: one line when a request comes in, one line when the response goes out.
+@spy4x/server/request-log	module	@spy4x/server/request-log	Request-logging middleware for Hono: one line when a request comes in, one line when the response goes out, each ending with the client's address when the app passes one.
 RequestLogWriter	type	@spy4x/server/request-log	Called once per logged line.
 requestLog	function	@spy4x/server/request-log	Build the request-log middleware.
-@spy4x/server/request-log/base-middleware	module	@spy4x/server/request-log/base-middleware	The middleware every Hono API passes first: a request id, `contextStorage`, a request log line, an optional auth parser, and a report for every error answered with 500 or more.
+@spy4x/server/request-log/base-middleware	module	@spy4x/server/request-log/base-middleware	The middleware every Hono API passes first: a request id, `contextStorage`, a request log line, with the client's address when the app passes one, an optional auth parser, and a report for every error answered with 500 or more.
 BaseMiddlewareOptions	interface	@spy4x/server/request-log/base-middleware	What applyBaseMiddleware needs.
 DEFAULT_REQUEST_ID_MAX_LENGTH	constant	@spy4x/server/request-log/base-middleware	Longest `X-Request-Id` kept when BaseMiddlewareOptions.requestIdMaxLength is unset.
 MIN_REQUEST_ID_MAX_LENGTH	constant	@spy4x/server/request-log/base-middleware	Smallest `requestIdMaxLength` allowed: the length of the shortest generated id.
-applyBaseMiddleware	function	@spy4x/server/request-log/base-middleware	Installs the base middleware on `app`, in this order: `contextStorage`, the request id (the caller's up to the length cap, otherwise 8 random base64url characters), failure reporting, the request log, then `parseAuth`.
+applyBaseMiddleware	function	@spy4x/server/request-log/base-middleware	Installs the base middleware on `app`, in this order: `contextStorage`, the request id (the caller's up to the length cap, otherwise a UUID v7, or 8 random base64url characters when the cap is below 36), failure reporting, the request log, then `parseAuth`.
 @spy4x/server/sign-in	module	@spy4x/server/sign-in	`@spy4x/server/sign-in` — the building blocks a sign-in method stands on: server-side sessions behind an app-supplied store, the signed session cookie, Hono middleware and guards, password hashing with a pepper, and authenticator-app codes.
 Auth	interface	@spy4x/server/sign-in	The middleware and request helpers createAuth returns.
 AuthEnv	interface	@spy4x/server/sign-in	The Hono environment the middleware reads and writes.
@@ -2265,7 +2259,7 @@ resolveObjectKey	function	@spy4x/server/storage	Validate a bucket and an object 
 resolveStoragePath	function	@spy4x/server/storage	Build `${basePath}/${bucket}/${path}` for the local provider.
 signS3Request	function	@spy4x/server/storage	Build a SigV4 query-string presigned URL for one S3 request.
 storageEnvNames	function	@spy4x/server/storage	Every variable this package reads, for a startup configuration check.
-@spy4x/server/subscribers	module	@spy4x/server/subscribers	Double opt-in mailing lists: signed confirm and unsubscribe links that keep the address out of the URL, a store port with the replay rule, and the subscribe, confirm and unsubscribe flows.
+@spy4x/server/subscribers	module	@spy4x/server/subscribers	Double opt-in mailing lists: signed confirm and unsubscribe links (the unsubscribe link keeps the address out of the URL; the confirm link carries it), a store port with the replay rule, and the subscribe, confirm and unsubscribe flows.
 CONFIRM_TTL_MS	constant	@spy4x/server/subscribers	How long a confirm link works: three days.
 ConfirmOutcome	type	@spy4x/server/subscribers	What confirming led to.
 ConfirmPreview	type	@spy4x/server/subscribers	What a confirm link leads to, before anything is stored.
@@ -2358,6 +2352,14 @@ registrationOptions	function	@spy4x/server/webauthn	Options for `navigator.crede
 registrationResponseSchema	constant	@spy4x/server/webauthn	A registration response, as `PublicKeyCredential.toJSON()` makes it after `create()`.
 verifyAuthentication	function	@spy4x/server/webauthn	Checks an authentication response against the challenge taken from the store and the stored credential whose id is `response.id`.
 verifyRegistration	function	@spy4x/server/webauthn	Checks a registration response against the challenge taken from the store.
+@spy4x/server/webauthn/testing	module	@spy4x/server/webauthn/testing	A software authenticator for passkey tests: it makes real keys with Web Crypto and builds the bytes a browser sends for `navigator.credentials.create()` and `get()`, so a test runs the relying party's checks end to end.
+BE	constant	@spy4x/server/webauthn/testing	The backup-eligible flag of the authenticator data: the passkey can be synced.
+BS	constant	@spy4x/server/webauthn/testing	The backed-up flag of the authenticator data: the passkey is synced right now.
+Bend	interface	@spy4x/server/webauthn/testing	What a ceremony may bend.
+SoftAuthenticator	class	@spy4x/server/webauthn/testing	A software passkey for tests, kept in memory.
+SoftAuthenticatorAlgorithm	type	@spy4x/server/webauthn/testing	A COSE algorithm id, `"-7/P-384"` for a key that claims ES256 on the wrong curve, `"-7/off-curve"` for a P-256 key whose point was moved off the curve, or `"-257/1024"` for an RS256 key with a 1024-bit modulus.
+UP	constant	@spy4x/server/webauthn/testing	The user-present flag of the authenticator data.
+UV	constant	@spy4x/server/webauthn/testing	The user-verified flag of the authenticator data.
 @spy4x/tasks/edit	module	@spy4x/tasks/edit	Writes a task back to CalDAV: `createTask` builds a new task or subtask, `editTask` applies an editor change as a lossless patch, `completeTask` and `reopenTask` complete and reopen, and `rebaseEdit`, `keepMine` and `keepMineText` re-apply an edit after the server's copy changed.
 COMPLETE_REFUSED_BY_RULE	constant	@spy4x/tasks/edit	The codes that mean the repeat rule or the dates are outside what can be reproduced, as opposed to a broken text.
 CompleteError	interface	@spy4x/tasks/edit	Why completeTask or reopenTask refused.
@@ -2467,6 +2469,24 @@ startOfMonth	function	@spy4x/time/date	First day of the month `date` falls in.
 startOfQuarter	function	@spy4x/time/date	First day of the calendar quarter `date` falls in.
 startOfWeek	function	@spy4x/time/date	First day of the week `date` falls in: the Monday, or whichever day the week opens on.
 startOfYear	function	@spy4x/time/date	First day of the calendar year `date` falls in.
+@spy4x/time/date-range	module	@spy4x/time/date-range	Named date ranges such as "last 7 days" or "this quarter", resolved in a time zone.
+DateRangePreset	type	@spy4x/time/date-range	Every named calendar range a preset menu can offer, such as `"today"` or `"last-30-days"`, plus `"custom"`; rangeForPreset turns one into from/to days.
+DateTimeOccurrences	interface	@spy4x/time/date-range	The occurrence chosen for each end of a range; an end left out means `"earlier"`.
+DateTimeRange	interface	@spy4x/time/date-range	Inclusive wall-clock range, minute precision, in the caller's zone.
+ExactDateTimeRange	interface	@spy4x/time/date-range	A DateTimeRange that always carries the exact instant behind each end, so a caller never has to guess which of a repeated hour a wall-clock string meant.
+ResolvedDateTime	interface	@spy4x/time/date-range	What resolveDateTime found for one wall-clock value in one zone.
+TimeRangePreset	type	@spy4x/time/date-range	The named ranges shorter than a day, `"last-hour"` and `"last-24-hours"`, which rangeForTimePreset turns into a range with times of day, not calendar days.
+WallClockOccurrence	type	@spy4x/time/date-range	Which of the two instants a repeated wall-clock time names: before or after the clocks go back.
+dateRangePresets	constant	@spy4x/time/date-range	Canonical presentation order: single days and rolling day counts, then the last 12 months, then calendar periods from the shortest (weeks) to the longest, then custom.
+exactDateTimeRange	function	@spy4x/time/date-range	A wall-clock range resolved to the exact instants it means in `timeZone`.
+isValidDateTimeRange	function	@spy4x/time/date-range	Whether a DateTimeRange is two well-formed wall-clock values, in order — not necessarily two real ones: nothing here checks whether a named local time actually occurs in any zone, since this function is not handed one.
+occurrenceOf	function	@spy4x/time/date-range	Which pass of its wall clock an instant is: `"later"` when `value` is a repeated time in `timeZone` and `instant` is its second occurrence, `"earlier"` otherwise — including when either argument cannot be resolved.
+presetForRange	function	@spy4x/time/date-range	The first preset whose range equals `range`, or `undefined` when none does.
+presetForTimeRange	function	@spy4x/time/date-range	The first sub-day preset whose range equals `range`, or `undefined` when none does — the TimeRangePreset counterpart of presetForRange.
+rangeForPreset	function	@spy4x/time/date-range	The inclusive range a preset describes.
+rangeForTimePreset	function	@spy4x/time/date-range	The inclusive wall-clock range a sub-day preset describes, minute precision.
+resolveDateTime	function	@spy4x/time/date-range	Whether a `YYYY-MM-DDTHH:mm` wall-clock value happens once, never or twice in `timeZone`, with the instants behind it — `resolveWallClock` from `@spy4x/time/tz`, taking this module's value shape and answering in its string instants.
+timeRangePresets	constant	@spy4x/time/date-range	Canonical presentation order — the TimeRangePreset counterpart of dateRangePresets.
 @spy4x/time/format	module	@spy4x/time/format	One set of formatters for a person's settings: their region format, their time zone and their 12- or 24-hour clock, each "automatic" (the device's own) when not set.
 DateInput	type	@spy4x/time/format	A value a formatter accepts: a `Date`, epoch milliseconds or a string `Date` can parse.
 DateLength	type	@spy4x/time/format	A date's length, as `Intl.DateTimeFormat`'s `dateStyle`: `17/10/2026` … `Saturday 17 October 2026`.
@@ -2690,4 +2710,3 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 de3d80cea4ccaefb54fc5a3d21586933528226f48199c82f7bdf9e9a8d8bf9a4

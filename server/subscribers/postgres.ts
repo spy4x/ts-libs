@@ -4,6 +4,7 @@
  * @module
  */
 
+import { uuidV7 } from "@spy4x/platform/universal/uuid"
 import type { Sql } from "../db/index.ts"
 import type { SendLock, SendLog, SendLogEntry } from "./send-log.ts"
 import type {
@@ -15,7 +16,24 @@ import type {
 } from "./store.ts"
 
 /**
- * The three tables, as SQL text the app runs as a migration.
+ * The `subscriber_send_locks` table alone, as SQL text: one row per held send lock, keyed by
+ * `(list_id, issue)`, with the run that holds it (`owner`) and when it expires (`expires_at`).
+ *
+ * {@link SUBSCRIBERS_POSTGRES_SCHEMA} includes it. An app that already ran that schema before this
+ * table existed runs only this one, as a new migration.
+ */
+export const SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA = `
+CREATE TABLE subscriber_send_locks (
+  list_id text NOT NULL,
+  issue text NOT NULL,
+  owner text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  PRIMARY KEY (list_id, issue)
+);
+`
+
+/**
+ * The four tables, as SQL text the app runs as a migration.
  *
  * Every row carries a `list_id`, so one database can hold several lists; the stores below read and
  * write only the list they were created for.
@@ -28,6 +46,8 @@ import type {
  * - `subscriber_sends`: one row per newsletter issue, the {@link SendLog} entry. `audience` and
  *   `recipients` hold `SubscriptionCrypto.sentMark` values, never addresses. They are NULL on an
  *   entry written before recipients or audiences were recorded, as the port describes.
+ * - `subscriber_send_locks`: one row per held send lock, the {@link SendLog.lock} of
+ *   {@link createPostgresSendLog} ({@link SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA}).
  */
 export const SUBSCRIBERS_POSTGRES_SCHEMA = `
 CREATE TABLE subscribers (
@@ -62,7 +82,7 @@ CREATE TABLE subscriber_sends (
   completed_at timestamptz,
   PRIMARY KEY (list_id, issue)
 );
-`
+${SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA}`
 
 /** What the Postgres subscriber store and send log are created for. */
 export interface PostgresSubscribersOptions {
@@ -76,6 +96,27 @@ function checkListId(options: PostgresSubscribersOptions): string {
     throw new TypeError(`subscribers: listId must be a non-empty string`)
   }
   return listId
+}
+
+/** What the Postgres send log is created for. */
+export interface PostgresSendLogOptions extends PostgresSubscribersOptions {
+  /**
+   * How long a send lock lives without a release, in milliseconds: a positive whole number,
+   * 600000 (10 minutes) by default. A holder that crashed frees the issue after it. Set it longer
+   * than the longest send run, such as above the span of `sendIssue`'s `deadline`: a run still
+   * sending when it runs out can have its lock taken by another run.
+   */
+  lockTtlMs?: number
+}
+
+const DEFAULT_LOCK_TTL_MS = 600_000
+
+function checkLockTtl(options: PostgresSendLogOptions): number {
+  const ttl = options.lockTtlMs ?? DEFAULT_LOCK_TTL_MS
+  if (!Number.isSafeInteger(ttl) || ttl <= 0) {
+    throw new TypeError(`subscribers: lockTtlMs must be a positive whole number of milliseconds`)
+  }
+  return ttl
 }
 
 /**
@@ -210,22 +251,23 @@ interface SendRow {
 }
 
 /**
- * A {@link SendLog} over the `subscriber_sends` table ({@link SUBSCRIBERS_POSTGRES_SCHEMA}) for the
- * list `listId`. Every method but `lock` is one statement or one short transaction.
+ * A {@link SendLog} over the `subscriber_sends` and `subscriber_send_locks` tables
+ * ({@link SUBSCRIBERS_POSTGRES_SCHEMA}) for the list `listId`. Every method is one statement or one
+ * short transaction, so it works behind a transaction-mode pooler such as PgBouncer.
  *
- * `lock` takes a session-scoped `pg_try_advisory_lock` on a connection it reserves from the pool
- * for as long as the lock is held. One connection per lock matters: advisory locks are re-entrant
- * within a session, so two locks on one connection would both succeed. A crashed holder loses its
- * connection and with it the lock. A holder whose connection dropped mid-send cannot learn it
- * sooner, so its `release` rejects with an error that says the lock was lost and another run may
- * have sent at the same time. Because the connection is held for the whole send, the pool
- * needs at least two connections, or the send's own queries wait for it forever.
+ * `lock` claims the issue's row in `subscriber_send_locks` with a fresh owner id and an expiry of
+ * `lockTtlMs` from now, by the database's clock, so workers with skewed clocks agree. It succeeds
+ * when no row exists or the existing one has expired. `release` deletes the row only while it still
+ * carries this lock's owner id. A crashed holder frees the issue once the time to live runs out. A
+ * holder that outlived it can find that another run took the lock, so its `release` rejects with an
+ * error that says the lock was lost and another run may have sent at the same time.
  */
 export function createPostgresSendLog(
   sql: Sql,
-  options: PostgresSubscribersOptions,
+  options: PostgresSendLogOptions,
 ): SendLog {
   const listId = checkListId(options)
+  const ttlMs = checkLockTtl(options)
   const neverStarted = (issue: string) => new Error(`send log: issue ${issue} was never started`)
   const toEntry = (row: SendRow): SendLogEntry => ({
     issue: row.issue,
@@ -247,44 +289,43 @@ export function createPostgresSendLog(
 
   return {
     async lock(issue): Promise<SendLock | undefined> {
-      const key = lockText(listId, `send`, issue)
-      const connection = await sql.reserve()
-      try {
-        const [row] = await connection<{ locked: boolean }[]>`
-          SELECT pg_try_advisory_lock(
-            hashtextextended(current_schema() || ':' || ${key}::text, 0)
-          ) AS locked
-        `
-        if (!row.locked) {
-          connection.release()
-          return undefined
-        }
-      } catch (error) {
-        connection.release()
-        throw error
-      }
+      const owner = uuidV7()
+      const rows = await sql<{ owner: string }[]>`
+        INSERT INTO subscriber_send_locks (list_id, issue, owner, expires_at)
+        VALUES (
+          ${listId}, ${issue}, ${owner},
+          clock_timestamp() + make_interval(secs => ${ttlMs}::double precision / 1000)
+        )
+        ON CONFLICT (list_id, issue) DO UPDATE
+        SET owner = excluded.owner, expires_at = excluded.expires_at
+        WHERE subscriber_send_locks.expires_at < clock_timestamp()
+        RETURNING owner
+      `
+      if (rows.length === 0) return undefined
       let held = true
-      const lost = `send lock for ${issue} was lost while it was held, so another run may have ` +
-        `sent this issue at the same time`
       return {
         async release() {
           if (!held) return
           held = false
-          let rows: { unlocked: boolean }[]
+          let deleted: { count: number }
           try {
-            rows = await connection<{ unlocked: boolean }[]>`
-              SELECT pg_advisory_unlock(
-                hashtextextended(current_schema() || ':' || ${key}::text, 0)
-              ) AS unlocked
+            deleted = await sql`
+              DELETE FROM subscriber_send_locks
+              WHERE list_id = ${listId} AND issue = ${issue} AND owner = ${owner}
             `
           } catch (error) {
-            // The lock lives in the connection's session: a connection that fails took it along.
-            throw new Error(`${lost}: its connection failed`, { cause: error })
-          } finally {
-            connection.release()
+            throw new Error(
+              `send lock for ${issue} could not be released; ` +
+                `it frees itself after its time to live`,
+              { cause: error },
+            )
           }
-          // `false`: this session no longer held the lock, as after a reconnect.
-          if (rows[0]?.unlocked !== true) throw new Error(`${lost}: the session no longer held it`)
+          if (deleted.count === 0) {
+            throw new Error(
+              `send lock for ${issue} was lost while it was held, so another run may have sent ` +
+                `this issue at the same time: its time to live ran out and another run took it`,
+            )
+          }
         },
       }
     },
