@@ -109,8 +109,6 @@
  * - The `lease` stage closes the row before it calls the callback. A process that dies between the
  *   two never reports that row: it stays closed with its error code, which a query for processed
  *   rows with `last_error_code IS NOT NULL` finds.
- * - A slow worker whose publish succeeds after its row was given up still marks it processed, which
- *   clears the stored error name on a non-repeating row.
  *
  * `giveUp` and `findLost` are optional members of `OutboxRepository`. A repository without them still
  * gets `onAttemptFailed` for the `publish` and `markProcessed` stages, with the given-up row left
