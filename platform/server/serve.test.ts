@@ -662,6 +662,17 @@ describe("serve on Node", () => {
     await shutdown
   })
 
+  it("keeps a connection alive after its response while the server runs", async () => {
+    const node = fakeNode(Promise.resolve())
+    await serveOver(node.host)(() => new Response(null), OPTIONS)
+    const res = outgoing()
+
+    await node.request()(incoming({ host: "app.test" }, "/"), res)
+    res.finish()
+
+    assertEquals(node.idleCloses(), 0)
+  })
+
   it("closes the server once, when the signal aborts and again on shutdown", async () => {
     const node = fakeNode()
     const controller = new AbortController()
