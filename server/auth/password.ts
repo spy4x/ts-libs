@@ -140,6 +140,8 @@
  * store the new secret, then create the new session, and only then sign out the user's other sessions.
  * A failure part-way never leaves the person signed out while the old password still works. The
  * caller replaces its cookie with the returned session's.
+ * A sign-in or `checkCredentials` call whose password was checked before the change landed is
+ * refused as `invalid-credentials`, and a session it made meanwhile is signed out again.
  *
  * **Changing the password without signing anyone out.** `changePassword({ ..., keepSessions: true })`
  * runs the same two checks in the same order (the new password's length, then the current password),
@@ -744,16 +746,18 @@ export function createPasswordSignIn(options: PasswordSignInOptions): PasswordSi
     if (!user) throw new PasswordSignInError("invalid-credentials")
     // The password was checked against `key.secret`; a change since then makes it no longer this
     // key's, so the sign-in is refused rather than the change undone.
-    if (
-      check.needsRehash &&
-      !(await replaceVerifiedSecret(key.id, key.secret, await hasher.hash(password)))
-    ) {
-      throw new PasswordSignInError("invalid-credentials")
+    let checked = key.secret
+    if (check.needsRehash) {
+      const rehashed = await hasher.hash(password)
+      if (!(await replaceVerifiedSecret(key.id, key.secret, rehashed))) {
+        throw new PasswordSignInError("invalid-credentials")
+      }
+      checked = rehashed
     }
-    // A key deleted since it was read no longer signs anyone in: the same refusal as a wrong
-    // password, not the `conflict` that `reloadKey` throws.
+    // A key deleted, or its password changed, since it was read no longer signs anyone in: the
+    // same refusal as a wrong password, not the `conflict` that `reloadKey` throws.
     const current = await store.findKeyById(key.id)
-    if (!current) throw new PasswordSignInError("invalid-credentials")
+    if (current?.secret !== checked) throw new PasswordSignInError("invalid-credentials")
     return { user, key: current }
   }
 
@@ -778,7 +782,14 @@ export function createPasswordSignIn(options: PasswordSignInOptions): PasswordSi
 
     async signIn(input) {
       const { user, key } = await checkCredentials(input)
-      return await signInWith(user, key, input.device)
+      const result = await signInWith(user, key, input.device)
+      // A change or reset that landed while this session was being made may have signed the
+      // user's other sessions out before it existed, so it is checked again and ended too.
+      if ((await store.findKeyById(key.id))?.secret !== key.secret) {
+        await sessions.signOut(result.session.cookieValue)
+        throw new PasswordSignInError("invalid-credentials")
+      }
+      return result
     },
 
     checkCredentials,
