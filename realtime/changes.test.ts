@@ -231,6 +231,54 @@ describe("createChangesPull", () => {
     expect(ids(await copy.read("notes", "g1"))).toEqual(["b"])
   })
 
+  it("keeps a row deleted and restored within one page, as the recipe's range reads both", async () => {
+    const copy = createChangesCopy<Rows>({
+      name: "changes:u1",
+      kinds,
+      indexedDB: new IDBFactory() as unknown as IDBFactory,
+    })
+    await copy.replace("g1", { notes: [note("a")], tags: [] }, 1)
+    // Deleted at 2 and restored at 3: the live row and its older tombstone are both in (1, 3].
+    const answer: ChangesAnswer = {
+      status: "changes",
+      after: 1,
+      through: 3,
+      current: 3,
+      more: false,
+      upserts: { notes: [note("a", "restored")] },
+      tombstones: [{ kind: "notes", id: "a" }],
+    }
+    const pull = createChangesPull<Rows>({ kinds, copy, fetch: () => Promise.resolve(answer) })
+
+    const result = await pull("g1")
+
+    expect(result).toMatchObject({ mode: "incremental", cursor: 3, upserts: 1, tombstones: 1 })
+    expect(await copy.read("notes", "g1")).toEqual([note("a", "restored")])
+  })
+
+  it("keeps a row deleted and restored within one page of a full read", async () => {
+    const copy = createChangesCopy<Rows>({
+      name: "changes:u1",
+      kinds,
+      indexedDB: new IDBFactory() as unknown as IDBFactory,
+    })
+    const answer: ChangesAnswer = {
+      status: "changes",
+      after: 0,
+      through: 3,
+      current: 3,
+      more: false,
+      upserts: { notes: [note("a", "restored")] },
+      tombstones: [{ kind: "notes", id: "a" }],
+    }
+    const pull = createChangesPull<Rows>({ kinds, copy, fetch: () => Promise.resolve(answer) })
+
+    const result = await pull("g1")
+
+    expect(result).toMatchObject({ mode: "full", cursor: 3, upserts: 1 })
+    expect(await copy.read("notes", "g1")).toEqual([note("a", "restored")])
+  })
+
   it("replaces a copy held at cursor 0, dropping a row the server deleted before the first pull", async () => {
     const { server, copy, pull } = setup()
     server.write("notes", note("a"), note("b"))
