@@ -23,6 +23,10 @@ when:
 # `postgres-17` is the one service the compose file does not have (#556): the tier runs
 # on Postgres 18, the version the apps move to, and once more on 17 for as long as an
 # app that imports these libraries still runs a server older than 18.
+#
+# A service that needs its own start command sets `entrypoint`, never `commands` (#1239).
+# `commands` runs under a shell that ignores the stop signal, so Docker killed it at the end of
+# every run and the service showed as failed (exit code 137) in green pipelines too.
 services:
   postgres:
     image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
@@ -45,8 +49,17 @@ services:
     environment:
       MINIO_ROOT_USER: integration-test-only
       MINIO_ROOT_PASSWORD: integration-test-only
-    commands:
-      - minio server /data --address :9000 --console-address :9001
+    entrypoint:
+      [
+        /usr/bin/docker-entrypoint.sh,
+        minio,
+        server,
+        /data,
+        --address,
+        ":9000",
+        --console-address,
+        ":9001",
+      ]
 
   # Garage (#738): the pinned `dxflrs/garage` image with its config baked in, since a
   # Woodpecker service takes no config file (`infra/ci/garage.dockerfile`, #937). It starts in
@@ -73,8 +86,7 @@ services:
   # Password-protected twin of `redis`, for the AUTH tests (#360).
   redis-auth:
     image: redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b
-    commands:
-      - redis-server --requirepass integration-test-only
+    entrypoint: [docker-entrypoint.sh, redis-server, --requirepass, integration-test-only]
 
   # CalDAV servers (#417); see `infra/compose.integration.yml` for the Stalwart
   # setup script. Woodpecker services take no pids or memory limit, so only the
@@ -87,8 +99,11 @@ services:
     environment:
       STALWART_RECOVERY_ADMIN: admin:integration-test-only
       HTTPS_PROXY: http://127.0.0.1:9
-    commands:
+    entrypoint:
+      - /bin/sh
+      - -c
       - |
+          set -eu
           if [ ! -f /etc/stalwart/config.json ]; then
             STALWART_RECOVERY_MODE_PORT=8081 stalwart --config /etc/stalwart/config.json &
             pid=$$!
@@ -295,6 +310,12 @@ steps:
   # Checks that every package lists the tag's version on JSR, and notifies the owner through ntfy
   # when one does not (#914). It runs on failure too, so a tag build that failed before or in
   # `publish` still sends the message. `$$` keeps Woodpecker from substituting the variable.
+  #
+  # Tag build 2749 (v1.143.0) failed in `clone`, and this step then failed without a message,
+  # because `deno task` needs the checkout (#1239). So with no checkout the step sends the notice
+  # itself through `deno eval`, since the image has no curl; the script avoids `$`, which
+  # Woodpecker would substitute. A failed dependency download does not end the step: the check
+  # imports only `@std/path`, which `deno run` fetches on its own.
   jsr-published:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
     depends_on: [publish]
@@ -310,5 +331,34 @@ steps:
       NTFY_TOKEN:
         from_secret: ntfy_token
     commands:
-      - deno task install:retry
+      - |
+          if [ ! -f deno.jsonc ]; then
+            echo "No checkout, so JSR cannot be checked; sending the notice directly."
+            deno eval '
+              const env = (key) => Deno.env.get(key) ?? ""
+              let url = env("NTFY_URL")
+              if (url.endsWith("/")) url = url.slice(0, -1)
+              if (!url || !env("NTFY_TOPIC") || !env("NTFY_TOKEN")) {
+                console.log("Warning: NTFY_URL, NTFY_TOPIC or NTFY_TOKEN is not set, so no notification was sent.")
+              } else {
+                try {
+                  const response = await fetch(url + "/" + env("NTFY_TOPIC"), {
+                    method: "POST",
+                    headers: {
+                      authorization: "Bearer " + env("NTFY_TOKEN"),
+                      title: "ts-libs " + env("CI_COMMIT_TAG") + ": not on JSR",
+                    },
+                    body: "The tag build failed before the checkout, so nothing was published.\n" +
+                      env("CI_PIPELINE_URL"),
+                  })
+                  await response.body?.cancel()
+                  if (!response.ok) console.log("Warning: the ntfy notification failed with HTTP " + response.status + ".")
+                } catch (error) {
+                  console.log("Warning: the ntfy notification failed: " + error)
+                }
+              }
+            '
+            exit 1
+          fi
+      - deno task install:retry || echo "The dependency download failed; checking JSR anyway."
       - deno task jsr:published "$${CI_COMMIT_TAG#v}"
