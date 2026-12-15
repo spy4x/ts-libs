@@ -127,9 +127,13 @@ export function exportsFromDocJson(json: DocJson, rootUrl = ``): ExportedName[] 
       if (first === undefined) continue
       // Overloads share a name; the first declaration that has a JSDoc carries the summary.
       const documented = symbol.declarations.find((declaration) => declaration.jsDoc?.doc)
-      const own = symbol.declarations.find((declaration) =>
+      // A deprecated old overload never marks the new form beside it: the export is deprecated by
+      // its own tag only when every documented declaration carries one.
+      const docs = symbol.declarations.filter((declaration) => declaration.jsDoc)
+      const all = docs.every((declaration) =>
         declaration.jsDoc?.tags?.some((tag) => tag.kind === `deprecated`)
       )
+      const own = all ? docs[0] : undefined
       const at = first.location
       const tags = own?.jsDoc?.tags ?? node.module_doc?.tags
       found.push({
