@@ -1,20 +1,22 @@
-// Writes `llms.txt` at the repository root, for an agent working in another
-// repository that uses this library. Run with `deno task llms`.
+// Builds the text of `llms.txt` at the repository root, for an agent working in another
+// repository that uses this library. `deno task release:bump` writes it in the release PR
+// (`buildLlms`); between releases the file lists the last release's exports.
 //
 // `llms.txt` lists what every published entry point exports, one line each, as four fields
 // separated by tabs: name, kind, import specifier and the first sentence of its JSDoc
 // (`exportLine`). Agents in other repositories search it with `grep`, so every line stands alone;
-// the lines that are not exports (the header and the fingerprint) start with `#`. A type named
-// after a function or class whose parameters it describes is left out (`describesParameters`). The names, kinds and
-// JSDoc come from `deno doc --json`; the entry points come from the same `exports` maps
-// `contract.ts` reads. Usage lives in each module's `@module` doc, which `deno doc` and JSR show.
+// the header lines, which are not exports, start with `#`. A type named after a function or class
+// whose parameters it describes is left out (`describesParameters`). The names, kinds and JSDoc
+// come from `deno doc --json`; the entry points come from the same `exports` maps `contract.ts`
+// reads. Usage lives in each module's `@module` doc, which `deno doc` and JSR show.
 //
-// `deno doc` needs `--allow-run`, which the unit tier does not have, so the unit test cannot
-// regenerate `llms.txt`. Instead the file ends with a fingerprint of the entry points' export
-// surface (`surfaceFingerprint`), which the test recomputes with read access alone.
+// Run directly (`deno task llms:check`, part of `deno task check`), it builds the text at the
+// current version and writes nothing: it fails on a blank summary or on a missed search
+// (`SEARCHES`), so a PR finds out before the release does. `deno doc` needs `--allow-run`, which
+// the unit tier does not have, so this check is a task of its own.
 
 import { join, toFileUrl } from "@std/path"
-import { denoDoc, type Entry, loadEntries, reexportedFiles, resolveEntry } from "./contract.ts"
+import { denoDoc, type Entry, loadEntries, resolveEntry } from "./contract.ts"
 
 /** One exported name, as `llms.txt` lists it. */
 export interface ExportedName {
@@ -198,9 +200,6 @@ export function header(version: string): string[] {
   ]
 }
 
-/** Prefix of the last line of `llms.txt`, which carries the surface fingerprint. */
-export const FINGERPRINT_PREFIX = `# export surface: sha256 `
-
 /** True when a summary says nothing: empty, or the name again (case, backticks and stop aside). */
 export function isBlankSummary(summary: string, name: string): boolean {
   const bare = (text: string) => text.replace(/[`.]/g, ``).trim().toLowerCase()
@@ -245,7 +244,7 @@ export function homeEntries(entries: EntryExports[]): Map<string, string> {
  * left out in one entry point (`describesParameters`) is left out in every one. Throws on an
  * export or an entry point whose summary is blank (`isBlankSummary`), naming its file.
  */
-export function renderLlms(entries: EntryExports[], fingerprint: string, version: string): string {
+export function renderLlms(entries: EntryExports[], version: string): string {
   const homes = homeEntries(entries)
   const droppedAt = new Set<string>()
   const dropped = entries.map(({ exports }) => {
@@ -275,45 +274,45 @@ export function renderLlms(entries: EntryExports[], fingerprint: string, version
   if (blank.length > 0) {
     throw new Error(`llms.txt: write a one-sentence JSDoc summary for: ${blank.join(`, `)}`)
   }
-  lines.push(`${FINGERPRINT_PREFIX}${fingerprint}`, ``)
+  lines.push(``)
   return lines.join("\n")
 }
 
-const EXPORT_LINE =
-  /(?:\/\*\*(?:(?!\*\/)[\s\S])*\*\/\s*)?^(?:export\b(?:\s+type)?\s*\{[^}]*\}[^\n]*|export\b[^\n]*)|\/\*\*(?:(?!\*\/)[\s\S])*@(?:deprecated|module)(?:(?!\*\/)[\s\S])*\*\//gm
+/**
+ * Real searches an agent in another repository runs before writing code, each with the entry
+ * point whose module line must answer it. A miss means the agent writes a second copy.
+ */
+export const SEARCHES: [search: string, module: string][] = [
+  ["rate limit", "@spy4x/platform/rate-limit"],
+  ["send email", "@spy4x/email/sender"],
+  ["csrf", "@spy4x/server/http/same-origin"],
+  ["time zone", "@spy4x/time/tz"],
+  ["retry", "@spy4x/integrations"],
+  ["uuid", "@spy4x/platform/universal/uuid"],
+  ["markdown", "@spy4x/platform/universal/markdown"],
+  ["push notification", "@spy4x/integrations/push"],
+  ["idempotency", "@spy4x/server/idempotency"],
+  ["sitemap", "@spy4x/platform/universal/seo"],
+  ["slug", "@spy4x/platform/universal/text"],
+  ["money", "@spy4x/platform/universal/money"],
+  ["cron", "@spy4x/time/cron"],
+  ["webhook", "@spy4x/integrations/webhooks"],
+]
 
 /**
- * The text that defines a file's export surface: every `export` statement (a braced list in full,
- * a declaration as its first line) with the JSDoc block above it, and every other JSDoc block that
- * says `@deprecated`, which is how a module deprecates all its exports. A change to a name, a
- * kind, a summary, a deprecation or a re-export shows here; a change inside a function body does
- * not.
+ * The searches that a case-insensitive `grep` of `text` does not answer: only a hit on the line
+ * that starts with `<module>\tmodule\t` counts.
  */
-export function exportSurface(source: string): string {
-  return (source.match(EXPORT_LINE) ?? []).join("\n")
-}
-
-/**
- * A SHA-256 over the export surface of every entry point and of the files it re-exports from, in
- * a fixed order, plus the entry list. It needs read access only, so the unit test can recompute it.
- * `root` is the repository root.
- */
-export async function surfaceFingerprint(root: string, entries: Entry[]): Promise<string> {
-  const seen = new Set<string>()
-  const parts: string[] = []
-  const visit = async (file: string) => {
-    if (seen.has(file)) return
-    seen.add(file)
-    const source = await Deno.readTextFile(join(root, file))
-    parts.push(`== ${file}\n${exportSurface(source)}`)
-    for (const reexported of reexportedFiles(source, file)) await visit(reexported)
-  }
-  for (const entry of entries) {
-    parts.push(`# ${entry.specifier}`)
-    await visit(await resolveEntry(entry.specifier, root))
-  }
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(parts.join("\n")))
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("")
+export function missedSearches(
+  text: string,
+  searches: [string, string][],
+): [string, string][] {
+  const lines = text.split("\n")
+  return searches.filter(([search, module]) =>
+    !lines.some((line) =>
+      line.startsWith(`${module}\tmodule\t`) && line.toLowerCase().includes(search.toLowerCase())
+    )
+  )
 }
 
 /** The version every package carries, read from the first entry point's `deno.json`. */
@@ -325,7 +324,11 @@ export async function packageVersion(root: string, entries: Entry[]): Promise<st
   return version
 }
 
-async function main() {
+/**
+ * The whole text of `llms.txt` with its header at `version`, from `deno doc` of every entry point
+ * in the working directory's workspace. Throws as `renderLlms` does on a blank summary.
+ */
+export async function buildLlms(version: string): Promise<string> {
   const entries = await loadEntries()
   const rootUrl = `${toFileUrl(Deno.cwd()).href}/`
   const withExports: EntryExports[] = []
@@ -339,11 +342,21 @@ async function main() {
       exports: exportsFromDocJson(json, rootUrl),
     })
   }
-  const fingerprint = await surfaceFingerprint(".", entries)
-  const text = renderLlms(withExports, fingerprint, await packageVersion(".", entries))
-  await Deno.writeTextFile("llms.txt", text)
+  return renderLlms(withExports, version)
+}
+
+async function main() {
+  const text = await buildLlms(await packageVersion(".", await loadEntries()))
+  const missed = missedSearches(text, SEARCHES)
+  if (missed.length > 0) {
+    for (const [search, module] of missed) {
+      const fix = `put the words in the first sentence of its module doc`
+      console.error(`llms.txt: grep -i '${search}' misses the module line of ${module}: ${fix}.`)
+    }
+    Deno.exit(1)
+  }
   const lines = text.split("\n").filter((line) => line !== `` && !line.startsWith(`#`)).length
-  console.log(`wrote llms.txt (${entries.length} entry points, ${lines - entries.length} exports)`)
+  console.log(`llms.txt would build: ${lines} lines, no blank summary, every search found.`)
 }
 
 if (import.meta.main) await main()

@@ -1,7 +1,7 @@
 /**
- * Double opt-in mailing lists: signed confirm and unsubscribe links that keep the address out of
- * the URL, a store port with the replay rule, and the subscribe, confirm and unsubscribe flows. The
- * app keeps its wording, pages and routes.
+ * Double opt-in mailing lists: signed confirm and unsubscribe links (the unsubscribe link keeps
+ * the address out of the URL; the confirm link carries it), a store port with the replay rule, and
+ * the subscribe, confirm and unsubscribe flows. The app keeps its wording, pages and routes.
  *
  * `createSubscriptionCrypto`, `createListSubscriptionCrypto`, `CONFIRM_TTL_MS`, the `SubscriberStore` port, the flows
  * `requestSubscription` (or `queueSubscription` for an outbox), `previewConfirmation`, `confirmSubscription`, `previewUnsubscribe` and
@@ -72,7 +72,8 @@
  * lowercased address, where the app writes its outbox row. The worker that drains the outbox builds
  * the confirm link with `crypto.confirmToken(email)`. A `queue` that throws answers 500.
  *
- * **Links.** A confirm link (version 2) carries the address and its issue time, binds the address as
+ * **Links.** A confirm link (version 2) carries the address, base64url-encoded and readable by
+ * anyone who sees the URL, and its issue time, binds the address as
  * the signed context, and expires after three days. An unsubscribe link (version 2) carries the
  * row's 16-byte keyed `subscriberKey` and binds the address as context, so it costs one store lookup
  * and one HMAC, and the URL holds no address. Both are `@spy4x/platform/signed-payload` tokens. One
@@ -163,21 +164,25 @@
  *
  * **Postgres store.** `SUBSCRIBERS_POSTGRES_SCHEMA` from `@spy4x/server/subscribers/postgres` is the
  * DDL to copy into your migration: `subscribers` (primary key `(list_id, email)`, unique
- * `(list_id, key)`), `subscriber_unsubscribes` (marks, never addresses) and `subscriber_sends` (the
- * send log). `createPostgresSubscriberStore(sql, { listId })` and `createPostgresSendLog(sql, { listId })`
+ * `(list_id, key)`), `subscriber_unsubscribes` (marks, never addresses), `subscriber_sends` (the
+ * send log) and `subscriber_send_locks` (the send locks). An app that migrated before the lock
+ * table existed runs `SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA` as a new migration.
+ * `createPostgresSubscriberStore(sql, { listId })` and `createPostgresSendLog(sql, { listId })`
  * serve one list each, so several lists can share the tables.
  *
  * - `add` and `remove` each run in one transaction that takes `pg_advisory_xact_lock` on the list and
  *   address first, so a replayed confirm link racing an unsubscribe can never bring the address back.
  *   Other addresses do not wait for each other.
  * - When two unsubscribes of one address are recorded, the later time is kept.
- * - `lock` takes a session-scoped `pg_try_advisory_lock` on a connection it reserves with
- *   `sql.reserve()` and gives back on `release`, so two locks never share a session (advisory locks are
- *   re-entrant within one). A crashed holder loses its connection and the lock with it. The send holds
- *   that connection throughout, so the pool needs at least two connections. `lock` never waits for
- *   another holder, but it does wait for a free pool connection.
- * - Advisory locks belong to the whole database, so every key includes `current_schema()`: two apps
- *   in separate schemas of one database, even with the same list id, never block each other.
+ * - `lock` claims the issue's row in `subscriber_send_locks` in one statement, and `release`
+ *   deletes it, so both work behind a transaction-mode pooler such as PgBouncer. The row expires
+ *   after `lockTtlMs` (10 minutes by default; set it above the span of `sendIssue`'s `deadline`),
+ *   by the database's clock, so a crashed holder frees the issue then. `lock` never waits for
+ *   another holder.
+ * - Advisory locks belong to the whole database, so every `add` and `remove` key includes
+ *   `current_schema()`: two apps in separate schemas of one database, even with the same list id,
+ *   never block each other. The send locks are rows of each schema's own table, so they stay apart
+ *   too.
  * - A second address with an existing `key` on the same list throws instead of being stored.
  *
  * **Sending an issue.** `sendIssue` mails one issue to the list, one mail each, and remembers who got
@@ -203,9 +208,14 @@
  *   unsubscribeLink: deps.links.unsubscribe,
  *   sender,
  * }, createFileSendLog({ path: `data/newsletter-log.json` }))
- * // { status: "sent", sent, failed, skipped } | "already-sent" | "in-progress" | "no-subscribers"
+ * // { status: "sent", sent, failed, skipped } | "partial" | "already-sent" | "in-progress" |
+ * // "no-subscribers"
  * ```
  *
+ * - A job with a time limit passes `deadline` (Unix milliseconds): the run stops before the next
+ *   mail once it is reached and answers
+ *   `{ status: "partial", sent, failed, skipped, remaining }` with the issue still open. Re-queue
+ *   the send until it answers `sent`; a rerun mails only the people not yet reached.
  * - The first run records the audience, the marks of everyone on the list then. A rerun after a
  *   partial failure mails only the audience members the log does not list as reached. A subscriber
  *   who joined later never gets an old issue. A run after a clean one answers `already-sent` and mails

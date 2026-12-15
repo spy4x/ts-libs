@@ -27,9 +27,10 @@ import {
 const MAX_DEPTH = 64
 
 /**
- * Read an OFX or QFX file: its transactions (`STMTTRN`), in the statement currency (`CURDEF`), and
- * its closing balance (`LEDGERBAL`). OFX states no opening balance, so a statement without row
- * balances verifies as `"unverifiable"`. A file holding more than one account is refused as
+ * Read an OFX or QFX file: its transactions (`STMTTRN`), in the statement currency (`CURDEF`) or
+ * in the transaction's own `CURRENCY` when it names one, and its closing balance (`LEDGERBAL`).
+ * OFX states no opening balance, so a statement without row balances verifies as
+ * `"unverifiable"`. A file holding more than one account is refused as
  * `"unsupported"`, rather than mixing accounts in one list.
  */
 export function parseOfx(
@@ -70,7 +71,10 @@ export function parseOfx(
   for (const [index, transaction] of transactions.entries()) {
     const line = lines[index] ?? 0
     const date = readIsoDate(leaf(transaction, "DTPOSTED"), true)
-    const amount = readDecimal(leaf(transaction, "TRNAMT"), currency)
+    // `CURRENCY` names the currency `TRNAMT` is in. `ORIGCURRENCY` names only the one it came
+    // from: `TRNAMT` is then already in `CURDEF`.
+    const rowCurrency = leaf(childElement(transaction, "", "CURRENCY"), "CURSYM") || currency
+    const amount = readDecimal(leaf(transaction, "TRNAMT"), rowCurrency)
     if (!date) rowErrors.push({ line, reason: "no valid DTPOSTED date" })
     else if (!amount.ok) rowErrors.push({ line, reason: amount.error })
     else {
@@ -78,7 +82,7 @@ export function parseOfx(
         line,
         date,
         amount: amount.value,
-        currency,
+        currency: rowCurrency,
         payee: leaf(transaction, "NAME") ||
           leaf(childElement(transaction, "", "PAYEE"), "NAME"),
         memo: leaf(transaction, "MEMO"),
