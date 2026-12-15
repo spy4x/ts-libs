@@ -65,6 +65,9 @@ export interface CalDavClientOptions {
    * Where the server is: the bare host (`https://dav.example.com`) or a CalDAV address on it
    * (`https://dav.example.com/dav/cal/`). Its origin is the only one that receives credentials.
    * An `http:` address is refused unless {@link CalDavClientOptions.allowHttp} is `true`.
+   *
+   * An app that takes this address from a user checks it first with `validatePublicUrl` from
+   * `@spy4x/net/url-policy`: the client sends requests to any host, a private or loopback one too.
    */
   serverUrl: string | URL
   /**

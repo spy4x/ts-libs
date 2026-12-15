@@ -216,6 +216,69 @@ describe("PostgresOutboxRepository against a real server", () => {
     })
   })
 
+  it("scheduleRetry leaves a processed row alone, with or without the attempt", async () => {
+    await withOutboxSchema(async (sql) => {
+      await insertRow(sql, ROW_A, "group.created", ROW_A)
+      const repository = new PostgresOutboxRepository(sql)
+      const [claimed] = await repository.claimBatch(10, 5, 60)
+      await repository.markProcessed(claimed.id)
+      const before = await rowStates(sql)
+
+      await repository.scheduleRetry(claimed.id, 3600, "TypeError", claimed.attemptCount)
+      await repository.scheduleRetry(claimed.id, 3600, "TypeError")
+
+      assertEquals(await rowStates(sql), before)
+      assertEquals(before.map((row) => [row.done, row.error]), [[true, null]])
+    })
+  })
+
+  it("scheduleRetry by a stale attempt leaves a row another claim took alone", async () => {
+    await withOutboxSchema(async (sql) => {
+      await insertRow(sql, ROW_A, "group.created", ROW_A)
+      const repository = new PostgresOutboxRepository(sql)
+      // A lease of 0 lets the second claim take the row at once, as after an expired lease.
+      const [stale] = await repository.claimBatch(10, 5, 0)
+      const [current] = await repository.claimBatch(10, 5, 0)
+      assertEquals([stale.attemptCount, current.attemptCount], [1, 2])
+
+      await repository.scheduleRetry(stale.id, 3600, "TypeError", stale.attemptCount)
+      assertEquals(
+        (await rowStates(sql)).map((row) => [row.attempts, row.error, row.hours]),
+        [[2, null, 0]],
+      )
+
+      await repository.scheduleRetry(current.id, 3600, "RangeError", current.attemptCount)
+      assertEquals(
+        (await rowStates(sql)).map((row) => [row.attempts, row.error, row.hours]),
+        [[2, "RangeError", 1]],
+      )
+    })
+  })
+
+  it("a second markProcessed keeps the first outcome and its time", async () => {
+    await withOutboxSchema(async (sql) => {
+      await insertRow(sql, ROW_A, "group.created", ROW_A)
+      await insertRow(sql, ROW_B, "group.renamed", ROW_A)
+      const repository = new PostgresOutboxRepository(sql)
+      await repository.claimBatch(10, 1, 0)
+      assertEquals(await repository.giveUp(ROW_A, "TypeError"), true)
+      await repository.markProcessed(ROW_B)
+      const closedAt = () =>
+        sql<{ id: string; processedAt: Date; error: string | null }[]>`
+          SELECT id, processed_at AS "processedAt", last_error_code AS error
+          FROM outbox_events ORDER BY id
+        `
+      const before = await closedAt()
+      await sql`SELECT pg_sleep(0.01)`
+
+      await repository.markProcessed(ROW_A)
+      await repository.markProcessed(ROW_B)
+
+      assertEquals(await closedAt(), before)
+      assertEquals(before.map((row) => row.error), ["TypeError", null])
+    })
+  })
+
   it("never claims the same row from two connections at once", async () => {
     await withOutboxSchema(async (sql, schema) => {
       await insertRow(sql, ROW_A, "group.created", ROW_A)
@@ -486,6 +549,49 @@ describe("delayed and repeating jobs against a real server", () => {
       `
       assertEquals(count, 2)
     })
+  })
+
+  it("schedules the slot after the one a cron job run now stood in for", async () => {
+    for (const outcome of ["published", "given up"] as const) {
+      await withOutboxSchema(async (sql) => {
+        // Friday morning; the weekly job's slot is Monday 09:00.
+        const now = Date.parse("2026-10-23T05:00:00Z")
+        const id = await scheduleOutboxEvent(
+          sql,
+          { ...NIGHTLY, eventKind: "weekly.report" },
+          { at: new Date("2026-10-26T09:00:00Z") },
+        )
+        // "Run now": the app makes the row due at once and leaves its version alone.
+        await sql`UPDATE outbox_events SET available_at = now() WHERE id = ${id}`
+        const published = outcome === "published"
+        const processor = new OutboxProcessor(
+          new PostgresOutboxRepository(sql),
+          {
+            publish: () => published ? Promise.resolve() : Promise.reject(new TypeError("boom")),
+          },
+          {
+            repeatCron: { "weekly.report": "0 9 * * MON" },
+            repeatAfterGiveUp: true,
+            maxAttempts: 1,
+            now: () => now,
+          },
+        )
+
+        assertEquals(await processor.drainOnce(), {
+          claimed: 1,
+          published: published ? 1 : 0,
+          failed: published ? 0 : 1,
+        })
+
+        const next = await sql<{ at: Date; version: string }[]>`
+          SELECT available_at AS at, aggregate_version::text AS version
+          FROM outbox_events WHERE processed_at IS NULL
+        `
+        assertEquals(next.length, 1, outcome)
+        assertEquals(next[0].at.toISOString(), "2026-11-02T09:00:00.000Z", outcome)
+        assertEquals(next[0].version, String(Date.parse("2026-11-02T09:00:00Z")), outcome)
+      })
+    }
   })
 
   it("writes the next run of a job run early for the slot it was due at, with a later version", async () => {

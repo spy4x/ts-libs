@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/platform",
-  "version": "1.144.0",
+  "version": "1.147.0",
   "exports": {
     ".": "./universal.ts",
     "./api": "./api/mod.ts",
@@ -86,6 +86,7 @@
     "./universal/time": "./universal/time.ts",
     "./universal/time-constants": "./universal/time-constants.ts",
     "./universal/uuid": "./universal/uuid.ts",
+    "./universal/xml": "./universal/xml.ts",
     "./validation/predicates": "./validation/predicates.ts"
   }
 }

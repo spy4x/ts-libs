@@ -34,6 +34,7 @@ import type {
 import {
   applySqliteSchema,
   DEFAULT_MIGRATIONS_TABLE,
+  DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
   DEFAULT_TRANSACTION_STATEMENTS,
   openSqliteDb,
   resolveSqlitePath,
@@ -118,7 +119,7 @@ async function recordingDriverWithRealDb(
   }
 }
 
-Deno.test("openSqliteDb applies foreign_keys and journal_mode before returning", async () => {
+Deno.test("openSqliteDb applies busy_timeout and the checked pragmas on open", async () => {
   const reads: string[] = []
   const answers: Record<string, unknown> = {
     "PRAGMA foreign_keys": 1,
@@ -127,15 +128,22 @@ Deno.test("openSqliteDb applies foreign_keys and journal_mode before returning",
   const { driver, issued } = await recordingDriverWithRealDb(answers, reads)
   const db = await openSqliteDb({ createDriver: () => driver, path: ":memory:" })
 
-  // The `exec` calls, in order: enforcement first, then the journal mode.
-  assertEquals(issued, ["PRAGMA foreign_keys = ON", "PRAGMA journal_mode = WAL"])
-  // Each is read back before the next statement, so a pragma the engine ignored fails the
-  // open rather than leaving a connection whose declared constraints are not enforced.
+  // The `exec` calls, in order: the lock wait, enforcement, then the journal mode.
+  assertEquals(issued, [
+    "PRAGMA busy_timeout = 5000",
+    "PRAGMA foreign_keys = ON",
+    "PRAGMA journal_mode = WAL",
+  ])
+  // The two that can fail to take are read back before the next statement, so a pragma the
+  // engine ignored fails the open rather than leaving a connection whose declared
+  // constraints are not enforced.
   assertEquals(reads, ["PRAGMA foreign_keys", "PRAGMA journal_mode"])
+  // The engine answers this read, so the default really took.
+  assertEquals(await db.pragma("busy_timeout"), DEFAULT_SQLITE_BUSY_TIMEOUT_MS)
   await db.close()
 })
 
-Deno.test("openSqliteDb skips both pragmas when they are opted out", async () => {
+Deno.test("openSqliteDb skips both optional pragmas when they are opted out", async () => {
   const { driver, issued } = await recordingDriverWithRealDb()
   const db = await openSqliteDb({
     createDriver: () => driver,
@@ -144,8 +152,44 @@ Deno.test("openSqliteDb skips both pragmas when they are opted out", async () =>
     writeAheadLog: false,
   })
 
-  assertEquals(issued, [])
+  assertEquals(issued, ["PRAGMA busy_timeout = 5000"])
   await db.close()
+})
+
+Deno.test("openSqliteDb applies the busyTimeoutMs it is given, 0 included", async () => {
+  for (const busyTimeoutMs of [0, 250]) {
+    const { driver, issued } = await recordingDriverWithRealDb()
+    const db = await openSqliteDb({
+      createDriver: () => driver,
+      path: ":memory:",
+      foreignKeys: false,
+      writeAheadLog: false,
+      busyTimeoutMs,
+    })
+    assertEquals(issued, [`PRAGMA busy_timeout = ${busyTimeoutMs}`])
+    assertEquals(await db.pragma("busy_timeout"), busyTimeoutMs)
+    await db.close()
+  }
+})
+
+Deno.test("openSqliteDb rejects a busyTimeoutMs that is negative or fractional", async () => {
+  for (const busyTimeoutMs of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    let opened = false
+    await assertRejects(
+      () =>
+        openSqliteDb({
+          createDriver: () => {
+            opened = true
+            throw new Error("the driver must not open")
+          },
+          path: ":memory:",
+          busyTimeoutMs,
+        }),
+      RangeError,
+      "busyTimeoutMs must be a whole number of 0 or more",
+    )
+    assertEquals(opened, false)
+  }
 })
 
 Deno.test("openSqliteDb turns on foreign key enforcement on the engine", async () => {
@@ -174,7 +218,11 @@ Deno.test("openSqliteDb fails when the engine does not enable WAL", async () => 
     Error,
     "SQLite did not enable WAL, journal_mode is delete",
   )
-  assertEquals(issued, ["PRAGMA foreign_keys = ON", "PRAGMA journal_mode = WAL"])
+  assertEquals(issued, [
+    "PRAGMA busy_timeout = 5000",
+    "PRAGMA foreign_keys = ON",
+    "PRAGMA journal_mode = WAL",
+  ])
   assertEquals(closed, true)
 })
 

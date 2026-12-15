@@ -163,8 +163,15 @@ export interface PaymentEvent {
 /** A verified webhook delivery, in provider-neutral terms. Narrow it on `type`. */
 export type BillingEvent = SubscriptionEvent | PaymentEvent
 
-/** Why a delivery was refused: the signature check's reasons, or a payload it cannot read. */
-export type BillingEventRejectReason = WebhookRejectReason | "malformed_payload"
+/**
+ * Why a delivery was refused: the signature check's reasons, a payload it cannot read
+ * (`malformed_payload`), or an event from a webhook endpoint on an API release the adapter does
+ * not read (`unsupported_api_version`).
+ */
+export type BillingEventRejectReason =
+  | WebhookRejectReason
+  | "malformed_payload"
+  | "unsupported_api_version"
 
 /**
  * Result of {@link BillingProvider.parseEvent}. `event: null` is a verified delivery of a type this
@@ -247,9 +254,17 @@ export interface LastPaymentRequest {
   subscriptionId: string
 }
 
+/** What {@link BillingProvider.readFirstPayment} needs. */
+export interface FirstPaymentRequest {
+  /** The provider's customer ID, from a {@link Subscription} or {@link Payment}. */
+  customerId: string
+}
+
 /**
- * The newest payment that moved money for a subscription, read from the provider when asked rather
- * than from an event, so it shows refunds made anywhere, the provider's dashboard included.
+ * A payment that moved money, read from the provider when asked rather than from an event, so it
+ * shows refunds and disputes made anywhere, the provider's dashboard included. The newest one of a
+ * subscription comes from {@link BillingProvider.readLastPayment}, the first one of a customer from
+ * {@link BillingProvider.readFirstPayment}.
  */
 export interface PaidPayment {
   /**
@@ -271,6 +286,62 @@ export interface PaidPayment {
   amountRefunded: number
   /** `true` when the whole {@link amount} has been refunded, so nothing is left to refund. */
   refunded: boolean
+  /**
+   * `true` when the customer disputed the payment with their bank (a chargeback), whatever the
+   * dispute's outcome; `false` when no dispute was opened. Optional so that an app's existing
+   * doubles of this type still compile; the Stripe adapter always sets it.
+   */
+  disputed?: boolean
+  /**
+   * The provider's fingerprint of the card that paid: one direct card number gives one value
+   * across all customers of a provider account, so two accounts that share a fingerprint paid with
+   * the same card. Wallet payments (Apple Pay, Google Pay) may carry the tokenized number's
+   * fingerprint instead of the physical card's, so one physical card can show more than one value:
+   * a match is evidence of the same card, while no match proves nothing. `null` when the payment
+   * was not by card or the provider gives none. Optional so that an app's existing doubles of this
+   * type still compile; the Stripe adapter always sets it.
+   */
+  cardFingerprint?: string | null
+}
+
+/** What {@link BillingProvider.creditBalance} needs to give a customer account credit. */
+export interface CreditBalanceRequest {
+  /** The provider's customer ID, from a {@link Subscription} or {@link Payment}. */
+  customerId: string
+  /**
+   * The credit, a positive whole number in the provider's unit for {@link currency}, the unit
+   * {@link PaidPayment.amount} uses (see {@link Payment.decimals}). Zero, a negative or fractional
+   * number, or one past `Number.MAX_SAFE_INTEGER` is refused as `invalid_request`.
+   */
+  amount: number
+  /**
+   * ISO 4217 code, three letters in either case: `"EUR"`. Stripe keeps one balance currency per
+   * customer and refuses a credit in another once the customer has one.
+   */
+  currency: string
+  /** Shown to the customer next to the credit. At most 350 characters. */
+  description?: string
+  /**
+   * Required. Makes a retried call safe: the provider grants the credit once and answers a retry
+   * with the same transaction, as long as the retry comes within the provider's key window (24
+   * hours on Stripe). Make one key per intended credit, such as the reward it pays.
+   */
+  idempotencyKey: string
+}
+
+/** Credit the provider added to a customer's balance; the customer's next invoices use it first. */
+export interface BalanceCredit {
+  /** The provider's balance transaction ID. */
+  id: string
+  /**
+   * The credit, a positive integer in units of 10^-{@link decimals}, as it was requested. Stripe
+   * itself writes a credit as a negative amount; the sign is turned here.
+   */
+  amount: number
+  /** ISO 4217 code, upper case: `"EUR"`. */
+  currency: string
+  /** How many decimals {@link amount} carries; see {@link Payment.decimals}. */
+  decimals: number
 }
 
 /** What {@link BillingProvider.refundPayment} needs to refund a payment in full. */
@@ -420,6 +491,19 @@ export interface BillingProvider {
   readLastPayment?(
     request: LastPaymentRequest,
   ): Promise<Result<PaidPayment | null, BillingError>>
+  /**
+   * Reads a customer's first payment that moved money, across all their invoices, with its refund
+   * state, dispute and card. The answer is `null` when the customer has no such payment yet.
+   * Optional, like {@link readLastPayment}.
+   */
+  readFirstPayment?(
+    request: FirstPaymentRequest,
+  ): Promise<Result<PaidPayment | null, BillingError>>
+  /**
+   * Adds credit to a customer's balance, which the customer's next invoices use before anything is
+   * charged. Optional, like {@link readLastPayment}.
+   */
+  creditBalance?(request: CreditBalanceRequest): Promise<Result<BalanceCredit, BillingError>>
   /**
    * Refunds a payment in full, to where it came from: the whole amount not refunded yet. The
    * subscription keeps running. Optional, like {@link readLastPayment}.
