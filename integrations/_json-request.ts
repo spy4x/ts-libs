@@ -125,7 +125,9 @@ export const redactSecret = (text: string, secret: string, marker: string = REDA
   return text.replace(new RegExp(forms.map(formPattern).join("|"), "g"), () => marker)
 }
 
-/** `form` as a literal pattern whose `%XX` escapes match in either case; its letters keep theirs. */
+/**
+ * `form` as a literal pattern whose `%XX` escapes match in either case; its letters keep theirs.
+ */
 const formPattern = (form: string): string =>
   form.split(/(%[0-9A-F]{2})/).map((part, index) =>
     index % 2 === 1
