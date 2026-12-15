@@ -243,6 +243,12 @@ describe("parseQif", () => {
     expect(statement.datePatterns).toBeUndefined()
   })
 
+  it("reports no date patterns when no pattern fits a date", () => {
+    const statement = parseQif("!Type:Bank\nDsoon\nT-1.00\n^\n", { currency: "GBP" })
+    expect(statement.rowErrors).toEqual([{ line: 2, reason: `date "soon" is not MM/DD/YYYY` }])
+    expect(statement.datePatterns).toBeUndefined()
+  })
+
   it("reports no date patterns when the caller names one", () => {
     const statement = parseQif(earlyMarch, { currency: "GBP", datePattern: "DD/MM/YYYY" })
     expect(statement.rows.map((row) => row.date)).toEqual(["2026-03-05", "2026-03-07"])
