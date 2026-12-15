@@ -60,12 +60,11 @@
  *   any request. Redirects are followed by hand: on the same origin up to `maxRedirects` (default 5),
  *   to another origin never, failing with `CrossOriginRedirect` and the target in `error.target`.
  * - **No blind writes.** `createObject` sends `If-None-Match: *` and names the object with a UUID,
- *   never the UID. `updateObject` and `deleteObject` need the etag, and
- *   without one are refused with `InvalidArgument` before any request. The etag must be one quoted
- *   entity tag: `*` or a list would match any version, so both are refused, and a server etag of
- *   that kind reads as `null`. A weak etag (`W/"abc"`, as a compressing proxy rewrites it) is sent
- *   without its `W/`, since `If-Match` compares strongly and would never match it. A stale etag
- *   fails with
+ *   never the UID. `updateObject` and `deleteObject` need the etag, and without one are refused
+ *   with `InvalidArgument` before any request. The etag must be one quoted entity tag: `*` or a
+ *   list would match any version, so both are refused, and a server etag of that kind reads as
+ *   `null`. A weak etag (`W/"abc"`, as a compressing proxy rewrites it) is sent without its
+ *   `W/`, since `If-Match` compares strongly and would never match it. A stale etag fails with
  *   `Conflict`, a code no other failure uses; a UID clash fails with `UidConflict`.
  * - **Failures are not empty lists.** A missing calendar is `NotFound`, never `[]`. Stalwart
  *   answers a `calendar-query` on an empty calendar, and on a calendar that does not exist, with 207

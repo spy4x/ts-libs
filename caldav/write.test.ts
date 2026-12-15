@@ -556,6 +556,32 @@ describe("a writer that does not check anything itself", () => {
     expect(transport.classify(error)).toEqual({ kind: "unreachable" })
   })
 
+  it("reports version on a refused update whose follow-up read is refused", async () => {
+    const refused = {
+      success: false as const,
+      output: null,
+      error: { code: CalDavErrorCode.Conflict, message: "scripted" },
+    }
+    const { transport } = scriptedWriter(
+      {
+        updateObject: () => Promise.resolve(refused),
+        getObject: () =>
+          Promise.resolve({
+            success: false as const,
+            output: null,
+            error: { code: CalDavErrorCode.Forbidden, message: "read", condition: "x" },
+          }),
+      },
+      undefined,
+      `"1"`,
+    )
+    const error = await transport.send(
+      { kind: "update", entityId: "e1", payload: "x", baseVersion: 1 },
+      "k",
+    ).catch((caught) => caught)
+    expect(transport.classify(error)).toEqual({ kind: "version" })
+  })
+
   it("does not read the object back after an update refused for another reason", async () => {
     const { transport } = scriptedWriter(
       {

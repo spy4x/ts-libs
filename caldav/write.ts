@@ -62,8 +62,8 @@
  * A repeat of an update after a lost answer meets the etag its own first try gave the object, so
  * the server answers 412. The object is read then: when it holds the same content lines as the
  * text being sent, the update is done and nothing is written again. Other text (another device's
- * edit), a copy that cannot be read, or no object at all is `version`, as before; a read that fails
- * otherwise leaves the update queued as `unreachable`.
+ * edit), a copy that cannot be read, no object at all, or a refused read is `version`, as before;
+ * a read that does not get through (a lost connection, a timeout, a 5xx) leaves it `unreachable`.
  *
  * An update or delete whose `etagOf` gives no etag sends nothing and answers `version`: the queue then
  * fetches the server's copy and the person chooses, so a change made on another device is never
@@ -118,7 +118,7 @@
  * | a delete with `ownCreates` and no etag: the object is anything else                 | `version`, nothing deleted                     |
  *
  * A 412 on an update is `version` only after the read described above: an object with the same
- * content lines settles the update, and a read that fails (not 404 or 410) is `unreachable`.
+ * content lines settles the update, and a read that does not get through is `unreachable`.
  *
  * A 403 that names no condition does not say who refused. Stalwart 0.16 answers one, with no body
  * and no header but `Date`, to a write into a calendar shared read-only; a proxy or a single sign-on
@@ -530,9 +530,11 @@ export function createCalDavWriteTransport<P, S>(
             if (sameLines(existing.output.data, ics)) {
               return options.toEntity(existing.output, command.entityId)
             }
-          } else if (existing.error.code !== CalDavErrorCode.NotFound) {
-            // The answer is unknown, not a refusal: try again later.
-            throw new CalDavWriteError(classifyCalDavError(existing.error), existing.error)
+          } else {
+            // A read that did not get through says nothing: try again later. A refused read, or
+            // no object, leaves the 412 as it is.
+            const failure = classifyCalDavError(existing.error)
+            if (failure.kind === "unreachable") throw new CalDavWriteError(failure, existing.error)
           }
         }
         throw await refused(updated.error, url)
