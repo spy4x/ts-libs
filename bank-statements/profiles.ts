@@ -13,7 +13,8 @@ import {
   NEGATIVE_STYLES,
 } from "@spy4x/platform/universal/money-core"
 import { uuidV7 } from "@spy4x/platform/universal/uuid"
-import { detectDatePatterns } from "@spy4x/time/date"
+import { type DatePattern, detectDatePatterns } from "@spy4x/time/date"
+import { differentReadings } from "./date-readings.ts"
 import { HEADER_WORDS } from "./header-words.ts"
 import { csvRecords, foldHeader, type StatementProfile } from "./profile.ts"
 import { quote } from "./statement.ts"
@@ -147,11 +148,27 @@ const GUESS_LINES = 60
  * reference and balance columns are never the amount. `currency` is the
  * account's, used when no column holds currency codes; `encoding` is set to `"utf-8"`, since the
  * text is already decoded. `null` when no header, date column or amount column is found.
+ *
+ * The date pattern is the first that fits every date. When a file's days are all 12 or lower,
+ * several patterns fit and read the dates differently; use {@link guessProfileAndDates} to learn
+ * that.
  */
-export function guessProfile(
+export function guessProfile(text: string, currency: string): StatementProfile | null {
+  return guessProfileAndDates(text, currency)?.profile ?? null
+}
+
+/**
+ * {@link guessProfile}, and the date patterns it could not choose between. `datePatterns` is set
+ * only when two or more patterns fit every date of the date column but read them differently, as
+ * in a file whose days are all 12 or lower (`03/05/2026` is 3 May or 5 March). Like the profile, it
+ * is judged from the first 60 lines only. It lists one pattern for each different reading, the
+ * profile's own `date.pattern` first. An app asks the person which is right, then sets
+ * `profile.date.pattern` to that pattern before reading the file.
+ */
+export function guessProfileAndDates(
   text: string,
   currency: string,
-): StatementProfile | null {
+): { profile: StatementProfile; datePatterns?: DatePattern[] } | null {
   if (!isCurrencyCode(currency)) {
     throw new RangeError(`unknown currency ${quote(currency)}`)
   }
@@ -210,6 +227,7 @@ export function guessProfile(
     cells(column).every((cell) => isCurrencyCode(cell))
   )
 
+  const datePatterns = detectDatePatterns(cells(dateColumn))
   const profile: StatementProfile = {
     id: uuidV7(),
     name: "Guessed profile",
@@ -218,7 +236,7 @@ export function guessProfile(
     headerLine: lines[headerIndex].line,
     date: {
       column: dateColumn,
-      pattern: detectDatePatterns(cells(dateColumn))[0],
+      pattern: datePatterns[0],
     },
     amount,
     numberFormat,
@@ -233,5 +251,6 @@ export function guessProfile(
   for (const key of ["payee", "description", "reference", "balance"] as const) {
     if (profile[key] === undefined) delete profile[key]
   }
-  return profile
+  const rivals = differentReadings(cells(dateColumn), datePatterns)
+  return rivals.length > 1 ? { profile, datePatterns: rivals } : { profile }
 }

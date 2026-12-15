@@ -16,6 +16,16 @@ export type CacheErrorReporter = (operation: CacheOperation, error: unknown) => 
 /** How long an untrusted cache waits before the next attempt to clear itself. */
 export const DEFAULT_CACHE_RECOVERY_MS = 5_000
 
+/** What {@link failOpen} needs: where failures go, and optionally when to retry and the clock. */
+export interface FailOpenOptions {
+  /** Called for every failure, with the operation that failed. It must not throw. */
+  onError: CacheErrorReporter
+  /** Minimum time between two attempts to clear an untrusted cache. Default: 5 000 ms. */
+  retryMs?: number
+  /** The clock in milliseconds; inject it in a test. Default: `Date.now`. */
+  now?: () => number
+}
+
 /**
  * Wraps `storage` so an outage of the cache server never fails a request: while it is down every
  * read is a miss (the database answers) and every write is skipped.
@@ -39,6 +49,13 @@ export const DEFAULT_CACHE_RECOVERY_MS = 5_000
  * and does not change the trust state.
  *
  * @param storage The real storage.
+ * @param options What to do on a failure, and when to retry; see {@link FailOpenOptions}.
+ */
+export function failOpen(storage: ICacheStorage, options: FailOpenOptions): ICacheStorage
+/**
+ * @deprecated Use `failOpen(storage, { onError, retryMs, now })`; 2.0 removes this form.
+ *
+ * @param storage The real storage.
  * @param onError Called for every failure, with the operation that failed. It must not throw.
  * @param retryMs Minimum time between two attempts to clear an untrusted cache.
  * @param now The clock in milliseconds; inject it in a test.
@@ -46,9 +63,19 @@ export const DEFAULT_CACHE_RECOVERY_MS = 5_000
 export function failOpen(
   storage: ICacheStorage,
   onError: CacheErrorReporter,
-  retryMs: number = DEFAULT_CACHE_RECOVERY_MS,
-  now: () => number = Date.now,
+  retryMs?: number,
+  now?: () => number,
+): ICacheStorage
+export function failOpen(
+  storage: ICacheStorage,
+  onErrorOrOptions: CacheErrorReporter | FailOpenOptions,
+  positionalRetryMs?: number,
+  positionalNow?: () => number,
 ): ICacheStorage {
+  const { onError, retryMs = DEFAULT_CACHE_RECOVERY_MS, now = Date.now } =
+    typeof onErrorOrOptions === "function"
+      ? { onError: onErrorOrOptions, retryMs: positionalRetryMs, now: positionalNow }
+      : onErrorOrOptions
   let trusted = false
   let nextAttemptAt = 0
   let recovery: Promise<void> | null = null
