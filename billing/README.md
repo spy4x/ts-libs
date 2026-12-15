@@ -40,11 +40,17 @@ declare const billing: Required<BillingProvider> // from createStripeBilling
 declare const friend: string, referrer: string, rewardId: string
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000
-const first = await billing.readFirstPayment({ customerId: friend })
-const payment = first.ok ? first.value : null
+const [friendFirst, referrerFirst] = await Promise.all([
+  billing.readFirstPayment({ customerId: friend }),
+  billing.readFirstPayment({ customerId: referrer }),
+])
+const payment = friendFirst.ok ? friendFirst.value : null
+const referrerCard = referrerFirst.ok ? referrerFirst.value?.cardFingerprint ?? null : null
+const sameCard = payment !== null && payment.cardFingerprint !== null &&
+  payment.cardFingerprint === referrerCard
 if (
-  payment !== null && !payment.disputed && payment.amountRefunded === 0 &&
-  Date.now() - payment.paidAt.getTime() > THIRTY_DAYS_MS
+  payment !== null && referrerFirst.ok && !payment.disputed && payment.amountRefunded === 0 &&
+  !sameCard && Date.now() - payment.paidAt.getTime() > THIRTY_DAYS_MS
 ) {
   await billing.creditBalance({
     customerId: referrer,
