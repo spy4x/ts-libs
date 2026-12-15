@@ -185,6 +185,14 @@ describe(`packageDifferences`, () => {
     expect(differences[2]).toContain(`time: githubRepository`)
   })
 
+  it(`names a repository with the right owner but another name`, () => {
+    const live = { ...TIME, githubRepository: { owner: `spy4x`, name: `other` } }
+    const differences = packageDifferences(`time`, TIME, REPOSITORY, live)
+    expect(differences).toEqual([
+      `time: githubRepository is spy4x/other, the file has spy4x/ts-libs`,
+    ])
+  })
+
   it(`treats a runtime marked false on JSR as different from one the file leaves out`, () => {
     const live = {
       description: `Time zones.`,

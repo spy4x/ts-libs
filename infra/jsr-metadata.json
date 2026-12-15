@@ -1,5 +1,5 @@
 {
-  "$comment": "Applied to JSR by `deno task jsr:metadata` (infra/scripts/jsr-metadata.ts) in every tag build, which then fails when JSR still differs (`-- --check`). Runtime flags only claim what CI backs: `deno` everywhere; `node` and `bun` for each package not in `RUNTIME_DENO_ONLY` of infra/scripts/test-runtimes.ts (a test keeps the two in step); `browser` for the packages with entry points that run in a browser. See CONTRIBUTING.md 'Maintaining'.",
+  "$comment": "Applied to JSR by `deno task jsr:metadata` (infra/scripts/jsr-metadata.ts) in every tag build, which then fails when JSR still differs (`-- --check`). Runtime flags: `deno` everywhere; `node` and `bun` for each package not in `RUNTIME_DENO_ONLY` of infra/scripts/test-runtimes.ts, the list CI's Node and Bun run follows (a test keeps the two in step); `browser` for the packages whose README 'Runs on' line names a browser, which no CI step tests. See CONTRIBUTING.md 'Maintaining'.",
   "repository": {
     "owner": "spy4x",
     "name": "ts-libs"
@@ -30,8 +30,7 @@
     "email": {
       "description": "SMTP sending, address parsing, an HTML mail wrapper, and a DKIM signature checker for incoming mail.",
       "runtimeCompat": {
-        "deno": true,
-        "browser": true
+        "deno": true
       }
     },
     "integrations": {
