@@ -4,7 +4,7 @@
  * @module
  */
 
-import { parseXml, type XmlElement, XmlErrorCode } from "@spy4x/caldav/xml"
+import { parseXml, type XmlElement, XmlErrorCode } from "@spy4x/platform/universal/xml"
 import { isCurrencyCode, parseAmount } from "@spy4x/platform/universal/money-core"
 import { err, type Result } from "@spy4x/platform/universal/result"
 import { type DatePattern, parseDateWithPattern } from "@spy4x/time/date"
@@ -201,7 +201,10 @@ export function readDecimal(
   return read.ok ? read : err(`amount ${quote(text)} is not a number`)
 }
 
-/** `text` parsed by `@spy4x/caldav/xml`, which refuses a DTD; a refusal is a {@link StatementError}. */
+/**
+ * `text` parsed by `@spy4x/platform/universal/xml`, which refuses a DTD; a refusal is a
+ * {@link StatementError}.
+ */
 export function readXml(
   text: string,
   maxBytes = DEFAULT_MAX_BYTES,
