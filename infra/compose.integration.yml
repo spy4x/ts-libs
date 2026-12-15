@@ -25,13 +25,14 @@
 #    string is meant to be unmistakable if it ever shows up in a log or a bug
 #    report.
 #
-# Images are pinned to an exact version tag, never `latest`, for the same reason the
-# import map pins every dependency: a silent upgrade turns a green suite red with no
-# commit to blame.
+# Images are pinned to an exact version tag and digest, never `latest`, for the same reason
+# the import map pins every dependency: a silent upgrade turns a green suite red with no
+# commit to blame. Each digest is the one `.woodpecker.yml` pins, so a local run and CI
+# start the same image (#1239).
 
 services:
   postgres:
-    image: postgres:18.6-alpine
+    image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
     environment:
       POSTGRES_USER: integration-test-only
       POSTGRES_PASSWORD: integration-test-only
@@ -56,7 +57,7 @@ services:
   # 2026-09-25 `quay.io/minio/minio` started answering 401 too, which failed the
   # v1.3.0 tag build. Same binary, same `minio server` command and env names.
   minio:
-    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
     command: server /data --address :9000 --console-address :9001
     environment:
       MINIO_ROOT_USER: integration-test-only
@@ -78,7 +79,7 @@ services:
   # integration test against it must pass `requireTls: false` explicitly.
   # Messages are kept in memory: no volume, nothing survives a restart.
   mailpit:
-    image: axllent/mailpit:v1.31.2
+    image: axllent/mailpit:v1.31.2@sha256:74d609a42ec279aa63c6b4622a6fa9b5408d1ad5b1d76a1c4be40a265ce0863d
     environment:
       MP_SMTP_AUTH_ACCEPT_ANY: "true"
       MP_SMTP_AUTH_ALLOW_INSECURE: "true"
@@ -97,7 +98,7 @@ services:
   # loopback only, like the others. `redis-auth` below covers the password path.
   # No volume: throw-away keys, nothing survives a restart.
   redis:
-    image: redis:8.10.2-alpine
+    image: redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b
     ports:
       - "127.0.0.1::6379"
     healthcheck:
@@ -113,7 +114,7 @@ services:
   # flag and leaves the password-free instance every other test uses untouched.
   # The password is the repository's one throw-away credential.
   redis-auth:
-    image: redis:8.10.2-alpine
+    image: redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b
     command: ["redis-server", "--requirepass", "integration-test-only"]
     ports:
       - "127.0.0.1::6379"
@@ -129,7 +130,7 @@ services:
   # run picks a fresh username. No volume: throw-away calendars.
   # `pids_limit` and `mem_limit` cap a runaway server; the older services predate the rule.
   radicale:
-    image: tomsquest/docker-radicale:3.8.3.0
+    image: tomsquest/docker-radicale:3.8.3.0@sha256:a3b1b452f4bc3d1aee43015b85bc2d9ee5de0ff7e96d5d2b47f1d889aa682409
     ports:
       - "127.0.0.1::5232"
     pids_limit: 500
@@ -150,7 +151,7 @@ services:
   # instead of holding up the start for a minute; the tests need no web admin.
   # `$$` is compose's escape for a literal `$` in the script.
   stalwart:
-    image: stalwartlabs/stalwart:v0.16.25
+    image: stalwartlabs/stalwart:v0.16.25@sha256:74e5a7d55303ba525d939c6bf97ed4e010df7521f52d80afc22a815b66bd53f3
     entrypoint: ["sh", "-c"]
     command:
       - |

@@ -1,9 +1,9 @@
-# ts-libs 1.145.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.146.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.145.0 after the package>, e.g. jsr:@spy4x/net@1.145.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.146.0 after the package>, e.g. jsr:@spy4x/net@1.146.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -85,7 +85,7 @@ parsePdfStatement	function	@spy4x/bank-statements/pdf	Read the lines of a PDF st
 BillingError	interface	@spy4x/billing	A failed request, safe to log: it never carries the secret key.
 BillingErrorCode	type	@spy4x/billing	Why a request to the provider failed.
 BillingEvent	type	@spy4x/billing	A verified webhook delivery, in provider-neutral terms.
-BillingEventRejectReason	type	@spy4x/billing	Why a delivery was refused: the signature check's reasons, or a payload it cannot read.
+BillingEventRejectReason	type	@spy4x/billing	Why a delivery was refused: the signature check's reasons, a payload it cannot read (`malformed_payload`), or an event from a webhook endpoint on an API release the adapter does not read (`unsupported_api_version`).
 BillingEventType	enum	@spy4x/billing	What happened, as the discriminant of BillingEvent.
 BillingPeriod	enum	@spy4x/billing	How often a price bills.
 BillingProvider	interface	@spy4x/billing	One payment provider behind one interface.
@@ -1903,7 +1903,6 @@ createSameOriginCheck	function	@spy4x/server/http/same-origin	Build the mutation
 createSameOriginMutationGuard	function	@spy4x/server/http/same-origin	Build a Hono middleware that refuses cross-site mutations.
 createSameOriginUpgradeGuard	function	@spy4x/server/http/same-origin	Build a Hono middleware that refuses a WebSocket upgrade from another site.
 @spy4x/server/http/security-headers	module	@spy4x/server/http/security-headers	Security headers for a same-origin single-page app: a Content-Security-Policy that allows only the app's own origin, framing denied, no referrer, no content sniffing.
-CrossOriginResourcePolicy	type	@spy4x/server/http/security-headers	A value of the `Cross-Origin-Resource-Policy` header.
 ExtraSources	type	@spy4x/server/http/security-headers	CSP directives a consumer may widen.
 inlineBlockHashes	function	@spy4x/server/http/security-headers	The base64 SHA-256 CSP source of each inline `<script>` or `<style>` block in `html`.
 nginxAddHeaders	function	@spy4x/server/http/security-headers	Renders headers as nginx configuration for an `include` file: one `add_header <name> "<value>" always;` line each, every line ended by a newline, so nginx sends them with error pages too.
@@ -2695,4 +2694,4 @@ firstIssueMessage	function	@spy4x/validation/validate	First issue message in a v
 isArkErrors	function	@spy4x/validation/validate	Whether a value is an arktype rejection, without relying on `instanceof`.
 toValidationError	function	@spy4x/validation/validate	Build a ValidationError from arktype's issues.
 validate	function	@spy4x/validation/validate	Parse `value` with an arktype schema exactly once.
-# export surface: sha256 bb8e5561238d64b00a14c6660e17fddbbeab2db3060126dd3ab8049299e3dc47
+# export surface: sha256 524813050e6f1eca28a9abe0e635f857e85341f1e7feef7ee39ef8746e277962
