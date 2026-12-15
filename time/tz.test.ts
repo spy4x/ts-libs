@@ -976,7 +976,7 @@ function intlZoneName(locale: string, tz: string, at: Date): string {
 /**
  * A zone whose Russian name, in this runtime's ICU data, is only its city, or `undefined` when
  * there is none. Which zones these are differs between ICU builds: Deno names
- * `Antarctica/Troll` `Troll`, Node 26 `Тролль`, and Bun has none, so the test looks one up.
+ * `Antarctica/Troll` `Troll`, Node 26 `Тролль` and has no such zone, so the test looks one up.
  */
 function cityNamedZone(at: Date): string | undefined {
   const found = Intl.supportedValuesOf("timeZone")
