@@ -247,6 +247,47 @@ describe("guessProfile", () => {
     expect(verifyStatement(parseWithProfile(source, guess))).toEqual({ status: "verified" })
   })
 
+  const rows = (header: string, ...lines: string[]) => [header, ...lines].join("\n") + "\n"
+
+  it("takes the amount column, never a numeric reference column left of it", () => {
+    const source = rows(
+      "Date,Reference,Description,Amount",
+      "2026-01-15,100234,Coffee,-4.50",
+      "2026-01-16,100235,Tea,-3.20",
+      "2026-01-17,100236,Salary,1500.00",
+    )
+    const guess = guessProfile(source, "EUR")!
+    expect(guess.amount).toEqual({ column: 3 })
+    expect(guess.reference).toBe(1)
+  })
+
+  it("never takes the reference column as the amount, even with no amount header", () => {
+    const source = rows(
+      "Date,Ref,Description,Value",
+      "2026-01-15,100234,Coffee,-4.50",
+      "2026-01-16,100235,Tea,-3.20",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
+  })
+
+  it("prefers the column named amount over a numeric column left of it", () => {
+    const source = rows(
+      "Date,Cheque No,Description,Amount",
+      "2026-01-15,100234,Coffee,-4.50",
+      "2026-01-16,100235,Tea,-3.20",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
+  })
+
+  it("takes the first numeric column when no column is named amount", () => {
+    const source = rows(
+      "Date,Description,Value",
+      "2026-01-15,Coffee,-4.50",
+      "2026-01-16,Tea,-3.20",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 2 })
+  })
+
   it("returns null for text with no date column", () => {
     expect(guessProfile("Name,Age\nAnna,30\nBen,41\n", "EUR")).toBeNull()
   })
