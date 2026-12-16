@@ -10,7 +10,12 @@ import { describeFileSystemContract } from "./fs-contract.test.ts"
 
 describeFileSystemContract("denoFileSystem", async () => {
   const root = await createScratchFolder("it_deno_fs")
-  return { fs: denoFileSystem, root, close: () => removeScratchFolder(root) }
+  return {
+    fs: denoFileSystem,
+    root,
+    modeOf: permissionBits,
+    close: () => removeScratchFolder(root),
+  }
 })
 
 /** The permission bits of `path`; fails where the platform has none, instead of passing unseen. */

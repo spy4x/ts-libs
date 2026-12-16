@@ -28,6 +28,8 @@ export interface FileSystemFixture {
   fs: FileSystemPort
   /** Absolute path of an existing, empty folder that belongs to this case alone. */
   root: string
+  /** The permission bits (`& 0o777`) of `path`, `undefined` when unknown. */
+  modeOf(path: string): Promise<number | undefined>
   close(): Promise<void>
 }
 
@@ -37,11 +39,11 @@ export type OpenFileSystem = () => Promise<FileSystemFixture>
 /** Runs `body` on a fresh fixture and closes it, whether the body passed or not. */
 async function withFixture(
   open: OpenFileSystem,
-  body: (fs: FileSystemPort, root: string) => Promise<void>,
+  body: (fs: FileSystemPort, root: string, modeOf: FileSystemFixture["modeOf"]) => Promise<void>,
 ): Promise<void> {
   const fixture = await open()
   try {
-    await body(fixture.fs, fixture.root)
+    await body(fixture.fs, fixture.root, fixture.modeOf)
   } finally {
     await fixture.close()
   }
@@ -331,6 +333,37 @@ export function describeFileSystemContract(
         await fs.writeText(`${root}/ro.txt`, "kept", { mode: 0o444 })
         await fs.sync!(`${root}/ro.txt`)
         expect(await fs.readText(`${root}/ro.txt`)).toBe("kept")
+      })
+    })
+
+    it("a mode applies only to the file a write creates", async () => {
+      await withFixture(open, async (fs, root, modeOf) => {
+        const writes = {
+          text: (path: string, mode: number) => fs.writeText(path, "x", { mode }),
+          bytes: (path: string, mode: number) =>
+            fs.writeBytes!(path, new Uint8Array([1]), { mode }),
+          stream: (path: string, mode: number) =>
+            fs.writeStream!(path, ReadableStream.from([new Uint8Array([1])]), { mode }),
+        }
+        for (const [name, write] of Object.entries(writes)) {
+          const path = `${root}/${name}.bin`
+          await write(path, 0o600)
+          expect(await modeOf(path)).toBe(0o600)
+          await write(path, 0o644)
+          expect(await modeOf(path)).toBe(0o600)
+        }
+      })
+    })
+
+    it("remove deletes an empty folder and rejects one with content", async () => {
+      await withFixture(open, async (fs, root) => {
+        await fs.mkdirp(`${root}/empty`)
+        await fs.remove(`${root}/empty`)
+        expect(await fs.exists(`${root}/empty`)).toBe(false)
+        await fs.mkdirp(`${root}/full`)
+        await fs.writeText(`${root}/full/a.txt`, "kept")
+        await expect(fs.remove(`${root}/full`)).rejects.toThrow()
+        expect(await fs.readText(`${root}/full/a.txt`)).toBe("kept")
       })
     })
 

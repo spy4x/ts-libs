@@ -214,6 +214,13 @@ export function memoryFileSystem(initial: Record<string, string> = {}): MemoryFi
 
     remove(path) {
       calls.push({ op: "remove", path })
+      if (dirs.has(path)) {
+        const inside = (candidate: string) => candidate.startsWith(`${path}/`)
+        if ([...files.keys(), ...dirs].some(inside)) {
+          return Promise.reject(new Error(`directory not empty: ${path}`))
+        }
+        dirs.delete(path)
+      }
       files.delete(path)
       bytes.delete(path)
       modes.delete(path)

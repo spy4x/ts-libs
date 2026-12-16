@@ -44,7 +44,9 @@ export const denoFileSystem: FileSystemPort = {
   },
 
   writeText(path, content, options) {
-    return Deno.writeTextFile(path, content, modeOption(options?.mode))
+    const mode = options?.mode
+    if (mode === undefined) return Deno.writeTextFile(path, content)
+    return writeWithMode(path, new TextEncoder().encode(content), mode)
   },
 
   appendText(path, content) {
@@ -115,7 +117,9 @@ export const denoFileSystem: FileSystemPort = {
   },
 
   writeBytes(path, data, options) {
-    return Deno.writeFile(path, data, modeOption(options?.mode))
+    const mode = options?.mode
+    if (mode === undefined) return Deno.writeFile(path, data)
+    return writeWithMode(path, data, mode)
   },
 
   async readStream(path) {
@@ -220,6 +224,16 @@ export const denoFileSystem: FileSystemPort = {
 /** `{ mode }` when a mode was asked for, otherwise no options. */
 function modeOption(mode: number | undefined): { mode?: number } {
   return mode === undefined ? {} : { mode }
+}
+
+/**
+ * Replace the content of `path`. `mode` applies only when this call creates the file, masked by
+ * the umask, as in `writeStream`: `Deno.writeFile` with a mode would chmod an existing file.
+ */
+async function writeWithMode(path: string, data: Uint8Array, mode: number): Promise<void> {
+  const file = await Deno.open(path, { write: true, create: true, truncate: true, mode })
+  // Piping closes the file, also when the write fails.
+  await ReadableStream.from([data]).pipeTo(file.writable)
 }
 
 /** Stat a file entry for its byte size; an entry that vanished mid-listing keeps no size. */
