@@ -42,6 +42,18 @@ export async function permissionBits(path: string): Promise<number> {
   return mode & 0o777
 }
 
+/**
+ * The umask new files under `root` get, read from a probe folder made with every bit asked for.
+ * `Deno.umask()` would need a `--allow-sys` grant the integration tier does not give.
+ */
+export async function processUmask(root: string): Promise<number> {
+  const probe = `${root}/.umask-probe`
+  await Deno.mkdir(probe, { mode: 0o777 })
+  const bits = await permissionBits(probe)
+  await Deno.remove(probe)
+  return 0o777 & ~bits
+}
+
 /** Opens a fresh fixture for one case. */
 export type OpenFileSystem = () => Promise<FileSystemFixture>
 

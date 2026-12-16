@@ -116,7 +116,7 @@
     // `.volumes/it/` through `createScratchFolder` (#73), never `Deno.makeTempDir()`, which
     // writes outside this grant and stays refused.
     // These `deno test` flags (`--no-prompt --allow-read --allow-env --allow-net
-    // --allow-write=.volumes --ignore=.volumes --allow-sys=umask`) live in `infra/scripts/test-integration.ts`
+    // --allow-write=.volumes --ignore=.volumes`) live in `infra/scripts/test-integration.ts`
     // (#927). It adds the glob only when no path is given, because the task shell has no `$@`: a
     // path is appended after the command, so a glob in the task would run the whole tier anyway.
     // `deno task test:integration server/outbox/` runs one folder; with no argument, the tier.

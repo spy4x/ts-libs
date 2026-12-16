@@ -5,7 +5,7 @@
 
 import { createScratchFolder, removeScratchFolder } from "@integration-testing"
 import { expect } from "@std/expect"
-import { describeFileSystemContract, permissionBits } from "./fs-contract.test.ts"
+import { describeFileSystemContract, permissionBits, processUmask } from "./fs-contract.test.ts"
 import { nodeFileSystem, runtimeFileSystem } from "./runtime-fs.ts"
 
 describeFileSystemContract("nodeFileSystem", async () => {
@@ -14,7 +14,7 @@ describeFileSystemContract("nodeFileSystem", async () => {
     fs: nodeFileSystem,
     root,
     modeOf: permissionBits,
-    umask: Deno.umask(),
+    umask: await processUmask(root),
     close: () => removeScratchFolder(root),
   }
 }, { locks: false })
@@ -25,7 +25,7 @@ describeFileSystemContract("runtimeFileSystem", async () => {
     fs: runtimeFileSystem,
     root,
     modeOf: permissionBits,
-    umask: Deno.umask(),
+    umask: await processUmask(root),
     close: () => removeScratchFolder(root),
   }
 })

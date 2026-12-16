@@ -6,7 +6,7 @@ import { createScratchFolder, removeScratchFolder } from "@integration-testing"
 import { expect } from "@std/expect"
 import { atomicWriteJson } from "./atomic-json.ts"
 import { denoFileSystem } from "./deno-fs.ts"
-import { describeFileSystemContract, permissionBits } from "./fs-contract.test.ts"
+import { describeFileSystemContract, permissionBits, processUmask } from "./fs-contract.test.ts"
 
 describeFileSystemContract("denoFileSystem", async () => {
   const root = await createScratchFolder("it_deno_fs")
@@ -14,7 +14,7 @@ describeFileSystemContract("denoFileSystem", async () => {
     fs: denoFileSystem,
     root,
     modeOf: permissionBits,
-    umask: Deno.umask(),
+    umask: await processUmask(root),
     close: () => removeScratchFolder(root),
   }
 })

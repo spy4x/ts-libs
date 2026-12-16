@@ -3,13 +3,13 @@
 Three tiers. They differ in what they may touch, not in how carefully they are written. The file
 name alone puts a test in a tier.
 
-|              | Unit                       | Integration                                                                   | vips                                                        |
-| ------------ | -------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| File name    | `*.test.ts`                | `*.integration.test.ts`                                                       | `*.vips.test.ts`                                            |
-| Task         | `deno task test`           | `deno task test:integration`                                                  | `deno task test:vips`                                       |
-| Talks to     | fakes only                 | Postgres, MinIO, Garage, Mailpit, Redis x2, Radicale, Stalwart                | the `vips` and `exiftool` programs                          |
-| Permissions  | `--allow-read --allow-env` | the unit grants, `--allow-net`, `--allow-write=.volumes`, `--allow-sys=umask` | the unit grants, `--allow-write=.volumes` and `--allow-run` |
-| Needs Docker | no                         | yes                                                                           | no, but the programs (below)                                |
+|              | Unit                       | Integration                                                    | vips                                                        |
+| ------------ | -------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------- |
+| File name    | `*.test.ts`                | `*.integration.test.ts`                                        | `*.vips.test.ts`                                            |
+| Task         | `deno task test`           | `deno task test:integration`                                   | `deno task test:vips`                                       |
+| Talks to     | fakes only                 | Postgres, MinIO, Garage, Mailpit, Redis x2, Radicale, Stalwart | the `vips` and `exiftool` programs                          |
+| Permissions  | `--allow-read --allow-env` | the unit grants, `--allow-net` and `--allow-write=.volumes`    | the unit grants, `--allow-write=.volumes` and `--allow-run` |
+| Needs Docker | no                         | yes                                                            | no, but the programs (below)                                |
 
 `deno task check` runs the unit tier and formats, lints and type-checks every tier. Use
 `deno task test` for the unit tier: a plain `deno test` runs the integration files too, since the

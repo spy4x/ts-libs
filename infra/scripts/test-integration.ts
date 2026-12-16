@@ -22,8 +22,6 @@ const BASE_ARGS = [
   `--allow-net`,
   `--allow-write=.volumes`,
   `--ignore=.volumes`,
-  // The file system contract reads the umask its new files are masked by (#1408).
-  `--allow-sys=umask`,
 ]
 
 /**
