@@ -13,7 +13,7 @@ export const HEADER_WORDS = {
   balance: /balance|saldo|solde|остаток/,
   payee: /payee|recipient|beneficiary|counterparty|empfänger|получатель|bénéficiaire/,
   description: /description|memo|details|purpose|verwendungszweck|назначение|libellé/,
-  reference: /reference|^ref/,
+  reference: /reference|referenz|\bref\b/,
   amount: /amount|betrag|umsatz|montant|сумма/,
 }
 

@@ -139,15 +139,20 @@ export function matchProfile(
 /** How many lines {@link guessProfile} looks at. */
 const GUESS_LINES = 60
 
+/** A header that holds an amount word whole, as `Betrag` does and `Umsatzsteuer` does not. */
+const WHOLE_AMOUNT_WORD = new RegExp(`(?<!\\p{L})(?:${HEADER_WORDS.amount.source})(?!\\p{L})`, "u")
+
 /**
  * Build a candidate profile for a CSV file from the file alone, for a person to confirm: the
  * delimiter, the header line (the first line with as many columns as most lines), the date column
  * and pattern, the amount as a debit and credit pair or one signed column, the number format, and
  * the balance, payee, description and reference columns by their header names. A signed amount
- * column is the first numeric one whose header names an amount, else the first numeric one; the
- * reference and balance columns are never the amount. `currency` is the
- * account's, used when no column holds currency codes; `encoding` is set to `"utf-8"`, since the
- * text is already decoded. `null` when no header, date column or amount column is found.
+ * column is the first numeric one whose header holds an amount word whole (`Betrag`), else the
+ * first whose header contains one (`Umsatzsteuer`), else the first numeric one. A header that
+ * names an original amount (`Originalbetrag`) is never chosen by its name, and the reference and
+ * balance columns are never the amount. `currency` is the account's, used when no column holds
+ * currency codes; `encoding` is set to `"utf-8"`, since the text is already decoded. `null`
+ * when no header, date column or amount column is found.
  *
  * The date pattern is the first that fits every date. When a file's days are all 12 or lower,
  * several patterns fit and read the dates differently; use {@link guessProfileAndDates} to learn
@@ -210,10 +215,16 @@ export function guessProfileAndDates(
     numeric[index + 1] === column + 1 &&
     isDebitCreditPair(cells(column), cells(column + 1))
   )
+  const namedAmount = numeric.filter((column) =>
+    HEADER_WORDS.amount.test(header[column]) && !header[column].includes("original")
+  )
   const amount: StatementProfile["amount"] | undefined = pair !== -1
     ? { debit: numeric[pair], credit: numeric[pair] + 1 }
     : numeric.length > 0
-    ? { column: numeric.find((column) => HEADER_WORDS.amount.test(header[column])) ?? numeric[0] }
+    ? {
+      column: namedAmount.find((column) => WHOLE_AMOUNT_WORD.test(header[column])) ??
+        namedAmount[0] ?? numeric[0],
+    }
     : undefined
   if (!amount) return null
   const amountColumns = "column" in amount ? [amount.column] : [amount.debit, amount.credit]
