@@ -11,6 +11,8 @@
  * service host names; a developer sets none of them.
  */
 
+import { connectTcp } from "@spy4x/platform/server/tcp"
+
 /** Environment variables that point the integration tier at its dependencies. */
 export enum IntegrationEnvName {
   PostgresUrl = "TS_LIBS_IT_POSTGRES_URL",
@@ -425,16 +427,16 @@ async function probe(address: ServiceAddress, giveUpAt: number): Promise<void> {
   timedOut.catch(() => {})
   const timer = setTimeout(() => controller.abort(), Math.max(giveUpAt - Date.now(), 1))
   try {
-    const connection = await Deno.connect({
+    const connection = await connectTcp({
       hostname: address.hostname,
       port: address.port,
       signal: controller.signal,
     })
     try {
       if (address.handshake === undefined) return
-      await Promise.race([connection.write(address.handshake), timedOut])
-      const read = await Promise.race([connection.read(new Uint8Array(1)), timedOut])
-      if (read === null) throw new Error("the connection closed without an answer")
+      await Promise.race([connection.writable.getWriter().write(address.handshake), timedOut])
+      const read = await Promise.race([connection.readable.getReader().read(), timedOut])
+      if (read.done) throw new Error("the connection closed without an answer")
     } finally {
       connection.close()
     }

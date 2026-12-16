@@ -3,7 +3,7 @@
  * stopped service. Needs no container, only the network permission of the integration tier.
  */
 
-import { assert, assertRejects, assertStringIncludes } from "@std/assert"
+import { assertRejects, assertStringIncludes } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 import { IntegrationEnvName, requireReachable, type ServiceAddress } from "./services.ts"
 
@@ -55,10 +55,22 @@ const PING = new TextEncoder().encode("PING\r\n")
 
 /** Asserts `requireReachable` rejects within the deadline, naming the service and address. */
 async function assertFailsInTime(target: ServiceAddress): Promise<Error> {
-  const started = Date.now()
-  const error = await assertRejects(() => requireReachable(target, WAIT_MS), Error)
-  const elapsed = Date.now() - started
-  assert(elapsed < WAIT_MS + SLACK_MS, `took ${elapsed} ms`)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const hung = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`still running after ${WAIT_MS + SLACK_MS} ms`)),
+      WAIT_MS + SLACK_MS,
+    )
+  })
+  let error: Error
+  try {
+    error = await assertRejects(
+      () => Promise.race([requireReachable(target, WAIT_MS), hung]),
+      Error,
+    )
+  } finally {
+    clearTimeout(timer)
+  }
   assertStringIncludes(error.message, `${target.service} is not reachable at`)
   assertStringIncludes(error.message, `${target.hostname}:${target.port}`)
   return error
@@ -81,10 +93,8 @@ describe("requireReachable", () => {
   })
 
   it("fails on a service that closes the connection without answering", async () => {
-    await withListener("close", async (port) => {
-      const error = await assertFailsInTime(address(port, PING))
-      assertStringIncludes(error.message, "closed without an answer")
-    })
+    // Depending on timing, the handshake's write fails or its read ends empty: both are a failure.
+    await withListener("close", (port) => assertFailsInTime(address(port, PING)).then(() => {}))
   })
 
   it("fails on a port nothing listens on (a stopped container)", async () => {
