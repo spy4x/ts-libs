@@ -2,7 +2,8 @@
  * Client transport: handshake cursors, fetch-before-apply, acks, heartbeat, backoff, gate.
  *
  * Every case is driven by `FakeClock` and `FakeSocket` — no sleep, no network, no `--allow-net`.
- * The cases that matter most are the ones ADR 002 is built on: the handshake
+ * The cases that matter most are the ones ADR 002 (Seed's decision record
+ * `docs/decisions/002-realtime-transport-and-sync.md` in `spy4x/seed`) is built on: the handshake
  * advertises the cursor the client actually holds (not a hardcoded `0`); a hint — contiguous or
  * not — triggers a pull and the cursor moves only once that pull succeeds; a reconnect pulls every
  * held cursor once, unprompted; and the reconnect backoff resets only once a message has actually

@@ -1,9 +1,10 @@
 /**
  * The gap matrix: contiguous, duplicate, old, out-of-order and skipped sequences.
  *
- * This is the suite that justifies the package. ADR 002 makes the cursor pull the only path that
- * has to be correct, and makes a push safe exactly as long as a non-contiguous push is detected;
- * every case below pins one way a transport can lie about ordering.
+ * This is the suite that justifies the package. ADR 002 (Seed's decision record
+ * `docs/decisions/002-realtime-transport-and-sync.md` in `spy4x/seed`) makes the cursor pull the
+ * only path that has to be correct, and makes a push safe exactly as long as a non-contiguous push
+ * is detected; every case below pins one way a transport can lie about ordering.
  */
 
 import { expect } from "@std/expect"
