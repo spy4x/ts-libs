@@ -943,7 +943,8 @@ describe("scrubText", () => {
     expect(scrubText(line)).toBe(line)
   })
 
-  // What follows the `?` or `#` decides: only a space, the end or regular-expression syntax keeps it.
+  // What follows the `?` or `#` decides: only a space, the end or regular-expression syntax
+  // keeps it.
   const queries: [string, string, string][] = [
     ["a letter", "GET /reset?code=x", "GET /reset?<REDACTED>"],
     ["a letter after a hash", "GET /cb#state=x", "GET /cb#<REDACTED>"],
