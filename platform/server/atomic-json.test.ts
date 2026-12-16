@@ -185,3 +185,81 @@ describe("atomicWriteJson", () => {
     })
   })
 })
+
+describe("atomicWriteJson with an options object", () => {
+  it("indents with two spaces when space is left out", async () => {
+    const fs = fakeFs()
+    await atomicWriteJson(fs, { path: "/s.json", value: { a: 1 }, ...options })
+    expect(fs.files.get("/s.json")).toBe(`{\n  "a": 1\n}`)
+  })
+
+  it("indents with two spaces when space is undefined", async () => {
+    const fs = fakeFs()
+    await atomicWriteJson(fs, { path: "/s.json", value: { a: 1 }, ...options, space: undefined })
+    expect(fs.files.get("/s.json")).toBe(`{\n  "a": 1\n}`)
+  })
+
+  it("writes compact JSON when space is zero", async () => {
+    const fs = fakeFs()
+    await atomicWriteJson(fs, { path: "/s.json", value: { a: 1 }, ...options, space: 0 })
+    expect(fs.files.get("/s.json")).toBe(`{"a":1}`)
+  })
+
+  it("gives the document the permission bits asked for in write", async () => {
+    const fs = fakeFs()
+    await atomicWriteJson(fs, {
+      path: "/s.json",
+      value: { a: 1 },
+      ...options,
+      write: { mode: 0o600 },
+    })
+    expect(fs.modes.get("/s.json")).toBe(0o600)
+  })
+
+  it("asks for no permission bits when write is left out", async () => {
+    const fs = fakeFs()
+    await atomicWriteJson(fs, { path: "/s.json", value: { a: 1 }, ...options })
+    expect(fs.modes.has("/s.json")).toBe(false)
+  })
+
+  it("names the temp file after the given pid and sequence", async () => {
+    const fs = fakeFs()
+    const temp = await atomicWriteJson(fs, { path: "/s.json", value: 1, pid: 77, sequence: 5 })
+    expect(temp.startsWith("/s.json.77.5.")).toBe(true)
+  })
+
+  it("removes the temp file when the rename fails, so no litter is left", async () => {
+    const fs = fakeFs()
+    const port = { ...fs, rename: () => Promise.reject(new Error("rename refused")) }
+    await expect(atomicWriteJson(port, { path: "/s.json", value: 1, ...options })).rejects
+      .toThrow("rename refused")
+    const written = fs.calls.find((call) => call.op === "writeText")?.path
+    expect(fs.calls.find((call) => call.op === "remove")?.path).toBe(written)
+    expect(fs.files.has(written as string)).toBe(false)
+    expect(fs.files.has("/s.json")).toBe(false)
+  })
+
+  it("leaves the same file, mode and operations as the positional form", async () => {
+    const run = async (write: (fs: ReturnType<typeof fakeFs>) => Promise<string>) => {
+      const fs = fakeFs()
+      const temp = await write(fs)
+      return {
+        files: fs.files,
+        modes: fs.modes,
+        calls: fs.calls.map((call) => ({
+          op: call.op,
+          path: call.path === temp ? "<temp>" : call.path,
+          extra: call.extra,
+        })),
+      }
+    }
+    const value = { a: [1, 2] }
+    const write = { mode: 0o600 }
+    const positional = await run((fs) => atomicWriteJson(fs, "/d/s.json", value, options, 4, write))
+    const withOptions = await run((fs) =>
+      atomicWriteJson(fs, { path: "/d/s.json", value, ...options, space: 4, write })
+    )
+    expect(withOptions).toEqual(positional)
+    expect(withOptions.modes.get("/d/s.json")).toBe(0o600)
+  })
+})
