@@ -1655,6 +1655,21 @@ describe("outbox withdraw", () => {
     expect(h.outbox.entries()).toEqual([])
   })
 
+  it("answers dropped to a waiting submit of a lone delete when it is withdrawn", async () => {
+    const h = harness()
+    h.offline()
+    const deleted = h.outbox.submit({
+      kind: "delete",
+      entityId: "n",
+      payload: text("T"),
+      version: 3,
+    })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+    expect(await deleted).toEqual({ kind: "dropped" })
+    expect(h.outbox.entries()).toEqual([])
+  })
+
   it("answers queued to an edit's submit still waiting when the edit merged into a create is withdrawn", async () => {
     const h = harness()
     h.offline()
@@ -1879,6 +1894,42 @@ describe("outbox with two overlapping submits for one entity", () => {
     const [a, b] = await Promise.all(edits(h))
     expect(a).toEqual({ kind: "conflict", reason: "version" })
     expect(b).toEqual({ kind: "conflict", reason: "version" })
+  })
+
+  it("answers conflict to a waiting submit when theirs is used before it returns", async () => {
+    const h = harness()
+    h.offline()
+    for (const id of ["n", "m", "k"]) {
+      await h.outbox.submit({ kind: "update", entityId: id, payload: text(id), version: 1 })
+    }
+    h.state.online = true
+    h.state.current = item("n", 5, "Theirs")
+    const order: string[] = []
+    let chose: Promise<void> | undefined
+    h.state.server = ({ command }) => {
+      if (command.entityId === "n") throw refused("VERSION_CONFLICT")
+      // The conflict is on screen while the queue still sends: the person uses theirs now.
+      if (command.entityId === "m") {
+        const conflict = h.outbox.entries().find((e) => e.entityId === "n")!
+        chose = h.outbox.useTheirs(conflict).then(() => void order.push("theirs used"))
+      }
+      return item(command.entityId, 2)
+    }
+
+    const mine = await h.outbox.submit({
+      kind: "update",
+      entityId: "n",
+      payload: text("Mine"),
+      version: 1,
+    })
+    order.push("n answered")
+    await chose
+
+    expect(order).toEqual(["theirs used", "n answered"])
+    expect(mine).toEqual({ kind: "conflict", reason: "version" })
+    expect(h.sent.map((s) => s.command.entityId)).toEqual(["n", "m", "k"])
+    expect(h.outbox.entries()).toEqual([])
+    expect(h.cache.items.get("n")?.title).toBe("Theirs")
   })
 
   it("answers queued to the caller whose send was lost and sent to the one whose retry landed", async () => {
