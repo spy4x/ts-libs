@@ -162,6 +162,8 @@ export interface OutboxEntrySnapshot<P> {
   baseVersion: number
   /** Whether a send had been started before the edit was merged. */
   attempted: boolean
+  /** Whether the entry was an update of the person's own create before the edit was merged. */
+  ownCreate?: boolean
   /** The snapshot's own step back, so `withdraw` walks back one merged edit at a time. */
   before?: OutboxEntrySnapshot<P>
   /** Older steps were forgotten (beyond `UNDO_STEPS`), so `withdraw` stops here. */
@@ -651,6 +653,7 @@ export function createOutbox<P, S extends { version: number }>(
       payload: existing.payload,
       baseVersion: existing.baseVersion,
       attempted: existing.attempted,
+      ownCreate: existing.ownCreate,
       before: existing.before,
       truncated: existing.truncated,
     })
