@@ -295,7 +295,7 @@ function fakeDeno(diesOn: OsSignal[], { groupError, holdPipes = false }: {
   const run = (command: string[], options: RunCommandOptions) =>
     withProperties(
       globalThis,
-      { Deno: { Command, kill } },
+      { Deno: { Command, kill } as unknown as typeof Deno },
       () => runCommand(command, { killGroup: true, ...options }),
     )
   return {
@@ -635,7 +635,7 @@ describe("runCommand without an injected spawner", () => {
     // The fake stays in place until the run settles, not only until `runCommand` returns.
     const result = await withProperties(
       Deno,
-      { Command: FakeCommand },
+      { Command: FakeCommand as unknown as typeof Deno.Command },
       () => runCommand(["tool", "a"]),
     )
     expect(result).toMatchObject({ success: true, stdout: "from deno" })
