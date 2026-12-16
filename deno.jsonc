@@ -91,12 +91,11 @@
     // `seo` subpaths carry no arktype into a browser bundle (#863). No other test gets that grant.
     // It is a task of its own so that `deno task test net/` adds `net/` to the one `deno test`
     // command.
-    "test": "deno test --no-prompt --unstable-kv --allow-read --allow-env --ignore=**/*.integration.test.ts,**/*.vips.test.ts,.volumes,platform/universal/core-bundle.test.ts,infra/scripts/heavy.test.ts,infra/scripts/line-width.git.test.ts",
+    "test": "deno test --no-prompt --unstable-kv --allow-read --allow-env --ignore=**/*.integration.test.ts,**/*.vips.test.ts,.volumes,platform/universal/core-bundle.test.ts,infra/scripts/heavy.test.ts",
     "test:bundle": "deno test --no-prompt --allow-read --allow-env --allow-run=deno platform/universal/core-bundle.test.ts",
     // `infra/scripts/heavy.test.ts` runs on its own too: it writes fake limiters to a temp dir
-    // and runs `bash infra/scripts/heavy.sh`, grants the unit tier does not get; so does
-    // `infra/scripts/line-width.git.test.ts`, which runs git in a temp repository.
-    "test:heavy": "deno test --no-prompt --allow-read --allow-write --allow-run=bash,git --allow-env=LINE_WIDTH_DIFF infra/scripts/heavy.test.ts infra/scripts/line-width.git.test.ts",
+    // and runs `bash infra/scripts/heavy.sh`, grants the unit tier does not get.
+    "test:heavy": "deno test --no-prompt --allow-read --allow-write --allow-run=bash infra/scripts/heavy.test.ts",
     // The unit tier of the packages that claim Node and Bun, bundled and run on Node and on Bun
     // (#1052). Needs `node` and `bun` on PATH; `deno task test:runtimes node` runs one runtime.
     // See `infra/scripts/test-runtimes.ts` for the files it leaves out and why.

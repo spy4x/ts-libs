@@ -12,8 +12,6 @@
  * No base and no diff file is a failure, never a pass.
  */
 
-import { join } from "@std/path"
-
 /** The column limit, the `lineWidth` of `deno fmt` in the root `deno.jsonc`. */
 export const LINE_WIDTH = 100
 
@@ -110,9 +108,8 @@ export function longAddedLines(diff: string): LongLine[] {
   return found
 }
 
-async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { code, stdout, stderr } = await new Deno.Command("git", { args, cwd, stdin: "null" })
-    .output()
+async function git(...args: string[]): Promise<string> {
+  const { code, stdout, stderr } = await new Deno.Command("git", { args, stdin: "null" }).output()
   const decoder = new TextDecoder()
   if (code !== 0) throw new Error(`git ${args.join(" ")}: ${decoder.decode(stderr).trim()}`)
   return decoder.decode(stdout)
@@ -147,16 +144,17 @@ export function newFileDiff(path: string, text: string): string {
  * The added lines: the diff from the merge base with `origin/main`, plus every checked file git
  * does not track yet, since `git diff` leaves those out until `git add`.
  */
-export async function readDiff(cwd = "."): Promise<string> {
+export async function readDiff(
+  run: (...args: string[]) => Promise<string> = git,
+  read: (path: string) => Promise<string> = Deno.readTextFile,
+): Promise<string> {
   const file = Deno.env.get("LINE_WIDTH_DIFF")
   if (file) return await Deno.readTextFile(file)
-  const base = (await git(cwd, "merge-base", "origin/main", "HEAD")).trim()
-  const diff = await git(cwd, ...diffArgs(base))
-  const untracked = await git(cwd, "ls-files", "--others", "--exclude-standard", "-z")
+  const base = (await run("merge-base", "origin/main", "HEAD")).trim()
+  const diff = await run(...diffArgs(base))
+  const untracked = await run("ls-files", "--others", "--exclude-standard", "-z")
   const added = untracked.split("\0").filter((path) => path !== "" && isChecked(path))
-  const files = await Promise.all(
-    added.map(async (path) => newFileDiff(path, await Deno.readTextFile(join(cwd, path)))),
-  )
+  const files = await Promise.all(added.map(async (path) => newFileDiff(path, await read(path))))
   return diff + files.join("")
 }
 

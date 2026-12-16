@@ -1,7 +1,14 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
-import { diffArgs, isChecked, longAddedLines, newFileDiff, summary } from "./line-width.ts"
+import {
+  diffArgs,
+  isChecked,
+  longAddedLines,
+  newFileDiff,
+  readDiff,
+  summary,
+} from "./line-width.ts"
 
 const long = "x".repeat(101)
 const limit = "x".repeat(100)
@@ -158,5 +165,87 @@ describe("newFileDiff", () => {
 describe("diffArgs", () => {
   it("asks for the a/ and b/ prefixes, whatever diff.noprefix says", () => {
     expect(diffArgs("abc")).toContain("--default-prefix")
+  })
+})
+
+describe("readDiff", () => {
+  /**
+   * A git that answers the three commands `readDiff` runs, in order, with what real git prints,
+   * and fails on any other. `read` serves `files`, and fails on a file not in it.
+   */
+  function fakes(diff: string, untracked: string[], files: Record<string, string> = {}) {
+    const asked: string[] = []
+    const answers: Array<[string, string]> = [
+      ["merge-base origin/main HEAD", "abc123\n"],
+      [diffArgs("abc123").join(" "), diff],
+      ["ls-files --others --exclude-standard -z", untracked.map((path) => `${path}\0`).join("")],
+    ]
+    const git = (...args: string[]) => {
+      const command = args.join(" ")
+      const [expected, output] = answers[asked.length] ?? ["nothing more", ""]
+      asked.push(command)
+      if (command !== expected) {
+        return Promise.reject(new Error(`unexpected git ${command}, wanted ${expected}`))
+      }
+      return Promise.resolve(output)
+    }
+    const read = (path: string) =>
+      path in files ? Promise.resolve(files[path]) : Promise.reject(new Error(`read ${path}`))
+    return { git, read, asked }
+  }
+
+  async function longIn(diff: string, untracked: string[] = [], files = {}) {
+    const { git, read, asked } = fakes(diff, untracked, files)
+    const found = longAddedLines(await readDiff(git, read))
+    return { found, asked }
+  }
+
+  it("asks git for the merge base, the diff, then the untracked files", async () => {
+    const { asked } = await longIn("")
+    expect(asked).toEqual([
+      "merge-base origin/main HEAD",
+      diffArgs("abc123").join(" "),
+      "ls-files --others --exclude-standard -z",
+    ])
+  })
+
+  it("reports a long line of a file git does not track yet", async () => {
+    const { found } = await longIn("", ["net/new.ts"], { "net/new.ts": `${long}\n` })
+    expect(found).toEqual([{ path: "net/new.ts", line: 1, columns: 101 }])
+  })
+
+  it("does not read an untracked file of a type the check skips", async () => {
+    const { found } = await longIn("", ["notes.txt"])
+    expect(found).toEqual([])
+  })
+
+  it("reports a file whose name git quotes, under its real name", async () => {
+    const diff = [
+      `diff --git "a/q\\"t.ts" "b/q\\"t.ts"`,
+      `--- "a/q\\"t.ts"`,
+      `+++ "b/q\\"t.ts"`,
+      "@@ -0,0 +1 @@",
+      `+${long}`,
+      "",
+    ].join("\n")
+    const { found } = await longIn(diff)
+    expect(found).toEqual([{ path: `q"t.ts`, line: 1, columns: 101 }])
+  })
+
+  it("accepts a 100 column line of a committed CRLF file and reports 101", async () => {
+    const ok = await longIn(diffOf("net/ip.ts", "@@ -0,0 +1 @@", `+${limit}\r`))
+    expect(ok.found).toEqual([])
+    const over = await longIn(diffOf("net/ip.ts", "@@ -0,0 +1 @@", `+${long}\r`))
+    expect(over.found).toEqual([{ path: "net/ip.ts", line: 1, columns: 101 }])
+  })
+
+  it("accepts a 100 column line of an untracked CRLF file", async () => {
+    const { found } = await longIn("", ["net/new.ts"], { "net/new.ts": `${limit}\r\n` })
+    expect(found).toEqual([])
+  })
+
+  it("fails when git cannot find the merge base, never passes silently", async () => {
+    const git = () => Promise.reject(new Error("git merge-base: no origin/main"))
+    await expect(readDiff(git, () => Promise.resolve(""))).rejects.toThrow("merge-base")
   })
 })
