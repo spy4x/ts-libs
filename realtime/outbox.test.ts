@@ -2485,7 +2485,7 @@ describe("outbox tabs told of each other's changes", () => {
     })
   }
 
-  it("throws InvalidStateError from a fake channel posted to after close, as a real one does", () => {
+  it("throws InvalidStateError from a fake channel posted to after close", () => {
     const [channel] = channelPair()
     channel.close()
     let error: unknown
@@ -2499,7 +2499,7 @@ describe("outbox tabs told of each other's changes", () => {
     expect(channel.posted).toBe(0)
   })
 
-  it("tells the subscribers a send that finished after the channel closed left the queue", async () => {
+  it("tells subscribers a send finished after the channel closed", async () => {
     const [channel] = channelPair()
     let online = false
     let started!: () => void
@@ -2532,7 +2532,7 @@ describe("outbox tabs told of each other's changes", () => {
     expect(outbox.entries().map((e) => e.payload.title)).toEqual(["After sign-out"])
   })
 
-  it("rejects a write whose channel post fails for another reason than a closed channel", async () => {
+  it("rejects a write whose channel post fails for another reason", async () => {
     const outbox = soloTab({
       postMessage: () => {
         throw new DOMException("cannot clone", "DataCloneError")
