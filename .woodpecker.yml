@@ -8,9 +8,21 @@
 # shape: pushes to main, pull requests targeting main, and tag builds. PRs are
 # what the reviewer gate needs. A tag build runs the same checks and then publishes to JSR
 # (#78). Tags get their own entry because a tag build has no branch to match `main` against.
+#
+# Editing the title or body of a pull request is a `pull_request_metadata` event with reason
+# `edited` (Woodpecker does not say which field changed). It runs the whole pipeline, so the
+# background lead can restart CI whose webhook was lost by editing the body (#1368). While the
+# title starts with `[WIP]` (Woodpecker sets `CI_COMMIT_MESSAGE` to the title on pull request
+# events) an edit runs nothing, so a draft's body rewrites cost no run; removing `[WIP]` runs the
+# pipeline once more on the head its last push already ran. Other metadata events (labels, review
+# requests) run nothing.
 when:
   - event: [push, pull_request]
     branch: main
+  # `CI_PIPELINE_EVENT_REASON` joins the reasons with commas; GitHub sends one per event.
+  - event: pull_request_metadata
+    branch: main
+    evaluate: 'CI_PIPELINE_EVENT_REASON contains "edited" && not (CI_COMMIT_MESSAGE startsWith "[WIP]")'
   - event: tag
     ref: refs/tags/v*
 
