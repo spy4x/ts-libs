@@ -250,6 +250,13 @@ describe("guessProfile", () => {
 
   const rows = (header: string, ...lines: string[]) => [header, ...lines].join("\n") + "\n"
 
+  it("guesses the same number format for 1.200 and 2.300 whether or not they are negative", () => {
+    const format = (...values: string[]) =>
+      guessProfile(rows("Date,Amount", ...values.map((value) => `2026-01-15,${value}`)), "EUR")!
+        .numberFormat
+    expect(format("1.200", "2.300")).toEqual(format("-1.200", "-2.300"))
+  })
+
   it("takes the amount column, never a numeric reference column left of it", () => {
     const source = rows(
       "Date,Reference,Description,Amount",
