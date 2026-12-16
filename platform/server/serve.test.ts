@@ -447,7 +447,7 @@ describe("serve on Node", () => {
     assertEquals(socket?.readyState, 3)
   })
 
-  it("refuses the upgrade and closes the app's socket when the handler upgrades, then answers 3xx", async () => {
+  it("refuses the upgrade and closes the app's socket on a 3xx after upgrading", async () => {
     const node = fakeNode()
     const ws = fakeWs()
     node.handled.push(ws.ws)

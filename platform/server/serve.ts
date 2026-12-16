@@ -15,7 +15,8 @@
  * - A handler that upgrades and then answers with a 3xx, 4xx or 5xx status refuses the upgrade on
  *   Deno and Node. Node sends the handler's response; Deno sends the client nothing. On Bun the
  *   upgrade has already gone through by then, and the response is dropped. A 2xx response other
- *   than the one `upgradeWebSocket` returned refuses the upgrade on Deno only; Node and Bun upgrade.
+ *   than the one `upgradeWebSocket` returned refuses the upgrade on Deno only; Node and Bun
+ *   upgrade.
  * - On Node, the response to any request with an `Upgrade` header, such as `Upgrade: h2c`, is
  *   buffered in full before it is written, and the connection closes after it. Only a WebSocket
  *   handshake can be upgraded.
