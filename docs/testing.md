@@ -30,6 +30,10 @@ at the versions that step pins. Each test file is bundled with `deno bundle`, an
 `Deno.test` built on `node:test` or `bun:test` runs it, while `globalThis.Deno` stays undefined,
 so the code takes its Node or Bun branch.
 
+Every workspace package and every `platform/` subfolder either has a root in `RUNTIME_TEST_ROOTS`
+or is listed in `RUNTIME_DENO_ONLY` with its reason, and the run fails on one that is in neither.
+A new package or `platform/` folder is added to one of them.
+
 A test that needs Deno itself (`Deno.readTextFile` for fixtures, `Deno.errors`, `Deno.env`) cannot
 run there. Neither runs a test that only measures time, nor one that fails on Node or Bun today
 (a request with a stream body and the zip-bomb cap on Node, a timing bound on Bun).
