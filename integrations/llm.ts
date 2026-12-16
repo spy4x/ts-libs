@@ -55,7 +55,10 @@
  * | `ollama`   | `http://localhost:11434/v1`                               | no  | `max_tokens`            | [OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility)    |
  *
  * OpenAI marks `max_tokens` deprecated and its reasoning models refuse it; DeepSeek documents only
- * `max_tokens`. No preset names a default model: names change every few months, so the app sets one.
+ * `max_tokens`. Gemini's [compatibility page](https://ai.google.dev/gemini-api/docs/openai)
+ * documents structured output only with a schema, never `response_format: { type: "json_object" }`,
+ * so JSON mode on Gemini is untested. No preset names a default model: names change every few
+ * months, so the app sets one.
  *
  * - **One request, never a retry.** A request that timed out may already be billed; only the caller
  *   decides to send it again. `timeoutMs` (default 120 s) covers the request and the reply.
@@ -70,16 +73,20 @@
  *   HTTP failures give the status alone, because a provider's error text can echo the request.
  * - **The key.** It is sent only in `Authorization: Bearer`, only over `https` or to `localhost`, and
  *   the client object holds neither the key nor the URL, so logging it prints only the model.
- * - **Spend guard.** `SpendGuard { reserve(request), record(usage) }` is a port the app implements.
- *   `reserve({ model, maxTokens, promptCharacters })` runs before anything is sent; `false`, or a
- *   throw, is `over-budget` and no request leaves the host. `record` receives every reply's
+ * - **Spend guard.** `SpendGuard { reserve(request), record(usage), release?() }` is a port the app
+ *   implements, and one guard object serves one request. `reserve({ model, maxTokens,
+ *   promptCharacters })` runs before anything is sent; `false` is `over-budget`, a throw
+ *   `guard-failed`, and either way no request leaves the host. `record` receives every reply's
  *   `{ promptTokens, completionTokens, cacheHitTokens, cacheMissTokens }`, a reply that then fails
- *   the schema included, because it was billed. Over `@spy4x/server/quota`, counting tokens:
+ *   the schema included, because it was billed. `release` runs instead when the server answered an
+ *   error status or a redirect, which nobody bills. Over `@spy4x/server/quota`, counting tokens:
  *
  * ```ts
  * import { QuotaDecision, type QuotaMeter, type QuotaPrincipal } from "@spy4x/server/quota"
- * import type { SpendGuard } from "@spy4x/integrations/llm"
+ * import { type ChatClient, chatJson, type SpendGuard } from "@spy4x/integrations/llm"
+ * import { type } from "arktype"
  *
+ * // Makes a fresh guard per request, so concurrent calls never share a reservation.
  * const tokenGuard = (meter: QuotaMeter, principal: QuotaPrincipal): SpendGuard => {
  *   let reserved = 0
  *   let reservedAt: number | undefined
@@ -95,8 +102,19 @@
  *       if (spent < reserved) await meter.release(principal, reserved - spent, { reservedAt })
  *       if (spent > reserved) await meter.record(principal, spent - reserved)
  *     },
+ *     async release() {
+ *       await meter.release(principal, reserved, { reservedAt })
+ *     },
  *   }
  * }
+ *
+ * declare const meter: QuotaMeter, principal: QuotaPrincipal, client: ChatClient
+ * await chatJson(client, {
+ *   messages: [{ role: `user`, content: `Reply in json: …` }],
+ *   schema: type({ amount: `number` }),
+ *   maxTokens: 500,
+ *   guard: tokenGuard(meter, principal), // a new guard for every call
+ * })
  * ```
  *
  * **Where DeepSeek keeps the data.** Ask a person's consent before you send DeepSeek anything about
@@ -222,15 +240,22 @@ export interface LlmUsage {
 
 /**
  * The port an app implements to cap what it spends, for example over `@spy4x/server/quota`'s
- * `QuotaMeter`. `reserve` answers whether the request may be sent; `record` receives what the
- * reply cost. A timeout or a dropped connection after sending calls neither again: the
- * reservation stays, because the provider may have billed it.
+ * `QuotaMeter`. A guard object serves one request: `reserve` answers whether it may be sent,
+ * `record` receives what the reply cost, and `release` hands back a reservation nobody billed. A
+ * timeout or a dropped connection after sending calls none of them again: the reservation stays,
+ * because the provider may have billed it.
  */
 export interface SpendGuard {
   /** Answers whether `request` may be sent, and reserves its cost when it may. */
   reserve(request: SpendRequest): Promise<boolean>
-  /** Receives what a reply cost. */
+  /** Receives what a reply cost, also when the reply then fails as `invalid-reply`. */
   record(usage: LlmUsage): Promise<void>
+  /**
+   * Called once instead of `record` when the request was not billed: the server answered an error
+   * status or a redirect. Hand back the whole reservation. A failure here, like one in `record`,
+   * is swallowed so the caller still gets the result.
+   */
+  release?(): Promise<void>
 }
 
 /** Options for {@link chatJson}. */
@@ -251,6 +276,7 @@ export interface ChatJsonRequest<S extends Type> {
 export type LlmErrorCode =
   | "invalid-request"
   | "over-budget"
+  | "guard-failed"
   | "bad-key"
   | "insufficient-balance"
   | "rate-limited"
@@ -384,7 +410,7 @@ const ReplyShape = type({
   choices: type({
     message: { "content?": "string | null" },
     "finish_reason?": "string | null",
-  }).array().atLeastLength(1),
+  }).array(),
   usage: {
     prompt_tokens: tokenCount,
     completion_tokens: tokenCount,
@@ -485,11 +511,18 @@ export const chatJson = async <S extends Type>(
         maxTokens: shape.maxTokens,
         promptCharacters: shape.messages.reduce((sum, message) => sum + message.content.length, 0),
       })
-    } catch (cause) {
-      return fail("over-budget", `the spend guard failed (${describeTransportError(cause)})`)
+    } catch {
+      // The guard's error can carry its store's address or a principal; report none of it.
+      return fail("guard-failed", "the spend guard threw")
     }
     if (allowed !== true) return fail("over-budget", "the spend guard refused the request")
   }
+  // A guard that fails after the request must not cost the caller the answer, so a sync throw and a
+  // rejection are both swallowed: `then` turns the first into the second.
+  const tellGuard = (call: (guard: SpendGuard) => Promise<void> | undefined): Promise<void> =>
+    guard === undefined
+      ? Promise.resolve()
+      : Promise.resolve(guard).then(call).then(() => {}, () => {})
 
   const headers: Record<string, string> = { "Content-Type": "application/json" }
   if (config.apiKey !== undefined) headers.Authorization = `Bearer ${config.apiKey}`
@@ -519,10 +552,12 @@ export const chatJson = async <S extends Type>(
 
   if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
     await releaseResponseBody(response).catch(() => {})
+    await tellGuard((guard) => guard.release?.())
     return fail("redirected", "the server answered with a redirect, which is not followed")
   }
   if (!response.ok) {
     await releaseResponseBody(response).catch(() => {})
+    await tellGuard((guard) => guard.release?.())
     const code = STATUS_CODES[response.status] ?? "http-error"
     return fail(code, `the server answered HTTP ${response.status}`, response.status)
   }
@@ -546,12 +581,11 @@ export const chatJson = async <S extends Type>(
     return fail("invalid-reply", "the reply is not a chat completion with token usage")
   }
   const usage = toUsage(reply.usage)
-  if (guard !== undefined) {
-    // The reply is paid for: a guard that cannot record it must not cost the caller the answer.
-    await guard.record(usage).catch(() => {})
-  }
+  // The reply is paid for, with or without a choice in it.
+  await tellGuard((guard) => guard.record(usage))
 
   const [choice] = reply.choices
+  if (choice === undefined) return fail("invalid-reply", "the reply holds no choice")
   switch (choice.finish_reason) {
     case "stop":
     case null:

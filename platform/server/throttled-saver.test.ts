@@ -2,7 +2,12 @@ import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
 import { fakeClock, fakeFs, fakeTimers } from "./_fake-fs.ts"
-import { ThrottledJsonSaver } from "./throttled-saver.ts"
+import { systemTimerPort, type TimerPort } from "../universal/time.ts"
+import {
+  systemTimerPort as saverSystemTimerPort,
+  ThrottledJsonSaver,
+  type TimerPort as SaverTimerPort,
+} from "./throttled-saver.ts"
 
 /**
  * Let a detached write finish. `markDirty` never returns a promise, so the write it starts can only
@@ -536,5 +541,15 @@ describe("ThrottledJsonSaver defaults", () => {
     await saver.flush()
     const renamed = fs.calls.find((call) => call.op === "rename")
     expect(renamed?.path).toBe(`/s.json.${Deno.pid}.0.tmp`)
+  })
+})
+
+describe("TimerPort", () => {
+  it("is the same type and value as the deprecated exports here", () => {
+    type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true
+      : false
+    const same: Equal<TimerPort, SaverTimerPort> = true
+    expect(same).toBe(true)
+    expect(saverSystemTimerPort).toBe(systemTimerPort)
   })
 })

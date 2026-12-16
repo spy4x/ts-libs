@@ -19,6 +19,9 @@ export interface TimerHandle {
  *
  * Extends `Clock` from "@spy4x/platform/universal/time" with the timer methods this
  * package's transport needs on top of the plain instant source.
+ *
+ * Its timers are not `TimerPort` from "@spy4x/platform/universal/time" because they return
+ * `{ id }` handles and add intervals; 2.0 (#1215) replaces them with `TimerPort`.
  */
 export interface TimerClock extends PlatformClock {
   /** Calls `callback` every `ms` milliseconds until cleared. */

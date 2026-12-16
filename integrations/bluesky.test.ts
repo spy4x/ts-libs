@@ -608,3 +608,80 @@ Deno.test("resolves a handle to its DID in lower case, without a token", async (
   assertEquals(calls.map((call) => call.url), [RESOLVE_URL])
   assertEquals(calls[0].headers.get("authorization"), null)
 })
+
+/** Runs `body` with `globalThis.fetch` replaced by `fetcher`, then puts the original back. */
+const withGlobalFetch = async (fetcher: typeof fetch, body: () => Promise<void>) => {
+  const original = globalThis.fetch
+  globalThis.fetch = fetcher
+  try {
+    await body()
+  } finally {
+    globalThis.fetch = original
+  }
+}
+
+Deno.test("refuses a private host without a caller's fetch, and sends nothing", async () => {
+  const { calls, fetcher } = stub(() => json({}))
+  const data = new Uint8Array([1])
+  const link = { uri: LINK, title: "Hello", description: "A post" }
+  await withGlobalFetch(fetcher, async () => {
+    for (const host of ["https://127.0.0.1", "https://10.0.0.7", "https://[::1]"]) {
+      const session = { ...SESSION, service: host }
+      const signIn = await createBlueskySession({
+        service: host,
+        identifier: "seed.example.com",
+        appPassword: PASSWORD,
+      })
+      assertEquals(signIn.error, "invalid options: service must be a public address", host)
+      const upload = await uploadBlueskyBlob({ session, data, mimeType: "image/png" })
+      assertEquals(upload.error, "invalid options: session.service must be a public address", host)
+      const post = await postBlueskyLink({ session, text: "New post", link })
+      assertEquals(post.error, "invalid options: session.service must be a public address", host)
+      const find = await findBlueskyPostByLink({ appView: host, actor: DID, uri: LINK })
+      assertEquals(find.error, "invalid options: appView must be a public address", host)
+      const handle = await resolveBlueskyHandle({ appView: host, handle: "seed.example.com" })
+      assertEquals(handle.error, "invalid options: appView must be a public address", host)
+      const read = await readBlueskyPostResults({ appView: host, uri: POST_URI })
+      assertEquals(read.error, "invalid options: appView must be a public address", host)
+    }
+  })
+  assertEquals(calls.length, 0)
+})
+
+Deno.test("reports an invalid post before it checks the host", async () => {
+  const { calls, fetcher } = stub(() => json({}))
+  await withGlobalFetch(fetcher, async () => {
+    const post = await postBlueskyLink({
+      session: { ...SESSION, service: "https://127.0.0.1" },
+      text: "",
+      link: { uri: LINK, title: "Hello", description: "A post" },
+    })
+    assertEquals(post.error, "invalid post: text must be a non-empty string")
+  })
+  assertEquals(calls.length, 0)
+})
+
+Deno.test("signs in and reads on public hosts through the global fetch by default", async () => {
+  const { calls, fetcher } = stub((_, url) =>
+    url.includes("createSession")
+      ? json({ did: DID, handle: "seed.example.com", accessJwt: JWT })
+      : json({ did: DID })
+  )
+  await withGlobalFetch(fetcher, async () => {
+    const signIn = await createBlueskySession({
+      service: "https://1.1.1.1",
+      identifier: "seed.example.com",
+      appPassword: PASSWORD,
+    })
+    assertEquals(signIn.output?.service, "https://1.1.1.1")
+    const handle = await resolveBlueskyHandle({
+      appView: "https://8.8.8.8",
+      handle: "seed.example.com",
+    })
+    assertEquals(handle.output, DID)
+  })
+  assertEquals(calls.map((call) => call.url), [
+    "https://1.1.1.1/xrpc/com.atproto.server.createSession",
+    "https://8.8.8.8/xrpc/com.atproto.identity.resolveHandle?handle=seed.example.com",
+  ])
+})
