@@ -7,7 +7,9 @@
 
 /** A byte range of a file, both ends included. */
 export interface ByteRange {
+  /** The first byte, counted from 0. */
   start: number
+  /** The last byte, included in the range. */
   end: number
 }
 
