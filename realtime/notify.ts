@@ -43,7 +43,10 @@ export type RecipientResolver = (
 
 /** What happened to one notification. */
 export enum NotifyStatus {
-  /** The hint reached at least one socket. */
+  /**
+   * The hint went out to the resolved users. `recipients` counts the sockets it reached, and is `0`
+   * when none of them is connected.
+   */
   Sent = 1,
   /** The resolver returned nobody. Nothing was sent, and that is a normal outcome. */
   NoRecipients = 2,
