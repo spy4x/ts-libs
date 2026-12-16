@@ -12,7 +12,6 @@
  */
 
 import { ADDRESS_VARS, addressEnv, composeArgs, currentProject, unsetOnly } from "./services.ts"
-import process from "node:process"
 
 /** The child `deno test` grants, and the reasons for them, are in the comment on the task. */
 const BASE_ARGS = [
@@ -24,6 +23,13 @@ const BASE_ARGS = [
   `--allow-write=.volumes`,
   `--ignore=.volumes`,
 ]
+
+/**
+ * Node's `process`, which Deno provides as a global. It is read from `globalThis` rather than
+ * imported from `node:process`: that import brings Node's global types into the type check every
+ * file shares, and `setTimeout` elsewhere then returns a Node `Timeout` instead of a number.
+ */
+const process = (globalThis as unknown as { process: { umask(mask: number): number } }).process
 
 const TIER_GLOB = `**/*.integration.test.ts`
 
