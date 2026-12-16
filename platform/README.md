@@ -78,7 +78,7 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/universal/i18n`](universal/i18n.ts): Translations from flat JSON catalogs, with `Intl` doing the language work.
 - [`@spy4x/platform/universal/ical-tasks-view`](universal/ical-tasks-view.ts): What a task list shows.
 - [`@spy4x/platform/universal/image-size`](universal/image-size.ts): Read a picture's width and
-  height from its WebP or PNG header bytes.
+  height from its WebP, PNG or SVG bytes.
 - [`@spy4x/platform/universal/is-record`](universal/is-record.ts): A type guard for a value of unknown shape read from JSON, such as an API answer.
 - [`@spy4x/platform/universal/key-value-store`](universal/key-value-store.ts): The `KeyValueStore` port, on a subpath of its own so a consumer can import it without the bare `@spy4x/platform` specifier, which also pulls in `@spy4x/validation`.
 - [`@spy4x/platform/universal/markdown`](universal/markdown.ts): Markdown to HTML that is safe to put on a public page, even when the Markdown came from someone the page's visitors should not have to trust (an operator in an admin panel, a user's note).

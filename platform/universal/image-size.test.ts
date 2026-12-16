@@ -243,12 +243,170 @@ describe("imageSize", () => {
     })
   })
 
+  describe("SVG", () => {
+    const size = (text: string) => imageSize(encoder.encode(text))
+    const root = (attrs: string) => `<svg xmlns="http://www.w3.org/2000/svg" ${attrs}></svg>`
+
+    it("reads width and height from the root element", () => {
+      assertEquals(size(root(`width="560" height="396" viewBox="0 0 560 396"`)), {
+        width: 560,
+        height: 396,
+      })
+    })
+
+    it("accepts px units on width and height", () => {
+      assertEquals(size(root(`width="560px" height="396px" viewBox="0 0 1 1"`)), {
+        width: 560,
+        height: 396,
+      })
+    })
+
+    it("falls back to the viewBox when width and height are absent", () => {
+      assertEquals(size(root(`viewBox="0 0 360 440"`)), { width: 360, height: 440 })
+    })
+
+    it("reads a viewBox with commas, extra whitespace and a negative origin", () => {
+      assertEquals(size(root(`viewBox="-10,-10 200 100"`)), { width: 200, height: 100 })
+      assertEquals(size(root(`viewBox="  0 ,\n 0,  30   40 "`)), { width: 30, height: 40 })
+    })
+
+    it("uses the viewBox when width and height are percentages or other units", () => {
+      for (const unit of ["100%", "2em", "10mm", "5in", "1e2"]) {
+        assertEquals(size(root(`width="${unit}" height="${unit}" viewBox="0 0 50 60"`)), {
+          width: 50,
+          height: 60,
+        })
+      }
+    })
+
+    it("uses the viewBox when only one of width and height is valid", () => {
+      assertEquals(size(root(`width="100" height="auto" viewBox="0 0 50 60"`)), {
+        width: 50,
+        height: 60,
+      })
+      assertEquals(size(root(`height="100" viewBox="0 0 50 60"`)), { width: 50, height: 60 })
+    })
+
+    it("rounds fractional sizes to the nearest pixel", () => {
+      assertEquals(size(root(`width="10.6" height="20.4"`)), { width: 11, height: 20 })
+      assertEquals(size(root(`width=".6px" height="2.5"`)), { width: 1, height: 3 })
+    })
+
+    it("rejects zero, negative, non-finite and exponent sizes, using the viewBox", () => {
+      for (const bad of ["0", "0.3", "-5", "NaN", "Infinity", "1e3", "9".repeat(400)]) {
+        assertEquals(size(root(`width="${bad}" height="${bad}"`)), undefined)
+        assertEquals(size(root(`width="${bad}" height="${bad}" viewBox="0 0 7 8"`)), {
+          width: 7,
+          height: 8,
+        })
+      }
+    })
+
+    it("returns undefined for an unusable viewBox when width and height are not valid", () => {
+      for (
+        const box of [
+          "0 0 0 10",
+          "0 0 10 0",
+          "0 0 -5 10",
+          "0 0 10",
+          "0 0 1 2 3",
+          "a b c d",
+          "",
+          "0 0 0.3 9",
+        ]
+      ) {
+        assertEquals(size(root(`viewBox="${box}"`)), undefined)
+      }
+    })
+
+    it("returns undefined when there is neither size nor viewBox", () => {
+      assertEquals(size(root(``)), undefined)
+    })
+
+    it("skips a BOM, whitespace, XML declaration, comments and a DOCTYPE before the root", () => {
+      const prolog = `﻿ \n<?xml version="1.0"?>\n<!-- a > b <svg width="1" height="1"> -->\n` +
+        `<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd" [ <!ENTITY a "b>"> ]>\n`
+      assertEquals(size(`${prolog}<svg width="30" height="40"/>`), { width: 30, height: 40 })
+      const bom = new Uint8Array([0xef, 0xbb, 0xbf, ...encoder.encode(`<svg viewBox="0 0 3 4"/>`)])
+      assertEquals(imageSize(bom), { width: 3, height: 4 })
+    })
+
+    it("reads single-quoted attributes, attributes across lines and a self-closing root", () => {
+      assertEquals(size(`<svg\n  width = '12'\n  height\n='34'\n/>`), { width: 12, height: 34 })
+      assertEquals(size(`<svg viewBox="0 0 1 1"/>`), { width: 1, height: 1 })
+    })
+
+    it("ignores attribute names that merely contain width or height", () => {
+      assertEquals(
+        size(root(`stroke-width="3" data-width="4" data-height="5" viewBox="0 0 9 8"`)),
+        {
+          width: 9,
+          height: 8,
+        },
+      )
+      assertEquals(size(root(`stroke-width="3" data-height="4"`)), undefined)
+    })
+
+    it("ignores attributes of child elements", () => {
+      assertEquals(size(`<svg viewBox="0 0 9 8"><rect width="1" height="2"/></svg>`), {
+        width: 9,
+        height: 8,
+      })
+    })
+
+    it("returns undefined when the first element is not svg", () => {
+      assertEquals(size(`<html width="1" height="1"/>`), undefined)
+      assertEquals(size(`<svgx width="1" height="1"/>`), undefined)
+      assertEquals(size(`<g><svg width="1" height="1"/></g>`), undefined)
+      assertEquals(size(`just some text width="1" height="1"`), undefined)
+      assertEquals(size(``), undefined)
+    })
+
+    it("returns undefined for malformed root tags and prologs", () => {
+      assertEquals(size(`<svg width=10 height=10/>`), undefined)
+      assertEquals(size(`<svg width="10 height="10"/>`), undefined)
+      assertEquals(size(`<svg "x"/>`), undefined)
+      assertEquals(size(`<!-- never closed <svg width="1" height="1"/>`), undefined)
+      assertEquals(size(`<?xml never closed <svg width="1" height="1"/>`), undefined)
+      assertEquals(size(`<!DOCTYPE svg [ <svg width="1" height="1"/>`), undefined)
+    })
+
+    it("returns undefined when the root tag is not closed (truncated)", () => {
+      assertEquals(size(`<svg width="10" height="10"`), undefined)
+      assertEquals(size(`<svg width="10" height="10" aria-label="abc`), undefined)
+      assertEquals(size(`<svg`), undefined)
+    })
+
+    it("reads only the first 4096 bytes", () => {
+      const fits = `<svg viewBox="0 0 3 4" data-x="${"a".repeat(4096 - 40)}"/>`
+      assertEquals(encoder.encode(fits).byteLength <= 4096, true)
+      assertEquals(size(fits), { width: 3, height: 4 })
+      const tooLong = `<svg data-x="${"a".repeat(4096)}" viewBox="0 0 3 4"/>`
+      assertEquals(size(tooLong), undefined)
+      const lateRoot = `<!--${" ".repeat(4096)}--><svg viewBox="0 0 3 4"/>`
+      assertEquals(size(lateRoot), undefined)
+    })
+
+    it("handles a large hostile input within the prefix without hanging", () => {
+      const hostile = encoder.encode(`<svg ${`a='`.repeat(100_000)}`)
+      assertEquals(imageSize(hostile), undefined)
+    })
+
+    it("still reads PNG and WebP, and honours a subarray byteOffset", () => {
+      assertEquals(imageSize(makePng(5, 6)), { width: 5, height: 6 })
+      assertEquals(imageSize(makeWebpVp8l(7, 8)), { width: 7, height: 8 })
+      const backing = new Uint8Array(100)
+      const svg = encoder.encode(`<svg viewBox="0 0 3 4"/>`)
+      backing.set(svg, 13)
+      assertEquals(imageSize(backing.subarray(13, 13 + svg.byteLength)), { width: 3, height: 4 })
+    })
+  })
+
   describe("unknown formats and subarray views", () => {
     it("returns undefined for empty input, unknown formats and non-WebP RIFF files", () => {
       assertEquals(imageSize(new Uint8Array(0)), undefined)
       assertEquals(imageSize(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16])), undefined)
       assertEquals(imageSize(encoder.encode("GIF89a\x01\x00\x01\x00")), undefined)
-      assertEquals(imageSize(encoder.encode("<svg width='10' height='10'/>")), undefined)
       const riffWave = makeWebpVp8(100, 100)
       putAscii(riffWave, 8, "WAVE")
       assertEquals(imageSize(riffWave), undefined)
