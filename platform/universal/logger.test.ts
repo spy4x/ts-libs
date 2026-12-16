@@ -179,4 +179,65 @@ describe("createLogger", () => {
     expect(Object.keys(lines()[0])).toEqual(["time", "level", "msg", "logError"])
     expect(lines()[0].logError).toMatch(/^RangeError: /)
   })
+
+  it("skips a bound field whose getter throws and keeps the others, in child and logger", () => {
+    const fields = {
+      a: 1,
+      get bad(): number {
+        throw new Error("no")
+      },
+      b: 2,
+    }
+    const { log, lines } = capture({ fields })
+    log.info("x")
+    log.child(fields).info("y")
+    expect(lines()).toEqual([
+      { time: TIME, level: "info", msg: "x", a: 1, b: 2 },
+      { time: TIME, level: "info", msg: "y", a: 1, b: 2 },
+    ])
+  })
+
+  it("binds no fields when listing the keys of the bound fields throws", () => {
+    const hostile = new Proxy({}, {
+      ownKeys() {
+        throw new Error("no")
+      },
+    })
+    const { log, lines } = capture({ fields: hostile })
+    log.child(hostile).info("x")
+    expect(lines()).toEqual([{ time: TIME, level: "info", msg: "x" }])
+  })
+
+  it("keeps an own __proto__ field, passed to a call, to a child or to createLogger", () => {
+    const own = () => JSON.parse(`{"__proto__":{"a":1}}`)
+    const { log, raw } = capture({ fields: own() })
+    log.info("x", own())
+    log.child(own()).info("y")
+    const field = `"__proto__":{"a":1}`
+    expect(raw[0].line).toBe(`{"time":"${TIME}","level":"info","msg":"x",${field}}`)
+    expect(raw[1].line).toBe(`{"time":"${TIME}","level":"info","msg":"y",${field}}`)
+  })
+
+  for (const prop of ["name", "message"]) {
+    it(`still writes a line when the Error that failed the fields has a throwing ${prop}`, () => {
+      const error = new Error("m")
+      Object.defineProperty(error, prop, {
+        get() {
+          throw new Error("getter")
+        },
+      })
+      const { log, lines } = capture()
+      log.info("m", {
+        get v(): number {
+          throw error
+        },
+      })
+      expect(lines()).toEqual([{
+        time: TIME,
+        level: "info",
+        msg: "m",
+        logError: "the fields could not be serialised",
+      }])
+    })
+  }
 })
