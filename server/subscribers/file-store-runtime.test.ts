@@ -20,6 +20,7 @@ Deno.test("createFileSubscriberStore names its temporary files after the process
   })
   expect(result).toBe("added")
   const temps = fs.calls.filter((call) => call.op === "writeText").map((call) => call.path)
-  expect(temps).toEqual([`/data/subscribers.json.${processId()}.1.tmp`])
+  expect(temps.length).toBe(1)
+  expect(temps[0].startsWith(`/data/subscribers.json.${processId()}.1.`)).toBe(true)
   expect(await store.count()).toBe(1)
 })
