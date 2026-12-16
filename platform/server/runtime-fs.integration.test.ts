@@ -5,15 +5,8 @@
 
 import { createScratchFolder, removeScratchFolder } from "@integration-testing"
 import { expect } from "@std/expect"
-import { describeFileSystemContract } from "./fs-contract.test.ts"
+import { describeFileSystemContract, permissionBits, processUmask } from "./fs-contract.test.ts"
 import { nodeFileSystem, runtimeFileSystem } from "./runtime-fs.ts"
-
-/** The permission bits of `path`; fails where the platform has none, instead of passing unseen. */
-async function permissionBits(path: string): Promise<number> {
-  const { mode } = await Deno.stat(path)
-  if (mode === null) throw new Error("this platform reports no file permissions")
-  return mode & 0o777
-}
 
 describeFileSystemContract("nodeFileSystem", async () => {
   const root = await createScratchFolder("it_node_fs")
@@ -21,6 +14,7 @@ describeFileSystemContract("nodeFileSystem", async () => {
     fs: nodeFileSystem,
     root,
     modeOf: permissionBits,
+    umask: await processUmask(root),
     close: () => removeScratchFolder(root),
   }
 }, { locks: false })
@@ -31,6 +25,7 @@ describeFileSystemContract("runtimeFileSystem", async () => {
     fs: runtimeFileSystem,
     root,
     modeOf: permissionBits,
+    umask: await processUmask(root),
     close: () => removeScratchFolder(root),
   }
 })
