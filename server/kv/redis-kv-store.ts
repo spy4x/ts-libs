@@ -194,6 +194,16 @@ export interface RedisKvStoreOptions {
   password?: string
 }
 
+/** What {@link RedisKvStore.connect} takes: the server, the key prefix and credentials. */
+export interface RedisKvStoreConnectOptions extends RedisKvStoreOptions {
+  /** Host name or address of the Redis or Valkey server. */
+  hostname: string
+  /** TCP port of the server. */
+  port: number
+  /** Scopes every key the store touches. Must be non-empty. */
+  keyPrefix: string
+}
+
 /**
  * What {@link RedisKvStore.#openConnection} hands back: one live, authenticated, PING-checked
  * socket.
@@ -358,12 +368,31 @@ export class RedisKvStore {
    * `keyPrefix` must be non-empty: a store with an empty prefix would make
    * {@link reset} equivalent to the `FLUSHDB` this module deliberately does not send.
    */
-  public static async connect(
+  public static connect(options: RedisKvStoreConnectOptions): Promise<RedisKvStore>
+  /**
+   * @deprecated Use `RedisKvStore.connect({ hostname, port, keyPrefix, ...options })`; 2.0
+   * removes this form.
+   * @param hostname Host name or address of the server.
+   * @param port TCP port of the server.
+   * @param keyPrefix Scopes every key the store touches. Must be non-empty.
+   * @param options Credentials.
+   */
+  public static connect(
     hostname: string,
     port: number,
     keyPrefix: string,
-    options: RedisKvStoreOptions = {},
+    options?: RedisKvStoreOptions,
+  ): Promise<RedisKvStore>
+  public static async connect(
+    first: string | RedisKvStoreConnectOptions,
+    portArg?: number,
+    keyPrefixArg?: string,
+    optionsArg: RedisKvStoreOptions = {},
   ): Promise<RedisKvStore> {
+    const { hostname, port, keyPrefix, ...options }: RedisKvStoreConnectOptions =
+      typeof first === "string"
+        ? { ...optionsArg, hostname: first, port: portArg!, keyPrefix: keyPrefixArg! }
+        : first
     if (keyPrefix.length === 0) {
       throw new TypeError("keyPrefix must be a non-empty string")
     }
