@@ -120,7 +120,7 @@ export interface Clock {
   now(): number
 }
 
-/** The host clock. The only place `Date.now()` is read in this package. */
+/** The host clock: `Date.now()`. */
 export const systemClock: Clock = { now: () => Date.now() }
 
 /**
