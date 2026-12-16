@@ -564,7 +564,7 @@ export function createOutbox<P, S extends { version: number }>(
    * earlier write when the submit queued it, so a refusal may drop it with nothing else lost.
    */
   const interactive = new Map<number, boolean>()
-  /** Answers of `internal` in a row, by idempotency key; kept in memory, so a reload restarts them. */
+  /** `internal` answers in a row, by idempotency key; in memory, so a reload restarts them. */
   const serverErrors = new Map<string, number>()
   /** The `submit` calls waiting on each entry; a send settles all of them with its outcome. */
   const waiters = new Map<number, Set<{ outcome?: Outcome<S> }>>()

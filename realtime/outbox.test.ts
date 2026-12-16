@@ -668,7 +668,7 @@ describe("outbox when the server answers internal to one write", () => {
 
   const sentIds = (sent: Sent[]) => sent.map((s) => s.command.entityId)
 
-  it("keeps the write pending and stops the flush after one and after two internal answers", async () => {
+  it("keeps the write pending and stops after one and two internal answers", async () => {
     const { outbox, sent } = poisoned()
     await outbox.submit({ kind: "create", entityId: "a", payload: text("A") })
     await outbox.submit({ kind: "create", entityId: "b", payload: text("B") })
@@ -676,7 +676,7 @@ describe("outbox when the server answers internal to one write", () => {
     expect(outbox.entries().map((e) => e.status)).toEqual(["pending", "pending"])
   })
 
-  it("files the write as a rejected conflict at the third internal answer and sends the next one", async () => {
+  it("files a rejected conflict at the third internal answer, then sends on", async () => {
     const { outbox, sent } = poisoned()
     await outbox.submit({ kind: "create", entityId: "a", payload: text("A") })
     await outbox.submit({ kind: "create", entityId: "b", payload: text("B") })
@@ -688,7 +688,7 @@ describe("outbox when the server answers internal to one write", () => {
     expect(outbox.entries()[0].conflict?.message).toBe("boom")
   })
 
-  it("counts only internal answers: lost connections between them do not reset or add", async () => {
+  it("counts only internal answers: lost connections neither reset nor add", async () => {
     const { outbox, sent, control } = poisoned()
     await outbox.submit({ kind: "create", entityId: "a", payload: text("A") })
     await outbox.submit({ kind: "create", entityId: "b", payload: text("B") })

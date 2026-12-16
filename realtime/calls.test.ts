@@ -303,7 +303,7 @@ describe("the HTTP port", () => {
     await expect(port(fetcher).query("x")).rejects.toMatchObject({ code: "internal" })
   })
 
-  it("rejects a payload that cannot be serialised as bad_request, without sending or a timer", async () => {
+  it("rejects an unserialisable payload as bad_request, unsent and with no timer", async () => {
     const { requests, fetcher } = recordingFetch(Response.json({ result: 1 }))
     const clock = new FakeClock()
 

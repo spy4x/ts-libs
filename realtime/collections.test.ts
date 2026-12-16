@@ -1105,12 +1105,12 @@ describe(`a flush for the sync runner`, () => {
     ])
   })
 
-  it(`rejects a write whose payload cannot be serialised at once and sends the next one`, async () => {
+  it(`rejects an unserialisable payload at once and sends the next write`, async () => {
     const requests: string[] = []
     const calls = createHttpCallPort({
       baseUrl: `https://app.test/api`,
       userId: `u-1`,
-      fetch: (input, init) => {
+      fetch: (_input, init) => {
         requests.push(String(init?.body))
         return Promise.resolve(Response.json({ result: { tag: { id: `t-ok`, version: 1 } } }))
       },

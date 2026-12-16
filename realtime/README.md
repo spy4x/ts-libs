@@ -39,8 +39,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 ## Authenticating the upgrade
 
 The host app's server authenticates the socket upgrade, usually with the session cookie, and then
-calls `registry.attach`. A WebSocket handshake is not subject to CORS, so an upgrade authenticated by
-a cookie needs an origin check as well: put `createSameOriginUpgradeGuard` from
+calls `registry.attach`. A WebSocket handshake is not subject to CORS, so an upgrade authenticated
+by a cookie needs an origin check as well: put `createSameOriginUpgradeGuard` from
 `@spy4x/server/http/same-origin` (a Hono middleware) in front of the upgrade route.
 
 ## Compatibility
