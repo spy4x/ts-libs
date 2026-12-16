@@ -902,10 +902,14 @@ describe("S3Storage deadlines", () => {
 describe("S3Storage without an fs", () => {
   it("downloads through the running runtime's file system, which works on Node and Bun too", async () => {
     const written: string[] = []
-    const fakes: Pick<typeof runtimeFileSystem, "writeStream" | "rename"> = {
+    const fakes: Pick<typeof runtimeFileSystem, "writeStream" | "sync" | "rename"> = {
       writeStream: async (path, source) => {
         written.push(path)
         return (await new Response(source).arrayBuffer()).byteLength
+      },
+      sync: (path) => {
+        written.push(`sync ${path}`)
+        return Promise.resolve()
       },
       rename: (from, to) => {
         written.push(`${from} -> ${to}`)
@@ -917,7 +921,6 @@ describe("S3Storage without an fs", () => {
       // A bare file name has no parent folder to make, so `mkdirp` stays out of it.
       assertEquals(await garage(fetch).download("uploads", "a.png", "copy.png"), 3)
     })
-    assertEquals(written.length, 2)
-    assertEquals(written[1], `${written[0]} -> copy.png`)
+    assertEquals(written, [written[0], `sync ${written[0]}`, `${written[0]} -> copy.png`])
   })
 })

@@ -29,6 +29,7 @@ export function ensureFileDirectory(filePath: string): Promise<void> {
 interface ReplaceSteps {
   makeDirectory: MakeDirectory
   rename(from: string, to: string): Promise<void>
+  sync?(path: string): Promise<void>
   remove(path: string): Promise<void>
 }
 
@@ -52,6 +53,10 @@ function temporarySibling(filePath: string): string {
  * was there untouched instead of a truncated one, and the temporary file is
  * removed. The removal is best effort: its own failure never hides the write's
  * error.
+ *
+ * Where `steps` has `sync`, the temporary file is flushed to disk before the
+ * rename, so a crash cannot leave an empty object under the real name. A
+ * failed flush is a failed write: the target stays as it was.
  */
 async function replaceFile(
   filePath: string,
@@ -62,6 +67,7 @@ async function replaceFile(
   const temporary = temporarySibling(filePath)
   try {
     const count = await write(temporary)
+    await steps.sync?.(temporary)
     await steps.rename(temporary, filePath)
     return count
   } catch (error) {
@@ -76,7 +82,9 @@ async function replaceFile(
  *
  * A write goes to a temporary file in the same directory and is renamed into
  * place, so a write that fails midway (a download whose connection drops)
- * leaves the old object as it was. A crashed process cannot remove its
+ * leaves the old object as it was. Where the port has `sync`, the temporary
+ * file is flushed to disk before the rename, so a power loss cannot leave an
+ * empty object under the real name. A crashed process cannot remove its
  * temporary file, so a crash mid-write leaves one hidden `.<uuid-v7>.part` file
  * beside the object; nothing sweeps them, because finding them costs a listing
  * of the directory on every write. The name carries its creation time, so a
@@ -101,6 +109,7 @@ export function createObjectFs(fs: FileSystemPort = runtimeFileSystem): ObjectFs
   const steps: ReplaceSteps = {
     makeDirectory: (path) => fs.mkdirp(path),
     rename: (from, to) => fs.rename(from, to),
+    sync: fs.sync && ((path) => fs.sync!(path)),
     remove: (path) => fs.remove(path),
   }
   return {
