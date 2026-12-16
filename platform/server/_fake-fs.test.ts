@@ -8,7 +8,12 @@ import { describeFileSystemContract } from "./fs-contract.test.ts"
 describeFileSystemContract("fakeFs", () => {
   const fs = fakeFs()
   const root = "/scratch"
-  return fs.mkdirp(root).then(() => ({ fs, root, close: () => Promise.resolve() }))
+  return fs.mkdirp(root).then(() => ({
+    fs,
+    root,
+    modeOf: (path) => Promise.resolve(fs.modes.get(path)),
+    close: () => Promise.resolve(),
+  }))
 })
 
 Deno.test("fakeFs treats the folders of seeded files as existing", async () => {

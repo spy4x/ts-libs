@@ -58,6 +58,7 @@ interface NodeFs {
   appendFile(path: string, data: string): Promise<void>
   rename(from: string, to: string): Promise<void>
   rm(path: string, options: { force?: boolean; recursive?: boolean }): Promise<void>
+  rmdir(path: string): Promise<void>
   mkdir(path: string, options: { recursive: true; mode?: number }): Promise<unknown>
   chmod(path: string, mode: number): Promise<void>
   readdir(
@@ -128,7 +129,16 @@ export const nodeFileSystem: FileSystemPort = {
   },
 
   async remove(path) {
-    await (await nodeFs()).rm(path, { force: true })
+    const fs = await nodeFs()
+    try {
+      await fs.rm(path, { force: true })
+    } catch (error) {
+      // `rm` refuses any folder with `ERR_FS_EISDIR`; `rmdir` removes an empty one and rejects
+      // one with content.
+      const code = (error as { code?: unknown } | null)?.code
+      if (code !== "ERR_FS_EISDIR" && !isFsError(error, "IsADirectory")) throw error
+      await fs.rmdir(path)
+    }
   },
 
   async mkdirp(path, options) {
