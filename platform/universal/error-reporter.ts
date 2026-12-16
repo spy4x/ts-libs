@@ -394,12 +394,17 @@ export function scrubCommand(command: string): string {
 /**
  * A relative path's query or fragment in free text: `/notes?a=1`, `/cb#top`, `/a?b=c#d`. Skips
  * `://` so an already-scrubbed full address is not re-matched, and consumes `<REDACTED>` produced
- * by earlier steps so a secret inside a query does not leave two markers.
+ * by earlier steps so a secret inside a query does not leave two markers. A `?` or `#` before the
+ * end, a space or regular-expression syntax is no query ({@link NOT_A_QUERY}), so a regular
+ * expression such as `/[.*+?^${}()|]/` stays. A `$` and a letter start an OData query
+ * (`?$select=id`), so that is masked.
  */
+const NOT_A_QUERY = String.raw`(?![\s^(){}|*+\\]|\$(?![A-Za-z])|$)`
 const RELATIVE_QUERY_OR_FRAGMENT = new RegExp(
   String.raw`(^|[\s"'(=[]|:(?!\/\/))(\/[^\s"'<>)?#]*)` +
-    String.raw`(?:\?((?:${MASK}|[^\s"'<>#)])*)(?:#((?:${MASK}|[^\s"'<>)])*))?` +
-    String.raw`|#((?:${MASK}|[^\s"'<>)])*))`,
+    String.raw`(?:\?${NOT_A_QUERY}((?:${MASK}|[^\s"'<>#)])*)` +
+    String.raw`(?:#${NOT_A_QUERY}((?:${MASK}|[^\s"'<>)])*))?` +
+    String.raw`|#${NOT_A_QUERY}((?:${MASK}|[^\s"'<>)])*))`,
   "g",
 )
 
@@ -426,6 +431,10 @@ const RELATIVE_QUERY_OR_FRAGMENT = new RegExp(
  * Secrets known by their shape go whatever names them: a PEM private key block to its end line
  * (or the end of the text), an age secret key, and tokens known by their prefix
  * ({@link PREFIXED_TOKEN}). Text longer than 4,000 characters is cut there ({@link cutAtWord}).
+ *
+ * A relative path's query or fragment (`/reset?code=…`, `/#/reset?code=…`) is masked, except where
+ * its `?` or `#` ends the text or stands before a space, `^`, `(`, `)`, `{`, `}`, `|`, `*`, `+`,
+ * `\`, or a `$` with no letter after it: there it is regular-expression syntax, as in `/a?(b)/`.
  */
 export function scrubText(text: string, redactPathAfter: string[] = []): string {
   return cutAtWord(text)

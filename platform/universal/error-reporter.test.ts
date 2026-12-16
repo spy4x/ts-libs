@@ -936,6 +936,51 @@ describe("scrubText", () => {
       "import https://<REDACTED> failed",
     )
   })
+
+  it("keeps a regular expression whose slash and question mark look like a path's query", () => {
+    // The source line `/\\/${name.replace(/[.*+?^${}()|[\]\\/]/g, `\\$&`)}$/` in backticks.
+    const line = "`/\\\\/${name.replace(/[.*+?^${}()|[\\]\\\\/]/g, `\\\\$&`)}$/`"
+    expect(scrubText(line)).toBe(line)
+  })
+
+  // What follows the `?` or `#` decides: only a space, the end or regular-expression syntax
+  // keeps it.
+  const queries: [string, string, string][] = [
+    ["a letter", "GET /reset?code=x", "GET /reset?<REDACTED>"],
+    ["a letter after a hash", "GET /cb#state=x", "GET /cb#<REDACTED>"],
+    ["a digit", "GET /a?1=x", "GET /a?<REDACTED>"],
+    ["a percent sign", "GET /a?%41=x", "GET /a?<REDACTED>"],
+    ["an ampersand", "GET /a?&page=x", "GET /a?<REDACTED>"],
+    ["an equals sign", "GET /a?=x", "GET /a?<REDACTED>"],
+    ["a slash: a hash route", "GET /#/reset?code=x", "GET /#<REDACTED>"],
+    ["an exclamation mark: a hash route", "GET /app#!/verify?code=x", "GET /app#<REDACTED>"],
+    ["a bracket", "GET /a?[0]=x", "GET /a?<REDACTED>"],
+    ["a non-ASCII letter", "GET /a?é=x", "GET /a?<REDACTED>"],
+    ["a caret", "/[.*+?^x", "/[.*+?^x"],
+    ["a dollar sign and a letter: an OData query", "GET /me?$select=id", "GET /me?<REDACTED>"],
+    ["a dollar sign and a letter after a hash", "GET /a?b=1#$x", "GET /a?<REDACTED>#<REDACTED>"],
+    ["a dollar sign", "/a?$/", "/a?$/"],
+    ["a dollar sign and a brace", "`/a?${b}`", "`/a?${b}`"],
+    ["an opening parenthesis", "/a?(x", "/a?(x"],
+    ["an opening parenthesis after a hash", "/a#(x", "/a#(x"],
+    ["an opening parenthesis after a query's hash", "GET /a?b=1#(x", "GET /a?<REDACTED>#(x"],
+    ["an opening brace", "/a?{x", "/a?{x"],
+    ["a space", "GET /a? now", "GET /a? now"],
+    ["the end of the text", "/a?", "/a?"],
+  ]
+
+  for (const [name, text, scrubbed] of queries) {
+    const verb = scrubbed === text ? `keeps` : `masks`
+    it(`${verb} a path's question mark or hash before ${name}`, () => {
+      expect(scrubText(text)).toBe(scrubbed)
+    })
+  }
+
+  // The name of a secret masks these first; the query goes all the same.
+  it("masks a path's query or fragment that names a secret", () => {
+    expect(scrubText("GET /cb#access_token=x")).toBe("GET /cb#<REDACTED>")
+    expect(scrubText("GET /a?&token=x")).toBe("GET /a?<REDACTED>")
+  })
 })
 
 describe("scrubText on generated messages", () => {
