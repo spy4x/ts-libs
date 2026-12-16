@@ -18,7 +18,8 @@
  *    budget, so unit tests that guard against slow inputs pass on a loaded machine too.
  * 6. **Swapped globals.** `withProperties` replaces globals such as `Deno` and `process`, or a
  *    shared object's methods, for one callback and restores them, so a test that checks which
- *    runtime a default picks cannot leak its fakes into the next test.
+ *    runtime a default picks cannot leak its fakes into the next test. `loggedErrors` uses it to
+ *    record `console.error` instead of printing it, so a passing run stays quiet.
  *
  * It lives in `infra/` because `infra/` is not a workspace member: nothing here is
  * published to JSR and nothing here is reachable from a `@spy4x/*` entry point.
@@ -80,4 +81,4 @@ export { createScratchFolder, removeScratchFolder } from "./scratch.ts"
 
 export { assertLinearGrowth, type GrowthOptions } from "./growth.ts"
 
-export { withProperties } from "./properties.ts"
+export { loggedErrors, withProperties } from "./properties.ts"
