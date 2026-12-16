@@ -298,6 +298,15 @@ describe("guessProfile", () => {
     expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
   })
 
+  it("never counts an amount word inside a longer word as whole", () => {
+    const source = rows(
+      "Datum,Buchungsbetrag,Text,Betrag",
+      "2026-01-15,-5.00,Kaffee,-4.50",
+      "2026-01-16,-3.00,Tee,-3.20",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
+  })
+
   it("never takes a column that names an original amount as the amount by its name", () => {
     const source = rows(
       "Date,Description,Value,Original Amount",
@@ -318,8 +327,8 @@ describe("guessProfile", () => {
     expect(guess.amount).toEqual({ column: 2 })
   })
 
-  it("names Ref., Ref No and Referenz columns the reference", () => {
-    for (const name of ["Ref.", "Ref No", "Referenz"]) {
+  it("names Ref., Ref No, RefNo, Refnr and Referenz columns the reference", () => {
+    for (const name of ["Ref.", "Ref No", "RefNo", "Refnr", "Referenz"]) {
       const source = rows(
         `Date,${name},Description,Amount`,
         "2026-01-15,A-1,Coffee,-4.50",
