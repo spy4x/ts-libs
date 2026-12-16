@@ -16,11 +16,9 @@
  * Halfway values are resolved by the *decimal* representation of `value`, which is what a reader
  * means by "round" — `round(1.005, 2)` is `1.01`, where `Math.round(1.005 * 100) / 100` is `1`.
  *
- * Known limitation, pinned by a test: a negative halfway value can still under-round, because the
- * binary value of e.g. `-1.005` sits slightly closer to zero than the decimal `-1.005`, so
- * `round(-1.005, 2)` is `-1` rather than `-1.01`. Correcting that needs an epsilon whose size is
- * magnitude-dependent, which trades a visible, testable limitation for an invisible one. Display
- * only — never use this for money or for a stored value.
+ * A negative halfway value rounds towards zero, as `Math.round` does: `round(-2.5)` is `-2` while
+ * `round(2.5)` is `3`, and `round(-1.005, 2)` is `-1` while `round(1.005, 2)` is `1.01`. A test
+ * pins this. Display only — never use this for money or for a stored value.
  *
  * Non-finite input is passed through unchanged, so a caller can render it deliberately rather than
  * receive a `NaN` from a rounding call.
@@ -89,8 +87,8 @@ const BYTE_UNITS = ["KB", "MB", "GB", "TB"] as const
  * `Intl.NumberFormat` (`"1,5 кБ"` in `ru`); English keeps the short `KB` form above.
  *
  * @param bytes A non-negative byte count, e.g. a `File`'s `size`.
- * @param locale A BCP 47 language tag, e.g. the interface language. Omitted, English or a tag
- * `Intl` refuses (such as `en_US`) → English.
+ * @param locale A BCP 47 language tag, e.g. the interface language; an underscore form such as
+ * `de_DE` reads as `de-DE`. Omitted, English or a tag `Intl` refuses (such as `!!`) → English.
  */
 export function formatBytes(bytes: number, locale?: string): string {
   const tag = canonicalTag(locale)
@@ -108,11 +106,11 @@ export function formatBytes(bytes: number, locale?: string): string {
   }`
 }
 
-/** `locale` in the form `Intl` writes it, or `undefined` when it is missing or no BCP 47 tag. */
+/** `locale` in the form `Intl` writes it (`_` read as `-`), or `undefined` when it is no tag. */
 function canonicalTag(locale?: string): string | undefined {
   if (!locale) return undefined
   try {
-    return Intl.getCanonicalLocales(locale)[0]
+    return Intl.getCanonicalLocales(locale.replaceAll(`_`, `-`))[0]
   } catch {
     return undefined
   }

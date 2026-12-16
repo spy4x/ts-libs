@@ -57,13 +57,14 @@ function isEntry(value: unknown): value is RateLimitKvEntry {
 /**
  * Build a `RateLimitStore` over any {@link RateLimitKv}.
  *
- * Read-modify-write is not atomic, and it loses writes. Two instances can read the same window,
- * both accept, and the later `write` overwrites the earlier one, so an accepted request is never
- * recorded. That repeats for as long as requests overlap: when a client's requests reach every
- * instance in lockstep bursts, the effective limit approaches `limit × instances`, not
- * `limit + instances - 1`. One instance is exact. For several instances that must hold the limit,
- * use an atomic store: `createRedisRateLimitStore` from `@spy4x/server/kv` counts and records in
- * one step inside Redis.
+ * The store has no atomic `consume`, so the limiter checks by read, filter, write. One limiter
+ * instance is exact, parallel bursts included: `StoreRateLimiter` runs its calls for one key one
+ * after another. Across instances, read-modify-write loses writes. Two instances can read the same
+ * window, both accept, and the later `write` overwrites the earlier one, so an accepted request is
+ * never recorded. That repeats for as long as requests overlap: when a client's requests reach
+ * every instance in lockstep bursts, the effective limit approaches `limit × instances`, not
+ * `limit + instances - 1`. For several instances that must hold the limit, use an atomic store:
+ * `createRedisRateLimitStore` from `@spy4x/server/kv` counts and records in one step inside Redis.
  */
 export function createKvStore(options: KvStoreOptions): RateLimitStore {
   return new RateLimitStoreOverKv(options)
@@ -133,11 +134,8 @@ export interface DenoKvLike {
  *
  * ~15 lines by construction: `get` returns `{ value }`, `set` takes `expireIn` in milliseconds, and
  * `delete` matches the port. Because it consumes that port rather than the `Deno` global, it is
- * covered against a fake handle under the repo's exact test grants, which are
- * `--no-prompt --allow-read --allow-env` — see `denoKvBackend`'s cases in `kv.test.ts`.
- *
- * `Deno.openKv()` itself is the one call in this package with no test: it needs `--unstable-kv`
- * plus a writable path, neither of which the root `test` task grants.
+ * covered against a fake handle in `kv.test.ts`, and against an in-memory `Deno.openKv(":memory:")`
+ * database in `kv-deno.test.ts`.
  *
  * @param kv Open handle. The caller owns its lifetime and must `close()` it.
  * @param namespace First key segment, so two apps can share one KV database.

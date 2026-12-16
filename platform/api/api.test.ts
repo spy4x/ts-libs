@@ -1,6 +1,7 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
+import { withProperties } from "@integration-testing"
 import { apiFetch } from "./api.ts"
 
 /**
@@ -30,14 +31,10 @@ function withFakeFetch(
   handler: (input: RequestInfo | URL, init?: RequestInit) => Response | Promise<Response>,
   run: () => Promise<void>,
 ): Promise<void> {
-  const real = globalThis.fetch
   function fetch(...args: [input: RequestInfo | URL, init?: RequestInit]): Promise<Response> {
     return Promise.resolve(handler(args[0], args[1]))
   }
-  globalThis.fetch = fetch
-  return run().finally(() => {
-    globalThis.fetch = real
-  })
+  return withProperties(globalThis, { fetch }, run)
 }
 
 function jsonResponse(body: unknown, status = 200): Response {

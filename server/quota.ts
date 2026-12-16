@@ -187,6 +187,7 @@
  *
  * An upsert-shaped store writes the same reservation as
  * `INSERT … ON CONFLICT (principal, window) DO UPDATE SET used = quota.used + $count WHERE quota.used + $count <= $limit`.
+ * `@spy4x/server/quota/postgres` is that store for Postgres, ready to use.
  *
  * **Anonymous callers share one pool.** A session id is chosen by the caller, so a per-session counter
  * bounds nothing on its own — rotating the id gives a fresh budget every request.

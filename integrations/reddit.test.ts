@@ -162,6 +162,15 @@ Deno.test("keeps the text of an error reply out of the message", async () => {
     result.error,
     "reddit answered HTTP 403: Reddit refuses unauthenticated reads from this host or user agent",
   )
+  const find = await findRedditPostsByUrl({
+    url: "https://a.example/",
+    userAgent: AGENT,
+    fetch: fetcher,
+  })
+  assertEquals(
+    find.error,
+    "reddit answered HTTP 403: Reddit refuses unauthenticated reads from this host or user agent",
+  )
 })
 
 Deno.test("retries a 429 after Retry-After and stops after three attempts", async () => {

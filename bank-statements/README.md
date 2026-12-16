@@ -85,7 +85,9 @@ when no piece of the row reads as a date or an amount; a wrong guess of the head
 shows no name. The date pattern and number format are read here from the real values; a reply
 that is not a valid profile is refused as `"invalid-reply"`, and a proposal is accepted only when
 it reads every row and the file's balances add up; a file without balances is refused as
-`"unverifiable"`.
+`"unverifiable"`. When every day of the file is 12 or lower and another date order also verifies,
+the statement's `datePatterns` lists both, as for a guessed profile and a QIF; the app asks the
+person.
 
 `readPurchase` sends a model the page text as given, trimmed and clipped to 20,000 characters
 (`maxChars`) in one slice, inside `<page>` tags that a `</page>` in the text cannot close. Nothing

@@ -16,23 +16,28 @@ import { atomicWriteJson, type TempPathOptions } from "./atomic-json.ts"
 import { DEFAULT_FLUSH_INTERVAL_MS } from "../universal/constants.ts"
 import type { FileSystemPort } from "./ports.ts"
 import { processId } from "./process.ts"
-import type { Clock } from "../universal/time.ts"
+import {
+  type Clock,
+  systemTimerPort as universalSystemTimerPort,
+  type TimerPort as UniversalTimerPort,
+} from "../universal/time.ts"
 
-/** Scheduling primitives a {@link ThrottledJsonSaver} needs. */
-export interface TimerPort {
-  /** Run `fn` after `ms`. Returns a handle accepted by {@link TimerPort.clear}. */
-  set(fn: () => void, ms: number): number
-  /** Cancels the timer `handle`, if it has not run yet. */
-  clear(handle: number): void
-}
+/**
+ * Scheduling primitives a {@link ThrottledJsonSaver} needs.
+ *
+ * @deprecated Import `TimerPort` from `@spy4x/platform/universal/time`; this alias goes in 2.0
+ * (#1215). Its handle is `ReturnType<typeof setTimeout>`, which is `number` under Deno's types, so
+ * the shape a Deno caller sees is unchanged.
+ */
+export type TimerPort = UniversalTimerPort
 
-/** Real timers. */
-export const systemTimerPort: TimerPort = {
-  // `TimerPort` promises a `number` handle, and apps implement it with number fakes (1.0 keeps it).
-  // Node's types say `Timeout`, so the cast stays; `clearTimeout` takes the handle anywhere.
-  set: (fn, ms) => setTimeout(fn, ms) as unknown as number,
-  clear: (handle) => clearTimeout(handle),
-}
+/**
+ * Real timers.
+ *
+ * @deprecated Import `systemTimerPort` from `@spy4x/platform/universal/time`; this is the same
+ * object and goes in 2.0 (#1215).
+ */
+export const systemTimerPort: TimerPort = universalSystemTimerPort
 
 /** Options for {@link ThrottledJsonSaver}. */
 export interface ThrottledJsonSaverOptions {
@@ -50,8 +55,8 @@ export interface ThrottledJsonSaverOptions {
   pid?: number
   /** Gives "now" for the write interval. Defaults to the real clock. */
   clock?: Clock
-  /** Schedules the delayed write. Defaults to {@link systemTimerPort}. */
-  timers?: TimerPort
+  /** Schedules the delayed write. Defaults to the host's timers. */
+  timers?: UniversalTimerPort
   /** Minimum milliseconds between writes. Defaults to 2000. */
   flushIntervalMs?: number
   /** Flush immediately once this many marks accumulate. Defaults to 25. */
@@ -78,7 +83,7 @@ export class ThrottledJsonSaver {
   readonly #path: string
   readonly #serialize: () => unknown
   readonly #clock: Clock
-  readonly #timers: TimerPort
+  readonly #timers: UniversalTimerPort
   readonly #onFlushError: (error: unknown) => void
   readonly #pid: number
   readonly #nextSequence: (() => number) | null
@@ -92,7 +97,7 @@ export class ThrottledJsonSaver {
   #saved = 0
   #batchCount = 0
   #lastWriteAt = 0
-  #timer: number | null = null
+  #timer: ReturnType<UniversalTimerPort["set"]> | null = null
   #writes = 0
   #sequence = 0
   /**
@@ -110,7 +115,7 @@ export class ThrottledJsonSaver {
     this.#path = options.path
     this.#serialize = options.serialize
     this.#clock = options.clock ?? { now: () => Date.now() }
-    this.#timers = options.timers ?? systemTimerPort
+    this.#timers = options.timers ?? universalSystemTimerPort
     this.#onFlushError = options.onFlushError ??
       ((error) => console.error("ThrottledJsonSaver: a timer-driven save failed", error))
     this.#pid = options.pid ?? processId() ?? 0

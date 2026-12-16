@@ -1,6 +1,7 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 import { FakeTime } from "@std/testing/time"
+import { withProperties } from "@integration-testing"
 import {
   createTelegramWebhookHandler,
   pollTelegramUpdates,
@@ -221,16 +222,18 @@ describe(`TelegramClient`, () => {
     // Tracks the retry wait's timer: the test runner does not report one left pending.
     const pendingWaits = new Set<number>()
     const { setTimeout: realSet, clearTimeout: realClear } = globalThis
-    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-      const id = realSet(fn, ms)
-      if ((ms ?? 0) >= 20_000) pendingWaits.add(id)
-      return id
-    }) as typeof setTimeout
-    globalThis.clearTimeout = (id?: number) => {
-      pendingWaits.delete(id!)
-      realClear(id)
+    const fakes = {
+      setTimeout: ((fn: () => void, ms?: number) => {
+        const id = realSet(fn, ms)
+        if ((ms ?? 0) >= 20_000) pendingWaits.add(id)
+        return id
+      }) as typeof setTimeout,
+      clearTimeout: (id?: number) => {
+        pendingWaits.delete(id!)
+        realClear(id)
+      },
     }
-    try {
+    await withProperties(globalThis, fakes, async () => {
       const startedAt = Date.now()
       const result = await client.call(`getMe`, {}, { signal: controller.signal })
       // One request went out; the attempt that only saw the abort sent nothing and is not counted.
@@ -239,10 +242,7 @@ describe(`TelegramClient`, () => {
       // Five seconds of slack for a loaded machine, against a 30-second retry wait.
       expect(Date.now() - startedAt).toBeLessThan(5_000)
       expect(pendingWaits.size).toBe(0)
-    } finally {
-      globalThis.setTimeout = realSet
-      globalThis.clearTimeout = realClear
-    }
+    })
   })
 
   it(`ends when aborted during an injected retry wait that never finishes`, async () => {

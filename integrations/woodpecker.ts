@@ -17,14 +17,8 @@
  */
 
 import { type } from "arktype"
-import {
-  isoTime,
-  type OpsConnection,
-  opsFailure,
-  opsGet,
-  type OpsReadResult,
-  opsSuccess,
-} from "./_ops-read.ts"
+import { failure } from "./_json-request.ts"
+import { isoTime, type OpsConnection, opsGet, type OpsReadResult, opsSuccess } from "./_ops-read.ts"
 
 export type { OpsConnection, OpsReadResult } from "./_ops-read.ts"
 
@@ -91,11 +85,11 @@ export const readWoodpeckerPipelines = async (
   options: ReadWoodpeckerPipelinesOptions,
 ): Promise<OpsReadResult<WoodpeckerPipeline[]>> => {
   if (typeof options !== "object" || options === null) {
-    return opsFailure("invalid options: expected an options object")
+    return failure("invalid options: expected an options object")
   }
   const { repoId } = options
   if (!Number.isSafeInteger(repoId) || repoId <= 0) {
-    return opsFailure("invalid options: repoId must be a positive integer")
+    return failure("invalid options: repoId must be a positive integer")
   }
   const read = await opsGet({
     service: "woodpecker",
@@ -104,13 +98,13 @@ export const readWoodpeckerPipelines = async (
     path: `/api/repos/${repoId}/pipelines`,
     maxBytes: MAX_BYTES,
   })
-  if (!read.ok) return opsFailure(read.error)
+  if (!read.ok) return failure(read.error)
   const answer = Pipelines(read.body)
-  if (answer instanceof type.errors) return opsFailure("woodpecker answer is not a pipeline list")
+  if (answer instanceof type.errors) return failure("woodpecker answer is not a pipeline list")
   const pipelines: WoodpeckerPipeline[] = []
   for (const pipeline of answer) {
     const createdAt = timeOf(pipeline.created)
-    if (createdAt === null) return opsFailure(`woodpecker pipeline ${pipeline.number} has no time`)
+    if (createdAt === null) return failure(`woodpecker pipeline ${pipeline.number} has no time`)
     pipelines.push({
       number: pipeline.number,
       status: pipeline.status,

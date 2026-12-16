@@ -6,9 +6,9 @@
  * Browser-only and server-only code lives behind `./browser` and `./server` so an SSR bundle
  * cannot reach it by accident.
  *
- * This package ships **no** validator: `validate` and the validation error
- * envelope belong to `@spy4x/validation`, which is a peer dependency. {@link ValidationError}
- * and friends below are re-exports, not second implementations.
+ * Schemas here are arktype types, but `validate` and the validation error envelope belong to
+ * `@spy4x/validation`, a dependency of this package. {@link ValidationError} and friends below are
+ * re-exports, not second implementations.
  *
  * ```ts
  * import { formatDecimal, ok } from "@spy4x/platform"
@@ -53,20 +53,16 @@
  *
  * ## Dependency on `@spy4x/validation`
  *
- * `@spy4x/platform` depends on `@spy4x/validation` for exactly two things: the `ValidationError`
- * type (`universal/errors`) and the `validate(schema, value)` call behind
- * `makeStorage(..., { schema })`. There is **one** `validate` and **one** validation error envelope
- * (`type`, `message`, per-field `errors`, `description` and `details`) in the ecosystem, and it lives
- * there. `ErrType` is declared there too and re-exported from `universal/errors`, because
- * `@spy4x/validation` cannot import this package without a package cycle.
+ * `@spy4x/platform` imports `@spy4x/validation` wherever it checks a value against a schema
+ * (`validate`, `isArkErrors`, `fieldErrorsSchema`) and for the `ValidationError` type. There is
+ * **one** `validate` and **one** validation error envelope (`type`, `message`, per-field `errors`,
+ * `description` and `details`) in the ecosystem, and it lives there. `ErrType` is declared there
+ * too and re-exported from `universal/errors`, because `@spy4x/validation` cannot import this
+ * package without a package cycle. Both are members of one workspace, so the JSR release of this
+ * package names `@spy4x/validation` as a dependency and a consumer installs nothing extra.
  *
  * Consequences a consumer should know:
  *
- * - **Peer dependency.** Both packages are workspace members, so `deno check` resolves
- *   `@spy4x/validation` with no `imports` entry here. Consuming from JSR or from a repo where
- *   `validation/` is absent means adding that member first — the import is not optional, and until it
- *   resolves `deno check` reports `TS2307: Import "@spy4x/validation" not a dependency` at
- *   `platform/universal/errors.ts` and `platform/browser/storage.ts`.
  * - This package ships **no** schema-parser adapter (no object exposing both a throwing parse and a
  *   non-throwing variant), no schema library of its own, and no second envelope: `@spy4x/validation` parses once.
  * - Validation is applied on **write** as well as read in `makeStorage`. A value that fails its own
@@ -80,9 +76,10 @@
  *
  * ## Servers, clocks and timers are injected
  *
- * Nothing here reads `Date.now()` outside `systemClock` (and `systemClockPort` on the server side),
- * and nothing writes a file outside a `FileSystemPort`. That is what makes the suite deterministic and
- * what makes it runnable under the root test task's permission grant. Two consequences:
+ * Time-dependent helpers take a clock whose default (`systemClock`, `systemNow`, or
+ * `systemClockPort` on the server side) reads `Date.now()`; `uuidV7` reads it directly, for the
+ * id's timestamp. Nothing writes a file outside a `FileSystemPort`. That is what makes the suite
+ * deterministic and runnable under the root test task's permission grant. Two consequences:
  *
  * - `formatTime` and `timeAgo` need an explicit `timeZone` and `clock` to be reproducible. Use
  *   `new TimeFormatter({ timeZone, clock })` in tests; the one-off `formatTime(date, options)` accepts

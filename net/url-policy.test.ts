@@ -513,7 +513,7 @@ describe("defaultResolver", () => {
     resolver: (host: string, type: string) => Promise<string[]>,
     body: () => Promise<void>,
   ): Promise<void> {
-    return withProperties(Deno, { resolveDns: resolver }, body)
+    return withProperties(Deno, { resolveDns: resolver as typeof Deno.resolveDns }, body)
   }
 
   it("queries A and AAAA and returns both families", async () => {

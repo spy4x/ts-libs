@@ -191,6 +191,12 @@ export interface SessionManagerOptions<S extends SessionRecord = SessionRecord> 
   pepper: string
   /** Session lifetime in whole minutes, from 1 to {@link MAX_SESSION_MINUTES}. */
   durationMinutes: number
+  /**
+   * How long a session created with `secondFactor: Pending` stays valid, in whole minutes from 1
+   * to `durationMinutes`. Such a session is never extended, so the second factor must be given
+   * within this time. Defaults to {@link SECOND_FACTOR_MINUTES}, or `durationMinutes` when shorter.
+   */
+  secondFactorMinutes?: number
   /** Time source. Defaults to the host clock. */
   clock?: Clock
 }
@@ -217,6 +223,9 @@ export interface CreatedSession<S extends SessionRecord = SessionRecord> {
  */
 export const MAX_SESSION_MINUTES = 400 * 24 * 60
 
+/** Default deadline, in minutes, for giving the second factor after the first one: 10. */
+export const SECOND_FACTOR_MINUTES = 10
+
 /** Random bytes in a session token: 256 bits, 43 base64url characters. */
 const TOKEN_BYTES = 32
 const COOKIE_VALUE = /^([1-9][0-9]{0,15}):([A-Za-z0-9_-]{43})$/
@@ -238,13 +247,15 @@ export function parseSessionCookieValue(value: unknown): { id: number; token: st
  * Creates, validates, extends and ends sessions over an app-supplied {@link SessionStore}.
  *
  * A session is extended to a full lifetime when a validation finds less than a quarter of the
- * lifetime left. Only an active, unexpired session whose token matches is ever extended; nothing in
- * this class changes a session's status back to `Active`.
+ * lifetime left, unless it still waits for its second factor: such a session gets a short deadline
+ * of its own and is never extended. Only an active, unexpired session whose token matches is ever
+ * extended; nothing in this class changes a session's status back to `Active`.
  */
 export class SessionManager<S extends SessionRecord = SessionRecord> {
   readonly #store: SessionStore<S>
   readonly #clock: Clock
   readonly #durationMs: number
+  readonly #secondFactorMs: number
   readonly #key: Promise<CryptoKey>
 
   /**
@@ -252,7 +263,8 @@ export class SessionManager<S extends SessionRecord = SessionRecord> {
    *
    * @throws {TypeError} When the pepper is missing or shorter than 32 characters.
    * @throws {RangeError} When `durationMinutes` is not an integer from 1 to
-   *     {@link MAX_SESSION_MINUTES}.
+   *     {@link MAX_SESSION_MINUTES}, or `secondFactorMinutes` is not an integer from 1 to
+   *     `durationMinutes`.
    */
   constructor(options: SessionManagerOptions<S>) {
     const pepper = requireSecret("pepper", options.pepper)
@@ -262,7 +274,16 @@ export class SessionManager<S extends SessionRecord = SessionRecord> {
     }
     this.#store = options.store
     this.#clock = options.clock ?? systemClock
+    const secondFactorMinutes = options.secondFactorMinutes ??
+      Math.min(SECOND_FACTOR_MINUTES, minutes)
+    if (
+      !Number.isSafeInteger(secondFactorMinutes) || secondFactorMinutes < 1 ||
+      secondFactorMinutes > minutes
+    ) {
+      throw new RangeError("secondFactorMinutes must be an integer from 1 to durationMinutes")
+    }
     this.#durationMs = minutes * 60_000
+    this.#secondFactorMs = secondFactorMinutes * 60_000
     this.#key = crypto.subtle.importKey(
       "raw",
       new TextEncoder().encode(pepper),
@@ -273,7 +294,8 @@ export class SessionManager<S extends SessionRecord = SessionRecord> {
   }
 
   /**
-   * Creates an active session with a fresh token.
+   * Creates an active session with a fresh token. It lasts a full lifetime, or the second-factor
+   * deadline when `secondFactor` is `Pending`.
    *
    * @param fields The app's own fields, including `userId` and `secondFactor`.
    * @param device What to show for this session in the user's list of signed-in devices. It is
@@ -292,7 +314,12 @@ export class SessionManager<S extends SessionRecord = SessionRecord> {
       ...fields,
       tokenHash: await this.#hashToken(token),
       status: SessionStatus.Active,
-      expiresAt: new Date(now + this.#durationMs),
+      expiresAt: new Date(
+        now +
+          (fields.secondFactor === SecondFactorStatus.Pending
+            ? this.#secondFactorMs
+            : this.#durationMs),
+      ),
     } as Omit<S, "id">
     // The store assigns the id. One passed in with the app's fields would otherwise reach the insert.
     delete (record as { id?: unknown }).id
@@ -319,7 +346,10 @@ export class SessionManager<S extends SessionRecord = SessionRecord> {
     const expiresAt = expiryOf(session)
     if (expiresAt <= now) return null
 
-    if (expiresAt - now < this.#durationMs / 4) {
+    // A session that waits for its second factor keeps its own deadline, however often it is used.
+    if (
+      session.secondFactor !== SecondFactorStatus.Pending && expiresAt - now < this.#durationMs / 4
+    ) {
       const next = new Date(now + this.#durationMs)
       if (!(await this.#store.extend(session.id, next))) return null
       return { session: { ...session, expiresAt: next }, extended: true }
@@ -345,12 +375,46 @@ export class SessionManager<S extends SessionRecord = SessionRecord> {
   }
 
   /**
-   * Records that the second factor was given in this session.
+   * Records that the second factor was given in this session, keeping its token.
    *
+   * @deprecated Use {@link SessionManager.completeSecondFactorAndRotate}. Keeping the token lets a
+   *     `Pending` cookie planted in a victim's browser become fully signed in when the victim
+   *     enters their code.
    * @returns `true` when the session was active and is now `Completed`.
    */
   async completeSecondFactor(sessionId: number): Promise<boolean> {
     return await this.#store.completeSecondFactor(sessionId)
+  }
+
+  /**
+   * Records that the second factor was given by replacing the session: the `Pending` session this
+   * cookie value proves is signed out, and a new one with the same fields, `secondFactor:
+   * Completed` and a full lifetime is created. Set the returned cookie value in the response; the
+   * old one fails every later validation, so a cookie planted before sign-in never gains the second
+   * factor. Call it only after the app has checked the code.
+   *
+   * Two calls racing with the same cookie value can each create a session; the code check (a TOTP
+   * step accepted once, see `verifyTotp`) is what makes completion single-use.
+   *
+   * @param cookieValue The cookie value of the session that gave the first factor.
+   * @param device What to show for the new session in the list of signed-in devices, as for
+   *     {@link SessionManager.create}. The old session's device is not copied.
+   * @returns The new session and its cookie value, or `null` when the cookie value does not prove
+   *     an active, unexpired session whose second factor is `Pending`.
+   * @throws {TypeError} As {@link SessionManager.create} and {@link SessionManager.validate} do.
+   */
+  async completeSecondFactorAndRotate(
+    cookieValue: string,
+    device?: SessionDevice,
+  ): Promise<CreatedSession<S> | null> {
+    const session = await this.#find(cookieValue)
+    if (!session || session.status !== SessionStatus.Active) return null
+    if (session.secondFactor !== SecondFactorStatus.Pending) return null
+    if (expiryOf(session) <= this.#now()) return null
+    await this.#store.signOut(session.id)
+    const { id: _id, tokenHash: _hash, status: _status, expiresAt: _expiresAt, ...fields } = session
+    const completed = { ...fields, secondFactor: SecondFactorStatus.Completed }
+    return await this.create(completed as unknown as NewSessionFields<S>, device)
   }
 
   /**
