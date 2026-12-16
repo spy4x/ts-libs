@@ -26,7 +26,8 @@
  *
  * const bytes = new TextEncoder().encode("Date,Description,Amount,Currency,Balance\n")
  * const profile = detectFormat(bytes) === "csv"
- *   ? matchProfile(new TextDecoder().decode(bytes), builtInProfiles)[0]?.profile
+ *   ? matchProfile(new TextDecoder().decode(bytes), builtInProfiles)
+ *     .find((match) => match.score === 1)?.profile
  *   : undefined
  * const statement = readStatement(bytes, { profile, currency: "EUR" })
  * const check = verifyStatement(statement) // "unverifiable": no rows, so no balance to check

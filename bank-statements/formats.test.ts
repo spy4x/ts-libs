@@ -568,7 +568,13 @@ describe("readStatement", () => {
     )
     const tail = new TextEncoder().encode(";x;1,00;;-1,00\n")
     const file = Uint8Array.from([...head, ...shop, ...tail])
-    const profile = { ...builtInProfiles[1], encoding: "windows-1251" as const }
+    const { fingerprint } = builtInProfiles[1]
+    const profile = {
+      ...builtInProfiles[1],
+      encoding: "windows-1251" as const,
+      // The header above has `a` for `ä`, so its names are not checked, only its column count.
+      fingerprint: { ...fingerprint, headers: [] },
+    }
     expect(readStatement(file, { profile }).rows.map((row) => row.payee)).toEqual(["Магазин"])
   })
 
@@ -585,5 +591,22 @@ describe("readStatement", () => {
     const encode = (value: string) => new TextEncoder().encode(value)
     expect(() => readStatement(encode("a,b\n1,2\n"))).toThrow("needs a profile")
     expect(() => readStatement(encode("%PDF-1.7\n"))).toThrow("cannot read a pdf file")
+  })
+})
+
+describe("detectFormat MT940 bank header", () => {
+  const detect = (value: string) => detectFormat(new TextEncoder().encode(value))
+  const body = ":20:REF\n:25:ACC\n:28C:1\n:60F:C240101EUR100,00\n:62F:C240101EUR100,00\n"
+
+  it("names an MT940 file with bank header lines above the :20: line", () => {
+    expect(detect(`ABNANL2A\n940\nABNANL2A\n${body}`)).toBe("mt940")
+  })
+
+  it("does not look for :20: below the fifth non-blank line", () => {
+    expect(detect(`A\nB\nC\nD\nE\n${body}`)).not.toBe("mt940")
+  })
+
+  it("still names an ordinary CSV", () => {
+    expect(detect("Date,Amount\n2024-01-01,1.00\n")).toBe("csv")
   })
 })

@@ -201,7 +201,9 @@ export async function inferProfile(
   const read = (profile: StatementProfile) => readStatement(input, { ...limits, profile })
   const decoded = decodeTextFile(input)
   const text = decoded.text
-  for (const { profile } of matchProfile(text, profiles)) {
+  for (const { profile, score } of matchProfile(text, profiles)) {
+    // A profile with a different header is refused by `parseWithProfile`.
+    if (score < 1) continue
     const statement = read(profile)
     if (isVerified(statement)) return ok({ source: "known", profile, statement })
   }
