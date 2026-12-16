@@ -272,7 +272,10 @@ export interface RateLimitMiddlewareOptions<E extends Env = Record<string, never
    * The slot is **reserved before the handler runs** and given back afterwards when the response
    * is successful. Reserving first, instead of only reading the budget and counting afterwards,
    * keeps the limit honest under concurrency: a burst of parallel wrong guesses that all start
-   * before the first one finishes still stops at `limit`. The cost is that a request in flight
+   * before the first one finishes still stops at `limit` on one instance, with either limiter in
+   * `memory.ts` over any store. Across several instances it stops at `limit` only over a store
+   * with an atomic `consume`, such as the Redis one; the Deno KV store from `kv.ts` has none, so
+   * there the burst can pass up to about `limit × instances`. The cost is that a request in flight
    * holds a slot, so a burst of parallel correct requests can see a 429 until earlier ones finish.
    * A handler that throws keeps its slot spent.
    *

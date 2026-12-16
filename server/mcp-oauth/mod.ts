@@ -200,7 +200,13 @@
  *     hasher,
  *     // One IPv6 /64 counts as one address, as it does for the rate limiter.
  *     clientAddress: (c) =>
- *       clientIpBucket(clientIp(c.req.raw, peerAddress, "x-forwarded-for", { trustedProxies })),
+ *       clientIpBucket(
+ *         clientIp(c.req.raw, {
+ *           remoteAddr: peerAddress,
+ *           trustedProxy: "x-forwarded-for",
+ *           trustedProxies,
+ *         }),
+ *       ),
  *   },
  * })
  * ```

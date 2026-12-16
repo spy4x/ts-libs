@@ -529,6 +529,33 @@ describe("outbox merging edits of one entity", () => {
     expect(outbox.entries()).toEqual([])
   })
 
+  it("gives an edit merged into an unconfirmed create every payload it was sent with", async () => {
+    const { outbox, sent, state } = harness()
+    state.server = () => {
+      throw new ConnectionLostError("closed after the send")
+    }
+    await outbox.submit({ kind: "create", entityId: "n", payload: text("First") })
+    state.server = () => undefined
+    await outbox.submit({ kind: "update", entityId: "n", payload: text("Edited"), version: 1 })
+
+    const last = sent[sent.length - 1].command
+    expect([last.kind, last.payload.title]).toEqual(["update", "Edited"])
+    expect(last.ownCreates).toEqual([text("First")])
+  })
+
+  it("names no own create on an edit of an entity the server confirmed", async () => {
+    const { outbox, sent, state } = harness()
+    state.server = () => {
+      throw new ConnectionLostError("closed after the send")
+    }
+    await outbox.submit({ kind: "update", entityId: "n", payload: text("Edit"), version: 3 })
+    state.server = () => undefined
+    await outbox.submit({ kind: "update", entityId: "n", payload: text("Again"), version: 3 })
+
+    expect(sent[1].command.kind).toBe("update")
+    expect("ownCreates" in sent[1].command).toBe(false)
+  })
+
   it("names no own create on a delete of an entity the server confirmed", async () => {
     const { outbox, sent, state } = harness()
     state.server = () => {
@@ -1795,6 +1822,20 @@ describe("outbox withdraw", () => {
 
     const last = h.sent[h.sent.length - 1].command
     expect(last.kind).toBe("delete")
+    expect("ownCreates" in last).toBe(false)
+  })
+
+  it("names no payload on an edit when the create fell out of the last 20 steps", async () => {
+    const { h } = await lostSend("create")
+    for (let i = 0; i < 25; i++) {
+      await h.outbox.submit({ kind: "update", entityId: "n", payload: text(`E${i}`), version: 1 })
+    }
+    h.state.online = true
+    h.state.server = () => undefined
+    await h.outbox.submit({ kind: "update", entityId: "n", payload: text("E25"), version: 1 })
+
+    const last = h.sent[h.sent.length - 1].command
+    expect([last.kind, last.payload.title]).toEqual(["update", "E25"])
     expect("ownCreates" in last).toBe(false)
   })
 
