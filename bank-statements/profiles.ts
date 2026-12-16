@@ -113,7 +113,8 @@ export interface ProfileMatch {
  * Rank `profiles` by how well `sample`, the start of a decoded CSV file, fits their fingerprint:
  * the header line split on the profile's delimiter must have its column count, and the score is
  * the share of header names equal in the same place. Profiles that do not fit at all are left out;
- * the best fit comes first. Pass the built-in list plus the household's own.
+ * the best fit comes first. Pass the built-in list plus the household's own. Only a profile with
+ * score 1 reads the file: `parseWithProfile` refuses a header with other names.
  */
 export function matchProfile(
   sample: string,
