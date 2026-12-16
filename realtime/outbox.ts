@@ -764,9 +764,9 @@ export function createOutbox<P, S extends { version: number }>(
       }, sending.key) ?? undefined
       if (sending.kind === "delete") await cache?.remove(sending.entityId)
       else if (server) await cache?.put(server)
+      serverErrors.delete(sending.key)
       // Another tab may have replaced the entry with a newer edit while this send ran: that edit
       // has its own key and must stay queued.
-      serverErrors.delete(sending.key)
       if (await unchanged(sending)) await drop(seq)
       if (wants) {
         settle(seq, { kind: "sent", server: sending.kind === "delete" ? undefined : server })
