@@ -91,29 +91,72 @@ export function tempPathFor(path: string, options: TempPathOptions): string {
   return `${path}.${options.pid}.${options.sequence}.${uuidV7()}.tmp`
 }
 
+/** Options of {@link atomicWriteJson}. */
+export interface AtomicWriteJsonOptions extends TempPathOptions {
+  /** The document to replace. */
+  path: string
+  /** What to serialise with `JSON.stringify`. */
+  value: unknown
+  /** Indentation passed to `JSON.stringify`. Default: 2; `0` for compact. */
+  space?: number
+  /** Options for the write of the temporary file, such as its permission bits. */
+  write?: WriteTextOptions
+}
+
 /**
- * Serialise `value` and replace `path` with it atomically.
+ * Serialise `value` and replace `path` with it atomically:
+ * `atomicWriteJson(fs, { path, value, pid, sequence, space?, write? })`.
  *
  * Write-temp-then-rename, with the temp removed if either step throws so a failed write does not
  * leave litter next to the real document. Where the port has `sync`, the temp file is flushed to
  * disk before the rename, so a crash cannot leave an empty document under the real name. With
  * `write.mode`, the document ends up with those permission bits on every write, because each write
- * creates a new temporary file and the rename carries its permissions over: pass `{ mode: 0o600 }`
- * for a document only its owner may read.
+ * creates a new temporary file and the rename carries its permissions over: pass
+ * `write: { mode: 0o600 }` for a document only its owner may read.
  *
  * @returns the temp path that was renamed away.
  */
-export async function atomicWriteJson(
+export function atomicWriteJson(
+  fs: FileSystemPort,
+  options: AtomicWriteJsonOptions,
+): Promise<string>
+/**
+ * @deprecated Use `atomicWriteJson(fs, { path, value, pid, sequence, space, write })`; 2.0 removes
+ * this form.
+ *
+ * @param fs The file system to write through.
+ * @param path The document to replace.
+ * @param value What to serialise with `JSON.stringify`.
+ * @param options Where the temporary file lives, see {@link TempPathOptions}.
+ * @param space Indentation passed to `JSON.stringify`. `0` for compact.
+ * @param write Options for the write of the temporary file, such as its permission bits.
+ */
+export function atomicWriteJson(
   fs: FileSystemPort,
   path: string,
   value: unknown,
   options: TempPathOptions,
-  /** Indentation passed to `JSON.stringify`. `0` for compact. */
-  space = 2,
-  /** Options for the write of the temporary file, such as its permission bits. */
+  space?: number,
   write?: WriteTextOptions,
+): Promise<string>
+export async function atomicWriteJson(
+  fs: FileSystemPort,
+  pathOrOptions: string | AtomicWriteJsonOptions,
+  positionalValue?: unknown,
+  positionalOptions?: TempPathOptions,
+  positionalSpace?: number,
+  positionalWrite?: WriteTextOptions,
 ): Promise<string> {
-  const temp = tempPathFor(path, options)
+  const { path, value, space = 2, write, ...tempOptions } = typeof pathOrOptions === "string"
+    ? {
+      ...positionalOptions!,
+      path: pathOrOptions,
+      value: positionalValue,
+      space: positionalSpace,
+      write: positionalWrite,
+    }
+    : pathOrOptions
+  const temp = tempPathFor(path, tempOptions)
   try {
     await fs.mkdirp(dirname(path))
     await fs.writeText(temp, JSON.stringify(value, null, space), write)
