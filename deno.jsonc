@@ -124,7 +124,8 @@
     // checkout's compose project and its random host ports (`docker compose ps`) and pass them on
     // as the `TS_LIBS_IT_*` variables the tests read, for every one not set already (#1055); it
     // reads no other variable. The quotes keep the task shell from expanding the `*` as a glob.
-    "test:integration": "bash infra/scripts/heavy.sh deno run --allow-run=deno,docker '--allow-env=TS_LIBS_IT_*' --allow-read=. infra/scripts/test-integration.ts",
+    // `--allow-sys=umask` sets the child's umask to `022`, whatever the host's (#1407).
+    "test:integration": "bash infra/scripts/heavy.sh deno run --allow-run=deno,docker '--allow-env=TS_LIBS_IT_*' --allow-read=. --allow-sys=umask infra/scripts/test-integration.ts",
     // `@spy4x/server/images` against the real `vips`, `exiftool` and `heif-enc` (#762), which neither tier
     // installs: CI's `vips` step adds them to the Deno image, and `docs/testing.md` gives the local
     // command. Files named `*.vips.test.ts`; `--ignore=.volumes` as in the integration tier.
