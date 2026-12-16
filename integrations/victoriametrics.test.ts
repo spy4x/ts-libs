@@ -109,3 +109,13 @@ Deno.test("never puts the VictoriaMetrics token in an error", async () => {
     assert(read.error.endsWith("HTTP 401: unknown token <REDACTED:TOKEN>"), read.error)
   }
 })
+
+Deno.test("cleans the result type it quotes in an error", async () => {
+  const resultType = `matrix\nfake log line${"x".repeat(500)}`
+  const { fetcher } = stub(() => json({ status: "success", data: { resultType, result: [] } }))
+  const read = await queryVictoriaMetrics({ baseUrl: BASE, query: "1", fetch: fetcher })
+  assert(!read.success)
+  assert(!/\p{Cc}/u.test(read.error), read.error)
+  assert(read.error.length < 300, read.error)
+  assert(read.error.startsWith("victoriametrics answered a matrix fake log line"), read.error)
+})

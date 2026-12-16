@@ -45,11 +45,26 @@ describe("contactValueProblem", () => {
     expect(contactValueProblem("url", "https://user:secret@example.com/")).not.toBeNull()
   })
 
-  it("keeps its English sentence word for word", () => {
-    expect(contactValueProblem("email", "nope")).toBe(
-      "Enter an email address, such as hello@example.com.",
-    )
-  })
+  /** Each kind's English sentence, word for word, so no kind can borrow another's. */
+  const SENTENCES: Record<ContactKind, string> = {
+    telegram: "Enter a Telegram username: 5 to 32 letters, digits and underscores, such as " +
+      "my_shop.",
+    zalo: "Enter the phone number of the Zalo account, digits only, such as 0912345678.",
+    whatsapp: "Enter the WhatsApp number with its country code, digits only, such as 84912345678.",
+    instagram: "Enter an Instagram username: up to 30 letters, digits, periods and underscores.",
+    facebook: "Enter a Facebook page username: 5 to 50 letters, digits and periods, such as " +
+      "myshop.",
+    phone: "Enter a phone number of 6 to 15 digits, with + and the country code if it has one, " +
+      "such as +84912345678.",
+    email: "Enter an email address, such as hello@example.com.",
+    url: "Enter a full https:// link, such as https://example.com.",
+  }
+
+  for (const kind of CONTACT_KINDS) {
+    it(`keeps the ${kind} sentence word for word`, () => {
+      expect(contactValueProblem(kind, CASES[kind].invalid[0])).toBe(SENTENCES[kind])
+    })
+  }
 })
 
 describe("contactValueProblemCode", () => {

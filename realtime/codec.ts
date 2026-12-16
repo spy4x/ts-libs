@@ -218,8 +218,10 @@ export type WireMessage = ClientMessage | ServerMessage
 
 // `SEQUENCE_START` (cursor.ts) is 0 and sequences only ever increase from there, so a negative or
 // fractional sequence is never legitimate wire data — it is refused here, at the boundary, rather
-// than relied on to fall out safely from the cursor arithmetic downstream.
-const sequenceSchema = "number.integer >= 0"
+// than relied on to fall out safely from the cursor arithmetic downstream. Above
+// `Number.MAX_SAFE_INTEGER` a sequence loses precision and fits no `bigint` column, so it is
+// refused too.
+const sequenceSchema = "0 <= number.integer <= 9007199254740991"
 
 // Identifiers and names are bounded so a frame cannot smuggle an unbounded string into a log line or
 // a map key; the whole frame is also capped by the registry's `maxMessageBytes`.
@@ -228,7 +230,8 @@ const sequenceSchema = "number.integer >= 0"
 // and the `requestId` of an answer) is also refused when it holds a character no database text
 // column can store (NUL or a lone surrogate): a host stores a request id with the request, an audit
 // row for one, and Postgres answers a NUL with an error, which would turn a malformed frame into a
-// server error.
+// server error. A group id follows the same rule: a host looks a sync cursor's group up in its
+// database, and a client stores a hint's group id and sends it back in its next handshake.
 const idSchema: Type<string> = type("1 <= string <= 128").narrow((id, ctx) =>
   !hasUnstorableTextCharacters(id) || ctx.mustBe("free of NUL and lone surrogates")
 )
@@ -237,7 +240,7 @@ const idempotencyKeySchema = "1 <= string <= 256"
 const errorMessageSchema = "string <= 1024"
 
 const cursorSnapshotSchema = type({
-  groupId: "string",
+  groupId: idSchema,
   sequence: sequenceSchema,
 })
 
@@ -281,7 +284,7 @@ export const serverMessageSchema: Type<ServerMessage> = type({
 ).or(
   type({
     kind: "'change.hint'",
-    groupId: "string",
+    groupId: idSchema,
     "aggregate?": "string",
     sequence: sequenceSchema,
   }),

@@ -647,6 +647,65 @@ describe("StoreRateLimiter", () => {
   })
 })
 
+describe("StoreRateLimiter calls for one key in parallel", () => {
+  it("allows exactly the limit out of a parallel burst", async () => {
+    const limiter = createStoreLimiter(fakeStore(), { windowMs: 1000, limit: 3, clock: () => T0 })
+    const decisions = await Promise.all(Array.from({ length: 20 }, () => limiter.check("a")))
+    assertEquals(decisions.map((decision) => decision.allowed), [
+      ...Array(3).fill(true),
+      ...Array(17).fill(false),
+    ])
+  })
+
+  it("lets a refund started with a burst give its slot to a later check", async () => {
+    const store = fakeStore()
+    const { clock, advance } = fakeClock()
+    const limiter = createStoreLimiter(store, { windowMs: 1000, limit: 2, clock })
+    const first = await limiter.check("a")
+    advance(1)
+    const [, refunded, third] = await Promise.all([
+      limiter.check("a"),
+      limiter.refund("a", first.allowed ? first.at : undefined),
+      limiter.check("a"),
+    ])
+    assertEquals(refunded, undefined)
+    assertEquals(third.allowed, true)
+    assertEquals(store.entries.get("a"), [T0 + 1, T0 + 1])
+  })
+
+  it("does not let a check that started before a reset write its window back", async () => {
+    const store = fakeStore()
+    const limiter = createStoreLimiter(store, { windowMs: 1000, limit: 1, clock: () => T0 })
+    await Promise.all([limiter.check("a"), limiter.reset("a")])
+    assertEquals(store.entries.has("a"), false)
+  })
+
+  it("runs the next call for a key after one whose store call failed", async () => {
+    const store = fakeStore()
+    let failures = 1
+    const read = store.read
+    store.read = (key, now) =>
+      failures-- > 0 ? Promise.reject(new Error("store down")) : read(key, now)
+    const limiter = createStoreLimiter(store, { windowMs: 1000, limit: 1, clock: () => T0 })
+    const [failed, next] = await Promise.allSettled([limiter.check("a"), limiter.check("a")])
+    assertEquals(failed.status, "rejected")
+    assertEquals(next.status === "fulfilled" && next.value.allowed, true)
+  })
+
+  it("does not hold one key's check behind another key's", async () => {
+    const store = fakeStore()
+    let open: () => void = () => {}
+    const gate = new Promise<void>((resolve) => open = resolve)
+    const read = store.read
+    store.read = (key, now) => key === "slow" ? gate.then(() => read(key, now)) : read(key, now)
+    const limiter = createStoreLimiter(store, { windowMs: 1000, limit: 1, clock: () => T0 })
+    const slow = limiter.check("slow")
+    assertEquals((await limiter.check("fast")).allowed, true)
+    open()
+    assertEquals((await slow).allowed, true)
+  })
+})
+
 describe("rateLimitKey", () => {
   it("prefixes the identity with its kind", () => {
     assertEquals(rateLimitKey(RateLimitKind.User, "42"), "user:42")

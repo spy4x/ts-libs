@@ -1,6 +1,7 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { type } from "arktype"
+import { withProperties } from "@integration-testing"
 import { loadRuntimeConfig } from "./runtime-config.ts"
 
 const schema = type({ "env?": "string", "dsn?": "string" }).onUndeclaredKey("delete")
@@ -55,15 +56,11 @@ describe("loadRuntimeConfig", () => {
   })
 
   it("uses the global fetch when the caller passes none", async () => {
-    const original = globalThis.fetch
     const { fetcher, urls } = serving(`{"env":"prod"}`)
-    globalThis.fetch = fetcher
-    try {
+    await withProperties(globalThis, { fetch: fetcher }, async () => {
       expect(await loadRuntimeConfig(schema, { defaults: {} })).toEqual({ env: "prod" })
       expect(urls).toEqual(["/config.json"])
-    } finally {
-      globalThis.fetch = original
-    }
+    })
   })
 
   it("drops keys a deleting schema does not name", async () => {

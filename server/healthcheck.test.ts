@@ -55,7 +55,7 @@ const hangingConnector: ProbeConnector = {
  */
 function manualTimer() {
   const handlers: Array<() => void> = []
-  const cleared: number[] = []
+  const cleared: ReturnType<typeof setTimeout>[] = []
   let armed = 0
   return {
     timer: {
@@ -64,7 +64,7 @@ function manualTimer() {
         armed = handlers.length
         return handlers.length - 1
       },
-      clearTimer: (handle: number) => {
+      clearTimer: (handle: ReturnType<typeof setTimeout>) => {
         cleared.push(handle)
       },
     },
@@ -325,7 +325,7 @@ Deno.test("healthcheck: runHealthcheck exits through Deno.exit by default on Den
   const socket = closableSocket()
   await withProperties(
     Deno,
-    { exit: (code: number) => void exits.push(code) },
+    { exit: ((code: number) => void exits.push(code)) as typeof Deno.exit },
     () =>
       runHealthcheck({ port: 3000, connector: staticConnector(socket.connection), timeoutMs: 0 }),
   )
@@ -337,7 +337,7 @@ Deno.test("healthcheck: runHealthcheck exits through process.exit by default wit
   const socket = closableSocket()
   const process = { exit: (code: number) => void exits.push(code) }
   await withProperties(
-    globalThis,
+    globalThis as typeof globalThis & { process?: unknown },
     { Deno: undefined, process },
     () =>
       runHealthcheck({ port: 3000, connector: staticConnector(socket.connection), timeoutMs: 0 }),

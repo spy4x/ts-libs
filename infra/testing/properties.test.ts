@@ -59,6 +59,20 @@ describe("withProperties", () => {
     assertEquals(target, { name: "real" })
   })
 
+  it("rejects a key the typed target does not have", () => {
+    const target = { name: "real" }
+    // @ts-expect-error `nmae` is not a property of the target
+    withProperties(target, { nmae: "fake" }, () => {})
+  })
+
+  it("restores at once for a thenable that is not a Promise", () => {
+    const target = { name: "real" }
+    const thenable = { then: () => {} }
+    const result = withProperties(target, { name: "fake" }, () => thenable)
+    assertEquals(result, thenable)
+    assertEquals(target.name, "real")
+  })
+
   it("restores the outer swap when a nested swap of the same property ends", () => {
     const target = { name: "real" }
     withProperties(target, { name: "outer" }, () => {

@@ -33,9 +33,17 @@
  * tool that reads untrusted input cannot see the caller's secrets; the child then gets no `PATH`
  * or `HOME` unless `env` names them.
  *
+ * Once the signal is aborted and the child has exited, the call returns at once with the child's
+ * exit status and the output read so far, even when a process the child started still holds the
+ * output pipes; that process keeps running. An abort that comes after the child exited on its own
+ * signals nothing, since the group may be empty and its id reused, and the result is the child's
+ * own exit, such as `success: true, code: 0`. Without an abort, the call waits for the pipes to
+ * close, so it gets all the output.
+ *
  * The spawner is injected. The root `test` task grants no `--allow-run`, so the tests pass a fake
- * shaped like `Deno.Command`. The default spawner is `new Deno.Command(...)` on Deno and
- * {@link nodeSpawner} (`node:child_process`) on Node and Bun.
+ * shaped like `Deno.Command`. The default spawner is `new Deno.Command(...)` on Deno, read through
+ * `spawn()` when a `signal` or `killGroup` is set, and {@link nodeSpawner} (`node:child_process`)
+ * on Node and Bun.
  *
  * @module
  */
@@ -110,7 +118,10 @@ export interface RunCommandOptions {
   /**
    * Aborting it kills the child with `SIGTERM`; the result then has `success: false` and `signal`
    * set. Already aborted: the process never starts, and the result has `code: -1` and `error`.
-   * `AbortSignal.timeout(ms)` bounds a command in time. The kill is the spawner's job: the
+   * `AbortSignal.timeout(ms)` bounds a command in time. Once the child has exited, an abort returns
+   * at once even if a process it started still holds the output; that process keeps running, and
+   * an abort after the child exited on its own signals nothing and returns that exit. The kill is
+   * the spawner's job: the
    * default spawner does it, but a custom `spawn` that ignores the signal makes the call
    * wait for the child to exit by itself.
    */
@@ -118,7 +129,9 @@ export interface RunCommandOptions {
   /**
    * Start the child as the leader of a new process group, so the abort reaches everything it
    * started, such as both sides of a pipe in `bash -c`. POSIX only. Off by default. On Deno the
-   * group kill needs the whole `--allow-run`; under a scoped one the abort kills only the child.
+   * group kill needs the whole `--allow-run`; under a scoped one the abort kills only the child. A
+   * member that started a session of its own is not reached, and an abort after the child exited
+   * signals no group.
    */
   killGroup?: boolean
   /** Spawner override, for tests. Defaults to `new Deno.Command(...)`, or {@link nodeSpawner}. */
@@ -154,10 +167,14 @@ export interface NodeChildProcess {
     pid?: number
     /** The child's own kill, used when the group kill is refused. */
     kill?(signal: OsSignal): void
-    stdout: { on(event: "data", listener: (chunk: Uint8Array) => void): void }
-    stderr: { on(event: "data", listener: (chunk: Uint8Array) => void): void }
+    /** `destroy` closes our end, used when an abort stops the wait for the pipes. */
+    stdout: { on(event: "data", listener: (chunk: Uint8Array) => void): void; destroy?(): void }
+    stderr: { on(event: "data", listener: (chunk: Uint8Array) => void): void; destroy?(): void }
     on(event: "error", listener: (error: Error) => void): void
-    on(event: "close", listener: (code: number | null, signal: string | null) => void): void
+    on(
+      event: "exit" | "close",
+      listener: (code: number | null, signal: string | null) => void,
+    ): void
   }
   /** Signal numbers by name, as `os.constants.signals`. */
   signals: Record<string, number>
@@ -217,6 +234,7 @@ function killGroupOnAbort(
     }
   }
   let late: ReturnType<typeof setTimeout> | undefined
+  let armed = true
   const onAbort = () => {
     send("SIGTERM")
     late = setTimeout(() => send("SIGKILL"), KILL_GRACE_MS)
@@ -225,9 +243,34 @@ function killGroupOnAbort(
   if (signal?.aborted) onAbort()
   else signal?.addEventListener("abort", onAbort, { once: true })
   return () => {
+    if (!armed) return
+    armed = false
     signal?.removeEventListener("abort", onAbort)
     clearTimeout(late)
     if (signal?.aborted) send("SIGKILL")
+  }
+}
+
+/**
+ * Waits for `closed` (the output pipes) unless `signal` is or gets aborted first; answers whether
+ * the abort came first. Called once the child has exited, so an abort then ends the wait at once
+ * even when a grandchild still holds the pipes.
+ */
+async function closedUnlessAborted(
+  closed: Promise<unknown>,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  if (signal?.aborted) return true
+  if (!signal) return (await closed, false)
+  let onAbort = () => {}
+  const aborted = new Promise<true>((resolve) => {
+    onAbort = () => resolve(true)
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
+  try {
+    return await Promise.race([closed.then(() => false), aborted])
+  } finally {
+    signal.removeEventListener("abort", onAbort)
   }
 }
 
@@ -236,6 +279,8 @@ function killGroupOnAbort(
  * `Deno.Command`: `env` adds to the inherited environment (with `clearEnv`, it is the whole
  * environment), a child killed by a signal reports
  * `128 +` the signal's number as its code, and a start-up failure (a missing binary) rejects.
+ * After an abort it resolves as soon as the child exits, closing its ends of the pipes, rather
+ * than waiting for a grandchild that still holds them.
  */
 export function nodeSpawner(load = loadNodeChildProcess): CommandSpawner {
   return (command, options) => ({
@@ -245,6 +290,7 @@ export function nodeSpawner(load = loadNodeChildProcess): CommandSpawner {
         ?.env
       if (options.killGroup && !node.kill) throw new Error("killGroup needs node.kill")
       let done = () => {}
+      let cutShort = () => {}
       const output = new Promise<RunCommandOutput>((resolve, reject) => {
         const child = node.spawn(command, options.args, {
           ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
@@ -274,18 +320,34 @@ export function nodeSpawner(load = loadNodeChildProcess): CommandSpawner {
           // An abort also emits `error` (AbortError); the `close` that follows carries the signal.
           if (error.name !== "AbortError") reject(error)
         })
-        child.on("close", (code, signal) =>
-          resolve({
-            success: code === 0,
-            code: code ?? 128 + (node.signals[signal ?? ""] ?? 0),
-            stdout: concat(stdout),
-            stderr: concat(stderr),
-            signal: signal as OsSignal | null,
-          }))
+        const result = (code: number | null, signal: string | null): RunCommandOutput => ({
+          success: code === 0,
+          code: code ?? 128 + (node.signals[signal ?? ""] ?? 0),
+          stdout: concat(stdout),
+          stderr: concat(stderr),
+          signal: signal as OsSignal | null,
+        })
+        // `exit` fires when the child ends, `close` once its pipes close too, which a grandchild
+        // can put off for as long as it runs. After an abort, the child's end is enough.
+        let exited: [number | null, string | null] | undefined
+        cutShort = () => {
+          if (!exited || !options.signal?.aborted) return
+          child.stdout.destroy?.()
+          child.stderr.destroy?.()
+          resolve(result(...exited))
+        }
+        options.signal?.addEventListener("abort", cutShort)
+        child.on("exit", (code, signal) => {
+          exited = [code, signal]
+          done()
+          cutShort()
+        })
+        child.on("close", (code, signal) => resolve(result(code, signal)))
       })
       try {
         return await output
       } finally {
+        options.signal?.removeEventListener("abort", cutShort)
         done()
       }
     },
@@ -293,27 +355,52 @@ export function nodeSpawner(load = loadNodeChildProcess): CommandSpawner {
 }
 
 /**
- * The {@link CommandSpawner} `runCommand` uses on Deno with `killGroup`: it starts the child with
- * `detached: true`, which makes it lead a new session and process group, and kills that group on
- * abort. Deno allows the group kill only with the whole `--allow-run`; under a scoped one, the abort
- * kills only the child, as without `killGroup`.
+ * The {@link CommandSpawner} `runCommand` uses on Deno with `signal` or `killGroup`. It reads the
+ * pipes itself, so an abort can stop waiting for them once the child has exited. Without
+ * `killGroup`, Deno's own kill takes the signal. With it, the child starts with `detached: true`,
+ * which makes it lead a new session and process group, and the abort kills that group. Deno allows
+ * the group kill only with the whole `--allow-run`; under a scoped one, the abort kills only the
+ * child, as without `killGroup`.
  */
-const denoGroupSpawner: CommandSpawner = (
-  command,
-  { signal, killGroup: _, ...options },
-) => ({
+const denoSpawner: CommandSpawner = (command, { signal, killGroup, ...options }) => ({
   async output() {
-    const child = new Deno.Command(command, { ...options, detached: true }).spawn()
-    const done = killGroupOnAbort(
-      child.pid,
-      signal,
-      (pid, name) => Deno.kill(pid, name as Deno.Signal),
-      (name) => child.kill(name as Deno.Signal),
-    )
+    const child = new Deno.Command(
+      command,
+      killGroup ? { ...options, detached: true } : { ...options, signal },
+    ).spawn()
+    const done = killGroup
+      ? killGroupOnAbort(
+        child.pid,
+        signal,
+        (pid, name) => Deno.kill(pid, name as Deno.Signal),
+        (name) => child.kill(name as Deno.Signal),
+      )
+      : () => {}
+    const stdout: Uint8Array[] = []
+    const stderr: Uint8Array[] = []
+    const readers = [child.stdout.getReader(), child.stderr.getReader()]
+    const closed = Promise.all(readers.map(async (reader, index) => {
+      for (let read = await reader.read(); !read.done; read = await reader.read()) {
+        ;(index === 0 ? stdout : stderr).push(read.value)
+      }
+    }))
+    // A read error surfaces through the await below; this only keeps it from going unhandled first.
+    closed.catch(() => {})
+    let status: Deno.CommandStatus
     try {
-      return await child.output()
+      status = await child.status
     } finally {
       done()
+    }
+    if (await closedUnlessAborted(closed, signal)) {
+      await Promise.all(readers.map((reader) => reader.cancel()))
+    }
+    return {
+      success: status.success,
+      code: status.code,
+      stdout: concat(stdout),
+      stderr: concat(stderr),
+      signal: status.signal as OsSignal | null,
     }
   },
 })
@@ -331,8 +418,8 @@ function concat(chunks: Uint8Array[]): Uint8Array {
 const defaultSpawner: CommandSpawner = (command, options) =>
   !("Deno" in globalThis)
     ? nodeSpawner()(command, options)
-    : options.killGroup
-    ? denoGroupSpawner(command, options)
+    : options.signal || options.killGroup
+    ? denoSpawner(command, options)
     : new Deno.Command(command, options)
 
 /**

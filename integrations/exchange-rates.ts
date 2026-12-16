@@ -81,15 +81,19 @@
  */
 
 import { type } from "arktype"
-import { BodyReadTimeoutError, readBoundedJson } from "@spy4x/net/bounded-body"
 import type { ExchangeRate } from "@spy4x/platform/universal/money"
 import { plainDecimal } from "@spy4x/platform/universal/money-core"
 import {
-  DEFAULT_REQUEST_TIMEOUT_MS,
-  describeTransportError,
-  isRequestTimeout,
-  releaseResponseBody,
-} from "./retry.ts"
+  checkOptions,
+  DATE,
+  failure,
+  getJson,
+  HEADER_VALUE,
+  isCalendarDate,
+  isFailure,
+  statusFailure,
+  transportOf,
+} from "./_json-get.ts"
 
 /** Why a call failed. Branch on it, never on `message`. */
 export type RatesErrorCode =
@@ -155,19 +159,11 @@ export interface ExchangeRateClientOptions {
   timeoutMs?: number
 }
 
-const MAX_REPLY_BYTES = 256 * 1024
 const CODE = /^[A-Z][A-Z0-9]{1,9}$/
-const DATE = /^\d{4}-\d{2}-\d{2}$/
 
 /** The calendar date `days` after `date`, both `YYYY-MM-DD`. */
 const addDays = (date: string, days: number): string =>
   new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10)
-
-const isCalendarDate = (date: unknown): date is string => {
-  if (typeof date !== "string" || !DATE.test(date)) return false
-  const time = Date.parse(`${date}T00:00:00Z`)
-  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === date
-}
 
 /** The quotes without repeats, or why the question cannot be asked. */
 const checkAsk = (date: unknown, base: unknown, quotes: unknown): string[] | string => {
@@ -182,17 +178,6 @@ const checkAsk = (date: unknown, base: unknown, quotes: unknown): string[] | str
   return [...new Set(quotes as string[])]
 }
 
-const failure = (
-  source: string,
-  code: RatesErrorCode,
-  message: string,
-  status?: number,
-): RatesResult => ({
-  success: false,
-  output: null,
-  error: { source, code, message, ...(status === undefined ? {} : { status }) },
-})
-
 const found = (rates: ExchangeRate[], quotes: readonly string[], base: string): RatesResult => {
   const covered = new Set(rates.map((rate) => otherSide(rate, base)))
   return {
@@ -205,123 +190,6 @@ const found = (rates: ExchangeRate[], quotes: readonly string[], base: string): 
 /** The currency `rate` prices against `base`, or `undefined` when `base` is on neither side. */
 const otherSide = (rate: ExchangeRate, base: string): string | undefined =>
   rate.base === base ? rate.quote : rate.quote === base ? rate.base : undefined
-
-const statusFailure = (source: string, status: number): RatesResult =>
-  failure(
-    source,
-    status === 401 || status === 403
-      ? "unauthorized"
-      : status === 429
-      ? "rate-limited"
-      : status >= 500
-      ? "unavailable"
-      : "http-error",
-    `the server answered HTTP ${status}`,
-    status,
-  )
-
-interface Transport {
-  source: string
-  fetch: typeof fetch
-  timeoutMs: number
-  headers?: Record<string, string>
-}
-
-/**
- * The answer's status and JSON body, or the failure. On an error status, a body that is not JSON
- * reads as `undefined`, so the caller reports the status alone.
- */
-const getJson = async (
-  transport: Transport,
-  url: string,
-): Promise<{ status: number; body: unknown } | RatesResult> => {
-  const { source, timeoutMs } = transport
-  const timedOut = () => failure(source, "timeout", `no reply within ${timeoutMs} ms`)
-  // One deadline for the whole call: the body read gets what the fetch left of it.
-  const deadline = Date.now() + timeoutMs
-  const signal = AbortSignal.timeout(timeoutMs)
-  let response: Response
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    const reply = transport.fetch(url, {
-      headers: { Accept: "application/json", ...transport.headers },
-      redirect: "manual",
-      signal,
-    })
-    // The fetch loses a race against the deadline, so one that ignores `signal` still ends.
-    const expired = new Promise<"expired">((resolve) => {
-      timer = setTimeout(() => resolve("expired"), timeoutMs)
-    })
-    const winner = await Promise.race([reply, expired])
-    if (winner === "expired") {
-      reply.then(releaseResponseBody).catch(() => {})
-      return timedOut()
-    }
-    response = winner
-  } catch (cause) {
-    if (isRequestTimeout(cause)) return timedOut()
-    return failure(source, "network-error", `request failed (${describeTransportError(cause)})`)
-  } finally {
-    clearTimeout(timer)
-  }
-  if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
-    await releaseResponseBody(response).catch(() => {})
-    return failure(
-      source,
-      "redirected",
-      "the server answered with a redirect, which is not followed",
-    )
-  }
-  try {
-    return {
-      status: response.status,
-      // The deadline ends a stalled body too, so no stall budget restarts per chunk.
-      body: await readBoundedJson(response, {
-        maxBytes: MAX_REPLY_BYTES,
-        timeoutMs: 0,
-        deadlineMs: deadline - Date.now(),
-      }),
-    }
-  } catch (cause) {
-    if (isRequestTimeout(cause) || cause instanceof BodyReadTimeoutError || signal.aborted) {
-      return timedOut()
-    }
-    if (!response.ok) return { status: response.status, body: undefined }
-    return failure(
-      source,
-      "invalid-reply",
-      cause instanceof SyntaxError
-        ? "the reply is not JSON"
-        : `the reply could not be read (${describeTransportError(cause)})`,
-    )
-  }
-}
-
-const isFailure = (value: { status: number; body: unknown } | RatesResult): value is RatesResult =>
-  "success" in value
-
-/** Checks `fetch` and `timeoutMs`, naming the option and never its value. */
-const transportOf = (
-  name: string,
-  source: string,
-  options: ExchangeRateClientOptions,
-): Transport => {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new TypeError(`${name}: timeoutMs must be a positive number`)
-  }
-  if (options.fetch !== undefined && typeof options.fetch !== "function") {
-    throw new TypeError(`${name}: fetch must be a function`)
-  }
-  const doFetch = options.fetch ?? ((input, init) => fetch(input, init))
-  return { source, fetch: doFetch, timeoutMs }
-}
-
-const checkOptions = (name: string, options: unknown): void => {
-  if (typeof options !== "object" || options === null) {
-    throw new TypeError(`${name}: expected an options object`)
-  }
-}
 
 // ---------------------------------------------------------------------------------------------
 // Frankfurter
@@ -639,7 +507,6 @@ const CoinGeckoErrorCode = type({ "error?": "unknown", "status?": "unknown" })
 const COIN_ID = /^[a-z0-9-]{1,100}$/
 /** Coins one call with a currency `base` may ask: each takes its own request. */
 const MAX_COINS_PER_CALL = 25
-const HEADER_VALUE = /^[\x21-\x7E]+$/
 
 /** CoinGecko's `error_code`, which sits under `status` or under `error.status`. */
 const coinGeckoErrorCode = (body: unknown): unknown => {

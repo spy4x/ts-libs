@@ -383,6 +383,8 @@ const NGINX_VALUE_MAX_BYTES = 4093
 /** What ends a quoted nginx string or its line: `"`, `\` and every control character. */
 // deno-lint-ignore no-control-regex
 const NGINX_UNSAFE = /["\\\x00-\x1f\x7f]/
+/** Measures a value in bytes, as nginx counts it. */
+const ENCODER = new TextEncoder()
 
 /**
  * Renders headers as nginx configuration for an `include` file: one
@@ -442,7 +444,7 @@ export function nginxAddHeaders(
         )
       }
     }
-    const bytes = new TextEncoder().encode(value).length
+    const bytes = ENCODER.encode(value).length
     if (bytes > NGINX_VALUE_MAX_BYTES) {
       throw new Error(
         `The value of ${name} cannot be written into nginx configuration: it is ${bytes} bytes, ` +

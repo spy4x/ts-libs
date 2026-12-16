@@ -1,28 +1,40 @@
 /**
  * Client IP extraction from the transport peer address and optional proxy headers.
  *
- * With `trustedProxy: false` (the default) only `remoteAddr` is consulted, so the returned value is
- * the address of whoever actually opened the connection — unspoofable. With `trustedProxy: true`
- * the order is `CF-Connecting-IP`, then the first
- * `X-Forwarded-For` hop, then `X-Real-IP`, then `remoteAddr`. Passing one {@link TrustedProxyHeader}
- * instead of `true` reads only that header — the other two are ignored even when present.
+ * `clientIp(req, { remoteAddr, trustedProxy })` returns the client's address. With `trustedProxy`
+ * left out or `false` (the default) only `remoteAddr` is consulted, so the returned value is the
+ * address of whoever actually opened the connection, which a client cannot forge. With one
+ * {@link TrustedProxyHeader} (`"cf-connecting-ip"`, `"x-forwarded-for"` or `"x-real-ip"`) that
+ * header's first hop is read, then `remoteAddr`; the other two headers are ignored even when
+ * present.
+ *
+ * ```ts
+ * import { clientIp } from "@spy4x/platform/rate-limit"
+ *
+ * declare const req: Request
+ * declare const remoteAddr: string // the connection's own peer address
+ * // Behind Traefik with default settings, which rewrites X-Real-IP for every client.
+ * const ip = clientIp(req, { remoteAddr, trustedProxy: "x-real-ip" })
+ * ```
+ *
+ * The deprecated positional form, `clientIp(req, remoteAddr, trustedProxy, options)`, also accepts
+ * `trustedProxy: true`: all three headers, in the order `CF-Connecting-IP`, first
+ * `X-Forwarded-For` hop, `X-Real-IP`. Version 2.0 removes that form and `true` with it; the options
+ * form throws a `TypeError` for `true`.
  *
  * **Trust boundary:** all three headers are client-controlled unless a reverse proxy strips and
- * rewrites them, and *which* headers a given proxy rewrites is proxy-specific — `trustedProxy: true`
- * trusts all three, which is wrong for a proxy that only rewrites some of them. Traefik, with
+ * rewrites them, and *which* headers a given proxy rewrites is proxy-specific. Traefik, with
  * default settings (an empty `forwardedHeaders.trustedIPs`), overwrites `X-Forwarded-For` and
  * `X-Real-IP` but passes `CF-Connecting-IP` through verbatim: a client behind Traefik can set
- * `CF-Connecting-IP` to anything it likes, and `trustedProxy: true` would read that forged value
- * first. Behind Traefik, set `trustedProxy: "x-real-ip"` (or `"x-forwarded-for"`) instead, so
- * `CF-Connecting-IP` is never consulted — **but only with `trustedIPs` empty.** Configuring
- * `forwardedHeaders.trustedIPs` (the Cloudflare → Traefik layout) makes Traefik keep that upstream's
- * `X-Real-IP` instead of overwriting it, so a client-forged value passes through just as
- * `CF-Connecting-IP` does with no `trustedIPs` set; trust `"cf-connecting-ip"` in that layout
- * instead. The trust-boundary section below has the full `trustedIPs` caveat.
- * Behind Cloudflare directly, which sets `CF-Connecting-IP` itself, `trustedProxy:
- * "cf-connecting-ip"` is the narrow equivalent of `true`. With no proxy in front and any header
- * trusted, a caller rotating that header produces a new bucket per request and the limiter is
- * defeated.
+ * `CF-Connecting-IP` to anything it likes, so `true` would read that forged value first. Behind
+ * Traefik, trust `"x-real-ip"` (or `"x-forwarded-for"`), so `CF-Connecting-IP` is never consulted —
+ * **but only with `trustedIPs` empty.** Configuring `forwardedHeaders.trustedIPs` (the Cloudflare →
+ * Traefik layout) makes Traefik keep that upstream's `X-Real-IP` instead of overwriting it, so a
+ * client-forged value passes through just as `CF-Connecting-IP` does with no `trustedIPs` set;
+ * trust `"cf-connecting-ip"` in that layout instead. The trust-boundary section below has the full
+ * `trustedIPs` caveat. Behind Cloudflare directly, which sets `CF-Connecting-IP` itself, trust
+ * `"cf-connecting-ip"`. With no proxy in front and any header trusted, a caller rotating that
+ * header produces a new bucket per request and the limiter is defeated.
  *
  * A header value counts only when it is exactly one IP address: anything else (a port, a hostname, a
  * 64 KB string) is treated as if the header were absent. Every address that comes back is in one
@@ -37,27 +49,31 @@
  * and `2001:db8::1` are one client, and an IPv4-mapped `::ffff:192.0.2.1` is returned as `192.0.2.1`.
  * A forged header is never returned verbatim, so distinct spellings cannot become separate buckets.
  *
- * **Trusting a header only from known proxies.** The fourth parameter's `trustedProxies` lists CIDR
+ * **Trusting a header only from known proxies.** The `trustedProxies` option lists CIDR
  * ranges. The header is then read only when the peer address lies inside one of them; any other
  * peer, and a request with no peer address, is keyed on its own address. An empty list trusts no one,
  * and a malformed range throws a `RangeError` on every call, so a typo shows up on the first request.
  * This is what makes `CF-Connecting-IP` safe on a server that is also reachable around Cloudflare:
  *
  * ```ts
+ * import { CLOUDFLARE_IP_RANGES } from "@spy4x/net/ip"
  * import { clientIp } from "@spy4x/platform/rate-limit"
  *
  * declare const req: Request
  * declare const socketAddress: string // the connection's own peer address
- * const CLOUDFLARE = ["173.245.48.0/20", "104.16.0.0/13", "2400:cb00::/32"] // … and the rest of the full list
  *
  * // Traefik writes X-Real-IP (the address that connected to it); believe CF-Connecting-IP only when
  * // that address is a Cloudflare edge.
- * const peer = clientIp(req, socketAddress, "x-real-ip")
- * const ip = clientIp(req, peer, "cf-connecting-ip", { trustedProxies: CLOUDFLARE })
+ * const peer = clientIp(req, { remoteAddr: socketAddress, trustedProxy: "x-real-ip" })
+ * const ip = clientIp(req, {
+ *   remoteAddr: peer,
+ *   trustedProxy: "cf-connecting-ip",
+ *   trustedProxies: CLOUDFLARE_IP_RANGES,
+ * })
  * ```
  *
- * No provider's range list ships with this package: those lists change, so the caller keeps its own.
- * `userThenIp` takes the same `trustedProxies` option.
+ * `CLOUDFLARE_IP_RANGES` from `@spy4x/net/ip` is Cloudflare's published list, dated; another
+ * provider's list is the caller's to keep. `userThenIp` takes the same `trustedProxies` option.
  *
  * **IPv6 clients are keyed on their /64.** One ordinary IPv6 allocation is a whole /64, 2^64 addresses
  * its holder can pick from, so a per-address key never limits it. `userThenIp` therefore keys an
@@ -69,7 +85,8 @@
  *
  * declare const req: Request
  * declare const socketAddress: string
- * const key = rateLimitKey(RateLimitKind.Ip, clientIpBucket(clientIp(req, socketAddress)))
+ * const ip = clientIp(req, { remoteAddr: socketAddress })
+ * const key = rateLimitKey(RateLimitKind.Ip, clientIpBucket(ip))
  * ```
  *
  * A budget a stranger must not multiply, such as sign-up codes sent to one address, can count a wider
@@ -78,9 +95,10 @@
  * prefix is an integer from 0 to 128; any other value throws a `RangeError`.
  *
  * With `trustedProxy: false` (the default) only the transport peer address is used. With
- * `trustedProxy: true` the order is `CF-Connecting-IP` > first `X-Forwarded-For` hop > `X-Real-IP` >
- * peer address. `X-Forwarded-For` is read hop by hop, never as a whole string, because a client
- * controls the leading part of that list. Passing one `TrustedProxyHeader` string
+ * `trustedProxy: true` (`userThenIp`, or the deprecated positional `clientIp`) the order is
+ * `CF-Connecting-IP` > first `X-Forwarded-For` hop > `X-Real-IP` > peer address.
+ * `X-Forwarded-For` is read hop by hop, never as a whole string, because a client controls the
+ * leading part of that list. Passing one `TrustedProxyHeader` string
  * (`"cf-connecting-ip" | "x-forwarded-for" | "x-real-ip"`) instead of `true` reads only that header,
  * first hop, then falls back to the peer address — the other two headers are never consulted.
  *
@@ -132,7 +150,7 @@
  * shared bucket as a backstop, and front the service with a proxy.
  *
  * **Where the trust decision lives.** Exactly three places can consult a forwarding header, and all
- * three default to not trusting one: `clientIp`'s `trustedProxy` parameter, `userThenIp`'s
+ * three default to not trusting one: `clientIp`'s `trustedProxy` option, `userThenIp`'s
  * `trustedProxy` option, and the `keyResolver` you write — which sees a header only if you read one.
  * There is deliberately no fourth, such as a helper that builds a key from a bare `Request`: a
  * `Request` carries no peer address, so such a helper could only trust a forwarding header. Compose `clientIp` with `rateLimitKey` yourself if you need a key
@@ -181,6 +199,22 @@ export interface ClientIpOptions {
   trustedProxies?: readonly string[]
 }
 
+/** Where {@link clientIp} looks for the client: the peer address and the one header to trust. */
+export interface ClientIpSourceOptions extends ClientIpOptions {
+  /**
+   * Peer address from the transport, when the runtime exposes one. Left out, a request whose
+   * trusted header is absent gets {@link UNKNOWN_CLIENT_IP}.
+   */
+  remoteAddr?: string
+  /**
+   * The one proxy header to read, its first hop, before falling back to `remoteAddr`; the other
+   * two headers are never consulted. Name the header the proxy in front actually rewrites (see the
+   * module doc). `false`, the default, reads no header. `true` is not accepted here and throws a
+   * `TypeError`: it trusts all three headers, which no single proxy rewrites.
+   */
+  trustedProxy?: TrustedProxyHeader | false
+}
+
 /**
  * First hop of a comma-separated header value in its canonical spelling, or `undefined` when that
  * hop is empty or is not an IP address.
@@ -192,21 +226,36 @@ function firstHop(value: string | null): string | undefined {
 }
 
 /**
- * Resolve the client IP for a request.
+ * Resolve the client IP for a request: `clientIp(req, { remoteAddr, trustedProxy: "x-real-ip" })`.
  *
- * `trustedProxy: true` order: `CF-Connecting-IP` > first `X-Forwarded-For` hop > `X-Real-IP` >
- * `remoteAddr`. A {@link TrustedProxyHeader} instead of `true` reads only that one header, first
- * hop, then falls back to `remoteAddr` — the other two headers are never consulted. Either way,
- * `X-Forwarded-For` is read hop by hop, never as a whole string — a list is
- * `<client>, <proxy>, ...`, so the first hop is the client and the remaining hops are proxy-chain
- * noise. A header whose first hop is empty or is not exactly one IP address counts as absent and
- * falls through to the next source, so a forged value can neither mint a bucket of its own nor
- * carry a port or a 64 KB string into the limiter's memory.
+ * With `trustedProxy` left out or `false`, only `remoteAddr` counts. With a
+ * {@link TrustedProxyHeader}, that header's first hop counts, then `remoteAddr`; the other two
+ * headers are never consulted. `X-Forwarded-For` is read hop by hop, never as a whole string — a
+ * list is `<client>, <proxy>, ...`, so the first hop is the client and the remaining hops are
+ * proxy-chain noise. A header whose first hop is empty or is not exactly one IP address counts as
+ * absent and falls through to `remoteAddr`, so a forged value can neither mint a bucket of its own
+ * nor carry a port or a 64 KB string into the limiter's memory.
  *
  * The result is canonical (`normalizeIp` from `@spy4x/net/ip`): `::ffff:192.0.2.1` and `192.0.2.1`
  * are one client, and so are `2001:DB8::1` and `2001:db8::1`. A `remoteAddr` that is not an IP
  * address (a Unix socket path, say) is returned trimmed but otherwise as it came, because the
  * transport, not the client, wrote it.
+ *
+ * Throws a `TypeError` when `trustedProxy` is `true`, and a `RangeError` on a malformed
+ * `trustedProxies` range.
+ *
+ * @param req Request whose headers are inspected.
+ * @param options The peer address, the header to trust and the proxies allowed to set it.
+ */
+export function clientIp(req: Request, options?: ClientIpSourceOptions): string
+/**
+ * Resolve the client IP for a request, with positional arguments.
+ *
+ * `trustedProxy: true` reads `CF-Connecting-IP`, then the first `X-Forwarded-For` hop, then
+ * `X-Real-IP`, then `remoteAddr`. Otherwise this behaves as the options form.
+ *
+ * @deprecated Use `clientIp(req, { remoteAddr, trustedProxy, trustedProxies })`. `true` trusts all
+ * three headers, which is forgeable behind Traefik; 2.0 removes this form and `true` with it.
  *
  * @param req Request whose headers are inspected.
  * @param remoteAddr Peer address from the transport, when the runtime exposes one.
@@ -217,17 +266,34 @@ function firstHop(value: string | null): string | undefined {
 export function clientIp(
   req: Request,
   remoteAddr?: string,
-  trustedProxy: boolean | TrustedProxyHeader = false,
-  options: ClientIpOptions = {},
+  trustedProxy?: boolean | TrustedProxyHeader,
+  options?: ClientIpOptions,
+): string
+export function clientIp(
+  req: Request,
+  source?: string | ClientIpSourceOptions,
+  positionalProxy: boolean | TrustedProxyHeader = false,
+  positionalOptions: ClientIpOptions = {},
 ): string {
+  const fromOptions = typeof source === "object" && source !== null
+  if (fromOptions && (source.trustedProxy as unknown) === true) {
+    const names = FORWARDED_HEADERS.map((header) => `"${header}"`).join(", ")
+    throw new TypeError(
+      `clientIp: trustedProxy true is not accepted in the options form; name the one header ` +
+        `the proxy rewrites: ${names}`,
+    )
+  }
+  const remoteAddr = fromOptions ? source.remoteAddr : source
+  const trustedProxy = fromOptions ? source.trustedProxy ?? false : positionalProxy
+  const { trustedProxies } = fromOptions ? source : positionalOptions
+
   const trimmed = remoteAddr?.trim()
   const peer = trimmed === undefined || trimmed === ""
     ? undefined
     : (normalizeIp(trimmed) ?? trimmed)
   // Evaluated even when no header would be read, so a malformed range list fails on the first
   // request instead of waiting for the first proxied one.
-  const fromTrustedPeer = options.trustedProxies === undefined ||
-    ipInRanges(peer ?? "", options.trustedProxies)
+  const fromTrustedPeer = trustedProxies === undefined || ipInRanges(peer ?? "", trustedProxies)
 
   // A peer outside `trustedProxies` is not a listed proxy: whatever it wrote in a header is its own
   // claim, so no header is read.

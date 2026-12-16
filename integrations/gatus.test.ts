@@ -61,3 +61,15 @@ Deno.test("never puts the Gatus password in an error", async () => {
   assert(calls[0].headers.get("authorization")?.startsWith("Basic "))
   assertEquals(read.error, "gatus answered HTTP 401: wrong password <REDACTED:TOKEN>")
 })
+
+Deno.test("cleans the endpoint key it quotes in an error", async () => {
+  const key = `k\r\nfake log line${"x".repeat(500)}`
+  const { fetcher } = stub(() =>
+    json([{ key, results: [{ success: true, timestamp: "never", duration: 1 }] }])
+  )
+  const read = await readGatusStatuses({ baseUrl: BASE, fetch: fetcher })
+  assert(!read.success)
+  assert(!/\p{Cc}/u.test(read.error), read.error)
+  assert(read.error.length < 300, read.error)
+  assert(read.error.startsWith("gatus result of k fake log line"), read.error)
+})

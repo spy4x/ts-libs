@@ -4,7 +4,12 @@
  * @module
  */
 
-import { childElement, childElements, textContent, type XmlElement } from "@spy4x/caldav/xml"
+import {
+  childElement,
+  childElements,
+  textContent,
+  type XmlElement,
+} from "@spy4x/platform/universal/xml"
 import { err, ok, type Result } from "@spy4x/platform/universal/result"
 import {
   checkRowCount,
