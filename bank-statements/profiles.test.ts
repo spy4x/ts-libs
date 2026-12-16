@@ -280,6 +280,64 @@ describe("guessProfile", () => {
     expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
   })
 
+  it("takes Betrag as the amount, never an Originalbetrag column left of it", () => {
+    const source = rows(
+      "Datum,Originalbetrag,Beschreibung,Betrag",
+      "2026-01-15,-5.00,Kaffee,-4.50",
+      "2026-01-16,-3.00,Tee,-3.20",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
+  })
+
+  it("prefers a header with amount as a whole word over one that only contains it", () => {
+    const source = rows(
+      "Datum,Umsatzsteuer,Text,Umsatz",
+      "2026-01-15,-0.50,Kaffee,-4.50",
+      "2026-01-16,-0.30,Tee,-3.20",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
+  })
+
+  it("never counts an amount word inside a longer word as whole", () => {
+    const source = rows(
+      "Datum,Buchungsbetrag,Text,Betrag",
+      "2026-01-15,-5.00,Kaffee,-4.50",
+      "2026-01-16,-3.00,Tee,-3.20",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
+  })
+
+  it("never takes a column that names an original amount as the amount by its name", () => {
+    const source = rows(
+      "Date,Description,Value,Original Amount",
+      "2026-01-15,Coffee,-4.50,-5.00",
+      "2026-01-16,Tea,-3.20,-3.00",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 2 })
+  })
+
+  it("takes a Refund column as the amount, never as the reference", () => {
+    const source = rows(
+      "Date,Description,Refund",
+      "2026-01-15,Coffee,4.50",
+      "2026-01-16,Tea,3.20",
+    )
+    const guess = guessProfile(source, "EUR")!
+    expect(guess.reference).toBeUndefined()
+    expect(guess.amount).toEqual({ column: 2 })
+  })
+
+  it("names Ref., Ref No, RefNo, Refnr and Referenz columns the reference", () => {
+    for (const name of ["Ref.", "Ref No", "RefNo", "Refnr", "Referenz"]) {
+      const source = rows(
+        `Date,${name},Description,Amount`,
+        "2026-01-15,A-1,Coffee,-4.50",
+        "2026-01-16,A-2,Tea,-3.20",
+      )
+      expect(guessProfile(source, "EUR")!.reference).toBe(1)
+    }
+  })
+
   it("takes the first numeric column when no column is named amount", () => {
     const source = rows(
       "Date,Description,Value,Fee",
