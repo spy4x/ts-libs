@@ -162,8 +162,14 @@ describe("createFileSendLog", () => {
 
   it("leaves the old log and no temp file when a write fails", async () => {
     const fs = fakeFs({ [PATH]: SITE_LOG })
-    const log = createFileSendLog({ path: PATH, fs })
-    fs.failRenames.add(`${PATH}.${Deno.pid}.1.tmp`)
+    const failing = {
+      ...fs,
+      rename: (from: string, to: string) =>
+        from.startsWith(`${PATH}.${Deno.pid}.1.`)
+          ? Promise.reject(new Error(`rename refused: ${from}`))
+          : fs.rename(from, to),
+    }
+    const log = createFileSendLog({ path: PATH, fs: failing })
     await log.record("second-post", "b2")
     await expect(log.finish({ issue: "second-post", failed: 0, at: new Date() })).rejects
       .toThrow()

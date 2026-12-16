@@ -4,7 +4,9 @@
  *
  * "Atomic" here means the target path is only ever replaced by `rename`, which is atomic within
  * one filesystem — a reader sees either the old document or the new one, never a partial write.
- * The temporary file carries the pid so two processes sharing a directory cannot collide on it.
+ * The temporary file name carries a random version 7 UUID, so two writers never share one, even
+ * with the same pid and counter (every container app runs as pid 1). The pid and the counter only
+ * make a leftover file easy to trace.
  *
  * Everything goes through a {@link FileSystemPort}, so all of this is testable with an in-memory
  * fake under the root test task's `--allow-read --allow-env` grant.
@@ -16,6 +18,7 @@ import type { ArkErrors } from "arktype"
 import { dirname } from "@std/path"
 import { isArkErrors } from "@spy4x/validation"
 
+import { uuidV7 } from "../universal/uuid.ts"
 import type { FileSystemPort, WriteTextOptions } from "./ports.ts"
 
 /** Result of reading a JSON document. */
@@ -70,20 +73,22 @@ export async function readJsonFile<T>(
 
 /** Where a temporary file should live, given the document it will replace. */
 export interface TempPathOptions {
-  /** Uniquifier, normally the process id. */
+  /** Normally the process id; traces a leftover file, does not make the name unique. */
   pid: number
-  /** Uniquifier, normally a monotonic counter. */
+  /** Normally a monotonic counter; traces a leftover file, does not make the name unique. */
   sequence: number
 }
 
 /**
- * Build the temp path for an atomic write: `<path>.<pid>.<sequence>.tmp`.
+ * Build the temp path for an atomic write: `<path>.<pid>.<sequence>.<uuid>.tmp`, with a new
+ * version 7 UUID on every call. The UUID makes the name unique; the pid and sequence only help
+ * trace a leftover file.
  *
  * The suffix is appended rather than prepended so the file stays in the target directory (a
  * rename across filesystems is not atomic) and remains visible to a `*.json` cleanup glob.
  */
 export function tempPathFor(path: string, options: TempPathOptions): string {
-  return `${path}.${options.pid}.${options.sequence}.tmp`
+  return `${path}.${options.pid}.${options.sequence}.${uuidV7()}.tmp`
 }
 
 /**
