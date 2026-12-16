@@ -307,9 +307,12 @@
  * import { type Context, Hono } from "hono"
  * import { MemoryOAuthStore } from "@spy4x/server/mcp-oauth/memory-store"
  *
- * // The app's own: the signed-in person from the session cookie, and a grant row it writes.
+ * // The app's own: the signed-in person from the session cookie, their groups, a grant row it
+ * // writes, and an HTML escape.
  * declare function sessionPerson(c: Context): Promise<string | undefined>
+ * declare function groupsOf(person: string): Promise<string[]>
  * declare function saveGrantRow(person: string, group: string): Promise<string>
+ * declare function escapeHtml(text: string): string
  *
  * const origin = "https://app.example.com"
  * const resource = `${origin}/api/v1/mcp`
@@ -326,9 +329,14 @@
  *       : "/sign-in"
  *     return c.redirect(to, 303)
  *   },
- *   // Adds a group picker to the built-in page.
- *   renderConsent: (details) =>
- *     defaultConsentPage(details).replace("<button", `<select name="group">…</select><button`),
+ *   // Adds a picker of the signed-in person's own groups to the built-in page.
+ *   renderConsent: async (details, c) => {
+ *     const person = await sessionPerson(c) // confirmOwner just saw it
+ *     const groups = person === undefined ? [] : await groupsOf(person)
+ *     const options = groups.map((group) => `<option>${escapeHtml(group)}</option>`).join("")
+ *     return defaultConsentPage(details)
+ *       .replace("<button", `<select name="group">${options}</select><button`)
+ *   },
  *   approveSubject: async (c, _consent, form) => {
  *     const person = await sessionPerson(c) // confirmOwner just saw it
  *     const group = form.get("group")

@@ -1,7 +1,7 @@
 /// <reference lib="deno.unstable" />
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
-import { Hono } from "hono"
+import { type Context, Hono } from "hono"
 import { loggedErrors } from "@integration-testing"
 import { encodeBase64Url } from "@std/encoding/base64url"
 import { randomBase64Url, sha256Hex } from "@spy4x/platform/tokens"
@@ -1879,6 +1879,68 @@ describe("one origin for the issuer and the resource, many people", () => {
     })
     expect(called.status).toBe(200)
     expect(await called.json()).toEqual({ subject: "grant-row-1" })
+  })
+})
+
+describe("an async renderConsent that reads the request", () => {
+  /** Waits a turn, then adds the request's method to the built-in page. */
+  async function withMethod(details: ConsentDetails, c: Context): Promise<string> {
+    await Promise.resolve()
+    return defaultConsentPage(details).replace("<button", `<p>via ${c.req.method}</p><button`)
+  }
+
+  function expectConsentHeaders(response: Response) {
+    expect(response.headers.get("cache-control")).toBe("no-store")
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer")
+    expect(response.headers.get("x-frame-options")).toBe("DENY")
+    expect(response.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    )
+  }
+
+  it("renders the page on GET /authorize with the consent page's headers", async () => {
+    const t = setup({ renderConsent: withMethod })
+    const page = await t.getAuthorize(await t.authorizeParams())
+    expect(page.status).toBe(200)
+    expectConsentHeaders(page)
+    expect(await page.clone().text()).toContain("<p>via GET</p>")
+    const id = await t.consentId(page)
+    expect((await t.postConsent({ consent_id: id, decision: "approve" })).status).toBe(302)
+  })
+
+  it("renders the page again after a wrong password, with 403 and the same headers", async () => {
+    const t = setup({ confirmOwner: undefined, ownerPassword, renderConsent: withMethod })
+    const id = await t.consentId(await t.getAuthorize(await t.authorizeParams(), false))
+    const wrong = await t.postConsent({
+      consent_id: id,
+      decision: "approve",
+      [OWNER_PASSWORD_FIELD]: "an invented wrong password",
+    })
+    expect(wrong.status).toBe(403)
+    expectConsentHeaders(wrong)
+    const html = await wrong.text()
+    expect(html).toContain("<p>via POST</p>")
+    expect(html).toContain(`<p id="owner-password-error" role="alert">`)
+  })
+
+  it("answers 500 when it rejects, and the pending consent stays usable", async () => {
+    let id = ""
+    const t = setup({
+      renderConsent: async (details) => {
+        await Promise.resolve()
+        id = details.consentId
+        throw new Error("the page could not be rendered")
+      },
+    })
+    let failed!: Response
+    const logged = await loggedErrors(async () => {
+      failed = await t.getAuthorize(await t.authorizeParams())
+    })
+    expect(logged.map(([error]) => (error as Error).message)).toEqual([
+      "the page could not be rendered",
+    ])
+    expect(failed.status).toBe(500)
+    expect((await t.postConsent({ consent_id: id, decision: "approve" })).status).toBe(302)
   })
 })
 
