@@ -336,6 +336,80 @@ function createConnThatThrowsOnClose(): FakeConn {
   return conn
 }
 
+describe("RedisKvStore.connect with an options object", () => {
+  const target = { hostname: "fake-host", port: 6379, keyPrefix: "unit_kv" }
+
+  it("connects without AUTH and the store round-trips a value", async () => {
+    const conn = createFakeConn()
+    stubConnectWith(conn, ["+PONG", "+OK", "$2\r\nv1"])
+
+    const store = await RedisKvStore.connect(target)
+    await store.set("k", "v1", 60)
+
+    assertEquals(await store.get("k"), "v1")
+    assertEquals(conn.writes[0], "*1\r\n$4\r\nPING\r\n")
+    assertEquals(conn.writes.some((write) => write.includes("AUTH")), false)
+  })
+
+  it("sends AUTH with the password before PING", async () => {
+    const conn = createFakeConn()
+    stubConnectWith(conn, ["+OK", "+PONG"])
+
+    await RedisKvStore.connect({ ...target, password: SECRET })
+
+    assertEquals(conn.writes.length, 2)
+    assertEquals(conn.writes[0], `*2\r\n$4\r\nAUTH\r\n$${SECRET.length}\r\n${SECRET}\r\n`)
+    assertEquals(conn.writes[1], "*1\r\n$4\r\nPING\r\n")
+  })
+
+  it("sends the user name too when one is given", async () => {
+    const conn = createFakeConn()
+    stubConnectWith(conn, ["+OK", "+PONG"])
+
+    await RedisKvStore.connect({ ...target, username: "api", password: SECRET })
+
+    assertEquals(
+      conn.writes[0],
+      `*3\r\n$4\r\nAUTH\r\n$3\r\napi\r\n$${SECRET.length}\r\n${SECRET}\r\n`,
+    )
+  })
+
+  it("refuses an empty keyPrefix without touching the network", async () => {
+    Deno.connect = (() => {
+      throw new Error("must not connect")
+    }) as unknown as typeof Deno.connect
+
+    await assertRejects(() => RedisKvStore.connect({ ...target, keyPrefix: "" }), TypeError)
+  })
+
+  it("throws a TypeError for a username without a password, before opening a socket", async () => {
+    Deno.connect = (() => {
+      throw new Error("must not connect")
+    }) as unknown as typeof Deno.connect
+
+    await assertRejects(() => RedisKvStore.connect({ ...target, username: "api" }), TypeError)
+  })
+
+  it("sends the same bytes and key prefix as the positional form", async () => {
+    const run = async (connect: () => Promise<RedisKvStore>): Promise<string[]> => {
+      const conn = createFakeConn()
+      stubConnectWith(conn, ["+OK", "+PONG", "$-1"])
+      await (await connect()).get("k")
+      return conn.writes
+    }
+
+    const positional = await run(() =>
+      RedisKvStore.connect("fake-host", 6379, "unit_kv", { username: "api", password: SECRET })
+    )
+    const options = await run(() =>
+      RedisKvStore.connect({ ...target, username: "api", password: SECRET })
+    )
+
+    assertEquals(options, positional)
+    assertEquals(options[2].includes("unit_kv:k"), true)
+  })
+})
+
 describe("RedisKvStore.connect on a socket that is already gone", () => {
   it("throws the refused-credentials error, not the BadResource from closing the socket", async () => {
     stubConnectWith(createConnThatThrowsOnClose(), ["-WRONGPASS invalid username-password pair"])
