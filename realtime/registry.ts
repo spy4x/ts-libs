@@ -60,8 +60,10 @@
  *   onUnknownAggregate: (change) => logger.warn("unhandled aggregate", change),
  * })
  *
- * // From the upgrade handler: authenticate once at the upgrade, then attach. `attach` returns `null`
- * // — and has already closed the socket — once the user is at `maxConnectionsPerUser`.
+ * // From the upgrade handler: authenticate once at the upgrade (a cookie needs the origin guard
+ * // `createSameOriginUpgradeGuard` of `@spy4x/server/http/same-origin`), then attach. `attach`
+ * // returns `null` — and has already closed the socket — once the user is at
+ * // `maxConnectionsPerUser`.
  * const handle = registry.attach(userId, adaptSocket(await upgrade(request)))
  * if (!handle) logger.warn("refused a socket: user already at the connection cap", { userId })
  *
