@@ -439,7 +439,7 @@ describe("a tracker that is down", () => {
     void withDefault.report(new Error("x"))
     expect(signals).toHaveLength(2)
     expect(signals[1].aborted).toBe(false)
-    // Ends the default's timer and its pending report, so the test leaks nothing.
+    // Settles the default's pending report. Its timer keeps running but holds no process open.
     signals[1].dispatchEvent(new Event("abort"))
   })
 })
