@@ -376,118 +376,130 @@ function isBareForbidden(error: CalDavError): boolean {
     (error.code === CalDavErrorCode.Server && error.status === 403)
 }
 
+/** The entity for a write that succeeded; the etag is read back when the server sent none. */
+async function settled<P, S>(
+  options: CalDavWriteOptions<P, S>,
+  url: string,
+  etag: string | null,
+  ics: string,
+  entityId: string,
+): Promise<S> {
+  let object: CalDavObject = { url, etag, data: ics }
+  if (etag === null) {
+    // The write is done: a failed read-back must not make the queue repeat it.
+    const read = await options.writer.getObject(url)
+    if (read.success) object = read.output
+  }
+  return options.toEntity(object, entityId)
+}
+
+/**
+ * The error for a write the server refused. A 403 without a condition does not say who refused:
+ * the server for good, or a proxy whose session ended. So the server is asked what this user may
+ * do at `url`. Only an answer that lists no write privilege makes the refusal final; a failed
+ * question, a server that does not say, or a user who may write leaves the write queued.
+ */
+async function refused(
+  writer: CalDavWriter,
+  error: CalDavError,
+  url: string,
+): Promise<CalDavWriteError> {
+  if (isBareForbidden(error) && writer.getPrivileges) {
+    const asked = await writer.getPrivileges(url)
+    const held = asked.success ? asked.output : null
+    if (held !== null && !held.some((privilege) => WRITE_PRIVILEGES.has(privilege))) {
+      return new CalDavWriteError({
+        kind: "rejected",
+        message: "This account may read this calendar but not change it.",
+      }, error)
+    }
+  }
+  return new CalDavWriteError(classifyCalDavError(error), error)
+}
+
+/** Sends a create; see {@link CalDavWriteTransport.send}. */
+async function sendCreate<P, S>(
+  options: CalDavWriteOptions<P, S>,
+  command: CalDavWriteCommand<P>,
+): Promise<S> {
+  const { writer } = options
+  // Only a create turns the id into a file name; an update or delete goes to `urlOf`.
+  if (!isSafeEntityId(command.entityId)) {
+    const error: CalDavError = {
+      code: CalDavErrorCode.InvalidArgument,
+      message: "the entity id is not a plain file name",
+    }
+    throw new CalDavWriteError(classifyCalDavError(error), error)
+  }
+  const ics = options.toIcs(command)
+  const calendar = options.calendarUrl(command)
+  const name = `${command.entityId}.ics`
+  // Checked before any request: an address that is not a plain path (or not a URL) is a
+  // refusal for good, never `unreachable`, which would keep the queue retrying in silence.
+  let objectAddress: string
+  try {
+    objectAddress = objectUrl(calendar, command.entityId)
+  } catch {
+    const error: CalDavError = {
+      code: CalDavErrorCode.InvalidArgument,
+      message: "The calendar address is not valid, so this item cannot be saved.",
+    }
+    throw new CalDavWriteError(classifyCalDavError(error), error)
+  }
+  const created = await writer.createObject(calendar, ics, { name })
+  if (created.success) {
+    return await settled(options, created.output.url, created.output.etag, ics, command.entityId)
+  }
+  if (created.error.code === CalDavErrorCode.AlreadyExists) {
+    // A repeat of a create whose answer was lost finds its own object, known by its UID.
+    const existing = await writer.getObject(objectAddress)
+    if (existing.success) {
+      const uid = uidOf(ics)
+      const theirUid = uidOf(existing.output.data)
+      if (uid !== null && uid === theirUid) {
+        // Only the same content means the create arrived as it is now.
+        if (sameLines(existing.output.data, ics)) {
+          return options.toEntity(existing.output, command.entityId)
+        }
+        // The texts differ: an edit made here since the first try, one made on another
+        // device since the create arrived, or both. No etag says which, so nothing is
+        // written: the queue fetches the server's copy and the person chooses.
+        const error: CalDavError = {
+          code: CalDavErrorCode.Conflict,
+          message: "This item is already on the server with other text.",
+        }
+        throw new CalDavWriteError(classifyCalDavError(error), error)
+      }
+      // Another task holds the name. `already-exists` would let the outbox offer "Keep
+      // mine" as an update with the etag of that task, overwriting it; a refusal cannot be
+      // turned into one. A fresh file name is not used: a repeat after a lost answer
+      // would take the name again and leave a duplicate. A copy that cannot be parsed is
+      // refused the same way, but its message says the copy could not be read; one that
+      // parses without a UID is another object, like one with another UID.
+      const error: CalDavError = {
+        code: CalDavErrorCode.InvalidArgument,
+        message: !parseIcal(existing.output.data).success
+          ? "This task cannot be saved: the server's copy at its file name cannot be read."
+          : "This task cannot be saved: its file name is already used by a different task.",
+      }
+      throw new CalDavWriteError(classifyCalDavError(error), error)
+    } else if (existing.error.code !== CalDavErrorCode.NotFound) {
+      // The answer is unknown, not a taken address: try again later.
+      throw new CalDavWriteError(classifyCalDavError(existing.error), existing.error)
+    }
+  }
+  throw await refused(writer, created.error, calendar)
+}
+
 /** Builds the `send`, `fetchServer` and `classify` ports of an outbox over CalDAV. */
 export function createCalDavWriteTransport<P, S>(
   options: CalDavWriteOptions<P, S>,
 ): CalDavWriteTransport<P, S> {
   const { writer } = options
 
-  /** The entity for a write that succeeded; the etag is read back when the server sent none. */
-  async function settled(
-    url: string,
-    etag: string | null,
-    ics: string,
-    entityId: string,
-  ): Promise<S> {
-    let object: CalDavObject = { url, etag, data: ics }
-    if (etag === null) {
-      // The write is done: a failed read-back must not make the queue repeat it.
-      const read = await writer.getObject(url)
-      if (read.success) object = read.output
-    }
-    return options.toEntity(object, entityId)
-  }
-
-  /**
-   * The error for a write the server refused. A 403 without a condition does not say who refused:
-   * the server for good, or a proxy whose session ended. So the server is asked what this user may
-   * do at `url`. Only an answer that lists no write privilege makes the refusal final; a failed
-   * question, a server that does not say, or a user who may write leaves the write queued.
-   */
-  async function refused(error: CalDavError, url: string): Promise<CalDavWriteError> {
-    if (isBareForbidden(error) && writer.getPrivileges) {
-      const asked = await writer.getPrivileges(url)
-      const held = asked.success ? asked.output : null
-      if (held !== null && !held.some((privilege) => WRITE_PRIVILEGES.has(privilege))) {
-        return new CalDavWriteError({
-          kind: "rejected",
-          message: "This account may read this calendar but not change it.",
-        }, error)
-      }
-    }
-    return new CalDavWriteError(classifyCalDavError(error), error)
-  }
-
   return {
     async send(command) {
-      if (command.kind === "create") {
-        // Only a create turns the id into a file name; an update or delete goes to `urlOf`.
-        if (!isSafeEntityId(command.entityId)) {
-          const error: CalDavError = {
-            code: CalDavErrorCode.InvalidArgument,
-            message: "the entity id is not a plain file name",
-          }
-          throw new CalDavWriteError(classifyCalDavError(error), error)
-        }
-        const ics = options.toIcs(command)
-        const calendar = options.calendarUrl(command)
-        const name = `${command.entityId}.ics`
-        // Checked before any request: an address that is not a plain path (or not a URL) is a
-        // refusal for good, never `unreachable`, which would keep the queue retrying in silence.
-        let objectAddress: string
-        try {
-          objectAddress = objectUrl(calendar, command.entityId)
-        } catch {
-          const error: CalDavError = {
-            code: CalDavErrorCode.InvalidArgument,
-            message: "The calendar address is not valid, so this item cannot be saved.",
-          }
-          throw new CalDavWriteError(classifyCalDavError(error), error)
-        }
-        const created = await writer.createObject(calendar, ics, { name })
-        if (created.success) {
-          return await settled(created.output.url, created.output.etag, ics, command.entityId)
-        }
-        if (created.error.code === CalDavErrorCode.AlreadyExists) {
-          // A repeat of a create whose answer was lost finds its own object, known by its UID.
-          const existing = await writer.getObject(objectAddress)
-          if (existing.success) {
-            const uid = uidOf(ics)
-            const theirUid = uidOf(existing.output.data)
-            if (uid !== null && uid === theirUid) {
-              // Only the same content means the create arrived as it is now.
-              if (sameLines(existing.output.data, ics)) {
-                return options.toEntity(existing.output, command.entityId)
-              }
-              // The texts differ: an edit made here since the first try, one made on another
-              // device since the create arrived, or both. No etag says which, so nothing is
-              // written: the queue fetches the server's copy and the person chooses.
-              const error: CalDavError = {
-                code: CalDavErrorCode.Conflict,
-                message: "This item is already on the server with other text.",
-              }
-              throw new CalDavWriteError(classifyCalDavError(error), error)
-            }
-            // Another task holds the name. `already-exists` would let the outbox offer "Keep
-            // mine" as an update with the etag of that task, overwriting it; a refusal cannot be
-            // turned into one. A fresh file name is not used: a repeat after a lost answer
-            // would take the name again and leave a duplicate. A copy that cannot be parsed is
-            // refused the same way, but its message says the copy could not be read; one that
-            // parses without a UID is another object, like one with another UID.
-            const error: CalDavError = {
-              code: CalDavErrorCode.InvalidArgument,
-              message: !parseIcal(existing.output.data).success
-                ? "This task cannot be saved: the server's copy at its file name cannot be read."
-                : "This task cannot be saved: its file name is already used by a different task.",
-            }
-            throw new CalDavWriteError(classifyCalDavError(error), error)
-          } else if (existing.error.code !== CalDavErrorCode.NotFound) {
-            // The answer is unknown, not a taken address: try again later.
-            throw new CalDavWriteError(classifyCalDavError(existing.error), existing.error)
-          }
-        }
-        throw await refused(created.error, calendar)
-      }
+      if (command.kind === "create") return await sendCreate(options, command)
       const url = options.urlOf(command.entityId)
       let etag = options.etagOf(command)
       if (!etag && command.ownCreates?.length) {
@@ -532,7 +544,7 @@ export function createCalDavWriteTransport<P, S>(
         const deleted = await writer.deleteObject(url, etag)
         // Already gone is the state the person asked for.
         if (!deleted.success && deleted.error.code !== CalDavErrorCode.NotFound) {
-          throw await refused(deleted.error, url)
+          throw await refused(writer, deleted.error, url)
         }
         return undefined
       }
@@ -554,9 +566,9 @@ export function createCalDavWriteTransport<P, S>(
             if (failure.kind === "unreachable") throw new CalDavWriteError(failure, existing.error)
           }
         }
-        throw await refused(updated.error, url)
+        throw await refused(writer, updated.error, url)
       }
-      return await settled(updated.output.url, updated.output.etag, ics, command.entityId)
+      return await settled(options, updated.output.url, updated.output.etag, ics, command.entityId)
     },
 
     async fetchServer(entityId) {
