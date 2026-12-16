@@ -32,8 +32,10 @@ const kinds: ChangesKinds<Rows> = {
 }
 
 /**
- * One group on a server: every row carries the sequence it was last written at, a deletion
- * leaves a tombstone at its sequence, and `forget` cuts the tombstones as a retention window does.
+ * One group on a server, kept as the module's recipe reads it: a table of live rows, each at the
+ * sequence it was last written at, and a table of tombstones, each at the sequence of the row's
+ * latest deletion. Restoring a row keeps its older tombstone, so a page covering both carries
+ * both. `forget` cuts the tombstones as a retention window does.
  */
 function fakeServer(limit: number) {
   type Change =
@@ -41,39 +43,31 @@ function fakeServer(limit: number) {
     | { sequence: number; kind: keyof Rows; gone: string; row?: never }
   let current = 0
   let oldest = 0
-  let changes: Change[] = []
+  const rows = new Map<string, Change>()
+  const tombstones = new Map<string, Change>()
   const requests: number[] = []
-  const latest = () => {
-    const live = new Map<string, Change>()
-    for (const change of changes) {
-      live.set(`${change.kind}:${change.row?.id ?? change.gone}`, change)
-    }
-    return [...live.values()].sort((a, b) => a.sequence - b.sequence)
-  }
   return {
     requests,
     /** Writes the rows (one sequence for all of them). */
-    write(kind: keyof Rows, ...rows: (Note | Tag)[]) {
+    write(kind: keyof Rows, ...written: (Note | Tag)[]) {
       current++
-      for (const row of rows) changes.push({ sequence: current, kind, row })
+      for (const row of written) rows.set(`${kind}:${row.id}`, { sequence: current, kind, row })
     },
     remove(kind: keyof Rows, id: string) {
       current++
-      changes.push({ sequence: current, kind, gone: id })
+      rows.delete(`${kind}:${id}`)
+      tombstones.set(`${kind}:${id}`, { sequence: current, kind, gone: id })
     },
-    /** Forgets every deleted row and its tombstone: a cursor before now is too old. */
+    /** Forgets every tombstone: a cursor before now is too old. */
     forget() {
-      const gone = new Set(
-        latest().filter((change) => change.gone !== undefined).map((c) => `${c.kind}:${c.gone}`),
-      )
-      changes = changes.filter((change) =>
-        change.gone === undefined && !gone.has(`${change.kind}:${change.row.id}`)
-      )
+      tombstones.clear()
       oldest = current
     },
     fetch(_groupId: string, after: number): Promise<ChangesAnswer> {
       requests.push(after)
-      const after_ = latest().filter((change) => change.sequence > after)
+      const after_ = [...rows.values(), ...tombstones.values()]
+        .filter((change) => change.sequence > after)
+        .sort((a, b) => a.sequence - b.sequence)
       const plan = planChangesPage({
         after,
         current,
@@ -256,27 +250,40 @@ describe("createChangesPull", () => {
     expect(await copy.read("notes", "g1")).toEqual([note("a", "restored")])
   })
 
-  it("keeps a row deleted and restored within one page of a full read", async () => {
-    const copy = createChangesCopy<Rows>({
-      name: "changes:u1",
-      kinds,
-      indexedDB: new IDBFactory() as unknown as IDBFactory,
-    })
-    const answer: ChangesAnswer = {
-      status: "changes",
-      after: 0,
-      through: 3,
-      current: 3,
-      more: false,
-      upserts: { notes: [note("a", "restored")] },
-      tombstones: [{ kind: "notes", id: "a" }],
-    }
-    const pull = createChangesPull<Rows>({ kinds, copy, fetch: () => Promise.resolve(answer) })
+  it("keeps a row deleted and restored between two pulls", async () => {
+    const { server, copy, pull } = setup()
+    server.write("notes", note("a"))
+    await pull("g1")
+    server.remove("notes", "a")
+    server.write("notes", note("a", "restored"))
 
     const result = await pull("g1")
 
-    expect(result).toMatchObject({ mode: "full", cursor: 3, upserts: 1 })
+    expect(result).toMatchObject({ mode: "incremental", cursor: 3, upserts: 1, tombstones: 1 })
     expect(await copy.read("notes", "g1")).toEqual([note("a", "restored")])
+  })
+
+  it("keeps a row deleted and restored on a later page of a full read", async () => {
+    const { server, copy, pull } = setup(2)
+    server.write("notes", note("x"))
+    server.write("notes", note("y"))
+    server.write("notes", note("a"))
+    server.remove("notes", "a")
+    server.write("notes", note("a", "restored"))
+
+    const result = await pull("g1")
+
+    // Page (0, 3] holds x and y; page (3, 5] holds a's tombstone at 4 and its row at 5.
+    expect(server.requests).toEqual([0, 3])
+    expect(await server.fetch("g1", 3)).toMatchObject({
+      through: 5,
+      upserts: { notes: [note("a", "restored")] },
+      tombstones: [{ kind: "notes", id: "a" }],
+    })
+    expect(result).toMatchObject({ mode: "full", cursor: 5, pages: 2, upserts: 3 })
+    const notes = await copy.read("notes", "g1")
+    expect(ids(notes)).toEqual(["a", "x", "y"])
+    expect(notes.find((n) => n.id === "a")?.title).toBe("restored")
   })
 
   it("replaces a copy held at cursor 0, dropping a row the server deleted before the first pull", async () => {
