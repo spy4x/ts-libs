@@ -56,6 +56,7 @@ const REFUSALS = ["VERSION_CONFLICT", "NOTE_NOT_FOUND", "ROLE_INSUFFICIENT"]
 
 function classify(error: unknown): SendFailure {
   if (!(error instanceof RealtimeRequestError)) return { kind: "unreachable" }
+  if (error.code === "internal") return { kind: "unreachable", serverError: true }
   const code = (error.details as { code?: string } | undefined)?.code
   return CODES[code ?? ""] ?? { kind: "rejected", message: error.message }
 }
@@ -648,6 +649,74 @@ describe("outbox when the server answers", () => {
       expect(outbox.entries()).toEqual([])
     })
   }
+})
+
+describe("outbox when the server answers internal to one write", () => {
+  const internal = () => new RealtimeRequestError("internal", "boom")
+
+  /** A server that answers `internal` to entity "a" while `failA` holds, and succeeds otherwise. */
+  function poisoned() {
+    const h = harness()
+    const control = { failA: true, lost: false }
+    h.state.server = (call) => {
+      if (control.lost) throw new ConnectionLostError("the socket is not open")
+      if (control.failA && call.command.entityId === "a") throw internal()
+      return item("n", 2)
+    }
+    return { ...h, control }
+  }
+
+  const sentIds = (sent: Sent[]) => sent.map((s) => s.command.entityId)
+
+  it("keeps the write pending and stops the flush after one and after two internal answers", async () => {
+    const { outbox, sent } = poisoned()
+    await outbox.submit({ kind: "create", entityId: "a", payload: text("A") })
+    await outbox.submit({ kind: "create", entityId: "b", payload: text("B") })
+    expect(sentIds(sent)).toEqual(["a", "a"])
+    expect(outbox.entries().map((e) => e.status)).toEqual(["pending", "pending"])
+  })
+
+  it("files the write as a rejected conflict at the third internal answer and sends the next one", async () => {
+    const { outbox, sent } = poisoned()
+    await outbox.submit({ kind: "create", entityId: "a", payload: text("A") })
+    await outbox.submit({ kind: "create", entityId: "b", payload: text("B") })
+    await outbox.flush()
+    expect(sentIds(sent)).toEqual(["a", "a", "a", "b"])
+    expect(outbox.entries().map((e) => [e.entityId, e.status, e.conflict?.reason])).toEqual([
+      ["a", "conflict", "rejected"],
+    ])
+    expect(outbox.entries()[0].conflict?.message).toBe("boom")
+  })
+
+  it("counts only internal answers: lost connections between them do not reset or add", async () => {
+    const { outbox, sent, control } = poisoned()
+    await outbox.submit({ kind: "create", entityId: "a", payload: text("A") })
+    await outbox.submit({ kind: "create", entityId: "b", payload: text("B") })
+    control.lost = true
+    for (let i = 0; i < 5; i++) await outbox.flush()
+    control.lost = false
+    await outbox.flush()
+    expect(outbox.entries().map((e) => e.status)).toEqual(["conflict"])
+    expect(sentIds(sent).at(-1)).toBe("b")
+  })
+
+  it("starts counting again for an edit made after an attempted send", async () => {
+    const { outbox } = poisoned()
+    await outbox.submit({ kind: "update", entityId: "a", payload: text("A"), version: 3 })
+    await outbox.flush()
+    await outbox.submit({ kind: "update", entityId: "a", payload: text("A2"), version: 3 })
+    await outbox.flush()
+    expect(outbox.entries().map((e) => e.status)).toEqual(["pending"])
+  })
+
+  it("sends the write once the server recovers after two internal answers", async () => {
+    const { outbox, control } = poisoned()
+    await outbox.submit({ kind: "create", entityId: "a", payload: text("A") })
+    await outbox.flush()
+    control.failA = false
+    await outbox.flush()
+    expect(outbox.entries()).toEqual([])
+  })
 })
 
 describe("outbox when a change made online joins a write queued offline", () => {

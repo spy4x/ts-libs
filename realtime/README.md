@@ -36,6 +36,13 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/realtime/web-socket`](web-socket-adapter.ts): Adapter from the platform `WebSocket` to this package's `ManagedSocket` port.
 - [`@spy4x/realtime/testing`](testing.ts): Deterministic test doubles.
 
+## Authenticating the upgrade
+
+The host app's server authenticates the socket upgrade, usually with the session cookie, and then
+calls `registry.attach`. A WebSocket handshake is not subject to CORS, so an upgrade authenticated by
+a cookie needs an origin check as well: put `createSameOriginUpgradeGuard` from
+`@spy4x/server/http/same-origin` (a Hono middleware) in front of the upgrade route.
+
 ## Compatibility
 
 Deploy the server and the page together. Since 1.92.0, a `server.error` frame can carry `reason`

@@ -176,6 +176,9 @@ export interface OutboxEntrySnapshot<P> {
  */
 const UNDO_STEPS = 20
 
+/** How many `serverError` answers in a row a write may get before it is refused for good. */
+const SERVER_ERROR_LIMIT = 3
+
 /** The chain cut to {@link UNDO_STEPS} steps; the last kept step remembers a forgotten send. */
 function capped<P>(snapshot: OutboxEntrySnapshot<P>): OutboxEntrySnapshot<P> {
   const steps: OutboxEntrySnapshot<P>[] = []
@@ -279,14 +282,16 @@ export interface LockManagerLike {
 
 /**
  * How the outbox reads a failed send:
- * - `unreachable`: the outcome is unknown or the server was busy; keep the entry and stop;
+ * - `unreachable`: the outcome is unknown or the server was busy; keep the entry and stop. With
+ *   `serverError` the server answered with an unexpected error (`internal`): the write is kept,
+ *   but after `SERVER_ERROR_LIMIT` such answers in a row it is refused for good, as `rejected`;
  * - `version`: the write was based on a version the server has moved past;
  * - `not-found`: the entity does not exist on the server;
  * - `already-exists`: a create hit an id that is taken;
  * - `rejected`: the server refused it for good; `message` says why.
  */
 export type SendFailure =
-  | { kind: "unreachable" }
+  | { kind: "unreachable"; serverError?: true }
   | { kind: "version" }
   | { kind: "not-found" }
   | { kind: "already-exists" }
@@ -559,6 +564,8 @@ export function createOutbox<P, S extends { version: number }>(
    * earlier write when the submit queued it, so a refusal may drop it with nothing else lost.
    */
   const interactive = new Map<number, boolean>()
+  /** Answers of `internal` in a row, by idempotency key; kept in memory, so a reload restarts them. */
+  const serverErrors = new Map<string, number>()
   /** The `submit` calls waiting on each entry; a send settles all of them with its outcome. */
   const waiters = new Map<number, Set<{ outcome?: Outcome<S> }>>()
   /** Creates that left the queue unsent during the current step; announced after the lock. */
@@ -759,6 +766,7 @@ export function createOutbox<P, S extends { version: number }>(
       else if (server) await cache?.put(server)
       // Another tab may have replaced the entry with a newer edit while this send ran: that edit
       // has its own key and must stay queued.
+      serverErrors.delete(sending.key)
       if (await unchanged(sending)) await drop(seq)
       if (wants) {
         settle(seq, { kind: "sent", server: sending.kind === "delete" ? undefined : server })
@@ -766,7 +774,19 @@ export function createOutbox<P, S extends { version: number }>(
       return true
     } catch (error) {
       const failure = ports.classify(error)
-      if (failure.kind === "unreachable") return false
+      if (failure.kind === "unreachable") {
+        if (!failure.serverError) return false
+        const count = (serverErrors.get(sending.key) ?? 0) + 1
+        if (count < SERVER_ERROR_LIMIT) {
+          serverErrors.set(sending.key, count)
+          return false
+        }
+        // A write the server always answers `internal` would block every later write for good.
+        serverErrors.delete(sending.key)
+        const message = error instanceof Error ? error.message : String(error)
+        return await refuse(sending, error, { kind: "rejected", message }, wants, alone)
+      }
+      serverErrors.delete(sending.key)
       return await refuse(sending, error, failure, wants, alone)
     }
   }
