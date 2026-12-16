@@ -1741,6 +1741,83 @@ describe("outbox withdraw", () => {
     })
   }
 
+  it("sends an edited lost create as a create again when its delete is withdrawn", async () => {
+    const { h } = await lostSend("create")
+    await h.outbox.submit({ kind: "update", entityId: "n", payload: text("Edit"), version: 1 })
+    await h.outbox.submit({ kind: "delete", entityId: "n", payload: text("Edit"), version: 1 })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+
+    const [restored] = await h.store.readOutbox()
+    expect([restored.kind, restored.ownCreate]).toEqual(["update", true])
+    h.state.online = true
+    h.state.server = ({ command }) => {
+      if (command.kind === "update") throw refused("NOTE_NOT_FOUND")
+      return item("n", 1, "Edit")
+    }
+    await h.outbox.flush()
+
+    const last = h.sent[h.sent.length - 1].command
+    expect([last.kind, last.payload.title]).toEqual(["create", "Edit"])
+    expect(await h.store.readOutbox()).toEqual([])
+  })
+
+  const unmarked = {
+    key: "k-old",
+    kind: "update" as const,
+    payload: text("Old"),
+    baseVersion: 1,
+    attempted: false,
+  }
+  const stored = {
+    key: "k",
+    entityId: "n",
+    payload: text("Now"),
+    baseVersion: 1,
+    attempted: false,
+    status: "pending" as const,
+    queuedAt: "",
+  }
+
+  it("keeps an update unmarked when a snapshot from before ownCreate is withdrawn", async () => {
+    const h = harness()
+    await h.store.putEntry({ ...stored, kind: "delete", before: unmarked })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+
+    const [restored] = await h.store.readOutbox()
+    expect([restored.kind, restored.key, restored.ownCreate]).toEqual([
+      "update",
+      "k-old",
+      undefined,
+    ])
+  })
+
+  it("keeps ownCreate on an update when a snapshot from before it is withdrawn", async () => {
+    const h = harness()
+    await h.store.putEntry({ ...stored, kind: "update", ownCreate: true, before: unmarked })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+
+    const [restored] = await h.store.readOutbox()
+    expect([restored.kind, restored.ownCreate]).toEqual(["update", true])
+  })
+
+  it("clears ownCreate when a snapshot that records no mark is withdrawn", async () => {
+    const h = harness()
+    await h.store.putEntry({
+      ...stored,
+      kind: "update",
+      ownCreate: true,
+      before: { ...unmarked, ownCreate: undefined },
+    })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+
+    const [restored] = await h.store.readOutbox()
+    expect(restored.ownCreate).toBeUndefined()
+  })
+
   it("takes back one change per withdraw, so edit, edit, delete and two withdraws send the first edit", async () => {
     const h = harness()
     h.offline()
