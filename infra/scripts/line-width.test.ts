@@ -1,7 +1,7 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
-import { diffArgs, isChecked, longAddedLines, newFileDiff } from "./line-width.ts"
+import { diffArgs, isChecked, longAddedLines, newFileDiff, summary } from "./line-width.ts"
 
 const long = "x".repeat(101)
 const limit = "x".repeat(100)
@@ -55,6 +55,41 @@ describe("longAddedLines", () => {
     expect(longAddedLines(diff)).toEqual([{ path: "net/ip.ts", line: 2, columns: 101 }])
   })
 
+  it("reports a file whose name git quotes, under its real name", () => {
+    const diff = [
+      `+++ "b/q\\"t.ts"`,
+      "@@ -0,0 +1 @@",
+      `+${long}`,
+      `+++ "b/tab\\tt.ts"`,
+      "@@ -0,0 +1 @@",
+      `+${long}`,
+      `+++ "b/back\\\\s\\303\\251.ts"`,
+      "@@ -0,0 +1 @@",
+      `+${long}`,
+      "",
+    ].join("\n")
+    expect(longAddedLines(diff).map((found) => found.path)).toEqual([
+      `q"t.ts`,
+      "tab\tt.ts",
+      "back\\sé.ts",
+    ])
+  })
+
+  it("ignores a quoted file name that is not a checked type", () => {
+    const diff = [`+++ "b/a\\"b.txt"`, "@@ -0,0 +1 @@", `+${long}`, ""].join("\n")
+    expect(longAddedLines(diff)).toEqual([])
+  })
+
+  it("does not count the carriage return of a CRLF line as a column", () => {
+    const diff = diffOf("net/ip.ts", "@@ -0,0 +1 @@", `+${limit}\r`)
+    expect(longAddedLines(diff)).toEqual([])
+  })
+
+  it("reports a CRLF line over 100 columns with its real width", () => {
+    const diff = diffOf("net/ip.ts", "@@ -0,0 +1 @@", `+${long}\r`)
+    expect(longAddedLines(diff)).toEqual([{ path: "net/ip.ts", line: 1, columns: 101 }])
+  })
+
   it("ignores a deleted file", () => {
     const diff = ["--- a/net/ip.ts", "+++ /dev/null", "@@ -1 +0,0 @@", `-${long}`, ""].join("\n")
     expect(longAddedLines(diff)).toEqual([])
@@ -75,6 +110,28 @@ describe("isChecked", () => {
     }
     expect(isChecked("platform/universal/testdata/a.md")).toBe(false)
     expect(isChecked(".woodpecker.yml")).toBe(false)
+    expect(isChecked("server/__fixtures__/a.ts")).toBe(false)
+  })
+
+  it("checks a directory that only ends in fixtures", () => {
+    expect(isChecked("net/myfixtures/a.ts")).toBe(true)
+    expect(isChecked("net/_fixtures/a.ts")).toBe(true)
+  })
+})
+
+describe("summary", () => {
+  const found = [{ path: "a.ts", line: 1, columns: 101 }]
+
+  it("tells to fetch origin/main when the lines came from git", () => {
+    expect(summary(found, true).join("\n")).toContain("git fetch origin main")
+  })
+
+  it("does not blame origin/main for a diff file", () => {
+    expect(summary(found, false).join("\n")).not.toContain("git fetch")
+  })
+
+  it("prints nothing when no line is long", () => {
+    expect(summary([], true)).toEqual([])
   })
 })
 
@@ -86,6 +143,11 @@ describe("newFileDiff", () => {
 
   it("reads a last line with no newline after it", () => {
     expect(longAddedLines(newFileDiff("net/new.ts", `short\n${long}`))).toHaveLength(1)
+  })
+
+  it("does not count the carriage return of a CRLF file as a column", () => {
+    const diff = newFileDiff("net/new.ts", `${limit}\r\n${limit}\r\n`)
+    expect(longAddedLines(diff)).toEqual([])
   })
 
   it("reports nothing for an empty file", () => {
