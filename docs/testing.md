@@ -22,9 +22,9 @@ environment, and the date exports that set a time zone. The email tests no longe
 ## The unit tier on Node and Bun
 
 `deno task test:runtimes` runs the unit tests of `bank-statements`, `net`, `platform/rate-limit`,
-`platform/server`, `platform/universal`, `search`, `time` and `validation`, and two single files
-of `server` (`server/db/sqlite-runtime.test.ts`, `server/subscribers/file-store-runtime.test.ts`),
-on Node and on Bun, as CI's `runtimes`
+`platform/server`, `platform/universal`, `search`, `time` and `validation`, and three single files
+of `server` (`server/db/migrate-reader-runtime.test.ts`, `server/db/sqlite-runtime.test.ts`,
+`server/subscribers/file-store-runtime.test.ts`), on Node and on Bun, as CI's `runtimes`
 step does; `deno task test:runtimes node` or `bun` runs one. It needs `node` and `bun` on `PATH`,
 at the versions that step pins. Each test file is bundled with `deno bundle`, and a small
 `Deno.test` built on `node:test` or `bun:test` runs it, while `globalThis.Deno` stays undefined,

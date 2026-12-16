@@ -83,6 +83,7 @@ describe("selectRuntimeTestFiles", () => {
     expect(tests).toContain("platform/universal/text.test.ts")
     expect(tests).toContain("search/mod.test.ts")
     expect(tests).toContain("platform/rate-limit/hono.test.ts")
+    expect(tests).toContain("server/db/migrate-reader-runtime.test.ts")
     expect(tests).toContain("server/db/sqlite-runtime.test.ts")
     expect(tests).toContain("server/subscribers/file-store-runtime.test.ts")
   })
