@@ -1,3 +1,4 @@
+import { type } from "arktype"
 import { atomicWriteJson, readJsonFile, tempPathFor } from "@spy4x/platform/server/atomic-json"
 import { FileLock } from "@spy4x/platform/server/file-lock"
 import { processId } from "@spy4x/platform/server/process"
@@ -16,16 +17,18 @@ export interface FileSendLogOptions {
 }
 
 /** One entry as the file holds it: antonshubin.com's `newsletter-log.json`, keyed by `slug`. */
-interface StoredEntry {
-  slug: string
-  subject: string
-  startedAt: string
-  audience?: string[]
-  recipients?: string[]
-  sent?: number
-  failed?: number
-  completedAt?: string
-}
+const storedEntry = type({
+  slug: "string",
+  subject: "string",
+  startedAt: "string",
+  "audience?": "string[]",
+  "recipients?": "string[]",
+  "sent?": "number",
+  "failed?": "number",
+  "completedAt?": "string",
+})
+const storedEntries = storedEntry.array()
+type StoredEntry = typeof storedEntry.infer
 
 /** One line of `<path>.journal`: a recipient recorded since the file was last written. */
 interface JournalLine {
@@ -61,9 +64,10 @@ function fromStored(row: StoredEntry): SendLogEntry {
  *   in flight is sent again.
  * - Changes made by one log object queue behind each other. Take {@link SendLog.lock} before
  *   sending: two processes that change the file without it can lose a recipient.
- * - A file that does not parse, or is not an array, is never overwritten: its text is copied to
- *   `<path>.invalid` (the first copy stays), the call throws and the file stays for a person to
- *   repair. A corrupt log must stop a send, not allow a second one.
+ * - A file that does not parse, is not an array or has a row of the wrong shape is never
+ *   overwritten: its text is copied to `<path>.invalid` (the first copy stays), the call throws
+ *   and the file stays for a person to repair. A corrupt log must stop a send, not allow a second
+ *   one.
  */
 export function createFileSendLog(options: FileSendLogOptions): SendLog {
   const { path } = options
@@ -100,7 +104,14 @@ export function createFileSendLog(options: FileSendLogOptions): SendLog {
       const kept = await keepCopy((await fs.readText(path)) ?? ``)
       throw new Error(`${path} is not a JSON array; ${kept}. Fix it by hand before sending`)
     }
-    const rows = result.value as StoredEntry[]
+    const rows = storedEntries(result.value)
+    if (rows instanceof type.errors) {
+      const kept = await keepCopy((await fs.readText(path)) ?? ``)
+      throw new Error(
+        `${path} has a row that is not a send-log entry (${rows.summary}); ${kept}. ` +
+          `Fix it by hand before sending`,
+      )
+    }
     for (const { slug, mark } of await loadJournal()) {
       const row = rows.find((r) => r.slug === slug)
       const recipients = row && (row.recipients ??= [])
