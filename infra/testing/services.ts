@@ -72,7 +72,17 @@ export interface ServiceAddress {
   port: number
   /** The environment variable that moves this service somewhere else. */
   envName: IntegrationEnvName
+  /**
+   * Bytes the service answers at once, so {@link requireReachable} can tell a running service
+   * from a paused container, whose port still accepts the connection but never replies.
+   */
+  handshake?: Uint8Array
 }
+
+/** Postgres' `SSLRequest`: the server answers with one byte, `S` or `N`, before any login. */
+const POSTGRES_HANDSHAKE = new Uint8Array([0, 0, 0, 8, 4, 210, 22, 47])
+/** Redis answers `PING` with `+PONG`, or with `-NOAUTH` when it needs a password. */
+const REDIS_HANDSHAKE = new TextEncoder().encode("PING\r\n")
 
 /** Connection fields for `createSql` from `@spy4x/server/db`, plus the address to probe. */
 export interface PostgresSettings {
@@ -190,6 +200,7 @@ export function postgresSettings(): PostgresSettings {
       hostname: url.hostname,
       port,
       envName: IntegrationEnvName.PostgresUrl,
+      handshake: POSTGRES_HANDSHAKE,
     },
   }
 }
@@ -297,6 +308,7 @@ export function redisSettings(): RedisSettings {
       hostname,
       port,
       envName: IntegrationEnvName.RedisHost,
+      handshake: REDIS_HANDSHAKE,
     },
   }
 }
@@ -318,6 +330,7 @@ export function redisAuthSettings(): RedisAuthSettings {
       hostname,
       port,
       envName: IntegrationEnvName.RedisAuthHost,
+      handshake: REDIS_HANDSHAKE,
     },
   }
 }
@@ -361,22 +374,27 @@ export function stalwartSettings(): CalDavServerSettings {
 }
 
 /**
- * Fail the test unless the service accepts a TCP connection.
+ * Fail the test unless the service accepts a TCP connection and, when its address has a
+ * {@link ServiceAddress.handshake}, answers it.
  *
  * Call this first in every integration test. An integration test never skips: a
  * missing container is a failure with an address and the command that fixes it, not
  * a silent pass that makes the tier look green while it tested nothing.
  *
- * A service still starting (Garage in CI takes a few seconds) gets
- * {@link REACHABLE_WAIT_MS}: the connection is retried every
- * {@link REACHABLE_RETRY_MS} until then, and only the last failure is thrown.
+ * A service still starting (Garage in CI takes a few seconds) gets `waitMs`, by default
+ * {@link REACHABLE_WAIT_MS}: a failed attempt is retried every {@link REACHABLE_RETRY_MS}
+ * until then, and only the last failure is thrown. No attempt outlives that deadline, so an
+ * address that never answers (a paused container, a dropped packet) fails as fast as a
+ * stopped one instead of hanging the run.
  */
-export async function requireReachable(address: ServiceAddress): Promise<void> {
-  const giveUpAt = Date.now() + REACHABLE_WAIT_MS
+export async function requireReachable(
+  address: ServiceAddress,
+  waitMs = REACHABLE_WAIT_MS,
+): Promise<void> {
+  const giveUpAt = Date.now() + waitMs
   while (true) {
     try {
-      const connection = await Deno.connect({ hostname: address.hostname, port: address.port })
-      connection.close()
+      await probe(address, giveUpAt)
       return
     } catch (cause) {
       if (Date.now() < giveUpAt) {
@@ -394,7 +412,38 @@ export async function requireReachable(address: ServiceAddress): Promise<void> {
   }
 }
 
-/** How long {@link requireReachable} keeps retrying a service that refuses the connection. */
+/**
+ * One attempt of {@link requireReachable}: connect and, when the address has a handshake, send it
+ * and read the first byte of the answer. Throws once `giveUpAt` passes.
+ */
+async function probe(address: ServiceAddress, giveUpAt: number): Promise<void> {
+  const controller = new AbortController()
+  const timedOut = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(new Error("no answer in time")))
+  })
+  // A connect aborted by the deadline rejects on its own; nothing awaits this one then.
+  timedOut.catch(() => {})
+  const timer = setTimeout(() => controller.abort(), Math.max(giveUpAt - Date.now(), 1))
+  try {
+    const connection = await Deno.connect({
+      hostname: address.hostname,
+      port: address.port,
+      signal: controller.signal,
+    })
+    try {
+      if (address.handshake === undefined) return
+      await Promise.race([connection.write(address.handshake), timedOut])
+      const read = await Promise.race([connection.read(new Uint8Array(1)), timedOut])
+      if (read === null) throw new Error("the connection closed without an answer")
+    } finally {
+      connection.close()
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** How long {@link requireReachable} waits for a service by default. */
 const REACHABLE_WAIT_MS = 10_000
 /** Pause between two connection attempts of {@link requireReachable}. */
 const REACHABLE_RETRY_MS = 250
