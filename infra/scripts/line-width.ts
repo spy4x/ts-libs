@@ -148,8 +148,6 @@ export async function readDiff(
   run: (...args: string[]) => Promise<string> = git,
   read: (path: string) => Promise<string> = Deno.readTextFile,
 ): Promise<string> {
-  const file = Deno.env.get("LINE_WIDTH_DIFF")
-  if (file) return await Deno.readTextFile(file)
   const base = (await run("merge-base", "origin/main", "HEAD")).trim()
   const diff = await run(...diffArgs(base))
   const untracked = await run("ls-files", "--others", "--exclude-standard", "-z")
@@ -177,15 +175,16 @@ export function summary(long: LongLine[], fromGit: boolean): string[] {
 }
 
 if (import.meta.main) {
+  const file = Deno.env.get("LINE_WIDTH_DIFF")
   let diff: string
   try {
-    diff = await readDiff()
+    diff = file ? await Deno.readTextFile(file) : await readDiff()
   } catch (error) {
     console.error(`Cannot find the added lines: ${error instanceof Error ? error.message : error}`)
     console.error("Run `git fetch origin main`, or set LINE_WIDTH_DIFF to a unified diff file.")
     Deno.exit(1)
   }
   const long = longAddedLines(diff)
-  for (const text of summary(long, !Deno.env.get("LINE_WIDTH_DIFF"))) console.log(text)
+  for (const text of summary(long, !file)) console.log(text)
   Deno.exit(long.length === 0 ? 0 : 1)
 }
