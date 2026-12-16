@@ -12,6 +12,7 @@
  */
 
 import { ADDRESS_VARS, addressEnv, composeArgs, currentProject, unsetOnly } from "./services.ts"
+import process from "node:process"
 
 /** The child `deno test` grants, and the reasons for them, are in the comment on the task. */
 const BASE_ARGS = [
@@ -59,6 +60,9 @@ async function serviceEnv(): Promise<Record<string, string>> {
 }
 
 if (import.meta.main) {
+  // The tests create files and folders without a `mode` as controls that a `mode` changes the bits,
+  // so the child needs the usual umask: under `077` a default file is owner-only already (#1407).
+  process.umask(0o022)
   const command = new Deno.Command(`deno`, {
     args: integrationTestArgs(Deno.args),
     env: await serviceEnv(),
