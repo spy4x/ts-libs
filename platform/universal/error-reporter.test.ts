@@ -415,6 +415,33 @@ describe("a tracker that is down", () => {
     expect(await throwing.report(new Error("x"))).toBe(false)
     expect(await reporter.report(new Error("x"))).toBe(false)
   })
+
+  it("gives up on a tracker that never answers once timeoutMs passes", async () => {
+    const signals: AbortSignal[] = []
+    // Settles only when the reporter aborts it, like a collector that accepts and never answers.
+    const hanging = ((_url: string, init: RequestInit) => {
+      const signal = init.signal as AbortSignal | undefined
+      if (signal) signals.push(signal)
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason))
+      })
+    }) as unknown as typeof fetch
+    const withOption = createErrorReporter({ dsn: DSN, fetch: hanging, timeoutMs: 20 })
+    const withDefault = createErrorReporter({ dsn: DSN, fetch: hanging })
+
+    let guard: number | undefined
+    const outcome = await Promise.race([
+      withOption.report(new Error("x")),
+      new Promise((resolve) => guard = setTimeout(() => resolve(`still waiting`), 1_000)),
+    ])
+    clearTimeout(guard)
+    expect(outcome).toBe(false)
+    void withDefault.report(new Error("x"))
+    expect(signals).toHaveLength(2)
+    expect(signals[1].aborted).toBe(false)
+    // Ends the default's timer and its pending report, so the test leaks nothing.
+    signals[1].dispatchEvent(new Event("abort"))
+  })
 })
 
 describe("install", () => {

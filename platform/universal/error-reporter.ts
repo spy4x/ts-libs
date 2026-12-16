@@ -47,6 +47,11 @@ export interface ErrorReporterOptions {
   pageUrl?: () => string | undefined
   /** Path segments that follow one of these names are secrets (`invite` masks `/invite/<token>`). */
   redactPathAfter?: string[]
+  /**
+   * Milliseconds a send may take before it is abandoned and `report` resolves to `false`, so a
+   * collector that never answers cannot hold up the request being reported. Defaults to 5000.
+   */
+  timeoutMs?: number
   /** Replaces the global `fetch`; tests use it. */
   fetch?: typeof fetch
   /** Replaces `Math.random`; tests use it. */
@@ -538,6 +543,7 @@ export function createErrorReporter(options: ErrorReporterOptions): ErrorReporte
   const redact = options.redactPathAfter ?? []
   const sampleRate = options.sampleRate ?? 1
   const maxPerSession = options.maxPerSession ?? 20
+  const timeoutMs = options.timeoutMs ?? 5_000
   const random = options.random ?? Math.random
   const now = options.now ?? Date.now
   let sent = 0
@@ -596,6 +602,7 @@ export function createErrorReporter(options: ErrorReporterOptions): ErrorReporte
         body: envelope,
         keepalive: true,
         credentials: "omit",
+        signal: AbortSignal.timeout(timeoutMs),
       })
       // The body is never read; letting go of it frees the connection on a long-running server.
       await response.body?.cancel()
