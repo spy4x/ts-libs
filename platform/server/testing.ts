@@ -212,10 +212,13 @@ export function memoryFileSystem(initial: Record<string, string> = {}): MemoryFi
       return Promise.resolve()
     },
 
-    remove(path) {
-      calls.push({ op: "remove", path })
-      if (dirs.has(path)) {
-        const inside = (candidate: string) => candidate.startsWith(`${path}/`)
+    remove(given) {
+      calls.push({ op: "remove", path: given })
+      // `/x/` is `/x`; `/` stays itself and holds everything.
+      const path = given.replace(/(.)\/+$/, "$1")
+      const root = path === "/"
+      if (root || dirs.has(path)) {
+        const inside = (candidate: string) => root || candidate.startsWith(`${path}/`)
         if ([...files.keys(), ...dirs].some(inside)) {
           return Promise.reject(new Error(`directory not empty: ${path}`))
         }

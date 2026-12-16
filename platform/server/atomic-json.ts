@@ -110,9 +110,9 @@ export interface AtomicWriteJsonOptions extends TempPathOptions {
  * Write-temp-then-rename, with the temp removed if either step throws so a failed write does not
  * leave litter next to the real document. Where the port has `sync`, the temp file is flushed to
  * disk before the rename, so a crash cannot leave an empty document under the real name. With
- * `write.mode`, the document ends up with those permission bits on every write, because each write
- * creates a new temporary file and the rename carries its permissions over: pass
- * `write: { mode: 0o600 }` for a document only its owner may read.
+ * `write.mode`, the temporary file is created with those bits masked by the process umask (as
+ * `open` does), and the rename carries them over to the document on every write: pass
+ * `write: { mode: 0o600 }` for a document only its owner may read, under any common umask.
  *
  * @returns the temp path that was renamed away.
  */

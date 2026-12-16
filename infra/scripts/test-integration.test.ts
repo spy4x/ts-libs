@@ -32,7 +32,7 @@ describe(`integrationTestArgs`, () => {
   })
 
   it(`keeps the tier's grants in every form`, () => {
-    expect(integrationTestArgs([FILE]).slice(0, 7)).toEqual([
+    expect(integrationTestArgs([FILE]).slice(0, 8)).toEqual([
       `test`,
       `--no-prompt`,
       `--allow-read`,
@@ -40,6 +40,7 @@ describe(`integrationTestArgs`, () => {
       `--allow-net`,
       `--allow-write=.volumes`,
       `--ignore=.volumes`,
+      `--allow-sys=umask`,
     ])
   })
 })

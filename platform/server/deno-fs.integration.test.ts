@@ -6,7 +6,7 @@ import { createScratchFolder, removeScratchFolder } from "@integration-testing"
 import { expect } from "@std/expect"
 import { atomicWriteJson } from "./atomic-json.ts"
 import { denoFileSystem } from "./deno-fs.ts"
-import { describeFileSystemContract } from "./fs-contract.test.ts"
+import { describeFileSystemContract, permissionBits } from "./fs-contract.test.ts"
 
 describeFileSystemContract("denoFileSystem", async () => {
   const root = await createScratchFolder("it_deno_fs")
@@ -14,16 +14,10 @@ describeFileSystemContract("denoFileSystem", async () => {
     fs: denoFileSystem,
     root,
     modeOf: permissionBits,
+    umask: Deno.umask(),
     close: () => removeScratchFolder(root),
   }
 })
-
-/** The permission bits of `path`; fails where the platform has none, instead of passing unseen. */
-async function permissionBits(path: string): Promise<number> {
-  const { mode } = await Deno.stat(path)
-  if (mode === null) throw new Error("this platform reports no file permissions")
-  return mode & 0o777
-}
 
 Deno.test("denoFileSystem creates a file with the permission bits asked for", async () => {
   const root = await createScratchFolder("it_deno_fs_mode")
