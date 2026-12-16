@@ -194,15 +194,65 @@ const stateSchema = type({
   sent: "Record<string, number>",
 })
 
+/** The state in memory once it was loaded; the port is read once per process. */
+interface Memory {
+  lastRunAt: number | undefined
+  sent: Map<string, number>
+}
+
+/** Starts `work` and waits for it, or rejects with the signal's reason once the signal fired. */
+type Within = <T>(work: () => Promise<T> | T) => Promise<T>
+
+function until(signal: AbortSignal): Within {
+  const fired = new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+  })
+  // Nothing may be waiting on it when the signal fires.
+  fired.catch(() => {})
+  // `work` starts in this very turn or never, so nothing begins after the signal fired.
+  return <T>(work: () => Promise<T> | T): Promise<T> =>
+    signal.aborted ? fired : Promise.race([new Promise<T>((resolve) => resolve(work())), fired])
+}
+
 /**
- * Builds a runner; nothing runs until {@link ReminderRunner.start} or {@link ReminderRunner.tick}.
+ * Turns what the state port loaded into the state in memory: nothing stored starts empty, and a
+ * stored state of the wrong shape answers `undefined`.
+ */
+function toMemory(loaded: unknown): Memory | undefined {
+  const valid = loaded === null || loaded === undefined ? undefined : stateSchema(loaded)
+  if (valid instanceof type.errors) return undefined
+  return { lastRunAt: valid?.lastRunAt, sent: new Map(Object.entries(valid?.sent ?? {})) }
+}
+
+/**
+ * Collects the task texts of what `listTasks` answered, reporting each failed source. `delivered`
+ * is false when a source failed: that source's window stays open.
+ */
+function collectTasks(
+  listed: readonly (string | ReminderSourceResult)[],
+  report: (error: unknown, step: ReminderRunnerStep) => void,
+): { tasks: string[]; delivered: boolean } {
+  let delivered = true
+  const tasks = listed.flatMap((entry) => {
+    if (typeof entry === "string") return [entry]
+    if ("error" in entry) {
+      report(entry.error, "list-tasks")
+      delivered = false
+      return []
+    }
+    return entry.tasks
+  })
+  return { tasks, delivered }
+}
+
+/**
+ * Fills in the defaults of the options and checks them.
  *
  * @throws {RangeError} when `intervalMs` or `tickTimeoutMs` is not positive, `catchUpMs` is less
  * than `intervalMs + tickTimeoutMs`, or `zone` is not a time zone this runtime knows.
  * @throws {TypeError} when `dateOnlyTime` is not a time of day.
  */
-export function createReminderRunner(options: ReminderRunnerOptions): ReminderRunner {
-  const { listTasks, notify, state: port } = options
+function resolveSettings(options: ReminderRunnerOptions) {
   const clock = options.clock ?? systemClock
   const timers = options.timers ?? systemTimerPort
   const intervalMs = options.intervalMs ?? DEFAULT_REMINDER_INTERVAL_MS
@@ -226,6 +276,19 @@ export function createReminderRunner(options: ReminderRunnerOptions): ReminderRu
   const reading = { zone: options.zone, dateOnlyTime: options.dateOnlyTime }
   // A bad `dateOnlyTime` is a configuration error: found here, not at the first tick.
   dueReminders("", { after: new Date(0), upTo: new Date(0) }, reading)
+  return { clock, timers, intervalMs, catchUpMs, tickTimeoutMs, reading }
+}
+
+/**
+ * Builds a runner; nothing runs until {@link ReminderRunner.start} or {@link ReminderRunner.tick}.
+ *
+ * @throws {RangeError} when `intervalMs` or `tickTimeoutMs` is not positive, `catchUpMs` is less
+ * than `intervalMs + tickTimeoutMs`, or `zone` is not a time zone this runtime knows.
+ * @throws {TypeError} when `dateOnlyTime` is not a time of day.
+ */
+export function createReminderRunner(options: ReminderRunnerOptions): ReminderRunner {
+  const { listTasks, notify, state: port } = options
+  const { clock, timers, intervalMs, catchUpMs, tickTimeoutMs, reading } = resolveSettings(options)
 
   const report = (error: unknown, step: ReminderRunnerStep): void => {
     try {
@@ -235,27 +298,12 @@ export function createReminderRunner(options: ReminderRunnerOptions): ReminderRu
     }
   }
 
-  /** The state in memory once it was loaded; the port is read once per process. */
-  let memory: { lastRunAt: number | undefined; sent: Map<string, number> } | undefined
+  let memory: Memory | undefined
   let running: Promise<void> | undefined
   let handle: ReturnType<TimerPort["set"]> | undefined
   let started = false
   /** Fires the signal of the running tick, for `stop()`. */
   let cutShort: (() => void) | undefined
-
-  /** Starts `work` and waits for it, or rejects with the signal's reason once the signal fired. */
-  type Within = <T>(work: () => Promise<T> | T) => Promise<T>
-
-  function until(signal: AbortSignal): Within {
-    const fired = new Promise<never>((_, reject) => {
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true })
-    })
-    // Nothing may be waiting on it when the signal fires.
-    fired.catch(() => {})
-    // `work` starts in this very turn or never, so nothing begins after the signal fired.
-    return <T>(work: () => Promise<T> | T): Promise<T> =>
-      signal.aborted ? fired : Promise.race([new Promise<T>((resolve) => resolve(work())), fired])
-  }
 
   async function save(within: Within, lastRunAt: number, sent: Map<string, number>): Promise<void> {
     try {
@@ -296,13 +344,11 @@ export function createReminderRunner(options: ReminderRunnerOptions): ReminderRu
       } catch (error) {
         return report(error, "load-state")
       }
-      const valid = loaded === null || loaded === undefined ? undefined : stateSchema(loaded)
-      if (valid instanceof type.errors) {
+      memory = toMemory(loaded)
+      if (!memory) {
         // Reported, then replaced by the next save: the runner starts over from now.
         report(new Error("the stored reminder state is not valid; starting from now"), "load-state")
         memory = { lastRunAt: undefined, sent: new Map() }
-      } else {
-        memory = { lastRunAt: valid?.lastRunAt, sent: new Map(Object.entries(valid?.sent ?? {})) }
       }
     }
 
@@ -325,16 +371,8 @@ export function createReminderRunner(options: ReminderRunnerOptions): ReminderRu
     // A source that failed keeps the window open, as a failed notify does: the next tick reads
     // it again, `sent` skips what the healthy sources already delivered, and the failed source's
     // reminders go out once.
-    let delivered = true
-    const tasks = listed.flatMap((entry) => {
-      if (typeof entry === "string") return [entry]
-      if ("error" in entry) {
-        report(entry.error, "list-tasks")
-        delivered = false
-        return []
-      }
-      return entry.tasks
-    })
+    const { tasks, delivered: allRead } = collectTasks(listed, report)
+    let delivered = allRead
     const window = { after: new Date(after), upTo: new Date(now) }
     const due = tasks.flatMap((ics) => dueReminders(ics, window, reading))
       .sort((left, right) => left.at.getTime() - right.at.getTime())
