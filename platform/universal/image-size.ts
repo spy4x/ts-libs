@@ -102,7 +102,7 @@ function pixels(value: number): number | undefined {
 
 /** A `width`/`height` value: a plain decimal number, optionally followed by `px`. */
 function readLength(value: string | undefined): number | undefined {
-  const match = value === undefined ? null : /^\s*(\d+\.?\d*|\.\d+)(?:px)?\s*$/.exec(value)
+  const match = value === undefined ? null : /^\s*(\d+(?:\.\d*)?|\.\d+)(?:px)?\s*$/.exec(value)
   return match ? pixels(Number(match[1])) : undefined
 }
 

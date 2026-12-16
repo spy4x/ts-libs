@@ -347,6 +347,10 @@ describe("imageSize", () => {
       assertEquals(size(root(`stroke-width="3" data-height="4"`)), undefined)
     })
 
+    it("takes the first of duplicate attributes", () => {
+      assertEquals(size(`<svg width="1" width="5" height="2"/>`), { width: 1, height: 2 })
+    })
+
     it("ignores attributes of child elements", () => {
       assertEquals(size(`<svg viewBox="0 0 9 8"><rect width="1" height="2"/></svg>`), {
         width: 9,
