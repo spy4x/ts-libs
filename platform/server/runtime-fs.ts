@@ -137,7 +137,12 @@ export const nodeFileSystem: FileSystemPort = {
       // one with content.
       const code = (error as { code?: unknown } | null)?.code
       if (code !== "ERR_FS_EISDIR" && !isFsError(error, "IsADirectory")) throw error
-      await fs.rmdir(path)
+      try {
+        await fs.rmdir(path)
+      } catch (rmdirError) {
+        // The folder vanished between the two calls.
+        if (!isFsError(rmdirError, "NotFound")) throw rmdirError
+      }
     }
   },
 
