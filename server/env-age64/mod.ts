@@ -29,10 +29,10 @@
  * deno task env:decrypt   # every .env*.age and *.env.age under cwd -> its plaintext sibling
  * ```
  *
- * A plaintext env file is one whose name starts with `.env` (`.env`, `.env.prod`) or ends with `.env`
- * (`mig.env`, the per-app file a Compose `env_file:` entry names). Names containing `.example` or
- * `.sops-backup` are never env files. The search skips hidden directories, `node_modules` and nested
- * git checkouts.
+ * A plaintext env file is named `.env`, `.env.<name>` (`.env.prod`) or `<name>.env` (`mig.env`, the
+ * per-app file a Compose `env_file:` entry names). Names containing `.example` or `.sops-backup`,
+ * direnv's `.envrc` and vim's swap files (`.env.swp`) are never env files. The search skips hidden
+ * directories, `node_modules` and nested git checkouts.
  *
  * `cli.ts` also has a `status` command (prints whether a key is present and which files were found)
  * and a `keygen` command (writes a fresh `.age/key.txt`, refusing to overwrite an existing one).

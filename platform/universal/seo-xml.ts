@@ -5,6 +5,7 @@
  */
 
 import { webUrl } from "./seo-canonical.ts"
+import { escapeXml } from "./xml.ts"
 
 /** One page in a `sitemap.xml`. */
 export interface SitemapEntry {
@@ -251,11 +252,6 @@ const GRANDFATHERED: ReadonlySet<string> = new Set([
   "zh-xiang",
 ])
 
-/** `value` safe inside an XML element body or a double- or single-quoted attribute. */
-function escapeXml(value: string): string {
-  return value.replace(/[&<>"']/g, (char) => XML_ENTITIES[char])
-}
-
 /**
  * Characters XML 1.0 forbids anywhere in a document, even escaped: C0 controls other than tab and
  * line breaks, and U+FFFE and U+FFFF. One of them in a feed makes every feed reader reject it.
@@ -263,14 +259,19 @@ function escapeXml(value: string): string {
 // deno-lint-ignore no-control-regex
 const XML_FORBIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g
 
-/** `value` escaped for XML, with the characters XML cannot hold removed. */
+/** `value` with the characters XML cannot hold removed and each lone surrogate made U+FFFD. */
+function xmlSafe(value: string): string {
+  return value.toWellFormed().replace(XML_FORBIDDEN, "")
+}
+
+/** `value` escaped for XML, with the characters XML cannot hold removed or replaced. */
 function xmlText(value: string): string {
-  return escapeXml(value.replace(XML_FORBIDDEN, ""))
+  return escapeXml(xmlSafe(value))
 }
 
 /** `value` as a CDATA section; a `]]>` inside it is split across two sections. */
 function cdata(value: string): string {
-  return `<![CDATA[${value.replace(XML_FORBIDDEN, "").replaceAll("]]>", "]]]]><![CDATA[>")}]]>`
+  return `<![CDATA[${xmlSafe(value).replaceAll("]]>", "]]]]><![CDATA[>")}]]>`
 }
 
 /** `date` as RFC 822 text in GMT, the form RSS 2.0 requires. */
@@ -363,12 +364,4 @@ export function rssXml(channel: RssChannel, items: readonly RssItem[]): string {
     itemsXml.join("") +
     `  </channel>\n` +
     `</rss>\n`
-}
-
-const XML_ENTITIES: Record<string, string> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&apos;",
 }

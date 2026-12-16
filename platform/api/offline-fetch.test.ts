@@ -2,6 +2,7 @@ import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 import { type ArkErrors, type } from "arktype"
 
+import { withProperties } from "@integration-testing"
 import type { ApiResult } from "./api.ts"
 import { updatedAtIdPageKey } from "../keyset-cursor.ts"
 import { createOfflineFetch, INVALID_REPLY_CODE } from "./offline-fetch.ts"
@@ -183,8 +184,7 @@ describe("createOfflineFetch", () => {
   })
 
   it("settles offline after the timeout when the server never answers", async () => {
-    const original = globalThis.fetch
-    globalThis.fetch =
+    const fetch =
       ((_input: RequestInfo | URL, init?: RequestInit) =>
         new Promise((_resolve, reject) => {
           const signal = init?.signal
@@ -192,32 +192,27 @@ describe("createOfflineFetch", () => {
           // A rejection here would read as "no answer" and pass the test by accident.
           if (!signal) return
           signal.addEventListener("abort", () => reject(signal.reason), { once: true })
-        })) as typeof fetch
-    try {
+        })) as typeof globalThis.fetch
+    await withProperties(globalThis, { fetch }, async () => {
       const api = createOfflineFetch()
       const result = await api.fetch("/x", { timeoutMs: 20 })
       expect(result.ok === false && result.offline).toBe(true)
       expect(api.requestFailed).toBe(true)
-    } finally {
-      globalThis.fetch = original
-    }
+    })
   })
 
   it("sends through apiFetch by default, so a rejecting fetch is offline", async () => {
-    const original = globalThis.fetch
-    globalThis.fetch = (() => Promise.reject(new TypeError("Failed to fetch"))) as typeof fetch
-    try {
+    const fetch =
+      (() => Promise.reject(new TypeError("Failed to fetch"))) as typeof globalThis.fetch
+    await withProperties(globalThis, { fetch }, async () => {
       const api = createOfflineFetch()
       const result = await api.fetch("/api/x")
       expect(result.ok === false && result.offline).toBe(true)
-    } finally {
-      globalThis.fetch = original
-    }
+    })
   })
 
   it("reports offline and sets the flag when the reply is cut off mid-download", async () => {
-    const original = globalThis.fetch
-    globalThis.fetch = (() => {
+    const fetch = (() => {
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(new TextEncoder().encode(`[{"id":1},`))
@@ -225,8 +220,8 @@ describe("createOfflineFetch", () => {
         },
       })
       return Promise.resolve(new Response(body, { status: 200 }))
-    }) as typeof fetch
-    try {
+    }) as typeof globalThis.fetch
+    await withProperties(globalThis, { fetch }, async () => {
       const api = createOfflineFetch()
       const result = await api.fetch("/api/x")
       expect(result).toEqual({
@@ -236,9 +231,7 @@ describe("createOfflineFetch", () => {
         offline: true,
       })
       expect(api.requestFailed).toBe(true)
-    } finally {
-      globalThis.fetch = original
-    }
+    })
   })
 
   it("returns the converted value, typed as the schema's output, not the raw body", async () => {

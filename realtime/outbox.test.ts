@@ -2509,6 +2509,80 @@ describe("outbox tabs told of each other's changes", () => {
     expect([a.entries().length, b.entries().length]).toEqual([1, 0])
   })
 
+  /** One offline tab over its own store, with the given channel and `send`. */
+  function soloTab(
+    channel: OutboxChannel,
+    send = (): Promise<Item | undefined> => Promise.resolve(undefined),
+    canSend = () => false,
+  ) {
+    return createOutbox<Text, Item>({
+      store: createMemoryOutboxStore(),
+      lock: createPromiseLock(),
+      canSend,
+      classify,
+      send,
+      fetchServer: () => Promise.resolve(null),
+      channel,
+    })
+  }
+
+  it("throws InvalidStateError from a fake channel posted to after close", () => {
+    const [channel] = channelPair()
+    channel.close()
+    let error: unknown
+    try {
+      channel.postMessage("changed")
+    } catch (thrown) {
+      error = thrown
+    }
+    expect(error).toBeInstanceOf(DOMException)
+    expect((error as DOMException).name).toBe("InvalidStateError")
+    expect(channel.posted).toBe(0)
+  })
+
+  it("tells subscribers a send finished after the channel closed", async () => {
+    const [channel] = channelPair()
+    let online = false
+    let started!: () => void
+    const sending = new Promise<void>((resolve) => (started = resolve))
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    const outbox = soloTab(channel, async () => {
+      started()
+      await answered
+      return item("n", 2)
+    }, () => online)
+    await outbox.submit(edit("Offline"))
+    online = true
+    const heard: number[] = []
+    outbox.subscribe((entries) => heard.push(entries.length))
+    const flushed = outbox.flush()
+    await sending
+    channel.close()
+    answer()
+    await flushed
+    expect(heard.at(-1)).toBe(0)
+    expect(outbox.entries()).toEqual([])
+  })
+
+  it("queues a write made after the channel closed", async () => {
+    const [channel] = channelPair()
+    channel.close()
+    const outbox = soloTab(channel)
+    await outbox.submit(edit("After sign-out"))
+    expect(outbox.entries().map((e) => e.payload.title)).toEqual(["After sign-out"])
+  })
+
+  it("rejects a write whose channel post fails for another reason", async () => {
+    const outbox = soloTab({
+      postMessage: () => {
+        throw new DOMException("cannot clone", "DataCloneError")
+      },
+      addEventListener: () => {},
+    })
+    await expect(outbox.submit(edit("Offline"))).rejects.toThrow("cannot clone")
+  })
+
   it("takes a real BroadcastChannel as its channel", () => {
     const channel = new BroadcastChannel("outbox-test")
     try {

@@ -6,6 +6,7 @@
     "./http/cors": "./http/cors.ts",
     "./http/bearer-auth": "./http/bearer-auth.ts",
     "./http/same-origin": "./http/same-origin.ts",
+    "./http/range": "./http/range.ts",
     "./http/security-headers": "./http/security-headers.ts",
     "./http/health": "./http/health.ts",
     "./http/trusted-proxy": "./http/trusted-proxy.ts",

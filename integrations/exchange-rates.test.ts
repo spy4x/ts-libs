@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import {
   createCoinGeckoRates,
   createExchangeRateApiRates,
@@ -741,16 +742,18 @@ describe("the checks on a request and its reply", () => {
     const original = { set: globalThis.setTimeout, clear: globalThis.clearTimeout }
     const started = new Set<unknown>()
     const cleared = new Set<unknown>()
-    globalThis.setTimeout = ((fn: () => void, delay?: number) => {
-      const id = original.set(fn, delay)
-      if (delay === 4_321) started.add(id)
-      return id
-    }) as typeof setTimeout
-    globalThis.clearTimeout = ((id?: number) => {
-      cleared.add(id)
-      original.clear(id)
-    }) as typeof clearTimeout
-    try {
+    const fakes = {
+      setTimeout: ((fn: () => void, delay?: number) => {
+        const id = original.set(fn, delay)
+        if (delay === 4_321) started.add(id)
+        return id
+      }) as typeof setTimeout,
+      clearTimeout: ((id?: number) => {
+        cleared.add(id)
+        original.clear(id)
+      }) as typeof clearTimeout,
+    }
+    await withProperties(globalThis, fakes, async () => {
       for (
         const respond of [
           () => new Response("", { status: 500 }),
@@ -762,10 +765,7 @@ describe("the checks on a request and its reply", () => {
         const result = await source.daily("2026-10-30", "EUR", ["USD"])
         assertEquals(result.success, false)
       }
-    } finally {
-      globalThis.setTimeout = original.set
-      globalThis.clearTimeout = original.clear
-    }
+    })
     // One fetch deadline per call; a body read that starts in the same millisecond adds its own.
     assert(started.size >= 2, `started ${started.size} deadline timers`)
     assertEquals([...started].filter((id) => !cleared.has(id)), [])

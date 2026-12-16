@@ -16,6 +16,7 @@
 import { assertEquals, assertInstanceOf, assertRejects } from "@std/assert"
 import { RedisError } from "@iuioiua/redis"
 import { afterEach, describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import {
   RedisKvStore,
   RedisKvStoreAuthError,
@@ -27,12 +28,14 @@ const originalConnect = Deno.connect
 const originalAbortTimeout = AbortSignal.timeout
 const originalSetTimeout = globalThis.setTimeout
 const originalClearTimeout = globalThis.clearTimeout
+/** A `setTimeout` whose timer fires on the next tick, whatever delay it was asked for. */
+const nextTickTimeout = (
+  (callback: () => void) => originalSetTimeout(callback, 0)
+) as typeof setTimeout
 
 afterEach(() => {
   Deno.connect = originalConnect
   AbortSignal.timeout = originalAbortTimeout
-  globalThis.setTimeout = originalSetTimeout
-  globalThis.clearTimeout = originalClearTimeout
 })
 
 /** Polls `condition` on macrotask ticks until it holds; fails after 100 ticks. */
@@ -276,8 +279,6 @@ describe("RedisKvStore.connect authentication", () => {
     const conn = createFakeConn()
     stubConnectWith(conn, []) // accepts the connection, answers nothing
     // The deadline timer fires on the next tick instead of after 5 seconds.
-    globalThis.setTimeout =
-      ((callback: () => void) => originalSetTimeout(callback, 0)) as typeof setTimeout
     // A timer that starts only after AUTH would leave this pending forever: fail instead of hang.
     let guardTimer: ReturnType<typeof setTimeout> | undefined
     const guard = new Promise<never>((_, reject) => {
@@ -289,13 +290,18 @@ describe("RedisKvStore.connect authentication", () => {
 
     let failure: unknown
     try {
-      failure = await Promise.race([
-        RedisKvStore.connect("fake-host", 6379, "unit_kv", { password: SECRET }).then(
-          () => undefined,
-          (error: unknown) => error,
-        ),
-        guard,
-      ])
+      failure = await withProperties(
+        globalThis,
+        { setTimeout: nextTickTimeout },
+        () =>
+          Promise.race([
+            RedisKvStore.connect("fake-host", 6379, "unit_kv", { password: SECRET }).then(
+              () => undefined,
+              (error: unknown) => error,
+            ),
+            guard,
+          ]),
+      )
     } finally {
       clearTimeout(guardTimer)
     }
@@ -542,15 +548,15 @@ describe("RedisKvStore reconnecting after a dead connection", () => {
     // of after CONNECT_TIMEOUT_MS. clearTimeout is untouched, so the normal
     // (PING-answers-in-time) path this stub does not exercise still cancels its
     // deadline exactly as it does outside tests.
-    globalThis.setTimeout =
-      ((callback: () => void) => originalSetTimeout(callback, 0)) as typeof setTimeout
-
-    const failure = await assertRejects(() => store.get("k"), RedisKvStoreConnectionError)
+    const failure = await withProperties(
+      globalThis,
+      { setTimeout: nextTickTimeout },
+      () => assertRejects(() => store.get("k"), RedisKvStoreConnectionError),
+    )
     assertEquals((failure.cause as DOMException).name, "TimeoutError")
 
     // The next call makes its own fresh attempt rather than reusing the timed-out
     // connection.
-    globalThis.setTimeout = originalSetTimeout
     const secondReplacement = createFakeConn()
     secondReplacement.reply("+PONG")
     secondReplacement.reply("$-1") // GET "k" -> null
@@ -646,13 +652,16 @@ describe("RedisKvStore bounding a command on an open connection", () => {
     // The fake never answers the GET. The command deadline fires on the next tick
     // instead of after the real bound, and the delay it asked for is recorded.
     const delays: number[] = []
-    globalThis.setTimeout = ((callback: () => void, ms?: number) => {
+    const setTimeout = ((callback: () => void, ms?: number) => {
       delays.push(ms ?? 0)
       return originalSetTimeout(callback, 0)
-    }) as typeof setTimeout
+    }) as typeof globalThis.setTimeout
 
-    const failure = await assertRejects(() => store.get("k"), RedisKvStoreConnectionError)
-    globalThis.setTimeout = originalSetTimeout
+    const failure = await withProperties(
+      globalThis,
+      { setTimeout },
+      () => assertRejects(() => store.get("k"), RedisKvStoreConnectionError),
+    )
     assertEquals((failure.cause as DOMException).name, "TimeoutError")
     assertEquals(delays, [5000])
     // The frozen connection is closed, and the timed-out GET was not resent.
@@ -675,18 +684,20 @@ describe("RedisKvStore bounding commands, continued", () => {
     const { store, conns } = await connectFake()
     const set: number[] = []
     const cleared: number[] = []
-    globalThis.setTimeout = ((callback: () => void, ms?: number) => {
-      const id = originalSetTimeout(callback, ms)
-      set.push(id)
-      return id
-    }) as typeof setTimeout
-    globalThis.clearTimeout = ((id?: number) => {
-      if (id !== undefined) cleared.push(id)
-      originalClearTimeout(id)
-    }) as typeof clearTimeout
+    const fakes = {
+      setTimeout: ((callback: () => void, ms?: number) => {
+        const id = originalSetTimeout(callback, ms)
+        set.push(id)
+        return id
+      }) as typeof setTimeout,
+      clearTimeout: ((id?: number) => {
+        if (id !== undefined) cleared.push(id)
+        originalClearTimeout(id)
+      }) as typeof clearTimeout,
+    }
 
     conns[0].reply("$5\r\nhello")
-    assertEquals(await store.get("k"), "hello")
+    assertEquals(await withProperties(globalThis, fakes, () => store.get("k")), "hello")
 
     // The one timer the GET set is cleared, so it can never fire later and close a
     // connection that answered in time.
@@ -700,11 +711,11 @@ describe("RedisKvStore bounding commands, continued", () => {
   it("does not resend a command queued behind one that timed out", async () => {
     const { store, conns, calls } = await connectFake()
     // Neither GET is ever answered; the first deadline fires on the next tick.
-    globalThis.setTimeout =
-      ((callback: () => void) => originalSetTimeout(callback, 0)) as typeof setTimeout
-
-    const results = await Promise.allSettled([store.get("a"), store.get("b")])
-    globalThis.setTimeout = originalSetTimeout
+    const results = await withProperties(
+      globalThis,
+      { setTimeout: nextTickTimeout },
+      () => Promise.allSettled([store.get("a"), store.get("b")]),
+    )
 
     for (const result of results) {
       assertEquals(result.status, "rejected")

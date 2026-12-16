@@ -739,6 +739,19 @@ ${urlset}
     expect(video === undefined ? undefined : textOf(video, "description")).toBe("Q&A")
   })
 
+  it("writes a valid sitemap when a title holds a control character or a lone surrogate", () => {
+    const xml = sitemapXml([{
+      url: "https://shop.example/a",
+      videos: [{ ...VIDEO, title: "Bell\u0007 one\r\ntwo \uD800end", description: "ok" }],
+    }])
+    const video = find(parseFeed(xml), "video")
+
+    expect(xml).toContain(`<video:title>Bell one&#13;\ntwo \uFFFDend</video:title>`)
+    expect(video === undefined ? undefined : textOf(video, "title")).toBe(
+      "Bell one\r\ntwo \uFFFDend",
+    )
+  })
+
   it("refuses a video with neither a content nor a player address", () => {
     const { contentUrl: _, ...rest } = VIDEO
     expect(() => sitemapXml([{ url: "https://shop.example/a", videos: [rest] }])).toThrow(

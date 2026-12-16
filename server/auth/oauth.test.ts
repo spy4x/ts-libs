@@ -44,6 +44,7 @@ import {
   signInAs,
 } from "./oauth-scenarios.test.ts"
 import { emailKey, NOW } from "./store-contract.test.ts"
+import { withProperties } from "@integration-testing"
 
 function memoryFixture(store: MemoryAuthStore = new MemoryAuthStore()): OAuthFixture {
   const sessions = new SessionManager<AuthSessionRecord>({
@@ -1079,22 +1080,19 @@ describe("createOAuthSignIn: provider answers are bounded", () => {
 
     // The stall timer is fired by hand, so the test never waits on a real clock.
     const timers: { fire: () => void; ms: number }[] = []
-    const realSetTimeout = globalThis.setTimeout
-    globalThis.setTimeout = ((fire: () => void, ms: number) => {
+    const setTimeout = ((fire: () => void, ms: number) => {
       timers.push({ fire, ms })
       // Negative, so the real clearTimeout this id later reaches cannot cancel a real timer.
       return -timers.length
-    }) as typeof setTimeout
-    try {
+    }) as typeof globalThis.setTimeout
+    await withProperties(globalThis, { setTimeout }, async () => {
       const signingIn = refusal(signInAs(oauth, provider, ANN))
       await reading.promise
       for (const timer of timers) if (timer.ms === timeoutMs) timer.fire()
       const error = await signingIn
       expect(error.reason).toBe("token-exchange-failed")
       expect(error.cause).toBeInstanceOf(BodyReadTimeoutError)
-    } finally {
-      globalThis.setTimeout = realSetTimeout
-    }
+    })
   })
 })
 

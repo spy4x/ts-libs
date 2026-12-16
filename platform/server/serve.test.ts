@@ -447,6 +447,28 @@ describe("serve on Node", () => {
     assertEquals(socket?.readyState, 3)
   })
 
+  it("refuses the upgrade and closes the app's socket on a 3xx after upgrading", async () => {
+    const node = fakeNode()
+    const ws = fakeWs()
+    node.handled.push(ws.ws)
+    let socket: BridgedSocket | undefined
+    await serveOver(node.host)((request) => {
+      socket = upgradeOver(node.host)(request).socket as BridgedSocket
+      return new Response(null, { status: 302, headers: { location: "/sign-in" } })
+    }, OPTIONS)
+    const raw = rawSocket()
+
+    await node.upgrade()(
+      incoming({ host: "app.test", upgrade: "websocket" }),
+      raw.socket,
+      new Uint8Array(),
+    )
+
+    assertEquals(raw.written.at(0)?.startsWith("HTTP/1.1 302 "), true)
+    assertEquals(raw.written.at(0)?.includes("location: /sign-in\r\n"), true)
+    assertEquals(socket?.readyState, 3)
+  })
+
   it("refuses a Host header that would move the path, without calling the handler", async () => {
     const node = fakeNode()
     let called = false

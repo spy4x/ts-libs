@@ -1361,4 +1361,42 @@ describe("collections in two tabs with a channel per collection", () => {
       t.close()
     }
   })
+
+  it("removes a withdrawn tag from a note after the notes channel closed", async () => {
+    const server = fakeServer()
+    server.state.offline = true
+    const tags = tagDefinition({ store: createMemoryOutboxStore<TagPayload, Tag>() })
+    const notes = noteDefinition({ store: createMemoryOutboxStore<NotePayload, Note>() })
+    const channels = new Map<string, FakeChannel>()
+    const removed: ReferenceRemoved[] = []
+    const layer = createCollections({
+      collections: [tags, notes],
+      calls: server.port,
+      canSend: () => false,
+      channel: (name) => {
+        const [end] = channelPair()
+        channels.set(name, end)
+        return end
+      },
+      onReferenceRemoved: (event) => removed.push(event),
+    })
+    await layer.get(tags).outbox.submit({
+      kind: "create",
+      entityId: "t1",
+      payload: { name: "Tag" },
+    })
+    await layer.get(notes).outbox.submit({
+      kind: "create",
+      entityId: "n1",
+      payload: note("One", ["t1"]),
+    })
+    channels.get("notes")!.close()
+
+    expect(await layer.get(tags).outbox.withdraw("t1")).toBe(true)
+
+    expect(removed.map((event) => event.children)).toEqual([[{
+      collection: "notes",
+      entityId: "n1",
+    }]])
+  })
 })

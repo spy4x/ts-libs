@@ -153,6 +153,7 @@ import type { CallPort } from "./calls.ts"
 import type { SyncFlushResult } from "./sync-runner.ts"
 import { isRetryable } from "./calls.ts"
 import { callListener } from "./listener-guard.ts"
+import { postChanged } from "./channel-post.ts"
 import { RealtimeRequestError } from "./errors.ts"
 import { createIndexedDbOutboxStore } from "./outbox-indexeddb.ts"
 import {
@@ -600,7 +601,7 @@ export function createCollections(options: CollectionsOptions): Collections {
       })
       if (changed.length === 0) continue
       // This write bypasses the outbox, so it tells the other tabs itself.
-      runtime.channel?.postMessage("changed")
+      postChanged(runtime.channel)
       await runtime.outbox.reload()
       options.onReferenceRemoved?.({ parent, reason, children: changed })
     }

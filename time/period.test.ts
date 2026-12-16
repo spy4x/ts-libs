@@ -149,7 +149,7 @@ describe("samePartOf", () => {
 
   it("rejects a soFar range that ends before it starts", () => {
     expect(() => samePartOf(month("2026-10-01", "2026-10-31"), month("2026-11-03", "2026-11-01")))
-      .toThrow(RangeError)
+      .toThrow(new RangeError("soFar ends before it starts: 2026-11-03 to 2026-11-01"))
   })
 })
 

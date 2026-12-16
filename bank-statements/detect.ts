@@ -55,7 +55,7 @@ export function detectFormat(bytes: Uint8Array): StatementFormat {
   ) {
     return "qif"
   }
-  if (/^(\{1:|:20:)/.test(text) && /^:6[02][FM]:/m.test(text)) return "mt940"
+  if (startsMt940(text) && /^:6[02][FM]:/m.test(text)) return "mt940"
   const { delimiter } = sniffCsv(text)
   const lines = text.split("\n")
   if (lines.length > 1 && lines[0].includes(delimiter)) return "csv"
@@ -66,6 +66,22 @@ export function detectFormat(bytes: Uint8Array): StatementFormat {
       filled[first].split(delimiter).length === next.split(delimiter).length
     ? "csv"
     : "unknown"
+}
+
+/** Whether one of the first five non-blank lines of `text` opens an MT940 message. */
+function startsMt940(text: string): boolean {
+  let start = 0
+  for (let seen = 0; seen < 5 && start < text.length; start++) {
+    let end = text.indexOf("\n", start)
+    if (end === -1) end = text.length
+    const line = text.slice(start, end)
+    if (line.trim() !== "") {
+      if (line.startsWith("{1:") || line.startsWith(":20:")) return true
+      seen++
+    }
+    start = end
+  }
+  return false
 }
 
 /** Settings for {@link readStatement}. */
