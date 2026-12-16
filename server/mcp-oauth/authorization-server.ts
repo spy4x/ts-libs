@@ -211,8 +211,12 @@ export interface AuthorizationServerOptions {
   scopes?: readonly string[]
   /** Resolves `client_id` URLs. Defaults to {@link createClientMetadataFetcher} with defaults. */
   clients?: ClientMetadataSource
-  /** Renders the consent page as HTML. Defaults to a plain built-in page. */
-  renderConsent?: (details: ConsentDetails) => string
+  /**
+   * Renders the consent page as HTML. Defaults to a plain built-in page. It gets the request, for
+   * example to read the app's session and offer the person their own choices, and may be async. A
+   * throw answers 500; the pending consent, saved before the render, stays saved.
+   */
+  renderConsent?: (details: ConsentDetails, c: Context) => string | Promise<string>
   /** Access token lifetime in milliseconds. Defaults to 15 minutes. */
   accessTokenTtlMs?: number
   /**
@@ -541,12 +545,12 @@ export function createAuthorizationServer(
   }
 
   /** The consent page for `pending`, with `passwordError` when it is shown again after one. */
-  function consentPage(
+  async function consentPage(
     c: Context,
     consentId: string,
     pending: PendingAuthorization,
     passwordError?: { status: 400 | 403; message: string },
-  ): Response {
+  ): Promise<Response> {
     c.header("Cache-Control", "no-store")
     c.header("Referrer-Policy", "no-referrer")
     c.header("X-Frame-Options", "DENY")
@@ -554,7 +558,7 @@ export function createAuthorizationServer(
       "Content-Security-Policy",
       "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
     )
-    const html = renderConsent(consentDetails(consentId, pending, passwordError?.message))
+    const html = await renderConsent(consentDetails(consentId, pending, passwordError?.message), c)
     return c.html(html, passwordError?.status ?? 200)
   }
 
