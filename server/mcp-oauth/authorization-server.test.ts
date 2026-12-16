@@ -2,6 +2,7 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { Hono } from "hono"
+import { loggedErrors } from "@integration-testing"
 import { encodeBase64Url } from "@std/encoding/base64url"
 import { randomBase64Url, sha256Hex } from "@spy4x/platform/tokens"
 import { createApprovalCode } from "./approval-code.ts"
@@ -1569,7 +1570,13 @@ describe("createAuthorizationServer", () => {
         throw new Error("the grant row could not be written")
       })
       const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
-      const failed = await t.postConsent({ consent_id: id, decision: "approve" })
+      let failed!: Response
+      const logged = await loggedErrors(async () => {
+        failed = await t.postConsent({ consent_id: id, decision: "approve" })
+      })
+      expect(logged.map(([error]) => (error as Error).message)).toEqual([
+        "the grant row could not be written",
+      ])
       expect(failed.status).toBe(500)
       expect(failed.headers.has("location")).toBe(false)
       expect(t.codes).toEqual([])
@@ -1580,7 +1587,14 @@ describe("createAuthorizationServer", () => {
     it("issues no code when approveSubject returns an empty subject", async () => {
       const t = withSubject(() => "")
       const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
-      expect((await t.postConsent({ consent_id: id, decision: "approve" })).status).toBe(500)
+      let failed!: Response
+      const logged = await loggedErrors(async () => {
+        failed = await t.postConsent({ consent_id: id, decision: "approve" })
+      })
+      expect(logged.map(([error]) => (error as Error).message)).toEqual([
+        "approveSubject must return a non-empty string or a Response",
+      ])
+      expect(failed.status).toBe(500)
       expect(t.codes).toEqual([])
     })
 

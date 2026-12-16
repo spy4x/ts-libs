@@ -1,6 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
-import { withProperties } from "@integration-testing"
+import { loggedErrors } from "@integration-testing"
 import { IDBFactory } from "npm:fake-indexeddb@6.2.5"
 import { type CallPort, createHttpCallPort } from "./calls.ts"
 import { ConnectionLostError } from "./client-transport.ts"
@@ -1169,13 +1169,6 @@ describe(`a flush for the sync runner`, () => {
     expect(layer.waiting().map((w) => w.onPerson)).toEqual([true])
   })
 })
-
-/** Runs `fn` with `console.error` recorded instead of printed, and returns what was logged. */
-async function loggedErrors(fn: () => Promise<unknown>): Promise<unknown[][]> {
-  const logged: unknown[][] = []
-  await withProperties(console, { error: (...args: unknown[]) => logged.push(args) }, fn)
-  return logged
-}
 
 describe(`a cleanup that fails`, () => {
   it(`still answers withdraw, logs the failure and leaves it to the next flush`, async () => {

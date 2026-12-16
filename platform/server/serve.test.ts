@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 import { FakeTime } from "@std/testing/time"
-import { withProperties } from "@integration-testing"
+import { loggedErrors } from "@integration-testing"
 
 import {
   BridgedSocket,
@@ -21,13 +21,6 @@ import {
 import { serve, type ServeHandler, type ServeInfo } from "./serve.ts"
 
 const OPTIONS = { hostname: "127.0.0.1", port: 8000, onListen: () => {} }
-
-/** Runs `fn` with `console.error` recorded instead of printed, and returns what it logged. */
-async function loggedErrors(fn: () => Promise<unknown>): Promise<unknown[][]> {
-  const logged: unknown[][] = []
-  await withProperties(console, { error: (...args: unknown[]) => logged.push(args) }, fn)
-  return logged
-}
 
 /** Answers with the peer address the handler was given. */
 const echoPeer: ServeHandler = (_request, info) => Response.json(info.remoteAddr)

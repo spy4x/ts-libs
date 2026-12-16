@@ -1,6 +1,7 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
+import { withProperties } from "@integration-testing"
 import { runTasks } from "./cold-check.ts"
 
 /** A task runner that returns each task's scripted codes in order, and records every call. */
@@ -15,16 +16,31 @@ function scripted(codes: Record<string, number[]>) {
 
 const retry = { sleep: () => Promise.resolve(), log: () => {} }
 
+/** Runs `runTasks` with `console.log` recorded instead of printed. */
+async function run(tasks: string[], runTask: (task: string) => Promise<number>) {
+  const lines: string[] = []
+  const code = await withProperties(
+    console,
+    { log: (line: string) => lines.push(line) },
+    () => runTasks(tasks, runTask, retry),
+  )
+  return { code, lines }
+}
+
 describe("runTasks", () => {
   it("retries a failed install:frozen and goes on to the next task", async () => {
     const s = scripted({ "install:frozen": [1, 0], check: [0] })
-    expect(await runTasks(["install:frozen", "check"], s.runTask, retry)).toBe(0)
+    const { code, lines } = await run(["install:frozen", "check"], s.runTask)
+    expect(code).toBe(0)
     expect(s.calls).toEqual(["install:frozen", "install:frozen", "check"])
+    expect(lines).toEqual(["cold install:frozen: exit=0", "cold check: exit=0"])
   })
 
   it("does not retry a failed check and stops with its exit code", async () => {
     const s = scripted({ check: [5, 0], "publish:dry": [0] })
-    expect(await runTasks(["check", "publish:dry"], s.runTask, retry)).toBe(5)
+    const { code, lines } = await run(["check", "publish:dry"], s.runTask)
+    expect(code).toBe(5)
     expect(s.calls).toEqual(["check"])
+    expect(lines).toEqual(["cold check: exit=5"])
   })
 })

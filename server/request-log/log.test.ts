@@ -1,6 +1,7 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 import { Hono } from "hono"
+import { withProperties } from "@integration-testing"
 import { requestLog } from "./log.ts"
 
 function appWithLog(options: Parameters<typeof requestLog>[0] = {}) {
@@ -113,15 +114,23 @@ describe("requestLog", () => {
     expect(lines).toHaveLength(0)
   })
 
-  it("still serves a request when no write function is given", async () => {
-    const app = new Hono()
-    app.use(requestLog())
-    app.get("/users", (c) => c.text("ok"))
-
-    const response = await app.request("/users")
+  it("still serves a request when no write function is given, logging to console.log", async () => {
+    const lines: string[] = []
+    const response = await withProperties(
+      console,
+      { log: (line: string) => lines.push(line) },
+      () => {
+        const app = new Hono()
+        app.use(requestLog())
+        app.get("/users", (c) => c.text("ok"))
+        return app.request("/users")
+      },
+    )
 
     expect(response.status).toBe(200)
     expect(await response.text()).toBe("ok")
+    expect(lines.length).toBe(2)
+    expect(lines[0]).toBe("<-- GET /users")
   })
 })
 
