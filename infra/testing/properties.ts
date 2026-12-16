@@ -50,3 +50,10 @@ export function withProperties<Target extends object, Result>(
     if (!restoresLater) restore()
   }
 }
+
+/** Runs `fn` with `console.error` recorded instead of printed, and returns what it logged. */
+export async function loggedErrors(fn: () => Promise<unknown>): Promise<unknown[][]> {
+  const logged: unknown[][] = []
+  await withProperties(console, { error: (...args: unknown[]) => logged.push(args) }, fn)
+  return logged
+}
