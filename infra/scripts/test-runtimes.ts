@@ -30,6 +30,7 @@ export const RUNTIME_TEST_ROOTS = [
   "platform/server",
   "platform/universal",
   "search",
+  "server/db/migrate-reader-runtime.test.ts",
   "server/db/sqlite-runtime.test.ts",
   "server/subscribers/file-store-runtime.test.ts",
   "time",
