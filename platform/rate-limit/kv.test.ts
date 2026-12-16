@@ -34,11 +34,10 @@ function fakeClock(start = T0): {
 /**
  * Stand-in for `Deno.Kv`.
  *
- * Deno KV is the one backend this package cannot exercise in CI: the root `test` task grants
- * `--allow-read --allow-env` and nothing else, so `Deno.openKv()` — which wants `--unstable-kv`
- * plus a writable path — cannot be called from a test. The fake implements exactly the port the
- * adapter implements, records the TTL it was handed, and can be made to drop values the way a real
- * backend's expiry would.
+ * The fake implements exactly the port the adapter implements, records the TTL it was handed, and
+ * can be made to drop values the way a real backend's expiry would, which an in-memory Deno KV
+ * database cannot do on demand. `kv-deno.test.ts` runs the limiter on a real one, and runs on Deno
+ * only.
  */
 function fakeKv(): RateLimitKv & {
   entries: Map<string, { value: unknown; expireIn?: number }>
@@ -63,8 +62,7 @@ function fakeKv(): RateLimitKv & {
 /**
  * Stand-in for a `Deno.Kv` handle, exposing exactly the three operations `DenoKvLike` names.
  *
- * This is what makes the adapter itself testable: `denoKvBackend` consumes a port, not the global,
- * so no `--unstable-kv` and no writable path are needed to cover it.
+ * `denoKvBackend` consumes a port, not the global, so these cases run on Node and Bun too.
  */
 function fakeDenoKv() {
   const entries = new Map<string, { value: unknown; expireIn?: number }>()
@@ -290,9 +288,9 @@ describe("StoreRateLimiter parity with MemoryRateLimiter", () => {
 
 describe("StoreRateLimiter over the KV store", () => {
   it("draws two limiters on one key from a single shared counter", async () => {
-    // Sequential on purpose: this pins shared-store accounting, not concurrency. True interleaving
-    // is deliberately not atomic — see `kv.ts` — so a test claiming otherwise would
-    // claim a guarantee this package does not make.
+    // Sequential on purpose: this pins shared-store accounting, not concurrency. Two instances
+    // interleaving on one key are deliberately not atomic — see `kv.ts` — so a test claiming
+    // otherwise would claim a guarantee this package does not make.
     const kv = fakeKv()
     const { clock } = fakeClock()
     const store = createKvStore({ backend: kv, clock })
@@ -396,8 +394,8 @@ describe("denoKvBackend", () => {
   })
 
   it("drives a limiter end to end under the repo's test grants", async () => {
-    // The adapter consumes its own port, so it is coverable with a fake; only `Deno.openKv()`
-    // itself needs `--unstable-kv` and cannot run under this repo's test grants.
+    // The adapter consumes its own port, so it is coverable with a fake on every runtime;
+    // `kv-deno.test.ts` drives it over a real in-memory Deno KV database.
     const raw = fakeDenoKv()
     const { clock } = fakeClock()
     const limiter = createStoreLimiter(createKvStore({ backend: denoKvBackend(raw), clock }), {

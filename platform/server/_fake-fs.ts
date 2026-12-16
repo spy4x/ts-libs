@@ -8,8 +8,7 @@
  */
 
 import type { ByteReader } from "./ports.ts"
-import type { TimerPort } from "./throttled-saver.ts"
-import type { Clock } from "../universal/time.ts"
+import type { Clock, TimerPort } from "../universal/time.ts"
 
 export {
   type FileSystemCall as FsCall,
@@ -50,7 +49,7 @@ export interface FakeTimers extends TimerPort {
 /** Create a fake timer port. */
 export function fakeTimers(): FakeTimers {
   let next = 1
-  const handles = new Map<number, { fn: () => void; ms: number }>()
+  const handles = new Map<ReturnType<TimerPort["set"]>, { fn: () => void; ms: number }>()
   const scheduled: number[] = []
   return {
     scheduled,

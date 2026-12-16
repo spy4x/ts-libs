@@ -805,7 +805,7 @@ describe("the Postgres migration runner against a client built with fetch_types:
     // A hang here must fail this test in seconds, not stall the suite: race every run
     // against its own timer and clear that timer in `finally`, whichever side wins.
     async function withDeadline<T>(label: string, promise: Promise<T>, ms = 5000): Promise<T> {
-      let timer: number
+      let timer: ReturnType<typeof setTimeout>
       const timeout = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
           () => reject(new Error(`${label} did not finish within ${ms}ms — it hung`)),

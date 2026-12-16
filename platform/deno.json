@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/platform",
-  "version": "1.147.0",
+  "version": "1.147.1",
   "exports": {
     ".": "./universal.ts",
     "./api": "./api/mod.ts",
@@ -69,6 +69,7 @@
     "./universal/image-size": "./universal/image-size.ts",
     "./universal/is-record": "./universal/is-record.ts",
     "./universal/key-value-store": "./universal/key-value-store.ts",
+    "./universal/logger": "./universal/logger.ts",
     "./universal/markdown": "./universal/markdown.ts",
     "./universal/metrics": "./universal/metrics.ts",
     "./universal/money": "./universal/money.ts",

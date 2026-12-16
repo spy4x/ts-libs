@@ -10,6 +10,7 @@ import {
   parseAmount,
 } from "@spy4x/platform/universal/money-core"
 import { type DatePattern, detectDatePatterns, parseDateWithPattern } from "@spy4x/time/date"
+import { differentReadings } from "./date-readings.ts"
 import {
   checkRowCount,
   checkTextSize,
@@ -31,7 +32,8 @@ export interface ParseQifOptions extends StatementLimits {
   currency: string
   /**
    * How the `D` lines write dates, after `'` is read as `/`. Default: the one pattern all dates
-   * fit, the month-first one when several do, since QIF is a US format.
+   * fit, the month-first one when several do, since QIF is a US format. When the patterns that fit
+   * read the dates differently, the result's `datePatterns` lists them.
    */
   datePattern?: DatePattern
   /** How the `T` lines write amounts. Default `{ decimal: ".", group: "," }`. */
@@ -118,6 +120,7 @@ export function parseQif(
   const pattern = options.datePattern ??
     fitting.find((p) => p.startsWith("MM")) ?? fitting[0] ??
     "MM/DD/YYYY"
+  const rivals = options.datePattern ? [] : differentReadings(dates, [pattern, ...fitting])
   const format = options.numberFormat ?? { decimal: ".", group: "," }
 
   const rows: StatementRow[] = []
@@ -148,7 +151,9 @@ export function parseQif(
       }))
     }
   }
-  return { format: "qif", rows, rowErrors }
+  return rivals.length > 1
+    ? { format: "qif", rows, rowErrors, datePatterns: rivals }
+    : { format: "qif", rows, rowErrors }
 }
 
 /** A QIF date with `'` (`1/15'26`) read as `/` and padding spaces (`1/ 5/26`) dropped. */

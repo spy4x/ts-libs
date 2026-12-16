@@ -83,6 +83,7 @@ export const RUNTIME_TEST_EXCLUDED: Record<string, string> = {
   "bank-statements/infer.test.ts": FIXTURES,
   "bank-statements/pdf.test.ts": FIXTURES,
   "bank-statements/profiles.test.ts": FIXTURES,
+  "platform/rate-limit/kv-deno.test.ts": "opens a Deno KV database with Deno.openKv",
   "platform/server/deno-fs.test.ts": "tests the Deno file system adapter",
   "platform/server/runtime-fs.test.ts": "reads Deno.errors while it registers its tests",
   "platform/universal/core-bundle.test.ts": "runs `deno bundle`; `deno task test:bundle` on Deno",

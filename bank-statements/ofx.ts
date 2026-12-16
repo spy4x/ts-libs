@@ -4,7 +4,12 @@
  * @module
  */
 
-import { childElement, childElements, textContent, type XmlElement } from "@spy4x/caldav/xml"
+import {
+  childElement,
+  childElements,
+  textContent,
+  type XmlElement,
+} from "@spy4x/platform/universal/xml"
 import { isCurrencyCode } from "@spy4x/platform/universal/money-core"
 import {
   checkRowCount,
@@ -23,7 +28,7 @@ import {
   type StatementRow,
 } from "./statement.ts"
 
-/** How deep OFX 1 aggregates may nest, as `@spy4x/caldav/xml` allows for OFX 2. */
+/** How deep OFX 1 aggregates may nest, as `@spy4x/platform/universal/xml` allows for OFX 2. */
 const MAX_DEPTH = 64
 
 /**
@@ -126,9 +131,10 @@ function leaf(element: XmlElement | undefined, name: string): string {
 }
 
 /**
- * OFX 1 SGML as a tree of the same shape `@spy4x/caldav/xml` returns. A tag followed by text is a
- * value; a tag followed by another tag is an aggregate when the file closes it somewhere, and an
- * empty value otherwise. One forward pass with `indexOf`, so time is linear in the input.
+ * OFX 1 SGML as a tree of the same shape `@spy4x/platform/universal/xml` returns. A tag followed
+ * by text is a value; a tag followed by another tag is an aggregate when the file closes it
+ * somewhere, and an empty value otherwise. One forward pass with `indexOf`, so time is linear in
+ * the input.
  */
 function sgmlTree(text: string): XmlElement {
   const start = text.indexOf("<OFX>")
