@@ -142,7 +142,14 @@ export function createCorsOriginResolver(
 }
 
 /** Methods allow-listed for browser CORS preflight. */
-export const CORS_ALLOW_METHODS: readonly string[] = ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+export const CORS_ALLOW_METHODS: readonly string[] = [
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "OPTIONS",
+]
 
 /** Request headers allow-listed for browser CORS preflight. */
 export const CORS_ALLOW_HEADERS: readonly string[] = [
