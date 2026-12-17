@@ -96,14 +96,15 @@ describe("atomicWriteJson", () => {
     expect(fs.files.has(temp)).toBe(false)
   })
 
-  it("flushes the temp file to disk before the rename, so a crash cannot leave it empty", async () => {
+  it("syncs the temp file before the rename and its folder after it", async () => {
     const fs = fakeFs()
-    const temp = await atomicWriteJson(fs, "/state.json", { version: 2 }, options)
+    const temp = await atomicWriteJson(fs, "/dir/state.json", { version: 2 }, options)
     const ops = fs.calls.filter((call) => call.op !== "mkdirp")
     expect(ops.map((call) => [call.op, call.path])).toEqual([
       ["writeText", temp],
       ["sync", temp],
       ["rename", temp],
+      ["sync", "/dir"],
     ])
   })
 

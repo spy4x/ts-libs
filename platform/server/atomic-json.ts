@@ -109,7 +109,8 @@ export interface AtomicWriteJsonOptions extends TempPathOptions {
  *
  * Write-temp-then-rename, with the temp removed if either step throws so a failed write does not
  * leave litter next to the real document. Where the port has `sync`, the temp file is flushed to
- * disk before the rename, so a crash cannot leave an empty document under the real name. With
+ * disk before the rename, so a crash cannot leave an empty document under the real name, and the
+ * folder after it, so a crash cannot bring back the old document. With
  * `write.mode`, the temporary file is created with those bits masked by the process umask (as
  * `open` does), and the rename carries them over to the document on every write: pass
  * `write: { mode: 0o600 }` for a document only its owner may read, under any common umask.
@@ -163,6 +164,8 @@ export async function atomicWriteJson(
     // Without it, a crash soon after the rename can leave an empty file under the real name.
     await fs.sync?.(temp)
     await fs.rename(temp, path)
+    // Without it, a crash soon after the rename can bring the old document back on some disks.
+    await fs.sync?.(dirname(path))
   } catch (error) {
     await fs.remove(temp).catch(() => {})
     throw error

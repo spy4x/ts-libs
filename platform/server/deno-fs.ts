@@ -189,7 +189,9 @@ export const denoFileSystem: FileSystemPort = {
   async sync(path) {
     // Read-only, so a file its owner may only read (`0o444`) syncs too: Linux and macOS flush any
     // descriptor. Windows flushes only a handle opened for writing. Neither creates the file.
+    // Windows cannot open a folder for writing, and NTFS keeps a rename without a folder sync.
     const windows = Deno.build.os === "windows"
+    if (windows && (await Deno.stat(path)).isDirectory) return
     const file = await Deno.open(path, windows ? { write: true } : { read: true })
     try {
       await file.sync()

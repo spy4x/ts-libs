@@ -251,8 +251,11 @@ export const nodeFileSystem: FileSystemPort = {
   async sync(path) {
     // Read-only, so a file its owner may only read (`0o444`) syncs too: Linux and macOS flush any
     // descriptor. Windows flushes only a handle opened for writing (`r+`). Neither creates the file.
+    // Windows cannot open a folder for writing, and NTFS keeps a rename without a folder sync.
     const { process } = globalThis as { process?: { platform?: string } }
-    const file = await (await nodeFs()).open(path, process?.platform === "win32" ? "r+" : "r")
+    const windows = process?.platform === "win32"
+    if (windows && (await (await nodeFs()).stat(path)).isDirectory()) return
+    const file = await (await nodeFs()).open(path, windows ? "r+" : "r")
     try {
       await file.sync()
     } finally {
