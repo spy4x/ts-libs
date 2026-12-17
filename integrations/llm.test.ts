@@ -527,6 +527,16 @@ describe("createChatClient", () => {
     )
   })
 
+  it("refuses a key with a space or a newline", () => {
+    for (const apiKey of ["a b", "a\nb"]) {
+      assertThrows(
+        () => createChatClient({ baseUrl: `https://llm.example`, apiKey, model: "m" }),
+        TypeError,
+        "printable ASCII",
+      )
+    }
+  })
+
   it("sends a key over http only to this machine", () => {
     for (const host of ["localhost", "app.localhost", "127.0.0.2", "[::1]"]) {
       createChatClient({ baseUrl: `http://${host}:9/v1`, apiKey: KEY, model: "m" })
