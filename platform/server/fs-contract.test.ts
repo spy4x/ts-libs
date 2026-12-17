@@ -354,6 +354,16 @@ export function describeFileSystemContract(
       })
     })
 
+    it("sync flushes a folder, so a rename into it is kept", async () => {
+      await withFixture(open, async (fs, root) => {
+        await fs.mkdirp(`${root}/sub`)
+        await fs.writeText(`${root}/sub/a.txt`, "kept")
+        await fs.sync!(`${root}/sub`)
+        expect(await fs.readText(`${root}/sub/a.txt`)).toBe("kept")
+        await expectNotFound(fs.sync!(`${root}/absent`))
+      })
+    })
+
     it("sync flushes a file its owner may only read", async () => {
       await withFixture(open, async (fs, root) => {
         await fs.writeText(`${root}/ro.txt`, "kept", { mode: 0o444 })

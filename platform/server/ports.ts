@@ -166,8 +166,8 @@ export interface FileSystemPort {
   stat?(path: string): Promise<FileStat | null>
   /**
    * Flush the content of the file at `path` to the storage device (fsync), so a crash after this
-   * call cannot leave it empty or half written. A missing file rejects with `NotFound`. Optional,
-   * as {@link FileSystemPort.readBytes} is.
+   * call cannot leave it empty or half written. A folder works too: syncing it keeps a rename into
+   * it. A missing path rejects with `NotFound`. Optional, as {@link FileSystemPort.readBytes} is.
    */
   sync?(path: string): Promise<void>
 }

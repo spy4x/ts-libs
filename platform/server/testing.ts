@@ -351,7 +351,11 @@ export function memoryFileSystem(initial: Record<string, string> = {}): MemoryFi
 
     sync(path) {
       calls.push({ op: "sync", path })
-      if (files.has(path)) return Promise.resolve()
+      // `/` and `.` hold everything, as in `remove` and `mkdirp`.
+      const folder = path.replace(/(.)\/+$/, "$1")
+      if (files.has(path) || dirs.has(folder) || folder === "/" || folder === ".") {
+        return Promise.resolve()
+      }
       return Promise.reject(fsError("NotFound", `no such file: ${path}`))
     },
 
