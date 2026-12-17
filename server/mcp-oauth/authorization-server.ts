@@ -913,11 +913,11 @@ export function createAuthorizationServer(
     const token = params.get("token")
     if (token === undefined) return tokenError(c, "invalid_request", "token is required")
     const key = await sha256Hex(token)
-    // A refresh token stands for the whole grant: ending only it would leave the grant's access
-    // token working, so it revokes the grant, as a reused one does.
-    const refresh = await store.findRefreshToken(key)
-    if (refresh !== undefined) await store.revokeGrant(refresh.grantId, clock.now() + revokeTtl)
-    else await store.deleteAccessToken(key)
+    // Either kind of token ends the whole grant, as a reused refresh token does (RFC 7009 section
+    // 2.1 allows it): ending only the token sent would leave the grant's other token working, and
+    // a client that revokes the token it holds means to sign out.
+    const record = (await store.findRefreshToken(key)) ?? (await store.findAccessToken(key))
+    if (record !== undefined) await store.revokeGrant(record.grantId, clock.now() + revokeTtl)
     c.header("Cache-Control", "no-store")
     c.header("Pragma", "no-cache")
     return c.body(null, 200)

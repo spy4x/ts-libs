@@ -21,7 +21,7 @@ import {
 import type { ClientMetadataSource } from "./client-metadata.ts"
 import { KvOAuthStore } from "./kv-store.ts"
 import { MemoryOAuthStore } from "./memory-store.ts"
-import { type CodeRecord, OAuthStoreContentionError } from "./model.ts"
+import { type CodeRecord, type OAuthStore, OAuthStoreContentionError } from "./model.ts"
 import { CLAUDE_REDIRECT_URI } from "./redirect-uri.ts"
 import { createResourceServer, type ResourceGuardEnv } from "./resource-server.ts"
 
@@ -1187,14 +1187,30 @@ describe("createAuthorizationServer", () => {
       expect(await t.store.listGrants()).toEqual([])
     })
 
-    it("with an access token: only that token stops, and the refresh token still refreshes", async () => {
-      const t = setup()
+    async function revokesGrantByAccessToken(t: ReturnType<typeof setup>, store: OAuthStore) {
       const tokens = await signedIn(t)
       expect((await revoke(t, { token: tokens.access_token })).status).toBe(200)
       expect((await t.callMcp(tokens.access_token)).status).toBe(401)
       const refreshed = await refreshWith(t, tokens.refresh_token)
-      expect(refreshed.status).toBe(200)
-      expect((await t.callMcp((await refreshed.json()).access_token)).status).toBe(200)
+      expect(refreshed.status).toBe(400)
+      expect((await refreshed.json()).error).toBe("invalid_grant")
+      expect(await store.listGrants()).toEqual([])
+    }
+
+    it("with an access token: the whole grant ends and its refresh token fails", async () => {
+      const t = setup()
+      await revokesGrantByAccessToken(t, t.store)
+    })
+
+    it("with an access token on Deno KV: the whole grant ends", async () => {
+      const kv = await Deno.openKv(":memory:")
+      try {
+        // The setup's clock starts at 1_000_000 and stays there in this test.
+        const store = new KvOAuthStore(kv, { clock: { now: () => 1_000_000 } })
+        await revokesGrantByAccessToken(setup({ store }), store)
+      } finally {
+        kv.close()
+      }
     })
 
     it("revokes a refresh token sent with an access_token hint, since the hint is only a hint", async () => {
