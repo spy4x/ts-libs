@@ -40,6 +40,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/integrations/slack`](slack.ts): Slack apps: install with OAuth v2, post as the bot,
   verify Slack's signed requests, and read button presses and uninstall events.
 - [`@spy4x/integrations/llm`](llm.ts): A JSON chat client for any OpenAI-compatible model API.
+- [`@spy4x/integrations/transcribe`](transcribe.ts): A speech-to-text client for
+  any OpenAI-compatible provider.
 - [`@spy4x/integrations/exchange-rates`](exchange-rates.ts): Daily exchange rates from Frankfurter, exchangerate-api.com and CoinGecko behind one interface, `ExchangeRateSource`, and `withFallback`, which asks the next source only for the quotes the sources before it lacked.
 - [`@spy4x/integrations/security-prices`](security-prices.ts): End-of-day prices of stocks, funds
   and other listed securities from Twelve Data.
