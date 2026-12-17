@@ -125,7 +125,7 @@ describe("transcribe", () => {
     assertEquals(calls.length, 0)
   })
 
-  it("refuses a clip over maxAudioBytes as too-large without a request, and takes one at it", async () => {
+  it("refuses a clip over maxAudioBytes without a request, and takes one at it", async () => {
     const { calls, client } = clientWith(ok, { maxAudioBytes: 10 })
     const over = await transcribe(client, { audio: clip("audio/webm", 11) })
     assertEquals(over.error?.code, "too-large")

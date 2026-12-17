@@ -1,6 +1,6 @@
 /**
- * A speech-to-text client for any OpenAI-compatible provider: Groq, OpenAI, or any other server that
- * speaks `POST /audio/transcriptions`.
+ * A speech-to-text client for any OpenAI-compatible provider: Groq, OpenAI, or any other server
+ * that speaks `POST /audio/transcriptions`.
  *
  * Sends one short audio clip and returns its text. A thin `fetch` wrapper, no SDK, no local model.
  *
@@ -35,8 +35,8 @@
  *   is not `{ text }` `invalid-reply`. No message carries the key, the URL, the audio or the
  *   transcript: HTTP failures give the status alone, because a provider's error text can echo the
  *   request.
- * - **The key.** It is sent only in `Authorization: Bearer`, only over `https` or to `localhost`, and
- *   the client object holds neither the key nor the URL, so logging it prints only the model.
+ * - **The key.** It is sent only in `Authorization: Bearer`, only over `https` or to `localhost`,
+ *   and the client object holds neither the key nor the URL, so logging it prints only the model.
  *
  * @module
  */
@@ -87,7 +87,7 @@ export interface TranscriptionClientOptions {
   timeoutMs?: number
 }
 
-/** A configured client. Holds no key or address a log line could print: they live inside the module. */
+/** A configured client. Holds no key or address a log line could print: the module keeps them. */
 export interface TranscriptionClient {
   /** The model this client asks. */
   readonly model: string
