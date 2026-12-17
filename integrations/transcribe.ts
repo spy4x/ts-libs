@@ -35,7 +35,7 @@
  *   is not `{ text }` `invalid-reply`. No message carries the key, the URL, the audio or the
  *   transcript: HTTP failures give the status alone, because a provider's error text can echo the
  *   request.
- * - **The key.** It is sent only in `Authorization: Bearer`, only over `https` or to `localhost`,
+ * - **The key.** It is sent only in `Authorization: Bearer`, only over `https` or to this machine,
  *   and the client object holds neither the key nor the URL, so logging it prints only the model.
  *
  * @module
@@ -43,6 +43,8 @@
 
 import { type } from "arktype"
 import { BodyReadTimeoutError, readBoundedJson } from "@spy4x/net/bounded-body"
+import { isLoopbackHost } from "@spy4x/net/ip"
+import { TOKEN_SHAPE } from "./_json-request.ts"
 import { describeTransportError, isRequestTimeout, releaseResponseBody } from "./retry.ts"
 
 /** Where a provider's OpenAI-compatible API lives. */
@@ -140,10 +142,6 @@ interface ClientConfig {
 
 const configs = new WeakMap<TranscriptionClient, ClientConfig>()
 
-/** Printable ASCII without spaces, so `Headers` cannot throw on it. */
-const KEY_SHAPE = /^[\x21-\x7E]+$/
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"])
-
 /** The file extension of each MIME type the providers accept. */
 const EXTENSIONS: Record<string, string> = {
   "audio/flac": "flac",
@@ -161,8 +159,9 @@ const EXTENSIONS: Record<string, string> = {
  * Builds a client. Throws a `TypeError` on a missing or malformed option, so a wrong setup fails
  * at start-up rather than on the first call. The messages name the option, never its value.
  *
- * A key is sent only over `https`, or over `http` to this machine (`localhost`, `127.0.0.1`,
- * `[::1]`), so it never crosses a network in clear text.
+ * A key is sent only over `https`, or over `http` to this machine (`localhost` or a name under
+ * `.localhost`, an address in `127.0.0.0/8`, or `[::1]`), so it never crosses a network in clear
+ * text.
  *
  * @example
  * ```ts
@@ -202,13 +201,13 @@ export const createTranscriptionClient = (
     )
   }
   const { apiKey } = options
-  if (apiKey !== undefined && (typeof apiKey !== "string" || !KEY_SHAPE.test(apiKey))) {
+  if (apiKey !== undefined && (typeof apiKey !== "string" || !TOKEN_SHAPE.test(apiKey))) {
     throw new TypeError("createTranscriptionClient: apiKey must be printable ASCII without spaces")
   }
   if (apiKey === undefined && endpoint.keyRequired !== false) {
     throw new TypeError("createTranscriptionClient: apiKey is required for this endpoint")
   }
-  if (apiKey !== undefined && url.protocol === "http:" && !LOOPBACK.has(url.hostname)) {
+  if (apiKey !== undefined && url.protocol === "http:" && !isLoopbackHost(url.hostname)) {
     throw new TypeError(
       "createTranscriptionClient: an apiKey is sent only over https or to localhost",
     )
