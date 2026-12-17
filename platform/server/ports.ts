@@ -167,7 +167,9 @@ export interface FileSystemPort {
   /**
    * Flush the content of the file at `path` to the storage device (fsync), so a crash after this
    * call cannot leave it empty or half written. A folder works too: syncing it keeps a rename into
-   * it. A missing path rejects with `NotFound`. Optional, as {@link FileSystemPort.readBytes} is.
+   * it. A missing path rejects with `NotFound`. On Windows a read-only file resolves without a
+   * flush, because Windows flushes only a handle opened for writing and cannot open that file so
+   * without changing its attributes. Optional, as {@link FileSystemPort.readBytes} is.
    */
   sync?(path: string): Promise<void>
 }

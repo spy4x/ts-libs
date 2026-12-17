@@ -367,6 +367,14 @@ export function describeFileSystemContract(
     it("sync flushes a file its owner may only read", async () => {
       await withFixture(open, async (fs, root) => {
         await fs.writeText(`${root}/ro.txt`, "kept", { mode: 0o444 })
+        // Root, or the in-memory fake, may write the file anyway, so a sync that opens it for
+        // writing would pass too: the case proves nothing there and says so.
+        if (await fs.appendText(`${root}/ro.txt`, "").then(() => true, () => false)) {
+          console.warn(
+            "skipped: this file system lets the process write a read-only file (root, a fake)",
+          )
+          return
+        }
         await fs.sync!(`${root}/ro.txt`)
         expect(await fs.readText(`${root}/ro.txt`)).toBe("kept")
       })
