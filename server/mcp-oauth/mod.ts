@@ -129,8 +129,8 @@
  *   verifier is compared in constant time. `offline_access` is accepted but not advertised, since
  *   refresh tokens are always issued.
  * - **Revocation.** `POST /revoke` (RFC 7009) lets a client sign itself out. It takes `token` and
- *   an optional `token_type_hint`, which is ignored: both kinds are looked up. A refresh token
- *   revokes its whole grant, as a reused one does, and an access token only itself. The answer is
+ *   an optional `token_type_hint`, which is ignored: both kinds are looked up. Either kind revokes
+ *   its whole grant, as a reused refresh token does, so the client is signed out. The answer is
  *   `200` with an empty body whether the token was live, unknown, expired or already revoked, so the
  *   endpoint cannot be used to find out which tokens exist. Like `/token`, it takes public clients
  *   only: client authentication answers `401 invalid_client`. The metadata advertises it as

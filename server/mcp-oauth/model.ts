@@ -157,8 +157,8 @@ export interface OAuthStore {
   /** Read an access token, or `undefined` when there is none. */
   findAccessToken(key: string): Promise<AccessTokenRecord | undefined>
   /**
-   * Delete one access token and nothing else of its grant: what revoking an access token does. Does
-   * nothing when there is no such token.
+   * Delete one access token and nothing else of its grant. Does nothing when there is no such
+   * token. The server no longer calls it: revoking an access token revokes its whole grant.
    */
   deleteAccessToken(key: string): Promise<void>
   /** Same contract as {@link OAuthStore.saveAccessToken}, for refresh tokens. */
