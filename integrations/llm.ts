@@ -71,8 +71,9 @@
  *   `503` and `504` `unavailable`, `400` and `422` `invalid-request`, a redirect `redirected` (never
  *   followed), and a timeout `timeout`. No message carries the key, the URL, the prompt or the reply:
  *   HTTP failures give the status alone, because a provider's error text can echo the request.
- * - **The key.** It is sent only in `Authorization: Bearer`, only over `https` or to `localhost`, and
- *   the client object holds neither the key nor the URL, so logging it prints only the model.
+ * - **The key.** It is sent only in `Authorization: Bearer`, only over `https` or to this
+ *   machine, and the client object holds neither the key nor the URL, so logging it prints only the
+ *   model.
  * - **Spend guard.** `SpendGuard { reserve(request), record(usage), release?() }` is a port the app
  *   implements, and one guard object serves one request. `reserve({ model, maxTokens,
  *   promptCharacters })` runs before anything is sent; `false` is `over-budget`, a throw
@@ -132,6 +133,8 @@
 
 import { type Type, type } from "arktype"
 import { BodyReadTimeoutError, readBoundedJson } from "@spy4x/net/bounded-body"
+import { isLoopbackHost } from "@spy4x/net/ip"
+import { TOKEN_SHAPE } from "./_json-request.ts"
 import { describeTransportError, isRequestTimeout, releaseResponseBody } from "./retry.ts"
 
 /** Where a provider's OpenAI-compatible API lives and how it differs from OpenAI's. */
@@ -316,16 +319,13 @@ interface ClientConfig {
 
 const configs = new WeakMap<ChatClient, ClientConfig>()
 
-/** Printable ASCII without spaces, so `Headers` cannot throw on it. */
-const KEY_SHAPE = /^[\x21-\x7E]+$/
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"])
-
 /**
  * Builds a client. Throws a `TypeError` on a missing or malformed option, so a wrong setup fails
  * at start-up rather than on the first call. The messages name the option, never its value.
  *
- * A key is sent only over `https`, or over `http` to this machine (`localhost`, `127.0.0.1`,
- * `[::1]`), so it never crosses a network in clear text.
+ * A key is sent only over `https`, or over `http` to this machine (`localhost` or a name under
+ * `.localhost`, an address in `127.0.0.0/8`, or `[::1]`), so it never crosses a network in clear
+ * text.
  *
  * @example
  * ```ts
@@ -366,13 +366,13 @@ export const createChatClient = (options: ChatClientOptions): ChatClient => {
     )
   }
   const { apiKey } = options
-  if (apiKey !== undefined && (typeof apiKey !== "string" || !KEY_SHAPE.test(apiKey))) {
+  if (apiKey !== undefined && (typeof apiKey !== "string" || !TOKEN_SHAPE.test(apiKey))) {
     throw new TypeError("createChatClient: apiKey must be printable ASCII without spaces")
   }
   if (apiKey === undefined && endpoint.keyRequired !== false) {
     throw new TypeError("createChatClient: apiKey is required for this endpoint")
   }
-  if (apiKey !== undefined && url.protocol === "http:" && !LOOPBACK.has(url.hostname)) {
+  if (apiKey !== undefined && url.protocol === "http:" && !isLoopbackHost(url.hostname)) {
     throw new TypeError("createChatClient: an apiKey is sent only over https or to localhost")
   }
   if (typeof options.model !== "string" || options.model.trim() === "") {

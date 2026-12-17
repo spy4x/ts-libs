@@ -266,6 +266,18 @@ describe("createTranscriptionClient", () => {
     createTranscriptionClient({ ...options, baseUrl: "http://127.0.0.1:9/v1" })
   })
 
+  it("sends a key over http only to this machine", () => {
+    for (const host of ["localhost", "app.localhost", "127.0.0.2", "[::1]"]) {
+      createTranscriptionClient({ ...options, baseUrl: `http://${host}:9/v1` })
+    }
+    for (const host of ["0.0.0.0", "[::ffff:127.0.0.1]"]) {
+      assertThrows(
+        () => createTranscriptionClient({ ...options, baseUrl: `http://${host}:9/v1` }),
+        TypeError,
+      )
+    }
+  })
+
   it("throws on a URL with credentials, a query or a bad maxAudioBytes", () => {
     for (const baseUrl of ["https://u:p@x.example/v1", "https://x.example/v1?a=b", "nope"]) {
       assertThrows(() => createTranscriptionClient({ ...options, baseUrl }), TypeError)

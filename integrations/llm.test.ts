@@ -527,6 +527,19 @@ describe("createChatClient", () => {
     )
   })
 
+  it("sends a key over http only to this machine", () => {
+    for (const host of ["localhost", "app.localhost", "127.0.0.2", "[::1]"]) {
+      createChatClient({ baseUrl: `http://${host}:9/v1`, apiKey: KEY, model: "m" })
+    }
+    for (const host of ["0.0.0.0", "[::ffff:127.0.0.1]"]) {
+      assertThrows(
+        () => createChatClient({ baseUrl: `http://${host}:9/v1`, apiKey: KEY, model: "m" }),
+        TypeError,
+        "only over https",
+      )
+    }
+  })
+
   it("refuses a base URL that carries credentials, a query or a hash, without echoing it", () => {
     for (
       const baseUrl of [
