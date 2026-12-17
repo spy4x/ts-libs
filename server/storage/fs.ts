@@ -55,8 +55,10 @@ function temporarySibling(filePath: string): string {
  * error.
  *
  * Where `steps` has `sync`, the temporary file is flushed to disk before the
- * rename, so a crash cannot leave an empty object under the real name. A
- * failed flush is a failed write: the target stays as it was.
+ * rename, so a crash cannot leave an empty object under the real name, and the
+ * folder is flushed after it, so a crash cannot bring the old object back. A
+ * failed flush is a failed write; one before the rename leaves the target as it
+ * was.
  */
 async function replaceFile(
   filePath: string,
@@ -69,6 +71,7 @@ async function replaceFile(
     const count = await write(temporary)
     await steps.sync?.(temporary)
     await steps.rename(temporary, filePath)
+    await steps.sync?.(parentDirectory(filePath) ?? ".")
     return count
   } catch (error) {
     await steps.remove(temporary).catch(() => {})
@@ -84,7 +87,8 @@ async function replaceFile(
  * place, so a write that fails midway (a download whose connection drops)
  * leaves the old object as it was. Where the port has `sync`, the temporary
  * file is flushed to disk before the rename, so a power loss cannot leave an
- * empty object under the real name. A crashed process cannot remove its
+ * empty object under the real name, and the folder after it, so a power loss
+ * cannot bring the old object back or lose a new one. A crashed process cannot remove its
  * temporary file, so a crash mid-write leaves one hidden `.<uuid-v7>.part` file
  * beside the object; nothing sweeps them, because finding them costs a listing
  * of the directory on every write. The name carries its creation time, so a

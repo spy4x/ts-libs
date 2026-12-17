@@ -289,7 +289,7 @@ describe("createObjectFs over a FileSystemPort", () => {
     assertEquals(await fs.readObject("/srv/a/x.bin"), PAYLOAD)
   })
 
-  it("flushes a byte write to disk before the rename when the port has sync", async () => {
+  it("flushes a byte write and then its folder to disk when the port has sync", async () => {
     const { port, calls } = memoryPort({ withSync: true })
 
     await createObjectFs(port).writeObject("/srv/a/x.bin", PAYLOAD)
@@ -300,10 +300,11 @@ describe("createObjectFs over a FileSystemPort", () => {
       `writeBytes ${temporary}`,
       `sync ${temporary}`,
       `rename ${temporary} /srv/a/x.bin`,
+      "sync /srv/a",
     ])
   })
 
-  it("flushes a streamed write to disk before the rename when the port has sync", async () => {
+  it("flushes a streamed write and then its folder to disk when the port has sync", async () => {
     const { port, calls } = memoryPort({ withSync: true })
 
     await createObjectFs(port).writeObject("/srv/a/x.bin", streamOf(PAYLOAD))
@@ -314,10 +315,20 @@ describe("createObjectFs over a FileSystemPort", () => {
       `writeStream ${temporary}`,
       `sync ${temporary}`,
       `rename ${temporary} /srv/a/x.bin`,
+      "sync /srv/a",
     ])
   })
 
-  it("LocalStorage.upload flushes the temporary file before the rename", async () => {
+  it("flushes the current folder after renaming an object named without a folder", async () => {
+    const { port, calls } = memoryPort({ withSync: true })
+
+    await createObjectFs(port).writeObject("x.bin", PAYLOAD)
+
+    assertEquals(calls.at(-2)?.startsWith("rename "), true)
+    assertEquals(calls.at(-1), "sync .")
+  })
+
+  it("LocalStorage.upload flushes the file, renames it, then flushes the folder", async () => {
     const { port, calls } = memoryPort({ withSync: true })
     const storage = new LocalStorage({ basePath: "/srv", fs: createObjectFs(port) })
 
@@ -327,6 +338,7 @@ describe("createObjectFs over a FileSystemPort", () => {
     assertEquals(calls.slice(2), [
       `sync ${temporary}`,
       `rename ${temporary} /srv/bucket/x.bin`,
+      "sync /srv/bucket",
     ])
   })
 
