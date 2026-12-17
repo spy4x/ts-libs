@@ -254,8 +254,16 @@ export const nodeFileSystem: FileSystemPort = {
     // Windows cannot open a folder for writing, and NTFS keeps a rename without a folder sync.
     const { process } = globalThis as { process?: { platform?: string } }
     const windows = process?.platform === "win32"
+    // Nor a read-only file without changing its attributes (`EPERM`), so that one resolves unflushed.
     if (windows && (await (await nodeFs()).stat(path)).isDirectory()) return
-    const file = await (await nodeFs()).open(path, windows ? "r+" : "r")
+    let file
+    try {
+      file = await (await nodeFs()).open(path, windows ? "r+" : "r")
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      if (windows && (code === "EPERM" || code === "EACCES")) return
+      throw error
+    }
     try {
       await file.sync()
     } finally {

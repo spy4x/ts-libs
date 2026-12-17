@@ -190,9 +190,16 @@ export const denoFileSystem: FileSystemPort = {
     // Read-only, so a file its owner may only read (`0o444`) syncs too: Linux and macOS flush any
     // descriptor. Windows flushes only a handle opened for writing. Neither creates the file.
     // Windows cannot open a folder for writing, and NTFS keeps a rename without a folder sync.
+    // Nor a read-only file without changing its attributes, so that one resolves unflushed.
     const windows = Deno.build.os === "windows"
     if (windows && (await Deno.stat(path)).isDirectory) return
-    const file = await Deno.open(path, windows ? { write: true } : { read: true })
+    let file: Deno.FsFile
+    try {
+      file = await Deno.open(path, windows ? { write: true } : { read: true })
+    } catch (error) {
+      if (windows && error instanceof Deno.errors.PermissionDenied) return
+      throw error
+    }
     try {
       await file.sync()
     } finally {
