@@ -328,7 +328,7 @@ describe("createObjectFs over a FileSystemPort", () => {
     assertEquals(calls.at(-1), "sync .")
   })
 
-  it("LocalStorage.upload flushes the temporary file, renames it, then flushes the folder", async () => {
+  it("LocalStorage.upload flushes the file, renames it, then flushes the folder", async () => {
     const { port, calls } = memoryPort({ withSync: true })
     const storage = new LocalStorage({ basePath: "/srv", fs: createObjectFs(port) })
 
