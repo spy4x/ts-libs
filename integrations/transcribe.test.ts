@@ -118,6 +118,26 @@ describe("transcribe", () => {
     })
   }
 
+  it("refuses audio that is not a Blob as invalid-input without a request", async () => {
+    const { calls, client } = clientWith(ok)
+    const audio = "not a clip" as never
+    const result = await transcribe(client, { audio })
+    assertEquals(result.success, false)
+    assertEquals(result.error?.code, "invalid-input")
+    assertEquals(calls.length, 0)
+  })
+
+  it("never follows a redirect, so the key stays with the configured host", async () => {
+    const { calls, client } = clientWith(() =>
+      new Response(null, { status: 302, headers: { Location: "https://elsewhere.example/" } })
+    )
+    const result = await transcribe(client, { audio: clip() })
+    assertEquals(calls[0].init.redirect, "manual")
+    assertEquals(result.error?.code, "provider")
+    assertEquals(result.error?.status, 302)
+    assertEquals(calls.length, 1)
+  })
+
   it("refuses an empty clip as invalid-input without a request", async () => {
     const { calls, client } = clientWith(ok)
     const result = await transcribe(client, { audio: clip("audio/webm", 0) })
