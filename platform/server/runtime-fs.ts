@@ -252,9 +252,9 @@ export const nodeFileSystem: FileSystemPort = {
     // Read-only, so a file its owner may only read (`0o444`) syncs too: Linux and macOS flush any
     // descriptor. Windows flushes only a handle opened for writing (`r+`). Neither creates the file.
     // Windows cannot open a folder for writing, and NTFS keeps a rename without a folder sync.
+    // Nor a read-only file without changing its attributes (`EPERM`): it resolves unflushed.
     const { process } = globalThis as { process?: { platform?: string } }
     const windows = process?.platform === "win32"
-    // Nor a read-only file without changing its attributes (`EPERM`), so that one resolves unflushed.
     if (windows && (await (await nodeFs()).stat(path)).isDirectory()) return
     let file
     try {
