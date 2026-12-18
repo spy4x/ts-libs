@@ -109,6 +109,8 @@ import {
   listUnsubscribeHeaders,
 } from "./message.ts"
 import type { EmailSender, SendResult } from "./sender.ts"
+// `@std/uuid`, not `@spy4x/platform`'s `uuidV7`: platform already imports this package.
+import { generate as uuidV7 } from "@std/uuid/v7"
 
 export type { EmailSender, SendFailure, SendResult, SendSuccess } from "./sender.ts"
 
@@ -150,6 +152,12 @@ export interface SmtpOptions {
   greetingTimeoutMs?: number
   /** Milliseconds of socket inactivity before the connection is dropped. Defaults to 60 000. */
   socketTimeoutMs?: number
+  /**
+   * Sink for the one line each send attempt logs: `[email:smtp] outcome=<sent|rejected|failed>
+   * requestId=<id> ip=<ip> to=<recipients>`, `ip=` only when the message's `trace` has one.
+   * Defaults to `console.log`. The line holds recipient addresses, never a credential.
+   */
+  log?: (line: string) => void
 }
 
 /** The slice of a nodemailer transport this adapter calls. */
@@ -198,6 +206,7 @@ export function createSmtpSender(
   const config = transportConfig(options)
   const from = parseAddress(options.from)
   const matcher = credentialMatcher(options)
+  const log = options.log ?? ((line: string) => console.log(line))
 
   // Per-sender, not per-module: one transport belongs to this configuration and is
   // built on the first send, so constructing a sender opens nothing. A failed load
@@ -226,10 +235,14 @@ export function createSmtpSender(
 
       const { recipients, replyTo } = parsed
       const envelope = recipients.addresses.map((address) => address.address)
+      const requestId = message.trace?.requestId ?? uuidV7()
+      const ip = message.trace?.ip === undefined ? "" : ` ip=${message.trace.ip}`
+      const logSend = (outcome: string) =>
+        log(`[email:smtp] outcome=${outcome} requestId=${requestId}${ip} to=${envelope.join(",")}`)
 
       try {
         const info = await (await resolveTransport()).sendMail(
-          mailOptions(message, from, recipients.addresses, replyTo?.addresses),
+          mailOptions(message, from, recipients.addresses, replyTo?.addresses, requestId),
         )
         const accepted = info.accepted === undefined ? envelope : [...info.accepted]
         const rejected = info.rejected === undefined ? [] : [...info.rejected]
@@ -237,6 +250,7 @@ export function createSmtpSender(
         // A partial send is a failure. Reporting the accepted subset as success
         // would hide the recipients who never got the mail.
         if (rejected.length > 0) {
+          logSend("rejected")
           return {
             ok: false,
             accepted,
@@ -250,6 +264,7 @@ export function createSmtpSender(
           }
         }
 
+        logSend("sent")
         return {
           ok: true,
           accepted,
@@ -257,6 +272,7 @@ export function createSmtpSender(
           messageId: info.messageId,
         }
       } catch (error) {
+        logSend("failed")
         return {
           ok: false,
           accepted: [],
@@ -340,17 +356,19 @@ function mailOptions(
   from: EmailAddress,
   recipients: readonly EmailAddress[],
   replyTo: readonly EmailAddress[] | undefined,
+  requestId: string,
 ): SendMailOptions {
   const options: SendMailOptions = {
     from: mailbox(from),
     to: recipients.map(mailbox),
     subject: message.subject,
+    headers: {
+      ...(message.listUnsubscribe && listUnsubscribeHeaders(message.listUnsubscribe)),
+      "X-Request-Id": requestId,
+    },
   }
 
   if (replyTo !== undefined) options.replyTo = replyTo.map(mailbox)
-  if (message.listUnsubscribe !== undefined) {
-    options.headers = listUnsubscribeHeaders(message.listUnsubscribe)
-  }
   if (hasBody(message.text)) options.text = message.text
   if (hasBody(message.html)) options.html = message.html
   if (message.attachments !== undefined && message.attachments.length > 0) {

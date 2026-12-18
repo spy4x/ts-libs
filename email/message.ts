@@ -42,7 +42,11 @@ import {
   zonedDateTime,
 } from "@spy4x/time/tz"
 import { generateIcs, type IcsEvent, type IcsOptions } from "@spy4x/time/ics"
+import { parseIp } from "@spy4x/net/ip"
 import { assertNoControlCharacters, isAddress } from "./address.ts"
+
+/** The request ids Hono's `hono/request-id` middleware accepts; no space or line break. */
+const REQUEST_ID = /^[\w=-]{1,255}$/
 
 /** One attachment: text content plus the metadata the MIME part needs. */
 export interface EmailAttachment {
@@ -97,6 +101,29 @@ export interface EmailMessage {
    * A typed field, not a header map: a free-form map is a header-injection surface.
    */
   listUnsubscribe?: ListUnsubscribe
+  /**
+   * Who caused this send, so one mail-server log entry leads to one request. See
+   * {@link EmailTrace}. Omitted, the SMTP sender still generates a request id.
+   */
+  trace?: EmailTrace
+}
+
+/**
+ * The request behind one send. The SMTP sender puts `requestId` into an `X-Request-Id`
+ * header and logs one line per send with it, `ip` and the recipients. The shape is a
+ * subset of `RequestInfo` from `@spy4x/platform/request-info`, so
+ * `trace: requestInfoFromContext(c)` works as is.
+ */
+export interface EmailTrace {
+  /**
+   * The request's id: 1–255 letters, digits, `_`, `-` or `=`, the characters Hono's
+   * `hono/request-id` middleware accepts, so a UUID passes and a line break cannot.
+   * Anything else fails the message with an error starting `trace.requestId`. Omitted,
+   * the SMTP sender generates a version 7 UUID.
+   */
+  requestId?: string
+  /** The visitor's IP address, as `clientIp` resolves it. Anything else fails the message. */
+  ip?: string
 }
 
 /** The `List-Unsubscribe` targets of one message. See {@link EmailMessage.listUnsubscribe}. */
@@ -131,7 +158,7 @@ export interface IcalAttachmentOptions {
  *
  * @throws {TypeError} on a control character in `subject`, a filename or a
  * content type, on no recipients, on an empty `replyTo` list, on no usable body,
- * or on an attachment missing its type.
+ * on an attachment missing its type, or on a `trace` that {@link EmailTrace} refuses.
  */
 export function assertSendableMessage(message: EmailMessage): void {
   const recipients = typeof message.to === "string" ? [message.to] : message.to
@@ -145,6 +172,13 @@ export function assertSendableMessage(message: EmailMessage): void {
   }
 
   if (message.listUnsubscribe !== undefined) assertListUnsubscribe(message.listUnsubscribe)
+  const { requestId, ip } = message.trace ?? {}
+  if (requestId !== undefined && !REQUEST_ID.test(requestId)) {
+    throw new TypeError(`trace.requestId must be 1–255 letters, digits, "_", "-" or "="`)
+  }
+  if (ip !== undefined && parseIp(ip) === null) {
+    throw new TypeError("trace.ip is not an IP address")
+  }
 
   assertNoControlCharacters(message.subject, "Subject")
   if (!hasBody(message.text) && !hasBody(message.html)) {

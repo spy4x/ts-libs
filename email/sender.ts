@@ -63,6 +63,13 @@
  *   `base64("\0" + user + "\0" + pass)`, which nodemailer prefers over LOGIN, and it
  *   is the case a LOGIN-only form list misses: `base64(pass)` sits inside it only
  *   when `len(user) ≡ 1 (mod 3)`.
+ * - **Every SMTP send is traceable.** `trace: { requestId?, ip? }` on the message (the
+ *   shape `requestInfoFromContext(c)` returns) puts `requestId` into an `X-Request-Id`
+ *   header, a version 7 UUID when omitted, and the SMTP sender logs one line per send
+ *   attempt through `SmtpOptions.log`:
+ *   `[email:smtp] outcome=sent requestId=<id> ip=<ip> to=<recipients>`. A `requestId`
+ *   outside `[A-Za-z0-9_=-]{1,255}` or an `ip` that is not an IP address fails the
+ *   message before any transport is touched, so neither can inject a header or a log line.
  * - **Attachments cannot read files or fetch URLs.** The transport is configured
  *   with nodemailer's `disableFileAccess` and `disableUrlAccess`, so an attachment
  *   carrying a `path` or an `href` is refused rather than read — the caller's option
