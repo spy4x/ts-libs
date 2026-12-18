@@ -6,7 +6,8 @@
  * returns, so a person in Berlin with a German region format sees `17.10.2026, 15:45` on every
  * screen, and the same person travelling with "automatic" time zone sees the local time of the
  * place they are in. Everything is `Intl`; nothing reads the host `TZ` except the "automatic"
- * default, which a test replaces through `device`.
+ * default, which a test replaces through `device`, and a string that is neither in a form
+ * {@link DateInput} names nor carries an offset, which `Date` may read in the host's zone.
  *
  * @example
  * ```ts
@@ -20,7 +21,7 @@
  * @module
  */
 
-import { isValidTimeZone } from "./tz.ts"
+import { isValidTimeZone, zonedDateTime } from "./tz.ts"
 
 /** A clock: `h12` shows `3:45 PM`, `h23` shows `15:45`. */
 export type HourCycle = "h12" | "h23"
@@ -54,7 +55,17 @@ export interface CreateFormattersOptions {
   now?: () => number
 }
 
-/** A value a formatter accepts: a `Date`, epoch milliseconds or a string `Date` can parse. */
+/**
+ * A value a formatter accepts: a `Date`, epoch milliseconds or a string.
+ *
+ * A string without an offset is read in the formatter's zone, never the host's: a plain
+ * `YYYY-MM-DD` date as midnight of that calendar day, so it prints as written in every zone, and a
+ * `YYYY-MM-DDTHH:MM` date and time (a space for the `T`, seconds and a fraction allowed) as that
+ * wall time there. A wall time the clock skips reads as the first time after the jump, one it shows
+ * twice as the earlier, and a date or time the calendar does not have formats as `-`. Any other
+ * string goes to `Date`: give it an offset (`Z`, `+02:00`), or `Date` may read it in the host's
+ * zone.
+ */
 export type DateInput = Date | number | string | null | undefined
 
 /**
@@ -147,42 +158,42 @@ export function createFormatters(
     timeZone,
     hourCycle,
     date(value, length = "medium") {
-      const instant = toInstant(value)
+      const instant = toInstant(value, timeZone)
       return instant === null
         ? EMPTY
         : dateFormat(`d${length}`, { dateStyle: length }).format(instant)
     },
     time(value) {
-      const instant = toInstant(value)
+      const instant = toInstant(value, timeZone)
       return instant === null
         ? EMPTY
         : dateFormat("t", { timeStyle: "short", ...clock }).format(instant)
     },
     dateTime(value, length = "medium") {
-      const instant = toInstant(value)
+      const instant = toInstant(value, timeZone)
       return instant === null
         ? EMPTY
         : dateFormat(`dt${length}`, { dateStyle: length, timeStyle: "short", ...clock })
           .format(instant)
     },
     dayMonth(value) {
-      const instant = toInstant(value)
+      const instant = toInstant(value, timeZone)
       return instant === null
         ? EMPTY
         : dateFormat("dm", { day: "numeric", month: "short" }).format(instant)
     },
     month(value) {
-      const instant = toInstant(value)
+      const instant = toInstant(value, timeZone)
       return instant === null ? EMPTY : dateFormat("m", { month: "short" }).format(instant)
     },
     exact(value) {
-      const instant = toInstant(value)
+      const instant = toInstant(value, timeZone)
       return instant === null
         ? EMPTY
         : dateFormat("x", { dateStyle: "medium", timeStyle: "long", ...clock }).format(instant)
     },
     relative(value) {
-      const instant = toInstant(value)
+      const instant = toInstant(value, timeZone)
       if (instant === null) return EMPTY
       const [amount, unit] = relativeUnit(instant - now())
       return relativeFormat.format(amount, unit)
@@ -222,8 +233,21 @@ function supportedLocale(tag: string | null | undefined): string | undefined {
   }
 }
 
-function toInstant(value: DateInput): number | null {
+/** A date, or a date and time, without an offset: read in the formatter's zone. */
+const WALL_CLOCK = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::([0-5]\d(?:\.\d+)?))?)?$/
+
+/** A value's epoch milliseconds, or `null` when it is missing or unreadable ({@link DateInput}). */
+function toInstant(value: DateInput, timeZone: string): number | null {
   if (value === null || value === undefined || value === "") return null
+  const wall = typeof value === "string" ? WALL_CLOCK.exec(value) : null
+  if (wall) {
+    const [, date, time = "00:00", seconds = "0"] = wall
+    try {
+      return zonedDateTime(date, time, timeZone).getTime() + Math.floor(Number(seconds) * 1000)
+    } catch {
+      return null // a date or time the calendar does not have
+    }
+  }
   const time = new Date(value).getTime()
   return Number.isNaN(time) ? null : time
 }

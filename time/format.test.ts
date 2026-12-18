@@ -72,6 +72,62 @@ describe("createFormatters", () => {
     expect(format.dateTime("2026-10-17T13:45:00Z")).toBe(expected)
   })
 
+  it("prints a YYYY-MM-DD date as written in every zone", () => {
+    for (const timeZone of ["America/New_York", "Pacific/Auckland", "Pacific/Kiritimati", "UTC"]) {
+      const format = createFormatters({ locale: "en-GB", timeZone }, fixed)
+      expect(format.date("2026-03-01")).toBe("1 Mar 2026")
+      expect(format.dayMonth("2026-03-01")).toBe("1 Mar")
+      expect(format.month("2026-03-01")).toBe("Mar")
+      expect(format.dateTime("2026-03-01")).toBe("1 Mar 2026, 00:00")
+    }
+  })
+
+  it("reads a date and time without an offset as wall time in the person's zone", () => {
+    const newYork = createFormatters(
+      { locale: "en-GB", timeZone: "America/New_York", hourCycle: "h23" },
+      fixed,
+    )
+    expect(newYork.dateTime("2026-03-01T10:00")).toBe("1 Mar 2026, 10:00")
+    expect(newYork.dateTime("2026-03-01 10:00")).toBe("1 Mar 2026, 10:00")
+    expect(newYork.exact("2026-03-01T10:00:09")).toBe("1 Mar 2026, 10:00:09 GMT-5")
+    expect(newYork.exact("2026-03-01T10:00:09.5")).toBe("1 Mar 2026, 10:00:09 GMT-5")
+    expect(newYork.utc().dateTime("2026-03-01T10:00")).toBe("1 Mar 2026, 10:00")
+    // An offset still wins over the zone.
+    expect(newYork.dateTime("2026-03-01T10:00Z")).toBe("1 Mar 2026, 05:00")
+  })
+
+  it("moves a wall time the clock skips to the first time after the jump", () => {
+    // New York skips 02:00-03:00 on 8 March 2026; midnight is skipped in Santiago on 6 Sep 2026.
+    const newYork = createFormatters(
+      { locale: "en-GB", timeZone: "America/New_York", hourCycle: "h23" },
+      fixed,
+    )
+    expect(newYork.dateTime("2026-03-08T02:30")).toBe("8 Mar 2026, 03:30")
+    // 01:30 happens twice on 1 November 2026, first in daylight time (GMT-4): the earlier wins.
+    expect(newYork.exact("2026-11-01T01:30")).toBe("1 Nov 2026, 01:30:00 GMT-4")
+    const santiago = createFormatters(
+      { locale: "en-GB", timeZone: "America/Santiago", hourCycle: "h23" },
+      fixed,
+    )
+    expect(santiago.dateTime("2026-09-06")).toBe("6 Sept 2026, 01:00")
+  })
+
+  it("writes a plain date or wall time the calendar does not have as a dash", () => {
+    const format = createFormatters({ timeZone: "America/New_York" }, fixed)
+    for (
+      const value of [
+        "2026-02-30",
+        "2026-13-01",
+        "2026-03-01T25:00",
+        "2026-03-01T10:60",
+        "2026-03-01T10:00:60",
+      ]
+    ) {
+      expect(format.date(value)).toBe("-")
+      expect(format.dateTime(value)).toBe("-")
+    }
+  })
+
   it("writes a date at the requested length", () => {
     const format = createFormatters({ locale: "en-GB" }, fixed)
     expect(format.date(AT, "short")).toBe("17/10/2026")
