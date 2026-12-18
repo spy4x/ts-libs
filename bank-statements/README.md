@@ -33,6 +33,9 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
   a description the bank wraps onto the next lines (`wrappedDescriptions`) and read the opening
   and closing balance lines by their words (`openingBalanceLabel`, `closingBalanceLabel`), so
   `verifyStatement` checks the first and last rows too.
+- [`@spy4x/bank-statements/pdf-worker`](pdf-worker.ts): the worker entry `extractPdfLines` reads
+  in, so a slow PDF stops at its deadline. A bundled app bundles it as a file of its own and passes
+  its URL as `worker` (below).
 - [`@spy4x/bank-statements/infer`](infer.ts): `inferProfile`, which asks a language model for a
   profile when no known one reads a file, `maskSample` and `profilePrompt`. The model is a port the
   app passes in, so this package sends nothing by itself.
@@ -71,9 +74,27 @@ read stops one row past `maxRows`, and that extra row refuses the file.
 A PDF is checked against `maxBytes` before pdf.js opens it, and against `maxPages` (50) before any
 page's text is read. Its text is capped at `maxCharacters` (1,000,000) as each page streams in, so
 a small compressed file cannot inflate into hundreds of megabytes of words, and its lines at
-`maxLines`. pdf.js loads with `isEvalSupported: false` and no fonts, and renders nothing. A scan without a text layer is refused as
-`"no-text-layer"` and a password-protected file as `"encrypted"`. A profile's line pattern is a list
-of typed tokens (`date`, `amount`, `text`, a literal), never a regular expression, because a
+`maxLines`. The whole read is capped at `timeoutMs` (10 seconds), so a small file whose page
+inflates into hundreds of megabytes of drawing commands is refused as `"too-large"` too;
+`timeoutMs` outside 1 to 2^31 - 1 rejects with a `RangeError`. The read stops at the deadline, CPU
+work included, only in a module worker on the `pdf-worker` entry, which is then terminated; each
+read pays about 0.3 seconds to start it. `extractPdfLines` starts that worker by itself when it
+runs from source (`deno run`, `deno test`), and reads in the calling thread when that worker cannot
+load (a `deno compile` binary run where its source files are gone). In a bundle (`deno bundle`,
+Vite, esbuild) it cannot find the entry, so the app bundles the entry as a second file and passes
+its URL; a `worker` that cannot load refuses every file as `"malformed"`, so a missing file shows:
+
+```ts ignore
+// deno bundle --platform deno -o dist/pdf-worker.js jsr:@spy4x/bank-statements/pdf-worker
+const lines = await extractPdfLines(upload, { worker: new URL("./pdf-worker.js", import.meta.url) })
+```
+
+Without a worker, and on Node, which has no `Worker`, the read runs in the calling thread: a
+page crafted to be slow holds the thread and the CPU until pdf.js finishes it (12 to 25 seconds
+for the 100 MiB test file), and only then is the file refused as `"too-large"`. pdf.js loads with
+`isEvalSupported: false` and no fonts, and renders nothing. A scan without a text layer is refused
+as `"no-text-layer"` and a password-protected file as `"encrypted"`. A profile's line pattern is a
+list of typed tokens (`date`, `amount`, `text`, a literal), never a regular expression, because a
 profile can come from an AI reply.
 
 `inferProfile` sends a model only a masked sample: at most 20 lines, every digit turned into `9`

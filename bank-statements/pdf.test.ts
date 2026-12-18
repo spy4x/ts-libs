@@ -1,10 +1,13 @@
 import { expect } from "@std/expect"
 import { type } from "arktype"
 import { describe, it } from "@std/testing/bdd"
+import { FakeTime } from "@std/testing/time"
 import { assertLinearGrowth } from "@integration-testing"
+import { inflatingPdf } from "./fixtures/make-pdfs.ts"
 import { type StatementProfile, statementProfile, verifyStatement } from "./mod.ts"
 import {
   DEFAULT_MAX_CHARACTERS,
+  DEFAULT_TIMEOUT_MS,
   extractPdfLines,
   NO_TEXT_LAYER_MESSAGE,
   parsePdfStatement,
@@ -187,6 +190,10 @@ describe("extractPdfLines", () => {
   })
 
   it("passes isEvalSupported: false and no fonts to pdf.js on every load", async () => {
+    // The loader below is set in this thread only, so the read runs here, as it does on a runtime
+    // without Worker; a worker opens with the same options.
+    const { Worker } = globalThis
+    Reflect.deleteProperty(globalThis, "Worker")
     const seen: unknown[] = []
     definePDFJSModule(() =>
       Promise.resolve({
@@ -202,6 +209,7 @@ describe("extractPdfLines", () => {
     } finally {
       // No loader: unpdf goes back to its bundled pdf.js.
       definePDFJSModule(undefined as unknown as () => Promise<unknown>)
+      globalThis.Worker = Worker
     }
     expect(seen).toHaveLength(2)
     for (const options of seen) {
@@ -276,7 +284,139 @@ describe("extractPdfLines", () => {
     const read = await extractPdfLines(await bytes("statement.pdf"), { maxLines: 10 })
     expect(!read.ok && read.error.code).toBe("too-large")
   })
+
+  it("refuses a PDF past timeoutMs, whether it hangs opening, on a page or in text", async () => {
+    for (const where of ["open", "getPage", "stream"] as const) {
+      const { open, seen } = hangingOpener(where)
+      const read = await readPdfLines(new Uint8Array(8), { timeoutMs: 10 }, open)
+      expect(read).toEqual({
+        ok: false,
+        error: { code: "too-large", message: "The PDF takes too long to read: over 10 ms." },
+      })
+      expect(seen.destroyed).toBe(where === "open" ? 0 : 1)
+      expect(seen.cancelled).toEqual(where === "stream" ? [new Error("too slow")] : [])
+    }
+  })
+
+  // Read in this thread, pdf.js parses a crafted page without yielding, so the timer cannot fire
+  // until it is done, and the page then reads as empty: a scan, not a slow file.
+  it("refuses as too slow a page that held the thread past timeoutMs, though it ends", async () => {
+    const { open } = fakeOpener(1)
+    const blocking: OpenPdf = async (data, options) => {
+      const document = await open(data, options)
+      const getPage = (page: number) => {
+        const end = performance.now() + 30
+        while (performance.now() < end) continue
+        return document.getPage(page)
+      }
+      return { ...document, getPage }
+    }
+    expect(await readPdfLines(new Uint8Array(8), { timeoutMs: 10 }, blocking)).toEqual({
+      ok: false,
+      error: { code: "too-large", message: "The PDF takes too long to read: over 10 ms." },
+    })
+  })
+
+  it("gives up on a PDF after 10 seconds by default", async () => {
+    expect(DEFAULT_TIMEOUT_MS).toBe(10_000)
+    const time = new FakeTime()
+    try {
+      let settled = false
+      const reading = readPdfLines(new Uint8Array(8), {}, hangingOpener("stream").open)
+        .finally(() => settled = true)
+      await time.tickAsync(DEFAULT_TIMEOUT_MS - 1)
+      expect(settled).toBe(false)
+      await time.tickAsync(1)
+      expect(await reading).toMatchObject({ ok: false, error: { code: "too-large" } })
+    } finally {
+      time.restore()
+    }
+  })
+
+  // https://github.com/spy4x/ts-libs/issues/1311: a small file whose one page-content stream
+  // inflates to hundreds of MiB of drawing operators, with no text, passed every other cap and held
+  // the CPU for minutes.
+  it("refuses a PDF whose page inflates to 100 MiB of drawing, and stops its work", async () => {
+    const file = await inflatingPdf(100)
+    expect(file.length).toBeLessThan(1024 * 1024)
+    // pdf.js inflates and parses the stream without ever yielding to a timer, so only a stopped
+    // read ends the work: read to the end, this page costs over 10 seconds of CPU, and one left
+    // running spends about a second of CPU in the next second.
+    // Process CPU time, every thread counted; a test-only measurement, so a runtime call is fine.
+    // `Deno.cpuUsage` has no type yet, and `node:process` would bring Node's types into every
+    // file the type check reads.
+    const { cpuUsage } = Deno as unknown as { cpuUsage(): { user: number; system: number } }
+    const cpuMs = () => {
+      const { user, system } = cpuUsage()
+      return (user + system) / 1000
+    }
+    const start = cpuMs()
+    const read = await extractPdfLines(file, { timeoutMs: 500 })
+    expect(read).toEqual({
+      ok: false,
+      error: { code: "too-large", message: "The PDF takes too long to read: over 500 ms." },
+    })
+    expect(cpuMs() - start).toBeLessThan(5000)
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    // Half a second for the stopped worker to free its memory, then a second that should be idle.
+    await sleep(500)
+    const before = cpuMs()
+    await sleep(1000)
+    expect(cpuMs() - before).toBeLessThan(250)
+  })
+
+  // A bundled app passes the URL of its own bundle of the worker entry, since `import.meta.url`
+  // there names the app's bundle, not `pdf.ts`.
+  it("reads in the worker module the caller names", async () => {
+    const statement = await bytes("statement.pdf")
+    const named = await extractPdfLines(statement, { worker: new URL("app-worker.ts", FIXTURES) })
+    expect(named.ok && named.value.length).toBe(2)
+    const missing = await extractPdfLines(statement, { worker: new URL("none.ts", FIXTURES) })
+    expect(missing).toEqual(refusedAsMalformed)
+  })
+
+  it("rejects a timeoutMs that is not a number from 1 to 2^31 - 1", async () => {
+    const statement = await bytes("statement.pdf")
+    for (const timeoutMs of [0, -1, Number.NaN, Infinity, 2 ** 31]) {
+      await expect(extractPdfLines(statement, { timeoutMs })).rejects.toThrow(RangeError)
+    }
+    expect((await extractPdfLines(statement, { timeoutMs: 2 ** 31 - 1 })).ok).toBe(true)
+  })
+
+  it("refuses, never throws, when its options cannot be sent to the worker", async () => {
+    const maxPages = (() => 50) as unknown as number
+    expect(await extractPdfLines(await bytes("statement.pdf"), { maxPages })).toEqual(
+      refusedAsMalformed,
+    )
+  })
 })
+
+const refusedAsMalformed = {
+  ok: false,
+  error: { code: "malformed", message: "This file is not a PDF that can be read." },
+}
+
+/** A fake one-page document that never answers at `where`, recording its cancels and destroys. */
+function hangingOpener(where: "open" | "getPage" | "stream") {
+  const seen = { cancelled: [] as unknown[], destroyed: 0 }
+  const never = new Promise<never>(() => {})
+  const document: PdfDocument = {
+    numPages: 1,
+    getPage: () =>
+      where === "getPage" ? never : Promise.resolve({
+        streamTextContent: () =>
+          new ReadableStream({
+            pull: () => never,
+            cancel(reason) {
+              seen.cancelled.push(reason)
+            },
+          }, { highWaterMark: 0 }),
+      }),
+    loadingTask: { destroy: () => Promise.resolve(void seen.destroyed++) },
+  }
+  const open: OpenPdf = () => where === "open" ? never : Promise.resolve(document)
+  return { open, seen }
+}
 
 describe("parsePdfStatement", () => {
   it("reads the text fixture with column ranges into rows that verify", async () => {
