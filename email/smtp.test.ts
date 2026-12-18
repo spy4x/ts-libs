@@ -24,6 +24,7 @@ import {
 import { type EmailMessage, icalAttachment } from "./message.ts"
 import { type IcsEvent, IcsEventStatus, type IcsOptions } from "@spy4x/time/ics"
 import type { SendFailure, SendResult } from "./sender.ts"
+import { validate as isUuidV7 } from "@std/uuid/v7"
 
 const PASSWORD = "test-password-not-real"
 const USER = "user@example.com"
@@ -34,6 +35,7 @@ const BASE_OPTIONS: SmtpOptions = {
   user: USER,
   pass: PASSWORD,
   from: "Booking <booking@example.com>",
+  log: () => {},
 }
 
 const MESSAGE: EmailMessage = {
@@ -1084,10 +1086,10 @@ Deno.test("sends only the url target and no Post header when oneClick is not set
   assertFalse(sink.mime.includes("List-Unsubscribe-Post"))
 })
 
-Deno.test("adds no List-Unsubscribe header or headers key without listUnsubscribe", async () => {
+Deno.test("adds no List-Unsubscribe header without listUnsubscribe", async () => {
   const recorded: Recorded = { configs: [], messages: [] }
   await createSmtpSender(BASE_OPTIONS, recorder(recorded)).send(MESSAGE)
-  assertFalse("headers" in recorded.messages[0])
+  assertEquals(Object.keys(recorded.messages[0].headers ?? {}), ["X-Request-Id"])
 })
 
 Deno.test("refuses a bad listUnsubscribe and sends nothing", async () => {
@@ -1129,4 +1131,106 @@ Deno.test("sends a non-ASCII unsubscribe link as plain ASCII", async () => {
   const line = sink.mime.replaceAll(/\r\n(?=[ \t])/g, "").split("\r\n")
     .find((l) => l.startsWith("List-Unsubscribe:"))
   assertEquals(line, "List-Unsubscribe: <https://example.com/%C3%BC?x=%C3%BC>")
+})
+
+// ---------- trace: X-Request-Id and the send log line ----------
+
+Deno.test("sends the caller's request id as X-Request-Id and logs it in one line", async () => {
+  const sink = { mime: "" }
+  const lines: string[] = []
+  const sender = createSmtpSender(
+    { ...BASE_OPTIONS, log: (line) => lines.push(line) },
+    mimeFactory(sink),
+  )
+
+  const result = await sender.send({
+    ...MESSAGE,
+    trace: { requestId: "0193f7a2-1b2c-7d3e-8f40-123456789abc", ip: "192.0.2.7" },
+  })
+
+  assert(result.ok, JSON.stringify(result))
+  // nodemailer renders the name as `X-Request-ID`; header names are case-insensitive.
+  assert(
+    sink.mime.toLowerCase().split("\r\n")
+      .includes("x-request-id: 0193f7a2-1b2c-7d3e-8f40-123456789abc"),
+    sink.mime,
+  )
+  assertEquals(lines, [
+    "[email:smtp] outcome=sent requestId=0193f7a2-1b2c-7d3e-8f40-123456789abc ip=192.0.2.7 " +
+    "to=guest@example.com",
+  ])
+})
+
+Deno.test("generates a version 7 request id when the caller gives none", async () => {
+  const lines: string[] = []
+  const { sender, recorded } = makeSender({ log: (line) => lines.push(line) })
+
+  await sender.send(MESSAGE)
+
+  const id = recorded.messages[0].headers
+    ? (recorded.messages[0].headers as Record<string, string>)["X-Request-Id"]
+    : undefined
+  assert(id !== undefined && isUuidV7(id), `expected a version 7 UUID, got ${id}`)
+  assertEquals(lines, [`[email:smtp] outcome=sent requestId=${id} to=guest@example.com`])
+})
+
+Deno.test("logs a failed send once with its request id", async () => {
+  const lines: string[] = []
+  const { sender } = makeSender(
+    { log: (line) => lines.push(line) },
+    { fail: new Error("connection refused") },
+  )
+
+  await sender.send({ ...MESSAGE, trace: { requestId: "req-1" } })
+
+  assertEquals(lines, ["[email:smtp] outcome=failed requestId=req-1 to=guest@example.com"])
+})
+
+Deno.test("logs a partly refused send as rejected", async () => {
+  const lines: string[] = []
+  const { sender } = makeSender(
+    { log: (line) => lines.push(line) },
+    { info: { accepted: [], rejected: ["guest@example.com"] } },
+  )
+
+  await sender.send({ ...MESSAGE, trace: { requestId: "req-1" } })
+
+  assertEquals(lines, ["[email:smtp] outcome=rejected requestId=req-1 to=guest@example.com"])
+})
+
+Deno.test("replaces a header-injecting request id with a generated one and sends", async () => {
+  const bad = [
+    "req-1\r\nBcc: victim@example.com",
+    "req-1\nBcc: victim@example.com",
+    "req 1",
+    "",
+    "a".repeat(256),
+  ]
+  for (const requestId of bad) {
+    const lines: string[] = []
+    const { sender, recorded } = makeSender({ log: (line) => lines.push(line) })
+    const result = await sender.send({ ...MESSAGE, trace: { requestId } })
+    assert(result.ok, JSON.stringify(requestId))
+    const id = (recorded.messages[0].headers as Record<string, string>)["X-Request-Id"]
+    assert(isUuidV7(id), `expected a version 7 UUID for ${JSON.stringify(requestId)}, got ${id}`)
+    assertEquals(
+      lines,
+      [`[email:smtp] outcome=sent requestId=${id} requestIdReplaced=1 to=guest@example.com`],
+      JSON.stringify(requestId),
+    )
+  }
+})
+
+Deno.test("logs ip=invalid for a client ip that is not an IP address and still sends", async () => {
+  for (const ip of ["192.0.2.7\r\nX-Evil: 1", "unknown", "192.0.2.7:80"]) {
+    const lines: string[] = []
+    const { sender } = makeSender({ log: (line) => lines.push(line) })
+    const result = await sender.send({ ...MESSAGE, trace: { requestId: "req-1", ip } })
+    assert(result.ok, JSON.stringify(ip))
+    assertEquals(
+      lines,
+      ["[email:smtp] outcome=sent requestId=req-1 ip=invalid to=guest@example.com"],
+      JSON.stringify(ip),
+    )
+  }
 })
