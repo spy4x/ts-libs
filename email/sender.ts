@@ -67,9 +67,10 @@
  *   shape `requestInfoFromContext(c)` returns) puts `requestId` into an `X-Request-Id`
  *   header, a version 7 UUID when omitted, and the SMTP sender logs one line per send
  *   attempt through `SmtpOptions.log`:
- *   `[email:smtp] outcome=sent requestId=<id> ip=<ip> to=<recipients>`. A `requestId`
- *   outside `[A-Za-z0-9_=-]{1,255}` or an `ip` that is not an IP address fails the
- *   message before any transport is touched, so neither can inject a header or a log line.
+ *   `[email:smtp] outcome=sent requestId=<id> ip=<ip> to=<recipients>`. Tracing never
+ *   stops a mail: a `requestId` outside `[A-Za-z0-9_=-]{1,255}` is replaced by a generated
+ *   one (`requestIdReplaced=1`) and an `ip` that is not an IP address is logged as
+ *   `ip=invalid`, so neither can inject a header or a log line.
  * - **Attachments cannot read files or fetch URLs.** The transport is configured
  *   with nodemailer's `disableFileAccess` and `disableUrlAccess`, so an attachment
  *   carrying a `path` or an `href` is refused rather than read — the caller's option

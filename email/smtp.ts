@@ -111,8 +111,12 @@ import {
 import type { EmailSender, SendResult } from "./sender.ts"
 // `@std/uuid`, not `@spy4x/platform`'s `uuidV7`: platform already imports this package.
 import { generate as uuidV7 } from "@std/uuid/v7"
+import { parseIp } from "@spy4x/net/ip"
 
 export type { EmailSender, SendFailure, SendResult, SendSuccess } from "./sender.ts"
+
+/** The request ids Hono's `hono/request-id` middleware accepts; no space or line break. */
+const REQUEST_ID = /^[\w=-]{1,255}$/
 
 /** Placeholder that replaces a credential in any string this module reports. */
 export const REDACTED_CREDENTIAL = "<REDACTED:CREDENTIAL>"
@@ -155,6 +159,7 @@ export interface SmtpOptions {
   /**
    * Sink for the one line each send attempt logs: `[email:smtp] outcome=<sent|rejected|failed>
    * requestId=<id> ip=<ip> to=<recipients>`, `ip=` only when the message's `trace` has one.
+   * A replaced request id adds `requestIdReplaced=1`; an `ip` that is not an IP logs `ip=invalid`.
    * Defaults to `console.log`. The line holds recipient addresses, never a credential.
    */
   log?: (line: string) => void
@@ -235,10 +240,17 @@ export function createSmtpSender(
 
       const { recipients, replyTo } = parsed
       const envelope = recipients.addresses.map((address) => address.address)
-      const requestId = message.trace?.requestId ?? uuidV7()
-      const ip = message.trace?.ip === undefined ? "" : ` ip=${message.trace.ip}`
+      // Tracing never stops a mail: a value that could inject a header or a log line is
+      // replaced or masked instead of failing the send.
+      const { requestId: givenId, ip: givenIp } = message.trace ?? {}
+      const replaced = givenId !== undefined && !REQUEST_ID.test(givenId)
+      const requestId = givenId === undefined || replaced ? uuidV7() : givenId
+      const ip = givenIp === undefined
+        ? ""
+        : ` ip=${parseIp(givenIp) === null ? "invalid" : givenIp}`
+      const trace = `requestId=${requestId}${replaced ? " requestIdReplaced=1" : ""}${ip}`
       const logSend = (outcome: string) =>
-        log(`[email:smtp] outcome=${outcome} requestId=${requestId}${ip} to=${envelope.join(",")}`)
+        log(`[email:smtp] outcome=${outcome} ${trace} to=${envelope.join(",")}`)
 
       try {
         const info = await (await resolveTransport()).sendMail(

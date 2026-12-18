@@ -1198,7 +1198,7 @@ Deno.test("logs a partly refused send as rejected", async () => {
   assertEquals(lines, ["[email:smtp] outcome=rejected requestId=req-1 to=guest@example.com"])
 })
 
-Deno.test("refuses a request id that could inject a header and sends nothing", async () => {
+Deno.test("replaces a header-injecting request id with a generated one and sends", async () => {
   const bad = [
     "req-1\r\nBcc: victim@example.com",
     "req-1\nBcc: victim@example.com",
@@ -1210,17 +1210,27 @@ Deno.test("refuses a request id that could inject a header and sends nothing", a
     const lines: string[] = []
     const { sender, recorded } = makeSender({ log: (line) => lines.push(line) })
     const result = await sender.send({ ...MESSAGE, trace: { requestId } })
-    assertStringIncludes(failure(result).error, "trace.requestId", JSON.stringify(requestId))
-    assertEquals(recorded.messages.length, 0, JSON.stringify(requestId))
-    assertEquals(lines, [], JSON.stringify(requestId))
+    assert(result.ok, JSON.stringify(requestId))
+    const id = (recorded.messages[0].headers as Record<string, string>)["X-Request-Id"]
+    assert(isUuidV7(id), `expected a version 7 UUID for ${JSON.stringify(requestId)}, got ${id}`)
+    assertEquals(
+      lines,
+      [`[email:smtp] outcome=sent requestId=${id} requestIdReplaced=1 to=guest@example.com`],
+      JSON.stringify(requestId),
+    )
   }
 })
 
-Deno.test("refuses a client ip that is not an IP address and sends nothing", async () => {
+Deno.test("logs ip=invalid for a client ip that is not an IP address and still sends", async () => {
   for (const ip of ["192.0.2.7\r\nX-Evil: 1", "unknown", "192.0.2.7:80"]) {
-    const { sender, recorded } = makeSender()
-    const result = await sender.send({ ...MESSAGE, trace: { ip } })
-    assertStringIncludes(failure(result).error, "trace.ip", JSON.stringify(ip))
-    assertEquals(recorded.messages.length, 0, JSON.stringify(ip))
+    const lines: string[] = []
+    const { sender } = makeSender({ log: (line) => lines.push(line) })
+    const result = await sender.send({ ...MESSAGE, trace: { requestId: "req-1", ip } })
+    assert(result.ok, JSON.stringify(ip))
+    assertEquals(
+      lines,
+      ["[email:smtp] outcome=sent requestId=req-1 ip=invalid to=guest@example.com"],
+      JSON.stringify(ip),
+    )
   }
 })
