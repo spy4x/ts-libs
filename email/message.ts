@@ -97,6 +97,32 @@ export interface EmailMessage {
    * A typed field, not a header map: a free-form map is a header-injection surface.
    */
   listUnsubscribe?: ListUnsubscribe
+  /**
+   * Who caused this send, so one mail-server log entry leads to one request. See
+   * {@link EmailTrace}. Omitted, the SMTP sender still generates a request id.
+   */
+  trace?: EmailTrace
+}
+
+/**
+ * The request behind one send. The SMTP sender puts `requestId` into an `X-Request-Id`
+ * header and logs one line per send with it, `ip` and the recipients. The shape is a
+ * subset of `RequestInfo` from `@spy4x/platform/request-info`, so
+ * `trace: requestInfoFromContext(c)` works as is. A bad value never stops the mail.
+ */
+export interface EmailTrace {
+  /**
+   * The request's id: 1–255 letters, digits, `_`, `-` or `=`, the characters Hono's
+   * `hono/request-id` middleware accepts, so a UUID passes and a line break cannot.
+   * Omitted, the SMTP sender generates a version 7 UUID; anything else is replaced by
+   * one, and the log line says `requestIdReplaced=1`.
+   */
+  requestId?: string
+  /**
+   * The visitor's IP address, as `clientIp` resolves it. Anything that is not an IP
+   * address is logged as `ip=invalid`.
+   */
+  ip?: string
 }
 
 /** The `List-Unsubscribe` targets of one message. See {@link EmailMessage.listUnsubscribe}. */

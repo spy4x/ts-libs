@@ -1,8 +1,8 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
-import { withProperties } from "@integration-testing"
+import { loggedErrors } from "@integration-testing"
 import { IDBFactory } from "npm:fake-indexeddb@6.2.5"
-import type { CallPort } from "./calls.ts"
+import { type CallPort, createHttpCallPort } from "./calls.ts"
 import { ConnectionLostError } from "./client-transport.ts"
 import {
   classifyByCode,
@@ -1074,6 +1074,62 @@ describe(`a flush for the sync runner`, () => {
     })
   }
 
+  for (const code of [`rate_limited`, `unauthorized`] as const) {
+    it(`keeps a write pending however often its send is answered ${code}`, async () => {
+      const { server, tags, layer } = setup()
+      server.state.refuse = () => new RealtimeRequestError(code, `no`)
+      await tags.outbox.submit({ kind: `create`, entityId: `t-new`, payload: { name: `Tag` } })
+      for (let i = 0; i < 5; i++) await layer.syncFlush()
+
+      expect(tags.outbox.entries().map((entry) => entry.status)).toEqual([`pending`])
+    })
+  }
+
+  it(`sends the write queued behind one the server always answers internal`, async () => {
+    const { server, tags, layer } = setup()
+    server.state.offline = true
+    await tags.outbox.submit({ kind: `create`, entityId: `t-bad`, payload: { name: `Bad` } })
+    await tags.outbox.submit({ kind: `create`, entityId: `t-ok`, payload: { name: `Ok` } })
+    server.state.offline = false
+    server.state.refuse = (_name, payload) =>
+      payload.id === `t-bad` ? new RealtimeRequestError(`internal`, `boom`) : undefined
+
+    expect(await layer.syncFlush()).toBe(`unreachable`)
+    expect(await layer.syncFlush()).toBe(`unreachable`)
+    expect(server.calls.filter((call) => call.payload.id === `t-ok`)).toEqual([])
+    expect(await layer.syncFlush()).toBeUndefined()
+
+    expect(server.calls.filter((call) => call.payload.id === `t-ok`)).toHaveLength(1)
+    expect(tags.outbox.entries().map((e) => [e.entityId, e.status, e.conflict?.reason])).toEqual([
+      [`t-bad`, `conflict`, `rejected`],
+    ])
+  })
+
+  it(`rejects an unserialisable payload at once and sends the next write`, async () => {
+    const requests: string[] = []
+    const calls = createHttpCallPort({
+      baseUrl: `https://app.test/api`,
+      userId: `u-1`,
+      fetch: (_input, init) => {
+        requests.push(String(init?.body))
+        return Promise.resolve(Response.json({ result: { tag: { id: `t-ok`, version: 1 } } }))
+      },
+    })
+    const { server, tags, layer } = setup({ calls })
+    server.state.offline = true
+    const unserialisable = { name: 1n } as unknown as TagPayload
+    await tags.outbox.submit({ kind: `create`, entityId: `t-bad`, payload: unserialisable })
+    await tags.outbox.submit({ kind: `create`, entityId: `t-ok`, payload: { name: `Ok` } })
+    server.state.offline = false
+
+    expect(await layer.syncFlush()).toBeUndefined()
+
+    expect(requests).toHaveLength(1)
+    expect(tags.outbox.entries().map((e) => [e.entityId, e.status, e.conflict?.reason])).toEqual([
+      [`t-bad`, `conflict`, `rejected`],
+    ])
+  })
+
   it(`answers unreachable for a free entry even while another is held back`, async () => {
     const { server, tags, notes, layer } = setup()
     server.state.tags.set(`t1`, { id: `t1`, version: 5, name: `Theirs` })
@@ -1113,13 +1169,6 @@ describe(`a flush for the sync runner`, () => {
     expect(layer.waiting().map((w) => w.onPerson)).toEqual([true])
   })
 })
-
-/** Runs `fn` with `console.error` recorded instead of printed, and returns what was logged. */
-async function loggedErrors(fn: () => Promise<unknown>): Promise<unknown[][]> {
-  const logged: unknown[][] = []
-  await withProperties(console, { error: (...args: unknown[]) => logged.push(args) }, fn)
-  return logged
-}
 
 describe(`a cleanup that fails`, () => {
   it(`still answers withdraw, logs the failure and leaves it to the next flush`, async () => {
@@ -1241,6 +1290,7 @@ describe(`classifyByCode`, () => {
   it(`reads an unexpected server error as unreachable`, () => {
     expect(read(new RealtimeRequestError(`internal`, `internal error`))).toEqual({
       kind: `unreachable`,
+      serverError: true,
     })
   })
 

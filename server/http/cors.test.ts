@@ -205,6 +205,10 @@ Deno.test("cors: the exported allow-lists cover the headers and methods in use",
   assertEquals(CORS_ALLOW_HEADERS.includes("Content-Type"), true)
 })
 
+Deno.test("cors: the allowed methods cover every method a JSON API sends, PATCH included", () => {
+  assertEquals(CORS_ALLOW_METHODS, ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+})
+
 Deno.test("cors: the allowed request headers name no product-specific header", () => {
   assertEquals(CORS_ALLOW_HEADERS, ["Content-Type", "Authorization"])
 })

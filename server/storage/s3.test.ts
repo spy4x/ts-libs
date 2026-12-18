@@ -921,6 +921,6 @@ describe("S3Storage without an fs", () => {
       // A bare file name has no parent folder to make, so `mkdirp` stays out of it.
       assertEquals(await garage(fetch).download("uploads", "a.png", "copy.png"), 3)
     })
-    assertEquals(written, [written[0], `sync ${written[0]}`, `${written[0]} -> copy.png`])
+    assertEquals(written, [written[0], `sync ${written[0]}`, `${written[0]} -> copy.png`, `sync .`])
   })
 })

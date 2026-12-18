@@ -87,8 +87,8 @@ export interface MkdirOptions {
 export interface WriteTextOptions {
   /**
    * Permission bits for a file this call creates, such as `0o600` for a file only its owner may
-   * read. An existing file keeps the permissions it has, and a platform without POSIX permissions
-   * ignores the value.
+   * read, masked by the process umask. An existing file keeps the permissions it has, and a
+   * platform without POSIX permissions ignores the value.
    */
   mode?: number
 }
@@ -109,7 +109,10 @@ export interface FileSystemPort {
   appendText(path: string, content: string): Promise<void>
   /** Rename over an existing path. Atomic on the same filesystem. */
   rename(from: string, to: string): Promise<void>
-  /** Remove a file; a missing file is not an error. */
+  /**
+   * Remove a file or an empty folder; a missing path is not an error. A folder with content
+   * rejects: use `removeTree`.
+   */
   remove(path: string): Promise<void>
   /** Create the directory and any missing parents. `options.mode` applies to `path` even when it exists. */
   mkdirp(path: string, options?: MkdirOptions): Promise<void>
@@ -163,8 +166,10 @@ export interface FileSystemPort {
   stat?(path: string): Promise<FileStat | null>
   /**
    * Flush the content of the file at `path` to the storage device (fsync), so a crash after this
-   * call cannot leave it empty or half written. A missing file rejects with `NotFound`. Optional,
-   * as {@link FileSystemPort.readBytes} is.
+   * call cannot leave it empty or half written. A folder works too: syncing it keeps a rename into
+   * it. A missing path rejects with `NotFound`. On Windows a read-only file resolves without a
+   * flush, because Windows flushes only a handle opened for writing and cannot open that file so
+   * without changing its attributes. Optional, as {@link FileSystemPort.readBytes} is.
    */
   sync?(path: string): Promise<void>
 }

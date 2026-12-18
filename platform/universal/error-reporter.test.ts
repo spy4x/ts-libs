@@ -415,6 +415,33 @@ describe("a tracker that is down", () => {
     expect(await throwing.report(new Error("x"))).toBe(false)
     expect(await reporter.report(new Error("x"))).toBe(false)
   })
+
+  it("gives up on a tracker that never answers once timeoutMs passes", async () => {
+    const signals: AbortSignal[] = []
+    // Settles only when the reporter aborts it, like a collector that accepts and never answers.
+    const hanging = ((_url: string, init: RequestInit) => {
+      const signal = init.signal as AbortSignal | undefined
+      if (signal) signals.push(signal)
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason))
+      })
+    }) as unknown as typeof fetch
+    const withOption = createErrorReporter({ dsn: DSN, fetch: hanging, timeoutMs: 20 })
+    const withDefault = createErrorReporter({ dsn: DSN, fetch: hanging })
+
+    let guard: number | undefined
+    const outcome = await Promise.race([
+      withOption.report(new Error("x")),
+      new Promise((resolve) => guard = setTimeout(() => resolve(`still waiting`), 1_000)),
+    ])
+    clearTimeout(guard)
+    expect(outcome).toBe(false)
+    void withDefault.report(new Error("x"))
+    expect(signals).toHaveLength(2)
+    expect(signals[1].aborted).toBe(false)
+    // Settles the default's pending report. Its timer keeps running but holds no process open.
+    signals[1].dispatchEvent(new Event("abort"))
+  })
 })
 
 describe("install", () => {
@@ -935,6 +962,51 @@ describe("scrubText", () => {
     expect(scrubText("import https://jsr.io/@std/expect/1.0.0/mod.ts failed")).toBe(
       "import https://<REDACTED> failed",
     )
+  })
+
+  it("keeps a regular expression whose slash and question mark look like a path's query", () => {
+    // The source line `/\\/${name.replace(/[.*+?^${}()|[\]\\/]/g, `\\$&`)}$/` in backticks.
+    const line = "`/\\\\/${name.replace(/[.*+?^${}()|[\\]\\\\/]/g, `\\\\$&`)}$/`"
+    expect(scrubText(line)).toBe(line)
+  })
+
+  // What follows the `?` or `#` decides: only a space, the end or regular-expression syntax
+  // keeps it.
+  const queries: [string, string, string][] = [
+    ["a letter", "GET /reset?code=x", "GET /reset?<REDACTED>"],
+    ["a letter after a hash", "GET /cb#state=x", "GET /cb#<REDACTED>"],
+    ["a digit", "GET /a?1=x", "GET /a?<REDACTED>"],
+    ["a percent sign", "GET /a?%41=x", "GET /a?<REDACTED>"],
+    ["an ampersand", "GET /a?&page=x", "GET /a?<REDACTED>"],
+    ["an equals sign", "GET /a?=x", "GET /a?<REDACTED>"],
+    ["a slash: a hash route", "GET /#/reset?code=x", "GET /#<REDACTED>"],
+    ["an exclamation mark: a hash route", "GET /app#!/verify?code=x", "GET /app#<REDACTED>"],
+    ["a bracket", "GET /a?[0]=x", "GET /a?<REDACTED>"],
+    ["a non-ASCII letter", "GET /a?é=x", "GET /a?<REDACTED>"],
+    ["a caret", "/[.*+?^x", "/[.*+?^x"],
+    ["a dollar sign and a letter: an OData query", "GET /me?$select=id", "GET /me?<REDACTED>"],
+    ["a dollar sign and a letter after a hash", "GET /a?b=1#$x", "GET /a?<REDACTED>#<REDACTED>"],
+    ["a dollar sign", "/a?$/", "/a?$/"],
+    ["a dollar sign and a brace", "`/a?${b}`", "`/a?${b}`"],
+    ["an opening parenthesis", "/a?(x", "/a?(x"],
+    ["an opening parenthesis after a hash", "/a#(x", "/a#(x"],
+    ["an opening parenthesis after a query's hash", "GET /a?b=1#(x", "GET /a?<REDACTED>#(x"],
+    ["an opening brace", "/a?{x", "/a?{x"],
+    ["a space", "GET /a? now", "GET /a? now"],
+    ["the end of the text", "/a?", "/a?"],
+  ]
+
+  for (const [name, text, scrubbed] of queries) {
+    const verb = scrubbed === text ? `keeps` : `masks`
+    it(`${verb} a path's question mark or hash before ${name}`, () => {
+      expect(scrubText(text)).toBe(scrubbed)
+    })
+  }
+
+  // The name of a secret masks these first; the query goes all the same.
+  it("masks a path's query or fragment that names a secret", () => {
+    expect(scrubText("GET /cb#access_token=x")).toBe("GET /cb#<REDACTED>")
+    expect(scrubText("GET /a?&token=x")).toBe("GET /a?<REDACTED>")
   })
 })
 

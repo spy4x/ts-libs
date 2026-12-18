@@ -160,10 +160,36 @@ describe("createFileSendLog", () => {
     expect(fs.files.get(`${PATH}.invalid`)).toBe(`{"slug": "p"}`)
   })
 
+  for (
+    const [name, row] of [
+      ["no slug", `{"subject": "S", "startedAt": "2026-09-25T10:00:00.000Z"}`],
+      [
+        "recipients that are not a list",
+        `{"slug": "p", "subject": "S", "startedAt": "x", "recipients": "a1"}`,
+      ],
+      ["a row that is not an object", `"p"`],
+    ]
+  ) {
+    it(`never overwrites a log with ${name}`, async () => {
+      const text = `[${row}]`
+      const fs = fakeFs({ [PATH]: text })
+      const log = createFileSendLog({ path: PATH, fs })
+      await expect(log.record("p", "a1")).rejects.toThrow("not a send-log entry")
+      expect(fs.files.get(PATH)).toBe(text)
+      expect(fs.files.get(`${PATH}.invalid`)).toBe(text)
+    })
+  }
+
   it("leaves the old log and no temp file when a write fails", async () => {
     const fs = fakeFs({ [PATH]: SITE_LOG })
-    const log = createFileSendLog({ path: PATH, fs })
-    fs.failRenames.add(`${PATH}.${Deno.pid}.1.tmp`)
+    const failing = {
+      ...fs,
+      rename: (from: string, to: string) =>
+        from.startsWith(`${PATH}.${Deno.pid}.1.`)
+          ? Promise.reject(new Error(`rename refused: ${from}`))
+          : fs.rename(from, to),
+    }
+    const log = createFileSendLog({ path: PATH, fs: failing })
     await log.record("second-post", "b2")
     await expect(log.finish({ issue: "second-post", failed: 0, at: new Date() })).rejects
       .toThrow()

@@ -303,6 +303,18 @@ describe("the HTTP port", () => {
     await expect(port(fetcher).query("x")).rejects.toMatchObject({ code: "internal" })
   })
 
+  it("rejects an unserialisable payload as bad_request, unsent and with no timer", async () => {
+    const { requests, fetcher } = recordingFetch(Response.json({ result: 1 }))
+    const clock = new FakeClock()
+
+    await expect(port(fetcher, { clock }).command("x", { n: 1n })).rejects.toMatchObject({
+      code: "bad_request",
+    })
+
+    expect(requests).toEqual([])
+    expect(clock.pendingTimers).toBe(0)
+  })
+
   it("treats a failed fetch as a lost connection", async () => {
     const { fetcher } = recordingFetch(new TypeError("Failed to fetch"))
 

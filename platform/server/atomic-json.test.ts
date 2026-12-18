@@ -4,6 +4,7 @@ import { type } from "arktype"
 
 import { atomicWriteJson, readJsonFile, tempPathFor } from "./atomic-json.ts"
 import { fakeFs } from "./_fake-fs.ts"
+import { isUuid } from "../universal/uuid.ts"
 
 const options = { pid: 1234, sequence: 0 }
 
@@ -68,7 +69,14 @@ describe("readJsonFile", () => {
 
 describe("tempPathFor", () => {
   it("keeps the temp file in the target directory so the rename stays atomic", () => {
-    expect(tempPathFor("/dir/state.json", options)).toBe("/dir/state.json.1234.0.tmp")
+    const temp = tempPathFor("/dir/state.json", options)
+    expect(temp.startsWith("/dir/state.json.1234.0.")).toBe(true)
+    expect(temp.endsWith(".tmp")).toBe(true)
+    expect(isUuid(temp.slice("/dir/state.json.1234.0.".length, -".tmp".length), 7)).toBe(true)
+  })
+
+  it("never gives two writers the same temp file, even with the same pid and sequence", () => {
+    expect(tempPathFor("/s.json", options)).not.toBe(tempPathFor("/s.json", options))
   })
 
   it("distinguishes two writers by pid and by sequence", () => {
@@ -82,20 +90,21 @@ describe("tempPathFor", () => {
 describe("atomicWriteJson", () => {
   it("writes the temp file and renames it over the target", async () => {
     const fs = fakeFs()
-    await atomicWriteJson(fs, "/dir/state.json", { version: 2 }, options)
+    const temp = await atomicWriteJson(fs, "/dir/state.json", { version: 2 }, options)
     expect(fs.files.get("/dir/state.json")).toBe(`{\n  "version": 2\n}`)
     // The temp file is gone: the rename moved it.
-    expect(fs.files.has("/dir/state.json.1234.0.tmp")).toBe(false)
+    expect(fs.files.has(temp)).toBe(false)
   })
 
-  it("flushes the temp file to disk before the rename, so a crash cannot leave it empty", async () => {
+  it("syncs the temp file before the rename and its folder after it", async () => {
     const fs = fakeFs()
-    await atomicWriteJson(fs, "/state.json", { version: 2 }, options)
+    const temp = await atomicWriteJson(fs, "/dir/state.json", { version: 2 }, options)
     const ops = fs.calls.filter((call) => call.op !== "mkdirp")
     expect(ops.map((call) => [call.op, call.path])).toEqual([
-      ["writeText", "/state.json.1234.0.tmp"],
-      ["sync", "/state.json.1234.0.tmp"],
-      ["rename", "/state.json.1234.0.tmp"],
+      ["writeText", temp],
+      ["sync", temp],
+      ["rename", temp],
+      ["sync", "/dir"],
     ])
   })
 
@@ -120,26 +129,30 @@ describe("atomicWriteJson", () => {
 
   it("never leaves the target half-written: the write goes to the temp path", async () => {
     const fs = fakeFs({ "/state.json": `{"old":true}` })
-    await atomicWriteJson(fs, "/state.json", { fresh: true }, options)
+    const temp = await atomicWriteJson(fs, "/state.json", { fresh: true }, options)
+    expect(temp.startsWith("/state.json.1234.0.")).toBe(true)
     const write = fs.calls.find((call) => call.op === "writeText")
-    expect(write?.path).toBe("/state.json.1234.0.tmp")
+    expect(write?.path).toBe(temp)
     const rename = fs.calls.find((call) => call.op === "rename")
-    expect(rename?.path).toBe("/state.json.1234.0.tmp")
+    expect(rename?.path).toBe(temp)
     expect(rename?.extra).toBe("/state.json")
   })
 
   it("removes the temp file when the rename fails, so no litter is left", async () => {
     const fs = fakeFs()
-    fs.failRenames.add("/state.json.1234.0.tmp")
-    await expect(atomicWriteJson(fs, "/state.json", 1, options)).rejects.toThrow("rename refused")
-    expect(fs.files.has("/state.json.1234.0.tmp")).toBe(false)
+    const port = { ...fs, rename: () => Promise.reject(new Error("rename refused")) }
+    await expect(atomicWriteJson(port, "/state.json", 1, options)).rejects.toThrow("rename refused")
+    const written = fs.calls.find((call) => call.op === "writeText")?.path
+    expect(written?.endsWith(".tmp")).toBe(true)
+    expect(fs.calls.find((call) => call.op === "remove")?.path).toBe(written)
+    expect(fs.files.has(written as string)).toBe(false)
     expect(fs.files.has("/state.json")).toBe(false)
   })
 
   it("propagates a write failure after cleaning up", async () => {
     const fs = fakeFs()
-    fs.failWrites.add("/state.json.1234.0.tmp")
-    await expect(atomicWriteJson(fs, "/state.json", 1, options)).rejects.toThrow("write refused")
+    const port = { ...fs, writeText: () => Promise.reject(new Error("write refused")) }
+    await expect(atomicWriteJson(port, "/state.json", 1, options)).rejects.toThrow("write refused")
     expect(fs.files.size).toBe(0)
   })
 
@@ -171,5 +184,83 @@ describe("atomicWriteJson", () => {
       kind: "ok",
       value: { version: 2, entries: {} },
     })
+  })
+})
+
+describe("atomicWriteJson with an options object", () => {
+  it("indents with two spaces when space is left out", async () => {
+    const fs = fakeFs()
+    await atomicWriteJson(fs, { path: "/s.json", value: { a: 1 }, ...options })
+    expect(fs.files.get("/s.json")).toBe(`{\n  "a": 1\n}`)
+  })
+
+  it("indents with two spaces when space is undefined", async () => {
+    const fs = fakeFs()
+    await atomicWriteJson(fs, { path: "/s.json", value: { a: 1 }, ...options, space: undefined })
+    expect(fs.files.get("/s.json")).toBe(`{\n  "a": 1\n}`)
+  })
+
+  it("writes compact JSON when space is zero", async () => {
+    const fs = fakeFs()
+    await atomicWriteJson(fs, { path: "/s.json", value: { a: 1 }, ...options, space: 0 })
+    expect(fs.files.get("/s.json")).toBe(`{"a":1}`)
+  })
+
+  it("gives the document the permission bits asked for in write", async () => {
+    const fs = fakeFs()
+    await atomicWriteJson(fs, {
+      path: "/s.json",
+      value: { a: 1 },
+      ...options,
+      write: { mode: 0o600 },
+    })
+    expect(fs.modes.get("/s.json")).toBe(0o600)
+  })
+
+  it("asks for no permission bits when write is left out", async () => {
+    const fs = fakeFs()
+    await atomicWriteJson(fs, { path: "/s.json", value: { a: 1 }, ...options })
+    expect(fs.modes.has("/s.json")).toBe(false)
+  })
+
+  it("names the temp file after the given pid and sequence", async () => {
+    const fs = fakeFs()
+    const temp = await atomicWriteJson(fs, { path: "/s.json", value: 1, pid: 77, sequence: 5 })
+    expect(temp.startsWith("/s.json.77.5.")).toBe(true)
+  })
+
+  it("removes the temp file when the rename fails, so no litter is left", async () => {
+    const fs = fakeFs()
+    const port = { ...fs, rename: () => Promise.reject(new Error("rename refused")) }
+    await expect(atomicWriteJson(port, { path: "/s.json", value: 1, ...options })).rejects
+      .toThrow("rename refused")
+    const written = fs.calls.find((call) => call.op === "writeText")?.path
+    expect(fs.calls.find((call) => call.op === "remove")?.path).toBe(written)
+    expect(fs.files.has(written as string)).toBe(false)
+    expect(fs.files.has("/s.json")).toBe(false)
+  })
+
+  it("leaves the same file, mode and operations as the positional form", async () => {
+    const run = async (write: (fs: ReturnType<typeof fakeFs>) => Promise<string>) => {
+      const fs = fakeFs()
+      const temp = await write(fs)
+      return {
+        files: fs.files,
+        modes: fs.modes,
+        calls: fs.calls.map((call) => ({
+          op: call.op,
+          path: call.path === temp ? "<temp>" : call.path,
+          extra: call.extra,
+        })),
+      }
+    }
+    const value = { a: [1, 2] }
+    const write = { mode: 0o600 }
+    const positional = await run((fs) => atomicWriteJson(fs, "/d/s.json", value, options, 4, write))
+    const withOptions = await run((fs) =>
+      atomicWriteJson(fs, { path: "/d/s.json", value, ...options, space: 4, write })
+    )
+    expect(withOptions).toEqual(positional)
+    expect(withOptions.modes.get("/d/s.json")).toBe(0o600)
   })
 })

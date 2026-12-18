@@ -83,6 +83,7 @@
     "./universal/sort": "./universal/sort.ts",
     "./universal/srcset": "./universal/srcset.ts",
     "./universal/statistics": "./universal/statistics.ts",
+    "./universal/svg-safety": "./universal/svg-safety.ts",
     "./universal/text": "./universal/text.ts",
     "./universal/time": "./universal/time.ts",
     "./universal/time-constants": "./universal/time-constants.ts",

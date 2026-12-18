@@ -165,3 +165,47 @@ describe("JsonlLogger", () => {
     })
   })
 })
+
+describe("JsonlLogger with an options object", () => {
+  it("appends a line at the path, stamped by the clock", async () => {
+    const fs = fakeFs()
+    const logger = new JsonlLogger({ fs, path: "/job.jsonl", clock: fakeClock(TS) })
+    await logger.append({ event: "start" })
+    expect(fs.files.get("/job.jsonl")).toBe(
+      `{"ts":"2024-03-12T14:30:00.000Z","event":"start"}\n`,
+    )
+  })
+
+  it("creates the log directory before the first write", async () => {
+    const fs = fakeFs()
+    await new JsonlLogger({ fs, path: "/dir/sub/job.jsonl", clock: fakeClock(TS) }).append({
+      event: "x",
+    })
+    expect(fs.dirs.has("/dir/sub")).toBe(true)
+  })
+
+  it("reads back an absent file as no records", async () => {
+    const logger = new JsonlLogger({ fs: fakeFs(), path: "/absent.jsonl", clock: fakeClock() })
+    expect(await logger.read()).toEqual({ lines: [], invalid: [] })
+  })
+
+  it("writes the same file contents as the positional form", async () => {
+    const options = fakeFs()
+    const positional = fakeFs()
+    const viaOptions = new JsonlLogger({ fs: options, path: "/a/job.jsonl", clock: fakeClock(TS) })
+    const viaPositional = new JsonlLogger(positional, "/a/job.jsonl", fakeClock(TS))
+    for (const logger of [viaOptions, viaPositional]) {
+      await logger.append({ event: "one" })
+      await logger.append({ event: "two", n: 2 })
+    }
+    expect(options.files.get("/a/job.jsonl")).toBe(positional.files.get("/a/job.jsonl"))
+    expect(options.files.get("/a/job.jsonl")).toContain(`"event":"two"`)
+  })
+
+  it("treats an options object with an empty path as the options form", async () => {
+    const fs = fakeFs()
+    const logger = new JsonlLogger({ fs, path: "", clock: fakeClock(TS) })
+    await logger.append({ event: "x" })
+    expect(fs.files.get("")).toBe(`{"ts":"2024-03-12T14:30:00.000Z","event":"x"}\n`)
+  })
+})
