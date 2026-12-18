@@ -94,6 +94,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/universal/sort`](universal/sort.ts): Multi-column sort rules for a table.
 - [`@spy4x/platform/universal/srcset`](universal/srcset.ts): The attributes of a responsive `<img>` or `<picture>`, from the widths an image is stored at , such as the AVIF and WebP variants `processImage` of `@spy4x/server/images` makes.
 - [`@spy4x/platform/universal/statistics`](universal/statistics.ts): Small statistics helpers.
+- [`@spy4x/platform/universal/svg-safety`](universal/svg-safety.ts): Check SVG text for script and
+  outside references before a site serves it from its own origin.
 - [`@spy4x/platform/universal/text`](universal/text.ts): Small, dependency-free text helpers.
 - [`@spy4x/platform/universal/time`](universal/time.ts): Calendar-date helpers.
 - [`@spy4x/platform/universal/time-constants`](universal/time-constants.ts): Time unit constants, derived so that one unit is always an exact multiple of the one below it.
