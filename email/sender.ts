@@ -67,7 +67,8 @@
  *   shape `requestInfoFromContext(c)` returns) puts `requestId` into an `X-Request-Id`
  *   header, a version 7 UUID when omitted, and the SMTP sender logs one line per send
  *   attempt through `SmtpOptions.log`:
- *   `[email:smtp] outcome=sent requestId=<id> ip=<ip> to=<recipients>`. Tracing never
+ *   `[email:smtp] outcome=<sent|rejected|failed|refused> requestId=<id> ip=<ip>`, with
+ *   ` to=<recipients>` only when `SmtpOptions.logRecipients` is `true`. Tracing never
  *   stops a mail: a `requestId` outside `[A-Za-z0-9_=-]{1,255}` is replaced by a generated
  *   one (`requestIdReplaced=1`) and an `ip` that is not an IP address is logged as
  *   `ip=invalid`, so neither can inject a header or a log line.

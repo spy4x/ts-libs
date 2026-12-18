@@ -157,12 +157,20 @@ export interface SmtpOptions {
   /** Milliseconds of socket inactivity before the connection is dropped. Defaults to 60 000. */
   socketTimeoutMs?: number
   /**
-   * Sink for the one line each send attempt logs: `[email:smtp] outcome=<sent|rejected|failed>
-   * requestId=<id> ip=<ip> to=<recipients>`, `ip=` only when the message's `trace` has one.
+   * Sink for the one line each send attempt logs: `[email:smtp]
+   * outcome=<sent|rejected|failed|refused> requestId=<id> ip=<ip>`, `ip=` only when the
+   * message's `trace` has one. `refused` is a message that failed validation before any send.
    * A replaced request id adds `requestIdReplaced=1`; an `ip` that is not an IP logs `ip=invalid`.
-   * Defaults to `console.log`. The line holds recipient addresses, never a credential.
+   * Defaults to `console.log`. The line names no recipient unless {@link logRecipients} is set,
+   * and never a credential. A sink that throws never changes the send's result.
    */
   log?: (line: string) => void
+  /**
+   * Append ` to=<recipients>` (the envelope, comma-joined) to the `sent`, `rejected` and
+   * `failed` lines. Defaults to `false`: a log keeps no subscriber's address. A `refused`
+   * line never carries it.
+   */
+  logRecipients?: boolean
 }
 
 /** The slice of a nodemailer transport this adapter calls. */
@@ -222,6 +230,26 @@ export function createSmtpSender(
 
   return {
     async send(message: EmailMessage): Promise<SendResult> {
+      // Tracing never stops a mail: a value that could inject a header or a log line is
+      // replaced or masked instead of failing the send. A refused message is traced too, and
+      // its `trace` is unchecked, so any shape is read without throwing.
+      const given: unknown = message?.trace
+      const { requestId: givenId, ip: givenIp }: Record<string, unknown> =
+        typeof given === "object" && given !== null ? given as Record<string, unknown> : {}
+      const replaced = givenId !== undefined &&
+        (typeof givenId !== "string" || !REQUEST_ID.test(givenId))
+      const requestId = givenId === undefined || replaced ? uuidV7() : givenId as string
+      const ip = givenIp === undefined
+        ? ""
+        : ` ip=${typeof givenIp === "string" && parseIp(givenIp) !== null ? givenIp : "invalid"}`
+      const trace = `requestId=${requestId}${replaced ? " requestIdReplaced=1" : ""}${ip}`
+      // A log sink that throws never changes what a send returns: the mail may already be out.
+      const logSend = (outcome: string, to = "") => {
+        try {
+          log(`[email:smtp] outcome=${outcome} ${trace}${to}`)
+        } catch { /* logging never changes a send */ }
+      }
+
       let parsed: MessageAddresses
       try {
         assertSendableMessage(message)
@@ -229,6 +257,8 @@ export function createSmtpSender(
       } catch (error) {
         // Nothing was sent and nothing will be: a bad recipient list fails the
         // whole message rather than quietly dropping the entry that did not parse.
+        // No `to=`: the recipients did not parse and could inject a log line.
+        logSend("refused")
         return {
           ok: false,
           error: redact(describeError(error), matcher),
@@ -240,17 +270,7 @@ export function createSmtpSender(
 
       const { recipients, replyTo } = parsed
       const envelope = recipients.addresses.map((address) => address.address)
-      // Tracing never stops a mail: a value that could inject a header or a log line is
-      // replaced or masked instead of failing the send.
-      const { requestId: givenId, ip: givenIp } = message.trace ?? {}
-      const replaced = givenId !== undefined && !REQUEST_ID.test(givenId)
-      const requestId = givenId === undefined || replaced ? uuidV7() : givenId
-      const ip = givenIp === undefined
-        ? ""
-        : ` ip=${parseIp(givenIp) === null ? "invalid" : givenIp}`
-      const trace = `requestId=${requestId}${replaced ? " requestIdReplaced=1" : ""}${ip}`
-      const logSend = (outcome: string) =>
-        log(`[email:smtp] outcome=${outcome} ${trace} to=${envelope.join(",")}`)
+      const to = options.logRecipients ? ` to=${envelope.join(",")}` : ""
 
       try {
         const info = await (await resolveTransport()).sendMail(
@@ -262,7 +282,7 @@ export function createSmtpSender(
         // A partial send is a failure. Reporting the accepted subset as success
         // would hide the recipients who never got the mail.
         if (rejected.length > 0) {
-          logSend("rejected")
+          logSend("rejected", to)
           return {
             ok: false,
             accepted,
@@ -276,7 +296,7 @@ export function createSmtpSender(
           }
         }
 
-        logSend("sent")
+        logSend("sent", to)
         return {
           ok: true,
           accepted,
@@ -284,7 +304,7 @@ export function createSmtpSender(
           messageId: info.messageId,
         }
       } catch (error) {
-        logSend("failed")
+        logSend("failed", to)
         return {
           ok: false,
           accepted: [],
