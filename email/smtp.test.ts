@@ -1156,8 +1156,7 @@ Deno.test("sends the caller's request id as X-Request-Id and logs it in one line
     sink.mime,
   )
   assertEquals(lines, [
-    "[email:smtp] outcome=sent requestId=0193f7a2-1b2c-7d3e-8f40-123456789abc ip=192.0.2.7 " +
-    "to=guest@example.com",
+    "[email:smtp] outcome=sent requestId=0193f7a2-1b2c-7d3e-8f40-123456789abc ip=192.0.2.7",
   ])
 })
 
@@ -1171,7 +1170,7 @@ Deno.test("generates a version 7 request id when the caller gives none", async (
     ? (recorded.messages[0].headers as Record<string, string>)["X-Request-Id"]
     : undefined
   assert(id !== undefined && isUuidV7(id), `expected a version 7 UUID, got ${id}`)
-  assertEquals(lines, [`[email:smtp] outcome=sent requestId=${id} to=guest@example.com`])
+  assertEquals(lines, [`[email:smtp] outcome=sent requestId=${id}`])
 })
 
 Deno.test("logs a failed send once with its request id", async () => {
@@ -1183,7 +1182,7 @@ Deno.test("logs a failed send once with its request id", async () => {
 
   await sender.send({ ...MESSAGE, trace: { requestId: "req-1" } })
 
-  assertEquals(lines, ["[email:smtp] outcome=failed requestId=req-1 to=guest@example.com"])
+  assertEquals(lines, ["[email:smtp] outcome=failed requestId=req-1"])
 })
 
 Deno.test("logs a partly refused send as rejected", async () => {
@@ -1195,7 +1194,7 @@ Deno.test("logs a partly refused send as rejected", async () => {
 
   await sender.send({ ...MESSAGE, trace: { requestId: "req-1" } })
 
-  assertEquals(lines, ["[email:smtp] outcome=rejected requestId=req-1 to=guest@example.com"])
+  assertEquals(lines, ["[email:smtp] outcome=rejected requestId=req-1"])
 })
 
 Deno.test("replaces a header-injecting request id with a generated one and sends", async () => {
@@ -1215,7 +1214,7 @@ Deno.test("replaces a header-injecting request id with a generated one and sends
     assert(isUuidV7(id), `expected a version 7 UUID for ${JSON.stringify(requestId)}, got ${id}`)
     assertEquals(
       lines,
-      [`[email:smtp] outcome=sent requestId=${id} requestIdReplaced=1 to=guest@example.com`],
+      [`[email:smtp] outcome=sent requestId=${id} requestIdReplaced=1`],
       JSON.stringify(requestId),
     )
   }
@@ -1229,8 +1228,126 @@ Deno.test("logs ip=invalid for a client ip that is not an IP address and still s
     assert(result.ok, JSON.stringify(ip))
     assertEquals(
       lines,
-      ["[email:smtp] outcome=sent requestId=req-1 ip=invalid to=guest@example.com"],
+      ["[email:smtp] outcome=sent requestId=req-1 ip=invalid"],
       JSON.stringify(ip),
     )
+  }
+})
+
+const throwingLog = (): never => {
+  throw new Error("log sink down")
+}
+
+Deno.test("a throwing log sink does not change a successful send", async () => {
+  const { sender } = makeSender({ log: throwingLog })
+  const { sender: quiet } = makeSender()
+
+  const result = await sender.send(MESSAGE)
+
+  assertEquals(result, await quiet.send(MESSAGE))
+  assert(result.ok, JSON.stringify(result))
+})
+
+Deno.test("a throwing log sink does not turn a transport failure into a rejection", async () => {
+  const { sender } = makeSender({ log: throwingLog }, { fail: new Error("connection refused") })
+  const { sender: quiet } = makeSender({}, { fail: new Error("connection refused") })
+
+  const result = await sender.send(MESSAGE)
+
+  assertEquals(result, await quiet.send(MESSAGE))
+  assertFalse(result.ok)
+})
+
+Deno.test("a throwing log sink does not change a partly refused send", async () => {
+  const info = { accepted: [], rejected: ["guest@example.com"] }
+  const { sender } = makeSender({ log: throwingLog }, { info })
+  const { sender: quiet } = makeSender({}, { info })
+
+  assertEquals(await sender.send(MESSAGE), await quiet.send(MESSAGE))
+})
+
+Deno.test("logs one refused line for a refused message with a valid trace", async () => {
+  const lines: string[] = []
+  const { sender, recorded } = makeSender({ log: (line) => lines.push(line), logRecipients: true })
+
+  const result = await sender.send({
+    ...MESSAGE,
+    to: "not an address",
+    trace: { requestId: "req-1", ip: "192.0.2.7" },
+  })
+
+  assertFalse(result.ok)
+  assertEquals(recorded.messages, [])
+  assertEquals(lines, ["[email:smtp] outcome=refused requestId=req-1 ip=192.0.2.7"])
+})
+
+Deno.test("logs one refused line with a generated id for a refused message without a trace", async () => {
+  const lines: string[] = []
+  const { sender } = makeSender({ log: (line) => lines.push(line) })
+
+  assertFalse((await sender.send({ ...MESSAGE, to: "not an address" })).ok)
+
+  assertEquals(lines.length, 1)
+  assert(
+    /^\[email:smtp\] outcome=refused requestId=[0-9a-f-]{36}$/.test(lines[0]),
+    lines[0],
+  )
+})
+
+Deno.test("logs one refused line for a refused message with a malformed trace", async () => {
+  const cases: [unknown, RegExp][] = [
+    [
+      { requestId: 42 },
+      /^\[email:smtp\] outcome=refused requestId=[0-9a-f-]{36} requestIdReplaced=1$/,
+    ],
+    [{ requestId: "req-1", ip: 7 }, /^\[email:smtp\] outcome=refused requestId=req-1 ip=invalid$/],
+    ["x", /^\[email:smtp\] outcome=refused requestId=[0-9a-f-]{36}$/],
+    [null, /^\[email:smtp\] outcome=refused requestId=[0-9a-f-]{36}$/],
+  ]
+  for (const [trace, expected] of cases) {
+    const lines: string[] = []
+    const { sender } = makeSender({ log: (line) => lines.push(line) })
+    const result = await sender.send(
+      { ...MESSAGE, to: "not an address", trace } as unknown as EmailMessage,
+    )
+    assertFalse(result.ok, JSON.stringify(trace))
+    assertEquals(lines.length, 1, JSON.stringify(trace))
+    assert(expected.test(lines[0]), `${JSON.stringify(trace)}: ${lines[0]}`)
+  }
+})
+
+Deno.test("a throwing log sink does not change a refused message's result", async () => {
+  const { sender } = makeSender({ log: throwingLog })
+  const { sender: quiet } = makeSender()
+  const message = { ...MESSAGE, to: "not an address" }
+
+  assertEquals(await sender.send(message), await quiet.send(message))
+})
+
+Deno.test("logs the envelope recipients only with logRecipients: true", async () => {
+  for (const logRecipients of [undefined, true]) {
+    const lines: string[] = []
+    const { sender } = makeSender({ log: (line) => lines.push(line), logRecipients })
+    await sender.send({ ...MESSAGE, trace: { requestId: "req-1" } })
+    assertEquals(
+      lines,
+      [`[email:smtp] outcome=sent requestId=req-1${logRecipients ? " to=guest@example.com" : ""}`],
+    )
+  }
+})
+
+Deno.test("logs the recipients of a failed and a rejected send with logRecipients: true", async () => {
+  const behaviours: [string, StubBehaviour][] = [
+    ["failed", { fail: new Error("connection refused") }],
+    ["rejected", { info: { accepted: [], rejected: ["guest@example.com"] } }],
+  ]
+  for (const [outcome, behaviour] of behaviours) {
+    const lines: string[] = []
+    const { sender } = makeSender(
+      { log: (line) => lines.push(line), logRecipients: true },
+      behaviour,
+    )
+    await sender.send({ ...MESSAGE, trace: { requestId: "req-1" } })
+    assertEquals(lines, [`[email:smtp] outcome=${outcome} requestId=req-1 to=guest@example.com`])
   }
 })
