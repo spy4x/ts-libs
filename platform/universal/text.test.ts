@@ -4,6 +4,7 @@ import { expect } from "@std/expect"
 import {
   asciiSlug,
   convertToKebabCase,
+  countWords,
   filterRows,
   fold,
   hasUnsafeTextCharacters,
@@ -289,6 +290,35 @@ describe("asciiSlug", () => {
     // under load, so on this text it takes about a minute.
     expect(performance.now() - started).toBeLessThan(10_000)
     expect(slug).toBe(Array(120_000).fill("a").join("-"))
+  })
+})
+
+describe("countWords", () => {
+  it("counts nothing in an empty text", () => {
+    expect(countWords("")).toEqual({ words: 0, cjkCharacters: 0 })
+  })
+
+  it("counts runs of non-whitespace as words in English", () => {
+    expect(countWords("one two  three\n")).toEqual({ words: 3, cjkCharacters: 0 })
+  })
+
+  it("counts every Chinese character alone", () => {
+    expect(countWords("中文的句子在词语之间不加空格。")).toEqual({ words: 0, cjkCharacters: 15 })
+  })
+
+  it("counts every Japanese character alone", () => {
+    expect(countWords("日本語の文章は単語の間に空白を入れない。")).toEqual({
+      words: 0,
+      cjkCharacters: 20,
+    })
+  })
+
+  it("counts spaced words and CJK characters separately in a mixed text", () => {
+    expect(countWords("Deno 2 は速い。")).toEqual({ words: 2, cjkCharacters: 4 })
+  })
+
+  it("counts Korean by its spaced words", () => {
+    expect(countWords("안녕하세요 세계")).toEqual({ words: 2, cjkCharacters: 0 })
   })
 })
 

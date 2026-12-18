@@ -223,6 +223,23 @@ export function asciiSlug(text: string, maxLength?: number): string {
 }
 
 /**
+ * Counts the words and the Chinese or Japanese characters of `text`.
+ *
+ * `cjkCharacters` is the number of Han, Hiragana and Katakana characters, with the marks and
+ * punctuation they share (`、`, `。`, `ー`, `「`, `」`). `words` is the number of runs of
+ * non-whitespace left once those characters are taken out.
+ *
+ * Chinese and Japanese put no spaces between words, so each of their characters is counted alone,
+ * in `cjkCharacters`. Korean is spaced, so it counts by words. `readingMinutes` uses this count.
+ */
+export function countWords(text: string): { words: number; cjkCharacters: number } {
+  return {
+    words: text.replace(CJK_CHARACTER, " ").match(/\S+/g)?.length ?? 0,
+    cjkCharacters: text.match(CJK_CHARACTER)?.length ?? 0,
+  }
+}
+
+/**
  * Whole minutes a reader needs for `text`, at least 1.
  *
  * Words are runs of non-whitespace, so Markdown syntax (`##`, `-`, a link's address) counts the
@@ -241,8 +258,7 @@ export function readingMinutes(text: string, wordsPerMinute = 230): number {
   if (!Number.isFinite(wordsPerMinute) || wordsPerMinute <= 0) {
     throw new Error(`wordsPerMinute must be a positive number, received: ${wordsPerMinute}`)
   }
-  const characters = text.match(CJK_CHARACTER)?.length ?? 0
-  const words = text.replace(CJK_CHARACTER, " ").match(/\S+/g)?.length ?? 0
+  const { words, cjkCharacters: characters } = countWords(text)
   const charactersPer230Words = KANA.test(text)
     ? JAPANESE_CHARACTERS_PER_230_WORDS
     : CHINESE_CHARACTERS_PER_230_WORDS
