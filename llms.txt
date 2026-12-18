@@ -263,6 +263,7 @@ renderLetter	function	@spy4x/email/letter	Wrap the blocks in the letter layout a
 @spy4x/email/message	module	@spy4x/email/message	The message shape a transport sends, plus the pieces of rendering that are library concerns rather than app concerns.
 EmailAttachment	interface	@spy4x/email/message	One attachment: text content plus the metadata the MIME part needs.
 EmailMessage	interface	@spy4x/email/message	Everything one send needs.
+EmailTrace	interface	@spy4x/email/message	The request behind one send.
 ListUnsubscribe	interface	@spy4x/email/message	The `List-Unsubscribe` targets of one message.
 assertSendableMessage	function	@spy4x/email/message	Validate a message before any transport sees it.
 frameInstantLong	function	@spy4x/email/message	Render an instant as the recipient's own clock reads it, with the zone spelled out: `"Friday, 28 August 2026 at 04:00 (America/New_York)"`.
@@ -565,6 +566,16 @@ TelegramWebhookOptions	interface	@spy4x/integrations/telegram	Options of createT
 createTelegramWebhookHandler	function	@spy4x/integrations/telegram	Builds a webhook endpoint: `(request) => response`, for any server that speaks `Request`.
 parseTelegramUpdate	function	@spy4x/integrations/telegram	Checks an untrusted value against TelegramUpdate.
 pollTelegramUpdates	function	@spy4x/integrations/telegram	Long polling for development, where Telegram cannot reach a webhook.
+@spy4x/integrations/transcribe	module	@spy4x/integrations/transcribe	A speech-to-text client for any OpenAI-compatible provider: Groq, OpenAI, or any other server that speaks `POST /audio/transcriptions`.
+TRANSCRIPTION_PRESETS	constant	@spy4x/integrations/transcribe	The OpenAI-compatible transcription endpoints of Groq and OpenAI.
+TranscribeRequest	interface	@spy4x/integrations/transcribe	Options for transcribe.
+TranscribeResult	type	@spy4x/integrations/transcribe	Outcome of transcribe.
+TranscriptionClient	interface	@spy4x/integrations/transcribe	A configured client.
+TranscriptionEndpoint	interface	@spy4x/integrations/transcribe	Where a provider's OpenAI-compatible API lives.
+TranscriptionError	interface	@spy4x/integrations/transcribe	A failed call.
+TranscriptionErrorCode	type	@spy4x/integrations/transcribe	Why a call failed.
+createTranscriptionClient	function	@spy4x/integrations/transcribe	Builds a client.
+transcribe	function	@spy4x/integrations/transcribe	Turns a short audio clip into text.
 @spy4x/integrations/umami	module	@spy4x/integrations/umami	A small client for a self-hosted Umami (v3): short links, a reachability check, sending a custom event, reads of a website's numbers (totals, breakdowns, series and event properties), and its saved goals and funnels kept as code.
 UMAMI_EVENT_NAME_MAX	constant	@spy4x/integrations/umami	The longest event name Umami stores: 50 characters.
 UMAMI_FILTER_NAMES	constant	@spy4x/integrations/umami	The filters Umami's website reports take.
@@ -959,9 +970,9 @@ requestInfoFromContext	function	@spy4x/platform/request-info	Build a RequestInfo
 ReadJsonOptions	interface	@spy4x/platform/server/atomic-json	Options of readJsonFile.
 ReadJsonResult	type	@spy4x/platform/server/atomic-json	Result of reading a JSON document.
 TempPathOptions	interface	@spy4x/platform/server/atomic-json	Where a temporary file should live, given the document it will replace.
-atomicWriteJson	function	@spy4x/platform/server/atomic-json	Serialise `value` and replace `path` with it atomically.
+atomicWriteJson	function	@spy4x/platform/server/atomic-json	Serialise `value` and replace `path` with it atomically: `atomicWriteJson(fs, { path, value, pid, sequence, space?, write?
 readJsonFile	function	@spy4x/platform/server/atomic-json	Read and parse a JSON document.
-tempPathFor	function	@spy4x/platform/server/atomic-json	Build the temp path for an atomic write: `<path>.<pid>.<sequence>.tmp`.
+tempPathFor	function	@spy4x/platform/server/atomic-json	Build the temp path for an atomic write: `<path>.<pid>.<sequence>.<uuid>.tmp`, with a new version 7 UUID on every call.
 @spy4x/platform/server/deno-fs	module	@spy4x/platform/server/deno-fs	denoFileSystem, the `Deno`-backed implementation of `FileSystemPort`.
 denoByteReader	function	@spy4x/platform/server/deno-fs	ByteReader over one file, read in chunks so a large file never lands in memory at once.
 denoFileSystem	constant	@spy4x/platform/server/deno-fs	FileSystemPort backed by Deno's filesystem APIs.
@@ -1195,9 +1206,9 @@ pseudoLocalize	function	@spy4x/platform/universal/i18n	The `en-XA` pseudo-langua
 stampLocks	function	@spy4x/platform/universal/i18n	The new lock text of every language: one `key<TAB>hash` line per key the language translates, sorted by key, where the hash is a SHA-256 prefix of the English message.
 textDirection	function	@spy4x/platform/universal/i18n	`rtl` for a language written right to left (Arabic, Hebrew, Thaana, Syriac, N'Ko or Adlam script), `ltr` for any other, including a tag `Intl` cannot parse.
 @spy4x/platform/universal/ical-tasks-view	module	@spy4x/platform/universal/ical-tasks-view	Deprecated: Import from `@spy4x/tasks/view`. What a task list shows: the orders it can be sorted in, the subtask tree, search over title, notes and tags, and the Today and Upcoming views.
-@spy4x/platform/universal/image-size	module	@spy4x/platform/universal/image-size	Read a picture's width and height (image dimensions) in pixels from its WebP or PNG header bytes.
+@spy4x/platform/universal/image-size	module	@spy4x/platform/universal/image-size	Read a picture's width and height (image dimensions) in pixels from its WebP, PNG or SVG bytes.
 ImageSize	interface	@spy4x/platform/universal/image-size	The width and height of an image in pixels.
-imageSize	function	@spy4x/platform/universal/image-size	Read a picture's width and height in pixels from its header bytes, or `undefined` when the format is not recognised (WebP `VP8 `/`VP8L`/`VP8X` or PNG) or the header is truncated or malformed.
+imageSize	function	@spy4x/platform/universal/image-size	Read a picture's width and height in pixels from its bytes, or `undefined` when the format is not recognised (WebP `VP8 `/`VP8L`/`VP8X`, PNG or SVG) or the data is truncated or malformed.
 @spy4x/platform/universal/is-record	module	@spy4x/platform/universal/is-record	A type guard for a value of unknown shape read from JSON, such as an API answer.
 isRecord	function	@spy4x/platform/universal/is-record	True for a plain keyed object: not `null`, not an array.
 @spy4x/platform/universal/key-value-store	module	@spy4x/platform/universal/key-value-store	The `KeyValueStore` port, on a subpath of its own so a consumer can import it without the bare `@spy4x/platform` specifier, which also pulls in `@spy4x/validation`.
@@ -1342,6 +1353,8 @@ mean	function	@spy4x/platform/universal/statistics	Arithmetic mean; `undefined` 
 median	function	@spy4x/platform/universal/statistics	Median of `values`; `undefined` for an empty list.
 quantileSorted	function	@spy4x/platform/universal/statistics	The `p`-th quantile (0 to 1) of an ascending-sorted list, by linear interpolation between the two nearest ranks (the default of NumPy and R).
 seededRandom	function	@spy4x/platform/universal/statistics	A seeded random number generator returning floats in [0, 1): mulberry32.
+@spy4x/platform/universal/svg-safety	module	@spy4x/platform/universal/svg-safety	Check SVG text for script and outside references before a site serves it from its own origin.
+unsafeSvgRule	function	@spy4x/platform/universal/svg-safety	The name of the first rule `svg` breaks (`"no <script"`, `"no href that does not start with #"`, …), or `undefined` when the text holds no script and no outside reference.
 @spy4x/platform/universal/text	module	@spy4x/platform/universal/text	Small, dependency-free text helpers: accent and case folding (`fold`), a list filter (`searchWords`, `search`, `filterRows`), a naive English pluraliser (`pluralize`), a kebab-case converter (`convertToKebabCase`), URL slugs (`slugify`, `asciiSlug`), edit distance and a normalised similarity score (`levenshtein`, `similarity`), a forgiving ranked search over labels and aliases that allows any word order, prefixes, one typo, the wrong keyboard layout and Cyrillic or Latin spelling (`searchEntries`, `matchEntry`) that also says which label characters matched and how the query was read, its two building blocks on their own, the wrong-layout swap (`swapLayout`) and Cyrillic spelled in Latin letters (`cyrillicToLatin`), a UTF-8 byte-length count (`utf8ByteLength`), a name's initials in any script (`initials`), a check for control and invisible characters in typed text (`hasUnsafeTextCharacters`), and a check for the characters no database text column can store (`hasUnstorableTextCharacters`).
 EntryMatch	interface	@spy4x/platform/universal/text	How well a query matched one entry.
 LabelPart	interface	@spy4x/platform/universal/text	One run of a label in EntryMatch.labelParts.
@@ -1583,7 +1596,7 @@ OutboxLock	type	@spy4x/realtime/outbox	Runs `work` while no other caller holds t
 OutboxPorts	interface	@spy4x/realtime/outbox	What the outbox needs from the outside.
 OutboxStore	interface	@spy4x/realtime/outbox	Where the queue is kept.
 Outcome	type	@spy4x/realtime/outbox	How a change ended for the person who made it.
-SendFailure	type	@spy4x/realtime/outbox	How the outbox reads a failed send: - `unreachable`: the outcome is unknown or the server was busy; keep the entry and stop; - `version`: the write was based on a version the server has moved past; - `not-found`: the entity does not exist on the server; - `already-exists`: a create hit an id that is taken; - `rejected`: the server refused it for good; `message` says why.
+SendFailure	type	@spy4x/realtime/outbox	How the outbox reads a failed send: - `unreachable`: the outcome is unknown or the server was busy; keep the entry and stop.
 createMemoryOutboxStore	function	@spy4x/realtime/outbox	A store in memory, with the behaviour of the IndexedDB one that the queue relies on.
 createOutbox	function	@spy4x/realtime/outbox	The queue: see the module documentation for the rules it keeps.
 createPromiseLock	function	@spy4x/realtime/outbox	A lock for one tab: runs the work one piece at a time, in the order asked.
@@ -2051,6 +2064,7 @@ RateLimitRedisStore	interface	@spy4x/server/kv	The part of RedisKvStore the adap
 RedisKvStore	class	@spy4x/server/kv	A key-value store scoped to one Redis connection and one key prefix.
 RedisKvStoreAuthError	class	@spy4x/server/kv	Thrown by RedisKvStore.connect when the server refuses the credentials or demands ones that were not given.
 RedisKvStoreClosedError	class	@spy4x/server/kv	Thrown by every method once RedisKvStore.close has been called.
+RedisKvStoreConnectOptions	interface	@spy4x/server/kv	What RedisKvStore.connect takes: the server, the key prefix and credentials.
 RedisKvStoreConnectionError	class	@spy4x/server/kv	Thrown when a call cannot get its command answered over a live connection: a fresh connection could not be opened in place of a dead one (Redis is still unreachable, or still refuses `PING`), the one resend after a reconnect failed too, or Redis did not answer within the store's fixed command bound.
 createRedisRateLimitStore	function	@spy4x/server/kv	Build an atomic `RateLimitStore` over a `RedisKvStore` (the caller keeps ownership and closes it).
 redisRateLimitKv	function	@spy4x/server/kv	Turn a Redis store into the `RateLimitKv` port that `createKvStore` from `@spy4x/platform/rate-limit/kv` takes.
