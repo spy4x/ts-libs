@@ -1281,7 +1281,7 @@ Deno.test("logs one refused line for a refused message with a valid trace", asyn
   assertEquals(lines, ["[email:smtp] outcome=refused requestId=req-1 ip=192.0.2.7"])
 })
 
-Deno.test("logs one refused line with a generated id for a refused message without a trace", async () => {
+Deno.test("logs a refused line with a generated id when the message has no trace", async () => {
   const lines: string[] = []
   const { sender } = makeSender({ log: (line) => lines.push(line) })
 
@@ -1336,7 +1336,7 @@ Deno.test("logs the envelope recipients only with logRecipients: true", async ()
   }
 })
 
-Deno.test("logs the recipients of a failed and a rejected send with logRecipients: true", async () => {
+Deno.test("logs recipients of failed and rejected sends with logRecipients: true", async () => {
   const behaviours: [string, StubBehaviour][] = [
     ["failed", { fail: new Error("connection refused") }],
     ["rejected", { info: { accepted: [], rejected: ["guest@example.com"] } }],
