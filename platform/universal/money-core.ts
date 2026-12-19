@@ -28,9 +28,10 @@
  * exactly where `Intl` itself would place one for that locale, rather than deleting every
  * occurrence of the mark wherever it stands. Deleting unconditionally is the bug this module used
  * to have — `"12.50"` typed in a German field, where `.` is the *grouping* mark and `,` is the
- * decimal mark, silently became `€1,250.00` instead of being refused, because the `.` was stripped
- * as if it were always a thousands separator. See {@link groupedDigits} and the "Accept ungrouped,
- * or grouped exactly as Intl would" branch below.
+ * decimal mark, silently became `€1,250.00`, because the `.` was stripped as if it were always a
+ * thousands separator. It is now refused as grouping, then read as the decimal mark when it is the
+ * only `.` and the text has no decimal mark of the locale (`€12.50`). See {@link groupedDigits} and
+ * the "Accept ungrouped, or grouped exactly as Intl would" branch below.
  *
  * This module imports no arktype, so a browser bundle that formats or parses money stays small.
  * `@spy4x/platform/universal/money` re-exports all of it and adds the `currencyCode` schema.
@@ -376,8 +377,10 @@ function groupedDigits(magnitude: bigint, locale: string): string {
  * Reads `locale`'s own group, decimal and minus marks from `Intl.NumberFormat(...).formatToParts`
  * rather than assuming ASCII, and maps `locale`'s own digit glyphs to `0`–`9` the same way — see
  * the module doc. A grouping mark is accepted only where `Intl` itself would place one for the
- * digits typed (or not at all): `"12.50"` typed in `de`, where `.` is the grouping mark, is refused
- * rather than read as €1,250.00.
+ * digits typed (or not at all): `"12.50"` typed in `de`, where `.` is the grouping mark, is never
+ * read as €1,250.00. When the text is refused as `invalid-characters`, has no decimal mark of
+ * `locale` and holds exactly one `.`, that `.` is read as the decimal mark instead: `"12.50"` in
+ * `de` is `ok(1250)`, while `"1.299"` stays a valid German grouping, `ok(129900)`.
  *
  * Too many fraction digits for the currency (`"1.005"` for `USD`, which has two) is refused, not
  * rounded to `100` the way `Math.round(1.005 * 100)` would silently give `100.49999999999999` →
@@ -389,6 +392,21 @@ export function parseMoney(
   currency: string,
   locale = "en",
   options: MoneyOptions = {},
+): Result<number, ParseMoneyError> {
+  const result = parseTypedMoney(text, currency, locale, options)
+  if (result.ok || result.error.type !== "invalid-characters") return result
+  // A dot the locale cannot group with, in a locale that writes decimals otherwise (`"129.90"` in
+  // `de` or `ru`), is the decimal mark. The retried text has no dot left, so this runs once.
+  const { decimal } = localeMarks(locale)
+  if (decimal === "." || text.includes(decimal) || text.split(".").length !== 2) return result
+  return parseTypedMoney(text.replace(".", decimal), currency, locale, options)
+}
+
+function parseTypedMoney(
+  text: string,
+  currency: string,
+  locale: string,
+  options: MoneyOptions,
 ): Result<number, ParseMoneyError> {
   // Checked before the text, so a blank code is a programming error even for blank text.
   checkedCurrency(currency)
