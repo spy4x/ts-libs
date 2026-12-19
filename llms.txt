@@ -1,9 +1,9 @@
-# ts-libs 1.148.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.149.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.148.0 after the package>, e.g. jsr:@spy4x/net@1.148.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.149.0 after the package>, e.g. jsr:@spy4x/net@1.149.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -1365,6 +1365,7 @@ SearchMatchKind	type	@spy4x/platform/universal/text	How a query matched an entry
 UnsafeTextOptions	interface	@spy4x/platform/universal/text	Options of hasUnsafeTextCharacters.
 asciiSlug	function	@spy4x/platform/universal/text	A slug of only `a-z`, digits and single dashes, for an address that refuses other scripts.
 convertToKebabCase	function	@spy4x/platform/universal/text	Convert a free-form identifier to kebab-case.
+countWords	function	@spy4x/platform/universal/text	Counts the words and the Chinese or Japanese characters of `text`.
 cyrillicToLatin	function	@spy4x/platform/universal/text	Folded text with each Russian, Ukrainian and Belarusian letter spelled in Latin letters: `ж` becomes `zh`, `щ` becomes `shch`, and `ь` and `ъ` disappear.
 filterRows	function	@spy4x/platform/universal/text	Keep the rows that every word of the query matches.
 fold	function	@spy4x/platform/universal/text	Fold text for matching: accents removed and lower-cased.
