@@ -208,13 +208,41 @@ describe("parseMoney", () => {
     expect(parseMoney(".5", "USD")).toEqual({ ok: true, value: 50 })
   })
 
-  it("refuses a grouping mark typed where Intl would not place one, instead of stripping it", () => {
-    // "12.50" in German reads "." as the grouping mark, not a decimal point — stripping it
-    // unconditionally used to turn this into €1,250.00 with no error.
-    expect(parseMoney("12.50", "EUR", "de")).toEqual({
+  it("reads a single dot as the decimal mark where it cannot be the locale's grouping mark", () => {
+    // "12.50" in German is not a valid grouping, so it is €12.50, never €1,250.00.
+    const ok = (text: string, locale: string, value: number, currency = "EUR") =>
+      expect(parseMoney(text, currency, locale)).toEqual({ ok: true, value })
+    const invalid = { ok: false, error: { type: "invalid-characters" } }
+    ok("129.90", "de", 12990)
+    ok("129.9", "de", 12990)
+    ok("-129.90", "de", -12990)
+    ok(".5", "de", 50)
+    ok("12.50", "de", 1250)
+    ok("129.90", "ru", 12990)
+    ok("1 299.90", "ru", 129990)
+    ok("1\u00A0299.90", "ru", 129990)
+    ok("129.90", "en", 12990)
+    expect(parseMoney("1.2.3", "EUR", "de")).toEqual(invalid)
+    expect(parseMoney("1,2.3", "EUR", "de")).toEqual(invalid)
+    expect(parseMoney("1.299.90", "EUR", "de")).toEqual(invalid)
+    expect(parseMoney("1.2.3", "EUR", "ru")).toEqual(invalid)
+    expect(parseMoney("1.299", "EUR", "ru")).toEqual({
       ok: false,
-      error: { type: "invalid-characters" },
+      error: { type: "too-many-decimals", maxDecimals: 2 },
     })
+    expect(parseMoney("12.5", "JPY", "ru")).toEqual({
+      ok: false,
+      error: { type: "too-many-decimals", maxDecimals: 0 },
+    })
+  })
+
+  it("keeps a valid German grouping as grouping", () => {
+    expect(parseMoney("1.299", "EUR", "de")).toEqual({ ok: true, value: 129900 })
+    expect(parseMoney("12.345.678", "EUR", "de")).toEqual({ ok: true, value: 1234567800 })
+    expect(parseMoney("1.299,90", "EUR", "de")).toEqual({ ok: true, value: 129990 })
+  })
+
+  it("refuses a comma typed where en would not place one, instead of stripping it", () => {
     expect(parseMoney("12,50", "EUR", "en")).toEqual({
       ok: false,
       error: { type: "invalid-characters" },
