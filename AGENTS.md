@@ -122,11 +122,12 @@ and lines that are not exports start with `#`.
 Only `deno task release:bump` writes `llms.txt`, in the release PR; never edit it by hand. Any
 other PR leaves it as it is, so `main` lists the exports of the last release, which is what
 consumers can install. A PR that changed it before this rule restores it with
-`git checkout origin/main -- llms.txt`. Only `release:bump` writes `infra/postgres-schemas.json`
-too, the SQL of every `*_POSTGRES_*` export as of the last release. `deno task llms:check`, part of
-`check`, builds the file in memory and fails on an empty or name-only summary, or when a known
-search (`SEARCHES` in `infra/scripts/llms.ts`) misses its module line; fix that in the module doc's
-first sentence.
+`git checkout origin/main -- llms.txt`. `deno task llms:check`, part of `check`, builds the file in
+memory and fails on an empty or name-only summary, or when a known search (`SEARCHES` in
+`infra/scripts/llms.ts`) misses its module line; fix that in the module doc's first sentence.
+
+Only `release:bump` writes `infra/postgres-schemas.json` too: the SQL of every `*_POSTGRES_*`
+export as of the last release, which `schemas:check` compares the code with.
 
 ## Checks
 
