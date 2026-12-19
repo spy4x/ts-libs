@@ -1,8 +1,11 @@
 /**
  * Sets one new version in every workspace member's `deno.json` and regenerates `llms.txt` at that
  * version, the first step of a release (`AGENTS.md`, "Releasing"). The release PR is the only one
- * that rewrites `llms.txt`. It writes nothing when a config refuses the version or `llms.txt`
- * cannot be built. The background lead runs it from `.ringmaster/release.json`.
+ * that rewrites `llms.txt`, `infra/postgres-schemas.json` (the SQL of every `*_POSTGRES_*` export
+ * as released) and `CHANGELOG.md` (`## Unreleased` becomes the version). It writes nothing when a
+ * config refuses the version, a changed schema export has no upgrade note under `## Unreleased`
+ * (`postgres-schemas.ts`), or `llms.txt` cannot be built. The background lead runs it from
+ * `.ringmaster/release.json`.
  *
  * ```bash
  * deno task release:bump 1.131.0
@@ -12,6 +15,15 @@
  */
 import { workspaceDirs } from "./contract.ts"
 import { buildLlms } from "./llms.ts"
+import {
+  assertNotes,
+  discoverSchemas,
+  parseSnapshot,
+  releaseChangelog,
+  snapshotText,
+} from "./postgres-schemas.ts"
+
+const SNAPSHOT = "infra/postgres-schemas.json"
 
 /** A plain `X.Y.Z` version: no prefix, pre-release or build part, no leading zeros. */
 const PLAIN_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -99,26 +111,47 @@ export function planBumps(version: string, configs: Map<string, string>): Map<st
   return planned
 }
 
-/** Everything a release bump writes: each member's new config text and the new `llms.txt`. */
+/**
+ * Everything a release bump writes: each member's new config text, the new `llms.txt`, the new
+ * `infra/postgres-schemas.json` and the new `CHANGELOG.md`.
+ */
 export interface ReleasePlan {
   configs: Map<string, string>
   llms: string
+  snapshot: string
+  changelog: string
+}
+
+/** The schema state a release is checked against, see `postgres-schemas.ts`. */
+export interface SchemaState {
+  current: Map<string, string>
+  snapshot: Map<string, string>
+  changelog: string
 }
 
 /**
  * Plans a release bump without writing anything: first the new configs, which refuses a bad
- * version before the slow render, then `llms.txt` rendered at the new version.
+ * version before the slow render, then the upgrade notes, then `llms.txt` rendered at the new
+ * version.
  *
  * @param render Builds the text of `llms.txt` for a version (`buildLlms`).
- * @throws When `planBumps` refuses the version or the render fails; then there is no plan to write.
+ * @throws When `planBumps` refuses the version, a changed `*_POSTGRES_*` export has no upgrade
+ *   note, or the render fails; then there is no plan to write.
  */
 export async function planRelease(
   version: string,
   configs: Map<string, string>,
   render: (version: string) => Promise<string>,
+  { current, snapshot, changelog }: SchemaState,
 ): Promise<ReleasePlan> {
   const planned = planBumps(version, configs)
-  return { configs: planned, llms: await render(version) }
+  assertNotes(current, snapshot, changelog)
+  return {
+    configs: planned,
+    llms: await render(version),
+    snapshot: snapshotText(current),
+    changelog: releaseChangelog(changelog, version),
+  }
 }
 
 if (import.meta.main) {
@@ -135,7 +168,11 @@ if (import.meta.main) {
   }
   let plan: ReleasePlan
   try {
-    plan = await planRelease(version, configs, buildLlms)
+    plan = await planRelease(version, configs, buildLlms, {
+      current: await discoverSchemas(root),
+      snapshot: parseSnapshot(await Deno.readTextFile(new URL(SNAPSHOT, root))),
+      changelog: await Deno.readTextFile(new URL("CHANGELOG.md", root)),
+    })
   } catch (error) {
     console.error(`Version bump refused: ${(error as Error).message}`)
     Deno.exit(1)
@@ -144,5 +181,10 @@ if (import.meta.main) {
     await Deno.writeTextFile(new URL(`${dir}/deno.json`, root), text)
   }
   await Deno.writeTextFile(new URL("llms.txt", root), plan.llms)
-  console.log(`Set ${version} in all ${plan.configs.size} packages and regenerated llms.txt.`)
+  await Deno.writeTextFile(new URL(SNAPSHOT, root), plan.snapshot)
+  await Deno.writeTextFile(new URL("CHANGELOG.md", root), plan.changelog)
+  console.log(
+    `Set ${version} in all ${plan.configs.size} packages and regenerated llms.txt, ` +
+      `${SNAPSHOT} and CHANGELOG.md.`,
+  )
 }

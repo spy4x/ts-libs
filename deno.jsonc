@@ -25,8 +25,8 @@
   ],
   "tasks": {
     // Runs `fmt:check`, `lint`, `lines:check`, `ts:check`, `doc:examples`, `doc:lint`,
-    // `llms:check`, `test`, `test:bundle` and `test:heavy` in parallel and prints only a line per
-    // task, plus the output of a task that failed. See `infra/scripts/check.ts`.
+    // `llms:check`, `schemas:check`, `test`, `test:bundle` and `test:heavy` in parallel and prints
+    // only a line per task, plus the output of a task that failed. See `infra/scripts/check.ts`.
     //
     // `check`, `test:integration`, `test:runtimes`, `test:vips` and `demo-video` run through
     // `infra/scripts/heavy.sh`, which takes a slot of the machine-wide limiter in the owner's
@@ -156,8 +156,14 @@
     // Fails when a workspace member does not exist on JSR yet, with the link to create it (#914).
     // CI runs it on every PR and tag, so a new package fails its own PR, not the tag build.
     "jsr:exists": "deno run --allow-read --allow-net=jsr.io infra/scripts/jsr-packages.ts exists",
-    // `release:bump <X.Y.Z>`: sets that version in every member's `deno.json` and regenerates
-    // `llms.txt` at it, or changes nothing and fails. The background lead runs it from
+    // Fails when a `*_POSTGRES_*` SQL export changed since the last release
+    // (`infra/postgres-schemas.json`) and `CHANGELOG.md` has no "Upgrade" line naming it under
+    // `## Unreleased` (#1432). Only `release:bump` writes the snapshot. See
+    // `infra/scripts/postgres-schemas.ts`.
+    "schemas:check": "deno run --allow-read infra/scripts/postgres-schemas.ts",
+    // `release:bump <X.Y.Z>`: sets that version in every member's `deno.json`, regenerates
+    // `llms.txt` and `infra/postgres-schemas.json` at it and renames `## Unreleased` in
+    // `CHANGELOG.md`, or changes nothing and fails. The background lead runs it from
     // `.ringmaster/release.json`.
     "release:bump": "deno run --allow-read --allow-write --allow-run=deno infra/scripts/release-bump.ts",
     // `jsr:published <version>`: after a tag build's `publish` step, polls JSR for up to five
