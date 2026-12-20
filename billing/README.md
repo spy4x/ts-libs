@@ -111,9 +111,13 @@ if (parsed.ok && parsed.event?.type === BillingEventType.PurchaseCompleted) {
 
 `PurchaseCompleted` comes from `checkout.session.completed` once the session is paid, or from
 `checkout.session.async_payment_succeeded` when a delayed payment method, such as a bank debit,
-pays later. Subscribe the webhook endpoint to both. A subscription checkout, a session still
-unpaid and a session `createPurchaseCheckout` did not start, such as a Payment Link's, parse to
-`null`.
+pays later. Subscribe the webhook endpoint to both. Subscription checkouts and unpaid sessions
+parse to `null`.
+
+`createPurchaseCheckout` sets `spy4x_product_id` and `spy4x_quantity` in session metadata. A paid
+payment session without `spy4x_product_id` parses to `null`, even if a Payment Link sets
+`product_id` and `quantity`. With `spy4x_product_id` present, an invalid product ID or a missing
+or invalid `spy4x_quantity` returns `malformed_payload`.
 
 ## Managed Payments
 

@@ -2452,8 +2452,8 @@ describe("createPurchaseCheckout", () => {
       ["customer_creation", "always"],
       ["client_reference_id", "acct_42"],
       ["payment_intent_data[metadata][reference]", "acct_42"],
-      ["metadata[product_id]", "credits"],
-      ["metadata[quantity]", "3"],
+      ["metadata[spy4x_product_id]", "credits"],
+      ["metadata[spy4x_quantity]", "3"],
       ["allow_promotion_codes", "true"],
     ])
   })
@@ -2472,8 +2472,8 @@ describe("createPurchaseCheckout", () => {
       ["success_url", "https://app.example.com/ok"],
       ["cancel_url", "https://app.example.com/no"],
       ["customer", "cus_1"],
-      ["metadata[product_id]", "lifetime"],
-      ["metadata[quantity]", "1"],
+      ["metadata[spy4x_product_id]", "lifetime"],
+      ["metadata[spy4x_quantity]", "1"],
     ])
   })
 
@@ -2657,9 +2657,15 @@ describe("parseEvent: one-time purchases", () => {
     expect(await billing().parseEvent(body, headers)).toEqual({ ok: true, event: null })
   })
 
-  it("parses a paid session without product metadata to null", async () => {
-    // A session this adapter did not start, such as a Payment Link's.
-    for (const metadata of [{}, null]) {
+  it("ignores paid sessions without spy4x_product_id even with product_id", async () => {
+    const cases = [
+      undefined,
+      null,
+      {},
+      { product_id: "lifetime" },
+      { product_id: "lifetime", quantity: "1" },
+    ]
+    for (const metadata of cases) {
       const result = await parse("checkout.session.completed", (object) => {
         object.metadata = metadata
       })
@@ -2670,21 +2676,39 @@ describe("parseEvent: one-time purchases", () => {
   it("reports the product ID from metadata even when it is no longer configured", async () => {
     const event = parsedEvent(
       await parse("checkout.session.completed", (object) => {
-        object.metadata = { product_id: "retired", quantity: "1" }
+        object.metadata = { spy4x_product_id: "retired", spy4x_quantity: "1" }
       }),
     )
     expect(event?.type === BillingEventType.PurchaseCompleted && event.purchase.productId)
       .toBe("retired")
   })
 
+  it("accepts a 200-character product ID and the largest safe quantity", async () => {
+    const productId = "x".repeat(200)
+    const quantity = Number.MAX_SAFE_INTEGER
+    const event = parsedEvent(
+      await parse("checkout.session.completed", (object) => {
+        object.metadata = { spy4x_product_id: productId, spy4x_quantity: String(quantity) }
+      }),
+    )
+    expect(event?.type === BillingEventType.PurchaseCompleted && event.purchase)
+      .toMatchObject({ productId, quantity })
+  })
+
   it("refuses a purchase with bad metadata or a missing field as malformed", async () => {
     const edits: Record<string, (object: Record<string, unknown>) => void> = {
-      "quantity 0": (object) => object.metadata = { product_id: "lifetime", quantity: "0" },
-      "quantity 1.5": (object) => object.metadata = { product_id: "lifetime", quantity: "1.5" },
-      "quantity missing": (object) => object.metadata = { product_id: "lifetime" },
-      "empty product": (object) => object.metadata = { product_id: "", quantity: "1" },
+      "quantity 0": (object) =>
+        object.metadata = { spy4x_product_id: "lifetime", spy4x_quantity: "0", quantity: "1" },
+      "quantity 1.5": (object) =>
+        object.metadata = { spy4x_product_id: "lifetime", spy4x_quantity: "1.5" },
+      "unsafe quantity": (object) =>
+        object.metadata = { spy4x_product_id: "lifetime", spy4x_quantity: "9007199254740992" },
+      "quantity missing": (object) => object.metadata = { spy4x_product_id: "lifetime" },
+      "bare quantity": (object) =>
+        object.metadata = { spy4x_product_id: "lifetime", quantity: "1" },
+      "empty product": (object) => object.metadata = { spy4x_product_id: "", spy4x_quantity: "1" },
       "product over 200": (object) =>
-        object.metadata = { product_id: "x".repeat(201), quantity: "1" },
+        object.metadata = { spy4x_product_id: "x".repeat(201), spy4x_quantity: "1" },
       "no id": (object) => delete object.id,
       "no currency": (object) => delete object.currency,
       "no amount_total": (object) => delete object.amount_total,
