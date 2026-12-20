@@ -101,8 +101,16 @@ function setup(limit = 100) {
     kinds,
     indexedDB: new IDBFactory() as unknown as IDBFactory,
   })
-  const pull = createChangesPull<Rows>({ kinds, copy, fetch: (g, a) => server.fetch(g, a) })
-  return { server, copy, pull }
+  const reads: boolean[] = []
+  const pull = createChangesPull<Rows>({
+    kinds,
+    copy,
+    fetch: (g, a, read) => {
+      reads.push(read.full)
+      return server.fetch(g, a)
+    },
+  })
+  return { server, copy, pull, reads }
 }
 
 const note = (id: string, title = `note ${id}`): Note => ({ id, title })
@@ -342,6 +350,69 @@ describe("createChangesPull", () => {
     expect(server.requests).toEqual([0, 1, 0])
     expect(ids(await copy.read("notes", "g1"))).toEqual(["b", "c"])
     expect(await copy.cursor("g1")).toBe(3)
+  })
+
+  it("tells fetch on every page of a full read that it is a full read", async () => {
+    const { server, pull, reads } = setup(1)
+    for (const id of ["a", "b", "c"]) server.write("notes", note(id))
+
+    await pull("g1")
+
+    expect(server.requests).toEqual([0, 1, 2])
+    expect(reads).toEqual([true, true, true])
+  })
+
+  it("tells fetch on every page of an incremental pull that it is not a full read", async () => {
+    const { server, pull, reads } = setup(1)
+    server.write("notes", note("a"))
+    await pull("g1")
+    reads.length = 0
+    for (const id of ["b", "c", "d"]) server.write("notes", note(id))
+
+    await pull("g1")
+
+    expect(reads).toEqual([false, false, false])
+  })
+
+  it("tells fetch a too-old call was incremental and the full read after it is full", async () => {
+    const { server, pull, reads } = setup(2)
+    server.write("notes", note("a"))
+    await pull("g1")
+    reads.length = 0
+    server.write("notes", note("b"))
+    server.forget()
+    server.write("notes", note("c"), note("d"))
+
+    await pull("g1")
+
+    expect(server.requests).toEqual([0, 1, 0, 2])
+    expect(reads).toEqual([false, true, true])
+  })
+
+  it("tells fetch the pages of a full read restarted after a cut are full too", async () => {
+    const { server, copy } = setup(1)
+    server.write("notes", note("a"))
+    server.write("notes", note("b"))
+    const reads: boolean[] = []
+    let cut = false
+    const pull = createChangesPull<Rows>({
+      kinds,
+      copy,
+      fetch: (g, after, read) => {
+        reads.push(read.full)
+        if (after === 1 && !cut) {
+          cut = true
+          server.remove("notes", "a")
+          server.forget()
+        }
+        return server.fetch(g, after)
+      },
+    })
+
+    await pull("g1")
+
+    expect(server.requests).toEqual([0, 1, 0])
+    expect(reads).toEqual([true, true, true])
   })
 
   it("rejects an answer that does not match the wire and leaves the copy as it was", async () => {
