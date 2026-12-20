@@ -3,7 +3,8 @@
  *
  * {@link readTurnstileSetup} reads `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`: both unset
  * turns the check off, both set turns it on, and one alone throws so the server does not start half
- * configured. {@link createTurnstileCheck} returns a check whose `verify(token, action, remoteIp)`
+ * configured; with `{ production: true }` a Cloudflare testing key, which passes every token,
+ * throws too. {@link createTurnstileCheck} returns a check whose `verify(token, action, remoteIp)`
  * asks Cloudflare's siteverify whether a person solved the token on one of `hostnames` and on the
  * form `action` (or any of several actions). It fails closed: no usable answer is
  * {@link TurnstileResult.Unavailable}, which a route answers with 503, never a pass. A token
@@ -102,12 +103,35 @@ export interface TurnstileCheckOptions {
   onError?: (message: string) => void
 }
 
+// Cloudflare's testing keys, which pass or fail every token:
+// https://developers.cloudflare.com/turnstile/troubleshooting/testing/
+const TESTING_SITE_KEYS = new Set([
+  "1x00000000000000000000AA",
+  "2x00000000000000000000AB",
+  "1x00000000000000000000BB",
+  "2x00000000000000000000BB",
+  "3x00000000000000000000FF",
+])
+const TESTING_SECRET_KEYS = new Set([
+  "1x0000000000000000000000000000000AA",
+  "2x0000000000000000000000000000000AA",
+  "3x0000000000000000000000000000000AA",
+])
+
+/** Options of {@link readTurnstileSetup}. */
+export interface TurnstileSetupOptions {
+  /** Throw on one of Cloudflare's testing keys, which would pass every token. Default: false. */
+  production?: boolean
+}
+
 /**
  * Reads `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`: both unset or blank is off (`null`), both
- * set is on. Only one of them throws an error that names both variables and neither value.
+ * set is on. Only one of them throws an error that names both variables and neither value. With
+ * `production`, a Cloudflare testing key throws an error that names its variable.
  */
 export function readTurnstileSetup(
   env: { get(name: string): string | undefined },
+  options: TurnstileSetupOptions = {},
 ): TurnstileSetup | null {
   const siteKey = env.get("TURNSTILE_SITE_KEY")?.trim() ?? ""
   const secretKey = env.get("TURNSTILE_SECRET_KEY")?.trim() ?? ""
@@ -116,6 +140,11 @@ export function readTurnstileSetup(
     throw new Error(
       "Set both TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY to turn the bot check on, or neither",
     )
+  }
+  if (options.production) {
+    const refusal = "is a Cloudflare testing key, which a production server must not use"
+    if (TESTING_SITE_KEYS.has(siteKey)) throw new Error(`TURNSTILE_SITE_KEY ${refusal}`)
+    if (TESTING_SECRET_KEYS.has(secretKey)) throw new Error(`TURNSTILE_SECRET_KEY ${refusal}`)
   }
   return { siteKey, secretKey }
 }

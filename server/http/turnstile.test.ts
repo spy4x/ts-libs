@@ -74,6 +74,75 @@ Deno.test("readTurnstileSetup refuses only one key, naming both and neither valu
   }
 })
 
+const TESTING_SITE_KEYS = [
+  "1x00000000000000000000AA",
+  "2x00000000000000000000AB",
+  "1x00000000000000000000BB",
+  "2x00000000000000000000BB",
+  "3x00000000000000000000FF",
+]
+const TESTING_SECRET_KEYS = [
+  "1x0000000000000000000000000000000AA",
+  "2x0000000000000000000000000000000AA",
+  "3x0000000000000000000000000000000AA",
+]
+
+/** The message `readTurnstileSetup` throws for `values`, or `""` when it returns. */
+function setupError(values: Record<string, string>, options?: { production?: boolean }) {
+  try {
+    readTurnstileSetup(env(values), options)
+  } catch (error) {
+    return (error as Error).message
+  }
+  return ""
+}
+
+Deno.test("readTurnstileSetup accepts testing keys unless production is set", () => {
+  const values = {
+    TURNSTILE_SITE_KEY: TESTING_SITE_KEYS[0],
+    TURNSTILE_SECRET_KEY: TESTING_SECRET_KEYS[0],
+  }
+  const setup = { siteKey: TESTING_SITE_KEYS[0], secretKey: TESTING_SECRET_KEYS[0] }
+  expect(readTurnstileSetup(env(values))).toEqual(setup)
+  expect(readTurnstileSetup(env(values), { production: false })).toEqual(setup)
+})
+
+Deno.test("readTurnstileSetup in production refuses every testing site key by name", () => {
+  for (const siteKey of TESTING_SITE_KEYS) {
+    const message = setupError({ TURNSTILE_SITE_KEY: siteKey, TURNSTILE_SECRET_KEY: "k" }, {
+      production: true,
+    })
+    expect(message).toContain("TURNSTILE_SITE_KEY")
+    expect(message).not.toContain("TURNSTILE_SECRET_KEY")
+  }
+})
+
+Deno.test("readTurnstileSetup in production refuses every testing secret key by name", () => {
+  for (const secretKey of TESTING_SECRET_KEYS) {
+    const message = setupError({ TURNSTILE_SITE_KEY: "s", TURNSTILE_SECRET_KEY: secretKey }, {
+      production: true,
+    })
+    expect(message).toContain("TURNSTILE_SECRET_KEY")
+    expect(message).not.toContain("TURNSTILE_SITE_KEY")
+  }
+})
+
+Deno.test("readTurnstileSetup in production refuses a padded testing key", () => {
+  const padded = { TURNSTILE_SITE_KEY: ` ${TESTING_SITE_KEYS[0]} `, TURNSTILE_SECRET_KEY: "k" }
+  expect(setupError(padded, { production: true })).toContain("TURNSTILE_SITE_KEY")
+})
+
+Deno.test("readTurnstileSetup in production accepts real keys and keeps the other outcomes", () => {
+  expect(
+    readTurnstileSetup(env({ TURNSTILE_SITE_KEY: "s", TURNSTILE_SECRET_KEY: "k" }), {
+      production: true,
+    }),
+  ).toEqual({ siteKey: "s", secretKey: "k" })
+  expect(readTurnstileSetup(env({}), { production: true })).toBeNull()
+  expect(setupError({ TURNSTILE_SITE_KEY: TESTING_SITE_KEYS[0] }, { production: true }))
+    .toMatch(/Set both/)
+})
+
 Deno.test("passes every request without asking Cloudflare while the keys are unset", async () => {
   const fake = cloudflare(passed())
   const { turnstile } = check({ setup: null, fetch: fake.fetch })
