@@ -59,7 +59,8 @@ loaded.search("темная", { limit: 10 }).hits[0].labelParts
 - Equal scores keep the order the entries were passed in.
 - `search(query, { marks: false })` skips the spelling bonus and the marking, most of the time of a
   query that matches many entries: hits keep MiniSearch's order and score, `labelParts` and
-  `detailParts` are empty, and there is no `snippet` or `alias`. The same entries are found.
+  `detailParts` are empty, and there is no `snippet` or `alias`. Without a `limit` it finds the
+  same entries; with one, the top hits can differ, as the spelling bonus is skipped.
 - A hit names an alias only when the alias matched a query word the label does not hold.
 - Words keep their combining marks, so Hindi and Thai labels are marked word by word.
 - `loadIndex` refuses an index whose entries and documents differ in number, or an entry with no
