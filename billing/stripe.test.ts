@@ -2378,3 +2378,331 @@ describe("plans sold monthly and yearly", () => {
     expect(result.ok && result.value).toMatchObject({ planId: "pro", period: BillingPeriod.Yearly })
   })
 })
+
+const PRODUCTS = [
+  { productId: "lifetime", priceId: "price_lifetime_0000" },
+  { productId: "credits", priceId: "price_credits_0000" },
+]
+const PURCHASE_URLS = {
+  successUrl: "https://app.example.com/ok",
+  cancelUrl: "https://app.example.com/no",
+}
+const sessionAnswer = () =>
+  json({ id: "cs_test_p", url: "https://checkout.stripe.com/c/pay/cs_test_p" })
+const formEntries = (call: RecordedCall) => [...new URLSearchParams(String(call.init.body))]
+
+describe("createPurchaseCheckout", () => {
+  it("refuses to start with a product list it cannot sell from", () => {
+    const base = { secretKey: SECRET_KEY, plans: PLANS }
+    expect(() =>
+      createStripeBilling({ ...base, products: [{ productId: "", priceId: "price_1" }] })
+    )
+      .toThrow("every product needs a productId")
+    expect(() =>
+      createStripeBilling({
+        ...base,
+        products: [{ productId: "x".repeat(201), priceId: "price_1" }],
+      })
+    ).toThrow("every product needs a productId")
+    expect(() => createStripeBilling({ ...base, products: [{ productId: "a", priceId: "" }] }))
+      .toThrow("product a needs a priceId")
+    expect(() =>
+      createStripeBilling({
+        ...base,
+        products: [PRODUCTS[0], { ...PRODUCTS[1], productId: "lifetime" }],
+      })
+    ).toThrow("product lifetime is listed twice")
+    expect(() =>
+      createStripeBilling({
+        ...base,
+        products: [PRODUCTS[0], { ...PRODUCTS[1], priceId: PRODUCTS[0].priceId }],
+      })
+    ).toThrow("mapped to two products")
+  })
+
+  it("posts a payment session with product and quantity in metadata", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const result = await billing({ products: PRODUCTS, fetch: fetcher }).createPurchaseCheckout({
+      productId: "credits",
+      quantity: 3,
+      ...PURCHASE_URLS,
+      customerEmail: "jenny@example.com",
+      reference: "acct_42",
+      allowPromotionCodes: true,
+      idempotencyKey: "purchase-acct_42-1",
+    })
+    expect(result).toEqual({
+      ok: true,
+      value: { id: "cs_test_p", url: "https://checkout.stripe.com/c/pay/cs_test_p" },
+    })
+    expect(calls[0].url).toBe("https://api.stripe.com/v1/checkout/sessions")
+    expect(calls[0].init.headers).toEqual({
+      Authorization: `Bearer ${SECRET_KEY}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+      "Idempotency-Key": "purchase-acct_42-1",
+      "Stripe-Version": STRIPE_API_VERSION,
+    })
+    expect(formEntries(calls[0])).toEqual([
+      ["mode", "payment"],
+      ["line_items[0][price]", "price_credits_0000"],
+      ["line_items[0][quantity]", "3"],
+      ["success_url", "https://app.example.com/ok"],
+      ["cancel_url", "https://app.example.com/no"],
+      ["customer_email", "jenny@example.com"],
+      ["customer_creation", "always"],
+      ["client_reference_id", "acct_42"],
+      ["payment_intent_data[metadata][reference]", "acct_42"],
+      ["metadata[product_id]", "credits"],
+      ["metadata[quantity]", "3"],
+      ["allow_promotion_codes", "true"],
+    ])
+  })
+
+  it("bills an existing customer without creating one, one unit by default", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    await billing({ products: PRODUCTS, fetch: fetcher }).createPurchaseCheckout({
+      productId: "lifetime",
+      ...PURCHASE_URLS,
+      customerId: "cus_1",
+    })
+    expect(formEntries(calls[0])).toEqual([
+      ["mode", "payment"],
+      ["line_items[0][price]", "price_lifetime_0000"],
+      ["line_items[0][quantity]", "1"],
+      ["success_url", "https://app.example.com/ok"],
+      ["cancel_url", "https://app.example.com/no"],
+      ["customer", "cus_1"],
+      ["metadata[product_id]", "lifetime"],
+      ["metadata[quantity]", "1"],
+    ])
+  })
+
+  it("sends the Stripe Tax fields when asked, as a subscription checkout does", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    await billing({ products: PRODUCTS, fetch: fetcher }).createPurchaseCheckout({
+      productId: "lifetime",
+      ...PURCHASE_URLS,
+      customerId: "cus_1",
+      automaticTax: true,
+    })
+    expect(formEntries(calls[0]).slice(-5)).toEqual([
+      ["automatic_tax[enabled]", "true"],
+      ["billing_address_collection", "required"],
+      ["tax_id_collection[enabled]", "true"],
+      ["customer_update[address]", "auto"],
+      ["customer_update[name]", "auto"],
+    ])
+  })
+
+  it("refuses an unlisted product as unknown_plan without calling Stripe", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const listed = await billing({ products: PRODUCTS, fetch: fetcher }).createPurchaseCheckout({
+      productId: "enterprise",
+      ...PURCHASE_URLS,
+    })
+    const none = await billing({ fetch: fetcher }).createPurchaseCheckout({
+      productId: "lifetime",
+      ...PURCHASE_URLS,
+    })
+    expect(listed.ok === false && listed.error.code).toBe("unknown_plan")
+    expect(none.ok === false && none.error.code).toBe("unknown_plan")
+    expect(calls.length).toBe(0)
+  })
+
+  it("refuses a bad URL, quantity or customer pair without calling Stripe", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const provider = billing({ products: PRODUCTS, fetch: fetcher })
+    const requests = [
+      { productId: "lifetime", ...PURCHASE_URLS, successUrl: "/billing/done" },
+      { productId: "lifetime", ...PURCHASE_URLS, quantity: 0 },
+      { productId: "lifetime", ...PURCHASE_URLS, quantity: 1.5 },
+      {
+        productId: "lifetime",
+        ...PURCHASE_URLS,
+        customerId: "cus_1",
+        customerEmail: "jenny@example.com",
+      },
+    ]
+    for (const request of requests) {
+      const result = await provider.createPurchaseCheckout(request)
+      expect({ request, code: result.ok === false && result.error.code })
+        .toEqual({ request, code: "invalid_request" })
+    }
+    expect(calls.length).toBe(0)
+  })
+})
+
+describe("managedPayments", () => {
+  const TAX_KEYS = [
+    "automatic_tax[enabled]",
+    "billing_address_collection",
+    "tax_id_collection[enabled]",
+    "customer_update[address]",
+    "customer_update[name]",
+  ]
+
+  it("sends Managed Payments and no tax field on both checkouts", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const provider = billing({ products: PRODUCTS, managedPayments: true, fetch: fetcher })
+    const asked = { ...PURCHASE_URLS, customerId: "cus_1", automaticTax: true }
+    await provider.createCheckout({ planId: "pro", ...asked })
+    await provider.createPurchaseCheckout({ productId: "lifetime", ...asked })
+    const sent = calls.map((call) => {
+      const form = new URLSearchParams(String(call.init.body))
+      return {
+        mode: form.get("mode"),
+        managed: form.getAll("managed_payments[enabled]"),
+        tax: TAX_KEYS.filter((key) => form.has(key)),
+      }
+    })
+    expect(sent).toEqual([
+      { mode: "subscription", managed: ["true"], tax: [] },
+      { mode: "payment", managed: ["true"], tax: [] },
+    ])
+  })
+
+  it("sends no managed_payments field when the option is off", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const provider = billing({ products: PRODUCTS, managedPayments: false, fetch: fetcher })
+    await provider.createCheckout({ planId: "pro", ...PURCHASE_URLS })
+    await provider.createPurchaseCheckout({ productId: "lifetime", ...PURCHASE_URLS })
+    expect(
+      calls.map((call) =>
+        new URLSearchParams(String(call.init.body)).has("managed_payments[enabled]")
+      ),
+    )
+      .toEqual([false, false])
+  })
+})
+
+describe("parseEvent: one-time purchases", () => {
+  const parse = async (
+    name: string,
+    edit: (object: Record<string, unknown>) => void = () => {},
+  ) => {
+    const body = await editedFixture(name, edit)
+    return await billing().parseEvent(body, { "Stripe-Signature": await stripeSignature(body) })
+  }
+
+  it("maps a paid checkout.session.completed to PurchaseCompleted", async () => {
+    const { body, headers } = await signedFixture("checkout.session.completed")
+    expect(parsedEvent(await billing().parseEvent(body, headers))).toEqual({
+      id: "evt_1MtHbFLkdIwHu7ixcs000001",
+      type: BillingEventType.PurchaseCompleted,
+      occurredAt: new Date(1680644470 * 1000),
+      purchase: {
+        checkoutId: "cs_test_a1b2c3d4e5f6g7h8i9j0",
+        productId: "lifetime",
+        quantity: 1,
+        customerId: "cus_Na6dX7aXxi11N4",
+        paymentId: "pi_3MtwBwLkdIwHu7ix28a3tqPa",
+        reference: "account_42",
+        amount: 4900,
+        currency: "EUR",
+        decimals: 2,
+      },
+    })
+  })
+
+  it("maps a session that needed no payment to a purchase of 0", async () => {
+    const event = parsedEvent(
+      await parse("checkout.session.completed", (object) => {
+        object.payment_status = "no_payment_required"
+        object.amount_total = 0
+        object.payment_intent = null
+      }),
+    )
+    expect(event?.type === BillingEventType.PurchaseCompleted && event.purchase)
+      .toMatchObject({ amount: 0, paymentId: null, productId: "lifetime" })
+  })
+
+  it("parses a completed session still unpaid, a delayed payment method, to null", async () => {
+    const result = await parse("checkout.session.completed", (object) => {
+      object.payment_status = "unpaid"
+    })
+    expect(result).toEqual({ ok: true, event: null })
+  })
+
+  it("parses a completed subscription-mode session to null", async () => {
+    const result = await parse("checkout.session.completed", (object) => {
+      object.mode = "subscription"
+      object.subscription = "sub_1MowQVLkdIwHu7ixeRlqHVzs"
+    })
+    expect(result).toEqual({ ok: true, event: null })
+  })
+
+  it("maps checkout.session.async_payment_succeeded to PurchaseCompleted", async () => {
+    const { body, headers } = await signedFixture("checkout.session.async_payment_succeeded")
+    const event = parsedEvent(await billing().parseEvent(body, headers))
+    expect(event).toEqual({
+      id: "evt_1MtHbFLkdIwHu7ixcs000002",
+      type: BillingEventType.PurchaseCompleted,
+      occurredAt: new Date(1680817270 * 1000),
+      purchase: {
+        checkoutId: "cs_test_b1c2d3e4f5g6h7i8j9k0",
+        productId: "credits",
+        quantity: 2,
+        customerId: "cus_NffrFeUfNV2Hib",
+        paymentId: "pi_3MtwBwLkdIwHu7ix0sepa001",
+        reference: "account_43",
+        amount: 9800,
+        currency: "EUR",
+        decimals: 2,
+      },
+    })
+  })
+
+  it("parses checkout.session.async_payment_failed to null", async () => {
+    const { body, headers } = await signedFixture("checkout.session.async_payment_failed")
+    expect(await billing().parseEvent(body, headers)).toEqual({ ok: true, event: null })
+  })
+
+  it("parses a paid session without product metadata to null", async () => {
+    // A session this adapter did not start, such as a Payment Link's.
+    for (const metadata of [{}, null]) {
+      const result = await parse("checkout.session.completed", (object) => {
+        object.metadata = metadata
+      })
+      expect({ metadata, result }).toEqual({ metadata, result: { ok: true, event: null } })
+    }
+  })
+
+  it("reports the product ID from metadata even when it is no longer configured", async () => {
+    const event = parsedEvent(
+      await parse("checkout.session.completed", (object) => {
+        object.metadata = { product_id: "retired", quantity: "1" }
+      }),
+    )
+    expect(event?.type === BillingEventType.PurchaseCompleted && event.purchase.productId)
+      .toBe("retired")
+  })
+
+  it("refuses a purchase with bad metadata or a missing field as malformed", async () => {
+    const edits: Record<string, (object: Record<string, unknown>) => void> = {
+      "quantity 0": (object) => object.metadata = { product_id: "lifetime", quantity: "0" },
+      "quantity 1.5": (object) => object.metadata = { product_id: "lifetime", quantity: "1.5" },
+      "quantity missing": (object) => object.metadata = { product_id: "lifetime" },
+      "empty product": (object) => object.metadata = { product_id: "", quantity: "1" },
+      "product over 200": (object) =>
+        object.metadata = { product_id: "x".repeat(201), quantity: "1" },
+      "no id": (object) => delete object.id,
+      "no currency": (object) => delete object.currency,
+      "no amount_total": (object) => delete object.amount_total,
+    }
+    for (const [name, edit] of Object.entries(edits)) {
+      const result = await parse("checkout.session.completed", edit)
+      expect({ name, reason: result.ok === false && result.reason })
+        .toEqual({ name, reason: "malformed_payload" })
+    }
+  })
+
+  it("refuses a purchase event from an endpoint on another major release", async () => {
+    const event = JSON.parse(new TextDecoder().decode(await fixture("checkout.session.completed")))
+    event.api_version = "2025-03-31.basil"
+    const body = new TextEncoder().encode(JSON.stringify(event))
+    const result = await billing().parseEvent(body, {
+      "Stripe-Signature": await stripeSignature(body),
+    })
+    expect(result.ok === false && result.reason).toBe("unsupported_api_version")
+  })
+})

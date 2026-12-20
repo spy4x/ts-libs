@@ -45,6 +45,8 @@ export enum BillingEventType {
   PaymentSucceeded,
   /** A payment attempt for an invoice failed. */
   PaymentFailed,
+  /** A one-time purchase was paid. */
+  PurchaseCompleted,
 }
 
 /** How often a price bills. Starts at 1, like every enum here. */
@@ -70,6 +72,14 @@ export interface PlanRef {
    * listing of a plan listed more than once.
    */
   period?: BillingPeriod
+}
+
+/** One of the app's one-time products, mapped to the provider's price that sells it. */
+export interface ProductRef {
+  /** The app's own product ID, the only product name the app ever passes in or reads back. */
+  productId: string
+  /** The provider's one-time price ID for that product, such as Stripe's `price_…`. */
+  priceId: string
 }
 
 /** A subscription as an event or {@link BillingProvider.readSubscription} reports it. */
@@ -133,6 +143,38 @@ export interface Payment {
   decimals: number
 }
 
+/** A paid one-time purchase, as an event reports it. */
+export interface Purchase {
+  /** The provider's checkout session ID. */
+  checkoutId: string
+  /**
+   * The app's product ID the checkout was started for, as the checkout recorded it, even when it is
+   * no longer in the adapter's {@link ProductRef} list.
+   */
+  productId: string
+  /** How many units were bought, a positive integer. */
+  quantity: number
+  /** The provider's customer ID, or `null` when the purchase has none. */
+  customerId: string | null
+  /**
+   * The provider's ID of the payment, the one {@link BillingProvider.refundPayment} takes (a Stripe
+   * payment intent, `pi_…`), or `null` when nothing was charged.
+   */
+  paymentId: string | null
+  /** The {@link PurchaseCheckoutRequest.reference} the checkout carried, or `null`. */
+  reference: string | null
+  /**
+   * The total paid, after discounts and with tax: an integer exactly as the provider writes it, in
+   * units of 10^-{@link decimals}. A purchase that needed no payment, such as one fully
+   * discounted, has 0.
+   */
+  amount: number
+  /** ISO 4217 code, upper case: `"EUR"`. */
+  currency: string
+  /** How many decimals {@link amount} carries; see {@link Payment.decimals}. */
+  decimals: number
+}
+
 /** A subscription created, changed or ended. */
 export interface SubscriptionEvent {
   /** The provider's event ID. Record it to skip a delivery that arrives twice. */
@@ -160,8 +202,20 @@ export interface PaymentEvent {
   payment: Payment
 }
 
+/** A one-time purchase that was paid. */
+export interface PurchaseEvent {
+  /** The provider's event ID. Record it to skip a delivery that arrives twice. */
+  id: string
+  /** The purchase was paid. */
+  type: BillingEventType.PurchaseCompleted
+  /** When the provider created the event. Not an ordering: several events share a second. */
+  occurredAt: Date
+  /** The purchase the event is about. */
+  purchase: Purchase
+}
+
 /** A verified webhook delivery, in provider-neutral terms. Narrow it on `type`. */
-export type BillingEvent = SubscriptionEvent | PaymentEvent
+export type BillingEvent = SubscriptionEvent | PaymentEvent | PurchaseEvent
 
 /**
  * Why a delivery was refused: the signature check's reasons, a payload it cannot read
@@ -231,6 +285,43 @@ export interface CheckoutRequest {
    *
    * @see https://docs.stripe.com/api/checkout/sessions/create
    * @see https://docs.stripe.com/tax/checkout/tax-ids
+   */
+  automaticTax?: boolean
+  /**
+   * Makes a retried call safe: the provider returns the first call's session instead of creating
+   * a second one, as long as the retry comes within the provider's key window (24 hours on
+   * Stripe). Use one key per intended checkout.
+   */
+  idempotencyKey?: string
+}
+
+/** What {@link BillingProvider.createPurchaseCheckout} needs to start a one-time checkout. */
+export interface PurchaseCheckoutRequest {
+  /** The app's product ID; it must be in the adapter's {@link ProductRef} list. */
+  productId: string
+  /** Units to buy, a positive integer. Default 1. */
+  quantity?: number
+  /** Absolute URL the provider sends the customer to after paying. */
+  successUrl: string
+  /** Absolute URL the provider sends the customer to when they go back without paying. */
+  cancelUrl: string
+  /** An existing provider customer to bill. Leave it out and the provider creates one. */
+  customerId?: string
+  /** Prefills the e-mail of a new customer. Not allowed together with {@link customerId}. */
+  customerEmail?: string
+  /**
+   * The app's own ID for whoever is buying, such as its account ID. It comes back on the
+   * {@link Purchase} this checkout creates, as {@link Purchase.reference}.
+   */
+  reference?: string
+  /**
+   * Lets the customer type a promotion code on the checkout page. The codes, and their limits, are
+   * kept in the provider's dashboard. Default `false`: checkout shows no code field.
+   */
+  allowPromotionCodes?: boolean
+  /**
+   * Lets the provider calculate and charge tax from the customer's address. Default `false`: no
+   * tax is added. On Stripe it works as {@link CheckoutRequest.automaticTax} does.
    */
   automaticTax?: boolean
   /**
@@ -452,7 +543,10 @@ export interface PortalSession {
 
 /** Why a request to the provider failed. */
 export type BillingErrorCode =
-  /** The plan ID is in no {@link PlanRef}, or the subscription bills none. Nothing was changed. */
+  /**
+   * The plan or product ID is in no {@link PlanRef} or {@link ProductRef}, or the subscription
+   * bills none. Nothing was changed.
+   */
   | "unknown_plan"
   /**
    * The request failed its own checks, such as a relative URL, or the subscription it names cannot
@@ -482,6 +576,13 @@ export interface BillingError {
 export interface BillingProvider {
   /** Starts a hosted subscription checkout for one plan. */
   createCheckout(request: CheckoutRequest): Promise<Result<CheckoutSession, BillingError>>
+  /**
+   * Starts a hosted checkout that sells one of the app's products once, with no subscription. The
+   * paid purchase arrives as a {@link PurchaseEvent}. Optional, like {@link readLastPayment}.
+   */
+  createPurchaseCheckout?(
+    request: PurchaseCheckoutRequest,
+  ): Promise<Result<CheckoutSession, BillingError>>
   /**
    * Sets how many seats or units a subscription's plan bills. The change adds a charge or a credit
    * for the rest of the current period to the next invoice; nothing is charged now. The answer is
