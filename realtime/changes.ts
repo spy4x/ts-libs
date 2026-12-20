@@ -138,6 +138,9 @@
  *   the copy; the next pull brings it back from the server, where nothing was lost.
  * - A server restored from a backup whose sequence climbs back to a device's cursor with different
  *   rows is not detected: the device keeps the rows it held.
+ * - `fetch` gets `{ full }` as its third argument: `true` on every page of a full read, `false` on
+ *   an incremental pull. A server may answer a full read with fewer rows than the group holds (a
+ *   window of the newest); the copy then holds that as its whole state.
  * - `fetch` rejecting (a refusal, no network) rejects the pull. When the person may no longer read
  *   the group, `copy.drop(groupId)` removes its rows and cursor; `copy.clear()` at sign-out removes
  *   every copy and finishes the instance.
@@ -405,8 +408,13 @@ export interface ChangesPullOptions<Rows> {
   /**
    * Asks the server for the changes of `groupId` after `after` and resolves with its answer as
    * received, over REST or the socket. A refusal rejects, and reaches the caller of the pull.
+   *
+   * `read.full` is `true` on every page of a full read (no copy, cursor `0`, after `too-old`, and
+   * the one restart after a cut) and `false` on every page of an incremental pull. A server may
+   * answer a full read with fewer rows than the group holds (a window of the newest); the copy
+   * then holds that as its whole state.
    */
-  fetch(groupId: string, after: number): Promise<unknown>
+  fetch(groupId: string, after: number, read: { full: boolean }): Promise<unknown>
   /**
    * Runs one pull at a time, so two pulls never apply pages out of order. Default: one lock for
    * this tab. Tabs that share the copy share a Web Lock (`createWebLock` of `./outbox`).
@@ -444,8 +452,12 @@ export function createChangesPull<Rows>(
   const lock = options.lock ?? createPromiseLock()
   const kinds = Object.keys(options.kinds) as (keyof Rows & string)[]
 
-  async function page(groupId: string, after: number): Promise<ChangesApply<Rows> & ChangesPage> {
-    const answer = changesAnswerSchema.assert(await options.fetch(groupId, after))
+  async function page(
+    groupId: string,
+    after: number,
+    full: boolean,
+  ): Promise<ChangesApply<Rows> & ChangesPage> {
+    const answer = changesAnswerSchema.assert(await options.fetch(groupId, after, { full }))
     if (answer.status === "too-old") throw new CursorTooOldSignal()
     if (
       answer.after !== after || answer.through < after || answer.through > answer.current ||
@@ -474,7 +486,7 @@ export function createChangesPull<Rows>(
     let pages = 0
     try {
       for (;;) {
-        const next = await page(groupId, after)
+        const next = await page(groupId, after, true)
         pages++
         // Tombstones first, as in `apply`: a row among the upserts outlives its tombstone.
         for (const gone of next.tombstones) rows.get(gone.kind)!.delete(gone.id)
@@ -511,7 +523,7 @@ export function createChangesPull<Rows>(
     let tombstones = 0
     try {
       for (;;) {
-        const next = await page(groupId, after)
+        const next = await page(groupId, after, false)
         pages++
         await copy.apply(groupId, next)
         upserts += kinds.reduce((sum, kind) => sum + next.upserts[kind].length, 0)
