@@ -1,9 +1,9 @@
-# ts-libs 1.151.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.152.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.151.0 after the package>, e.g. jsr:@spy4x/net@1.151.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.152.0 after the package>, e.g. jsr:@spy4x/net@1.152.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -2034,6 +2034,7 @@ TURNSTILE_VERIFY_URL	constant	@spy4x/server/http/turnstile	Cloudflare's endpoint
 TurnstileCheck	interface	@spy4x/server/http/turnstile	The check a route calls before it acts on a form.
 TurnstileResult	enum	@spy4x/server/http/turnstile	What the check made of a form's token.
 TurnstileSetup	interface	@spy4x/server/http/turnstile	The two Turnstile keys.
+TurnstileSetupOptions	interface	@spy4x/server/http/turnstile	Options of readTurnstileSetup.
 createTurnstileCheck	function	@spy4x/server/http/turnstile	Makes the check that asks Cloudflare's siteverify about a form's token.
 readTurnstileSetup	function	@spy4x/server/http/turnstile	Reads `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`: both unset or blank is off (`null`), both set is on.
 @spy4x/server/idempotency	module	@spy4x/server/idempotency	`@spy4x/server/idempotency` — commands that are safe to send twice: a CQRS middleware that replays the stored result of a command retried with the same key, and the stores behind it.
