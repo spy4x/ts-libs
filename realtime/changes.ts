@@ -293,6 +293,12 @@ export interface ChangesCopy<Rows> {
   cursor(groupId: string): Promise<number | undefined>
   /** Every row of one kind of the group. Order: a full read's, then rows added since. */
   read<K extends keyof Rows & string>(kind: K, groupId: string): Promise<Rows[K][]>
+  /** One row of one kind of the group by id, or `undefined`. Optional: older copies lack it. */
+  get?<K extends keyof Rows & string>(
+    kind: K,
+    groupId: string,
+    id: string,
+  ): Promise<Rows[K] | undefined>
   /** Removes the tombstoned rows, puts the upserts and stores `through`, all or nothing. */
   apply(groupId: string, change: ChangesApply<Rows>): Promise<void>
   /** Makes the group's copy hold exactly `rows` at `through`, all or nothing. */
@@ -357,6 +363,9 @@ export function createChangesCopy<Rows>(options: ChangesCopyOptions<Rows>): Chan
     },
     async read(kind, groupId) {
       return (await store.read(scope(kind, groupId))).map((stored) => stored.value) as never
+    },
+    async get(kind, groupId, id) {
+      return (await store.get(scope(kind, groupId), id))?.value as never
     },
     apply(groupId, change) {
       // Tombstones first: a row among the upserts is live, so its tombstone is the older change.

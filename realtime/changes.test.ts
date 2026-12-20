@@ -620,6 +620,71 @@ describe("createChangesPull", () => {
   })
 })
 
+describe("createChangesCopy get", () => {
+  const upserts = (notes: Note[], tags: Tag[] = []) => ({ notes, tags })
+  const page = (rows: ReturnType<typeof upserts>, through = 1) => ({
+    upserts: rows,
+    tombstones: [],
+    through,
+  })
+  const newCopy = () =>
+    createChangesCopy<Rows>({
+      name: "changes:u1",
+      kinds,
+      indexedDB: new IDBFactory() as unknown as IDBFactory,
+    })
+
+  it("returns the row an apply put, the one read returns", async () => {
+    const copy = newCopy()
+    await copy.apply("g1", page(upserts([note("a"), note("b")])))
+
+    expect(await copy.get!("notes", "g1", "a")).toEqual(note("a"))
+    expect(await copy.get!("notes", "g1", "a")).toEqual(
+      (await copy.read("notes", "g1")).find((row) => row.id === "a"),
+    )
+  })
+
+  it("returns the row a replace put, the one read returns", async () => {
+    const copy = newCopy()
+    await copy.replace("g1", upserts([note("a")]), 1)
+
+    expect(await copy.get!("notes", "g1", "a")).toEqual(note("a"))
+    expect(await copy.get!("notes", "g1", "a")).toEqual((await copy.read("notes", "g1"))[0])
+  })
+
+  it("returns undefined for an id, group or kind that holds no such row", async () => {
+    const copy = newCopy()
+    await copy.apply("g1", page(upserts([note("a")], [{ id: "t", name: "tag" }])))
+    await copy.apply("g2", page(upserts([note("c")])))
+
+    expect(await copy.get!("notes", "g1", "missing")).toBeUndefined()
+    expect(await copy.get!("notes", "g2", "a")).toBeUndefined()
+    expect(await copy.get!("tags", "g1", "a")).toBeUndefined()
+    expect(await copy.get!("notes", "g1", "t")).toBeUndefined()
+    expect(await copy.get!("notes", "never", "a")).toBeUndefined()
+  })
+
+  it("returns undefined for a row a later apply tombstoned", async () => {
+    const copy = newCopy()
+    await copy.apply("g1", page(upserts([note("a")])))
+    await copy.apply("g1", {
+      upserts: upserts([]),
+      tombstones: [{ kind: "notes", id: "a" }],
+      through: 2,
+    })
+
+    expect(await copy.get!("notes", "g1", "a")).toBeUndefined()
+  })
+
+  it("returns undefined for a row of a group dropped since", async () => {
+    const copy = newCopy()
+    await copy.apply("g1", page(upserts([note("a")])))
+    await copy.drop("g1")
+
+    expect(await copy.get!("notes", "g1", "a")).toBeUndefined()
+  })
+})
+
 describe("createChangesCopy kinds", () => {
   const notesOnly: ChangesKinds<Pick<Rows, "notes">> = { notes: kinds.notes }
   const tagsFirst: ChangesKinds<Rows> = { tags: kinds.tags, notes: kinds.notes }
