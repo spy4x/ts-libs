@@ -120,8 +120,9 @@ unpaid and a session `createPurchaseCheckout` did not start, such as a Payment L
 Pass `managedPayments: true` to `createStripeBilling` to sell through Stripe Managed Payments:
 Stripe becomes the merchant of record and calculates, collects and files sales tax, VAT and GST, so
 you need no tax registrations of your own. Both checkouts then send `managed_payments[enabled]=true`
-and leave out every Stripe Tax field, even when `automaticTax` is asked for, because Stripe refuses
-them together. Your Stripe account must be approved for Managed Payments first.
+and leave out every Stripe Tax field, even when `automaticTax` is asked for: Stripe refuses
+`automatic_tax`, `tax_id_collection` and `customer_update` with Managed Payments, and collects the
+billing address it needs itself. Your Stripe account must be approved for Managed Payments first.
 
 ## Re-read on webhook
 

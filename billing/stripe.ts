@@ -91,8 +91,9 @@ export interface StripeBillingOptions {
    * collects and files sales tax, VAT and GST. Both checkouts then send
    * `managed_payments[enabled]=true` and leave out every field `automaticTax` sets
    * (`automatic_tax`, `billing_address_collection`, `tax_id_collection`, `customer_update`), even
-   * when the request asks for `automaticTax`: Stripe refuses them with Managed Payments. The
-   * account must be approved for Managed Payments first. Default `false`.
+   * when the request asks for `automaticTax`: Stripe refuses `automatic_tax`, `tax_id_collection`
+   * and `customer_update` with Managed Payments, and Managed Payments collects the billing address
+   * it needs itself. The account must be approved for Managed Payments first. Default `false`.
    *
    * @see https://docs.stripe.com/payments/managed-payments/update-checkout
    */
