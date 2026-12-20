@@ -6,11 +6,6 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
-### Added
-
-- `readTurnstileSetup` (from `@spy4x/server/http/turnstile`) takes `{ production: true }` as a
-  second argument and then throws on one of Cloudflare's testing keys, which pass every token.
-
 ## 1.151.0
 
 ### Upgrade
