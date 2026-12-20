@@ -49,8 +49,8 @@
       "livemode": false,
       "locale": null,
       "metadata": {
-        "product_id": "lifetime",
-        "quantity": "1"
+        "spy4x_product_id": "lifetime",
+        "spy4x_quantity": "1"
       },
       "mode": "payment",
       "payment_intent": "pi_3MtwBwLkdIwHu7ix28a3tqPa",

@@ -6,6 +6,13 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+### Upgrade
+
+- `BillingEvent` from `@spy4x/billing` now includes `PurchaseEvent`. Add a case for
+  `BillingEventType.PurchaseCompleted` to exhaustive switches. If your handler assumes every
+  event without a subscription has a payment, narrow with `"payment" in event` before reading
+  `event.payment`.
+
 ## 1.147.0
 
 ### Upgrade

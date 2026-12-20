@@ -49,8 +49,8 @@
       "livemode": false,
       "locale": null,
       "metadata": {
-        "product_id": "credits",
-        "quantity": "2"
+        "spy4x_product_id": "credits",
+        "spy4x_quantity": "2"
       },
       "mode": "payment",
       "payment_intent": "pi_3MtwBwLkdIwHu7ix0sepa001",

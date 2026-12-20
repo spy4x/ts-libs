@@ -117,9 +117,9 @@ const MAX_RESPONSE_BYTES = 256 * 1024
 /** Metadata key that carries {@link CheckoutRequest.reference} onto the subscription. */
 const REFERENCE_KEY = "reference"
 /** Session metadata key that carries {@link PurchaseCheckoutRequest.productId} to the event. */
-const PRODUCT_KEY = "product_id"
+const PRODUCT_KEY = "spy4x_product_id"
 /** Session metadata key that carries the purchase's quantity to the event. */
-const QUANTITY_KEY = "quantity"
+const QUANTITY_KEY = "spy4x_quantity"
 
 /**
  * Currencies Stripe writes with no decimals ("Supported currencies", "Zero-decimal currencies").
@@ -809,8 +809,8 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
   /**
    * Maps a verified checkout session to a paid purchase, or `null` when it reports none: a
    * subscription checkout, a payment still on its way (a delayed method; its
-   * `async_payment_succeeded` follows), or a session this adapter did not start, such as a Payment
-   * Link's. Explains why it cannot when the session it started is unreadable.
+   * `async_payment_succeeded` follows), or a session without `spy4x_product_id` in metadata.
+   * With that key present, a paid payment session must carry valid purchase data.
    */
   const toPurchase = (object: unknown): Result<Purchase | null, string> => {
     const kind = stripeSessionKindSchema(object)
