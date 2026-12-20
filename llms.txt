@@ -1,9 +1,9 @@
-# ts-libs 1.149.1: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.150.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.149.1 after the package>, e.g. jsr:@spy4x/net@1.149.1/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.150.0 after the package>, e.g. jsr:@spy4x/net@1.150.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -93,7 +93,7 @@ PurchaseRequest	interface	@spy4x/bank-statements/purchase	What the port is asked
 purchaseInstructions	function	@spy4x/bank-statements/purchase	The system message for the model: what to extract, the reply's JSON shape with an example, and that the page text is untrusted data.
 purchasePage	function	@spy4x/bank-statements/purchase	The user message for the model: `text` trimmed, clipped to `maxChars` and wrapped in `<page>`…`</page>`.
 readPurchase	function	@spy4x/bank-statements/purchase	Read a purchase from the visible text of a page with one call of `options.propose`.
-@spy4x/billing	module	@spy4x/billing	`@spy4x/billing` — one provider-neutral interface for taking payments: start a checkout, change how many seats a subscription bills, open the customer portal, turn a verified webhook into a BillingEvent, read a subscription as the provider holds it, and the operator actions: read and refund the last payment, read a customer's first payment, credit a customer's balance, give time at no charge, and cancel now or at the period's end.
+@spy4x/billing	module	@spy4x/billing	`@spy4x/billing` — one provider-neutral interface for taking payments: start a subscription or a one-time purchase checkout, change how many seats a subscription bills, open the customer portal, turn a verified webhook into a BillingEvent, read a subscription as the provider holds it, and the operator actions: read and refund the last payment, read a customer's first payment, credit a customer's balance, give time at no charge, and cancel now or at the period's end.
 BalanceCredit	interface	@spy4x/billing	Credit the provider added to a customer's balance; the customer's next invoices use it first.
 BillingError	interface	@spy4x/billing	A failed request, safe to log: it never carries the secret key.
 BillingErrorCode	type	@spy4x/billing	Why a request to the provider failed.
@@ -116,6 +116,10 @@ PaymentEvent	interface	@spy4x/billing	A payment that went through or failed.
 PlanRef	interface	@spy4x/billing	One of the app's plans, mapped to the provider's price that bills it.
 PortalRequest	interface	@spy4x/billing	What BillingProvider.createPortalSession needs.
 PortalSession	interface	@spy4x/billing	A customer portal page, where the customer changes plan, card or cancels and sees invoices.
+ProductRef	interface	@spy4x/billing	One of the app's one-time products, mapped to the provider's price that sells it.
+Purchase	interface	@spy4x/billing	A paid one-time purchase, as an event reports it.
+PurchaseCheckoutRequest	interface	@spy4x/billing	What BillingProvider.createPurchaseCheckout needs to start a one-time checkout.
+PurchaseEvent	interface	@spy4x/billing	A one-time purchase that was paid.
 QuantityRequest	interface	@spy4x/billing	What BillingProvider.updateQuantity needs to change how many seats a plan bills.
 Refund	interface	@spy4x/billing	A refund the provider created.
 RefundRequest	interface	@spy4x/billing	What BillingProvider.refundPayment needs to refund a payment in full.
