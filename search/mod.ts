@@ -23,6 +23,8 @@
  *   says which pass answered.
  * - **Marked text without HTML.** `labelParts`, `detailParts` and a snippet of about 90 characters
  *   around the first body hit are runs of text, each marked as matched or not.
+ *   A search that only needs the entries passes `marks: false` and gets none of them, which is
+ *   several times faster for a query that matches many entries.
  * - **A prebuilt index.** A server calls `createIndex` and serves `JSON.stringify(index)`; the
  *   browser calls `loadIndex` on it, which is several times faster than indexing again.
  *
@@ -131,6 +133,13 @@ export interface SearchOptions {
    * of zero or more throws a `RangeError`.
    */
   limit?: number
+  /**
+   * Whether to mark the text of each hit; `true` by default. `false` skips the spelling bonus and
+   * the marking, which is most of the time of a query that matches many entries: hits come in
+   * MiniSearch's score order with its score, `labelParts` and `detailParts` are empty, and there is
+   * no `snippet` or `alias`. For a caller that only needs to know which entries match.
+   */
+  marks?: boolean
 }
 
 /** A built or loaded index. */
@@ -333,13 +342,14 @@ class Index<E extends SearchEntry> implements SearchIndex<E> {
     if (limit !== Infinity && !(Number.isInteger(limit) && limit >= 0)) {
       throw new RangeError(`Search limit ${limit} is not a whole number of zero or more`)
     }
+    const marks = options?.marks ?? true
     let found = this.mini.search(queryOf(query))
-    if (found.length) return { hits: this.hits(found, query, limit) }
+    if (found.length) return { hits: this.hits(found, query, limit, marks) }
     const swapped = swapLayout(query)
     found = this.mini.search(queryOf(swapped))
-    if (found.length) return { hits: this.hits(found, swapped, limit), correction: "layout" }
+    if (found.length) return { hits: this.hits(found, swapped, limit, marks), correction: "layout" }
     found = this.mini.search(typoQuery(query))
-    if (found.length) return { hits: this.hits(found, query, limit), correction: "typo" }
+    if (found.length) return { hits: this.hits(found, query, limit, marks), correction: "typo" }
     return { hits: [] }
   }
 
@@ -347,7 +357,20 @@ class Index<E extends SearchEntry> implements SearchIndex<E> {
     return { entries: this.entries, index: this.mini.toJSON() }
   }
 
-  private hits(found: SearchResult[], query: string, limit: number): SearchHit<E>[] {
+  private hits(
+    found: SearchResult[],
+    query: string,
+    limit: number,
+    marks: boolean,
+  ): SearchHit<E>[] {
+    if (!marks) {
+      return found.slice(0, limit).map(({ id, score }) => ({
+        entry: this.entries[id],
+        score,
+        labelParts: [],
+        detailParts: [],
+      }))
+    }
     const spelled = queryWordsOf(query).map((parts) => parts.map(fold))
     // A hit whose score, raised by the whole bonus, stays below the limit-th score is left out
     // whatever its spelling, so its spelling is not read.

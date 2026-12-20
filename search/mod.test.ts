@@ -516,3 +516,52 @@ describe("search speed, 150-word bodies, 20 hits drawn", () => {
     expect(slowdown(2000)).toBeLessThan(7)
   })
 })
+
+describe("search with marks: false skips marking and keeps the rest", () => {
+  const passes: [pass: string, query: string][] = [
+    ["prefix", "dark"],
+    ["layout", "ujcecke"],
+    ["typo", "pasport"],
+  ]
+  for (const [pass, query] of passes) {
+    it(`the ${pass} pass finds the same entries, unmarked`, () => {
+      const marked = index.search(query)
+      const plain = index.search(query, { marks: false })
+      expect(plain.hits.length).toBeGreaterThan(0)
+      expect(new Set(plain.hits.map((hit) => hit.entry))).toEqual(
+        new Set(marked.hits.map((hit) => hit.entry)),
+      )
+      expect(plain.correction).toBe(marked.correction)
+      for (const hit of plain.hits) {
+        expect(hit.labelParts).toEqual([])
+        expect(hit.detailParts).toEqual([])
+        expect(hit.snippet).toBeUndefined()
+        expect(hit.alias).toBeUndefined()
+      }
+    })
+  }
+
+  it("the default still marks", () => {
+    expect(marked(index.search("dark").hits[0].labelParts)).toEqual([])
+    expect(index.search("dark").hits[0].alias).toBe("dark mode")
+    expect(marked(index.search("passport").hits[0].labelParts)).toEqual(["Passport"])
+  })
+
+  it("limit keeps at most that many hits", () => {
+    const many = createIndex([{ label: "Note one" }, { label: "Note" }, { label: "Note two" }])
+    expect(many.search("note", { marks: false }).hits.length).toBe(3)
+    expect(many.search("note", { marks: false, limit: 2 }).hits.length).toBe(2)
+    expect(many.search("note", { marks: false, limit: 0 }).hits).toEqual([])
+  })
+
+  it("refuses a negative or fractional limit with a RangeError", () => {
+    for (const limit of [-1, 1.5, NaN]) {
+      expect(() => index.search("dark", { marks: false, limit })).toThrow(RangeError)
+    }
+  })
+
+  it("an empty query finds nothing", () => {
+    expect(index.search("", { marks: false }).hits).toEqual([])
+    expect(index.search("   ", { marks: false }).hits).toEqual([])
+  })
+})
