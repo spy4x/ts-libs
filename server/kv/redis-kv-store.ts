@@ -33,6 +33,12 @@ const SCAN_COUNT = 200
  */
 const CONNECT_TIMEOUT_MS = 5000
 
+/** Default for `connectAttempts`: the first connect is tried this many times. */
+const DEFAULT_CONNECT_ATTEMPTS = 4
+
+/** Default for `connectRetryDelayMs`: 4 attempts wait 6 s in all, on top of the timeouts. */
+const DEFAULT_CONNECT_RETRY_DELAY_MS = 2000
+
 /**
  * How long {@link RedisKvStore.#sendOnce} waits for one command's reply on an open
  * connection before it gives the connection up.
@@ -202,6 +208,13 @@ export interface RedisKvStoreConnectOptions extends RedisKvStoreOptions {
   port: number
   /** Scopes every key the store touches. Must be non-empty. */
   keyPrefix: string
+  /**
+   * How many times the first connect is tried before it fails. Default 4. Each try is bounded by
+   * the connect timeout (5 s for the TCP connect, 5 s more for `AUTH` and `PING`).
+   */
+  connectAttempts?: number
+  /** Pause between two connect attempts, in milliseconds. Default 2000. */
+  connectRetryDelayMs?: number
 }
 
 /**
@@ -362,8 +375,15 @@ export class RedisKvStore {
    *
    * With `options.password` the store sends `AUTH` first, on every reconnect too. A wrong or
    * missing password rejects with a {@link RedisKvStoreAuthError} (its `code` is `WRONGPASS` or
-   * `NOAUTH`) that never contains the password. A `username` without a `password` throws a
-   * `TypeError`.
+   * `NOAUTH`) that never contains the password, and is never retried. A `username` without a
+   * `password` throws a `TypeError`.
+   *
+   * Any other failure to open the first connection (a timeout, a refusal, a failed lookup) is
+   * retried: `connectAttempts` tries in all, `connectRetryDelayMs` apart. When the last one fails
+   * this throws an `Error` that names `hostname:port` and the attempt count (and the
+   * {@link CONNECT_TIMEOUT_MS} bound when the cause is a timeout), with the last error as `cause`.
+   * The message never contains the user name or the password. A reconnect after the store is
+   * open makes one attempt, as before.
    *
    * `keyPrefix` must be non-empty: a store with an empty prefix would make
    * {@link reset} equivalent to the `FLUSHDB` this module deliberately does not send.
@@ -400,8 +420,27 @@ export class RedisKvStore {
       throw new TypeError("options.username needs options.password")
     }
     const credentials = { username: options.username, password: options.password }
-    const opened = await RedisKvStore.#openConnection(hostname, port, credentials)
-    return new RedisKvStore(hostname, port, keyPrefix, opened, credentials)
+    const attempts = options.connectAttempts ?? DEFAULT_CONNECT_ATTEMPTS
+    const retryDelayMs = options.connectRetryDelayMs ?? DEFAULT_CONNECT_RETRY_DELAY_MS
+    let lastError: unknown
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        const opened = await RedisKvStore.#openConnection(hostname, port, credentials)
+        return new RedisKvStore(hostname, port, keyPrefix, opened, credentials)
+      } catch (error) {
+        if (error instanceof RedisKvStoreAuthError) throw error
+        lastError = error
+      }
+      if (attempt < attempts) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs))
+      }
+    }
+    throw new Error(
+      `Redis connect to ${hostname}:${port} failed after ${attempts} attempt${
+        attempts === 1 ? "" : "s"
+      }${isCommandTimeout(lastError) ? `: timed out after ${CONNECT_TIMEOUT_MS} ms` : ""}`,
+      { cause: lastError },
+    )
   }
 
   #prefixed(key: string): string {
