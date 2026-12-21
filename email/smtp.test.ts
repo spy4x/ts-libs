@@ -502,7 +502,7 @@ Deno.test("redacts the password from a transport error", async () => {
   const failed = failure(await sender.send(MESSAGE))
 
   assertFalse(failed.error.includes(PASSWORD), "the password must not survive")
-  assertStringIncludes(failed.error, REDACTED_CREDENTIAL)
+  assertStringIncludes(failed.error, `535 auth failed for ${REDACTED_CREDENTIAL}`)
 })
 
 Deno.test("redacts a user:pass connection string echoed by the transport", async () => {
@@ -713,68 +713,62 @@ Deno.test("finds a credential in an unpadded or single-padded base64 run", async
   }
 })
 
-Deno.test("redacts a whole password that holds an address-shaped part", async () => {
+Deno.test("omits a diagnostic when the password contains @ (#1079)", async () => {
   const { sender } = makeSender({ pass: "pa@ss wordnotreal" }, {
     fail: new Error("535 auth failed: pa@ss wordnotreal"),
   })
   const failed = failure(await sender.send(MESSAGE))
 
-  assertFalse(failed.error.includes("wordnotreal"), failed.error)
-  assertStringIncludes(failed.error, `535 auth failed: ${REDACTED_CREDENTIAL}`)
+  assertEquals(failed.error, `SMTP send failed (1 recipient(s)): ${REDACTED_CREDENTIAL}`)
 })
 
-Deno.test("redacts a short credential pair before masking the SMTP recipient (#1079)", async () => {
+Deno.test("omits a short credential pair echoed with SMTP recipients (#1079)", async () => {
   const pass = "pw"
   const { sender } = makeSender({ pass }, {
     fail: new Error(`535 auth failed for ${USER}:${pass}, then for guest@example.com`),
   })
   const failed = failure(await sender.send({ ...MESSAGE, to: [USER, "guest@example.com"] }))
 
-  assertStringIncludes(
-    failed.error,
-    `535 auth failed for ${REDACTED_CREDENTIAL}, then for <REDACTED:EMAIL>`,
-  )
+  assertEquals(failed.error, `SMTP send failed (2 recipient(s)): ${REDACTED_CREDENTIAL}`)
 })
 
-Deno.test("masks SMTP recipients whose addresses overlap credentials (#1079)", async () => {
-  for (
-    const { pass, echoed, to } of [
-      { pass: "fixture-person", echoed: "fixture-person@private.example", to: undefined },
-      { pass: "private.example", echoed: "fixture-person@private.example", to: undefined },
-      { pass: "private", echoed: "fixture-private@tenant.private.example", to: undefined },
-      { pass: "person@private", echoed: "fixture-person@private.example", to: undefined },
-      {
-        pass: "Person@Private",
-        echoed: "Fixture-Person@Private.Example",
-        to: "fixture-person@private.example",
-      },
-      {
-        pass: "fixture-person@private.example",
-        echoed: "fixture-person@private.example",
-      },
-      { pass: "fixture", echoed: '"A fixture"@private.example', to: "other@example.com" },
-      { pass: "private", echoed: "other@private.example", to: "other@example.com" },
-    ]
-  ) {
+for (
+  const [index, { pass, echoed, to }] of [
+    { pass: "fixture-person", echoed: "fixture-person@private.example", to: undefined },
+    { pass: "private.example", echoed: "fixture-person@private.example", to: undefined },
+    { pass: "private", echoed: "fixture-private@tenant.private.example", to: undefined },
+    { pass: "person@private", echoed: "fixture-person@private.example", to: undefined },
+    {
+      pass: "Person@Private",
+      echoed: "Fixture-Person@Private.Example",
+      to: "fixture-person@private.example",
+    },
+    {
+      pass: "fixture-person@private.example",
+      echoed: "fixture-person@private.example",
+    },
+    { pass: "fixture", echoed: '"A fixture"@private.example', to: "other@example.com" },
+    { pass: "private", echoed: "other@private.example", to: "other@example.com" },
+  ].entries()
+) {
+  const name = `omits a diagnostic with a credential inside a mailbox (#1079, case ${index + 1})`
+  Deno.test(name, async () => {
     const { sender } = makeSender({ pass }, {
       fail: new Error(`550 <${echoed}>: mailbox unavailable`),
     })
     const failed = failure(await sender.send({ ...MESSAGE, to: to ?? echoed }))
 
-    assertEquals(
-      failed.error,
-      "SMTP send failed (smtp.example.com, 1 recipient(s)): " +
-        `550 <${REDACTED_CREDENTIAL}>: mailbox unavailable`,
-      `an echoed mailbox with a redacted credential must be fully masked: ${echoed}`,
-    )
-  }
-})
+    assertEquals(failed.error, `SMTP send failed (1 recipient(s)): ${REDACTED_CREDENTIAL}`)
+  })
+}
 
 Deno.test("omits an oversized SMTP diagnostic in full (#1079)", async () => {
   const summary = "SMTP send failed (smtp.example.com, 1 recipient(s)): "
   const diagnostic = "550 " + "x".repeat(4096 - summary.length - 4)
   const { sender: atLimit } = makeSender({}, { fail: new Error(diagnostic) })
-  const { sender: overLimit } = makeSender({}, { fail: new Error(`${diagnostic}x`) })
+  // Replacing a long password would bring this diagnostic back under the limit.
+  const oversized = diagnostic.slice(0, 1 - PASSWORD.length) + PASSWORD
+  const { sender: overLimit } = makeSender({}, { fail: new Error(oversized) })
 
   assert(
     failure(await atLimit.send(MESSAGE)).error === summary + diagnostic,
@@ -799,6 +793,20 @@ Deno.test("omits an SMTP diagnostic if redaction grows it beyond the limit (#107
     "the address scan must also skip a diagnostic that grew past the limit",
   )
 })
+
+for (const to of ["a@b.com", "other@example.com"]) {
+  Deno.test(`omits a diagnostic expanded by address masking for ${to} (#1079)`, async () => {
+    const prefix = "SMTP send failed (smtp.example.com, 1 recipient(s)): "
+    const detail = "x".repeat(4096 - prefix.length - 8) + " a@b.com"
+    const { sender } = makeSender({}, { fail: new Error(detail) })
+
+    assert(
+      failure(await sender.send({ ...MESSAGE, to })).error ===
+        "SMTP send failed (1 recipient(s)): server diagnostic omitted (too long)",
+      "the address marker must count towards the diagnostic limit",
+    )
+  })
+}
 
 Deno.test("masks an address the server echoes in a form the envelope does not hold", async () => {
   const { sender } = makeSender({}, {
