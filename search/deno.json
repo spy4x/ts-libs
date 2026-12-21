@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/search",
-  "version": "1.152.0",
+  "version": "1.152.1",
   "exports": {
     ".": "./mod.ts"
   }
