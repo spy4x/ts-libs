@@ -81,7 +81,7 @@ describe("rangeForPreset", () => {
       "last-14-days": { from: "2026-08-10", to: "2026-08-23" },
       "last-30-days": { from: "2026-07-25", to: "2026-08-23" },
       "last-90-days": { from: "2026-05-26", to: "2026-08-23" },
-      "last-12-months": { from: "2025-09-01", to: "2026-08-31" },
+      "last-12-months": { from: "2025-09-01", to: "2026-08-23" },
       "this-week": { from: "2026-08-17", to: "2026-08-23" },
       "last-week": { from: "2026-08-10", to: "2026-08-16" },
       "this-month": { from: "2026-08-01", to: "2026-08-31" },
@@ -203,13 +203,40 @@ describe("rangeForPreset", () => {
     expect(range).toEqual({ from: "2027-10-01", to: "2027-12-31" })
   })
 
-  it("bounds the last 12 months by whole calendar months", () => {
+  it("starts the last 12 months on the first of a month and ends them today", () => {
     const range = rangeForPreset("last-12-months", {
       now: new Date("2026-01-15T12:00:00Z"),
       timeZone: "UTC",
     })
 
-    expect(range).toEqual({ from: "2025-02-01", to: "2026-01-31" })
+    expect(range).toEqual({ from: "2025-02-01", to: "2026-01-15" })
+  })
+
+  it("ends the last 12 months on the last day of a month when today is that day", () => {
+    const range = rangeForPreset("last-12-months", {
+      now: new Date("2026-08-31T12:00:00Z"),
+      timeZone: "UTC",
+    })
+
+    expect(range).toEqual({ from: "2025-09-01", to: "2026-08-31" })
+  })
+
+  it("ends the last 12 months on a leap day", () => {
+    const range = rangeForPreset("last-12-months", {
+      now: new Date("2028-02-29T12:00:00Z"),
+      timeZone: "UTC",
+    })
+
+    expect(range).toEqual({ from: "2027-03-01", to: "2028-02-29" })
+  })
+
+  it("ends the last 12 months on today in the given zone, not in UTC", () => {
+    const range = rangeForPreset("last-12-months", {
+      now: new Date("2026-08-23T23:30:00Z"),
+      timeZone: "Asia/Tokyo",
+    })
+
+    expect(range).toEqual({ from: "2025-09-01", to: "2026-08-24" })
   })
 
   it("resolves today in the given zone, not in UTC", () => {
@@ -237,21 +264,21 @@ describe("rangeForPreset", () => {
     // as any other unusable value — the module has one loud-failure convention, not three — and the
     // window wording is `addDays`'s, because `shiftMonth` now rejects the step itself rather than
     // handing `parseIsoDate` a five-digit year to reject one call later.
-    //
-    // `last-12-months` is here as its own regression: it asks for `endOfMonth(today)`, not for a
-    // shifted month, so it reaches the same boundary through the other of the two callers.
     const options = { now: new Date("9999-12-15T12:00:00Z"), timeZone: "UTC" }
 
-    for (const preset of ["this-month", "this-quarter", "last-12-months"] as const) {
+    for (const preset of ["this-month", "this-quarter"] as const) {
       expect(() => rangeForPreset(preset, options))
         .toThrow("expected a date in the 0001-9999 window, received: +010000-01")
     }
   })
 
   it("resolves the other presets in December 9999", () => {
-    // The boundary is per preset, not per year: `this-year` ends on 9999-12-31, which exists.
+    // The boundary is per preset, not per year: `this-year` ends on 9999-12-31, which exists, and
+    // `last-12-months` ends today.
     const options = { now: new Date("9999-12-15T12:00:00Z"), timeZone: "UTC" }
 
+    expect(rangeForPreset("last-12-months", options))
+      .toEqual({ from: "9999-01-01", to: "9999-12-15" })
     expect(rangeForPreset("today", options)).toEqual({ from: "9999-12-15", to: "9999-12-15" })
     expect(rangeForPreset("last-7-days", options))
       .toEqual({ from: "9999-12-09", to: "9999-12-15" })
@@ -480,7 +507,7 @@ describe("presetForRange", () => {
         { from: "2024-04-01", to: "2024-04-30" },
       ],
       [
-        "2024-12-01T12:00:00Z",
+        "2024-12-31T12:00:00Z",
         "this-year",
         "last-12-months",
         { from: "2024-01-01", to: "2024-12-31" },
@@ -509,8 +536,8 @@ describe("presetForRange", () => {
   })
 
   it("never names a preset later than the one that produced the range", () => {
-    // Every day of 2024–2027 × the 16 defined presets. 351 of these 23 376 pairs coincide with an
-    // earlier preset: 143 among months, quarters and years, and 208 Sundays, where a Monday-start
+    // Every day of 2024–2027 × the 16 defined presets. 231 of these 23 376 pairs coincide with an
+    // earlier preset: 23 among months, quarters and years, and 208 Sundays, where a Monday-start
     // `this-week` is `last-7-days`. The rule is the same for all of them: the winner describes the
     // range and never sits later in the canonical order.
     const presets: readonly DateRangePreset[] = dateRangePresets.filter((entry) =>
@@ -532,7 +559,7 @@ describe("presetForRange", () => {
       }
     }
 
-    expect(coincidences).toBe(351)
+    expect(coincidences).toBe(231)
   })
 })
 
