@@ -7,7 +7,7 @@
 
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
-import { withProperties } from "@integration-testing"
+import { loggedErrors } from "@integration-testing"
 
 import type { ServerMessage } from "./codec.ts"
 import {
@@ -530,13 +530,6 @@ describe("ConnectionRegistry limits", () => {
 
 function commandFrame(id: string, extra: Record<string, unknown> = {}): string {
   return JSON.stringify({ kind: "client.command", id, name: "group.rename", ...extra })
-}
-
-/** Runs `fn` with `console.error` recorded instead of printed, and returns what it logged. */
-async function loggedErrors(fn: () => Promise<unknown>): Promise<unknown[][]> {
-  const logged: unknown[][] = []
-  await withProperties(console, { error: (...args: unknown[]) => logged.push(args) }, fn)
-  return logged
 }
 
 function queryFrame(id: string): string {

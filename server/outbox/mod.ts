@@ -109,8 +109,6 @@
  * - The `lease` stage closes the row before it calls the callback. A process that dies between the
  *   two never reports that row: it stays closed with its error code, which a query for processed
  *   rows with `last_error_code IS NOT NULL` finds.
- * - A slow worker whose publish succeeds after its row was given up still marks it processed, which
- *   clears the stored error name on a non-repeating row.
  *
  * `giveUp` and `findLost` are optional members of `OutboxRepository`. A repository without them still
  * gets `onAttemptFailed` for the `publish` and `markProcessed` stages, with the given-up row left
@@ -121,12 +119,12 @@
  * more than the aggregate identity pulls the authoritative row instead, which is the pattern the module
  * exists to enforce.
  *
- * **The retry delay reuses `@spy4x/integrations`'s backoff for its clamp.** `retryDelayMs`
- * computes the uncapped delay itself — `Math.max(1, attemptCount)` before subtracting one for the exponent, and the same `exponent >= 32 ?
- * Infinity : …` guard, which matters when `baseMs` is `0`: without it, `0 * 2 ** exponent` is `0` for a
- * merely large exponent and `NaN` once the exponent overflows `2 ** exponent` to `Infinity` — then hands
- * that number to `createExponentialBackoff`'s own `(attempt, retryAfterMs)` form so the final
- * `Math.min`/`Math.max` clamp to `[0, maxDelayMs]` is not a second copy of that logic. `retryDelayMs(0,
+ * **The retry delay reuses `backoffDelay` from `@spy4x/platform/universal/async` for its clamp.**
+ * `retryDelayMs` computes the uncapped delay itself — `Math.max(1, attemptCount)` before
+ * subtracting one for the exponent, and an `exponent >= 32 ? Infinity : …` guard, which matters
+ * when `baseMs` is `0`: without it, `0 * 2 ** exponent` is `0` for a merely large exponent and
+ * `NaN` once the exponent overflows `2 ** exponent` to `Infinity` — then hands that number to
+ * `backoffDelay` so the clamp to `[0, maxMs]` is not a second copy of that logic. `retryDelayMs(0,
  * …)`, a negative attempt and a fractional attempt all return the delay for attempt 1, not a
  * shorter delay computed from a negative or fractional exponent. No jitter: one worker holds a claimed row at a time via its lease, so there is nothing to
  * de-synchronise.

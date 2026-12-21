@@ -1,5 +1,6 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
+import { FakeTime } from "@std/testing/time"
 
 import {
   type Clock,
@@ -11,6 +12,7 @@ import {
   normalizeCalendarDate,
   systemClock,
   systemNow,
+  systemTimerPort,
   timeAgo,
   TimeFormatter,
 } from "./time.ts"
@@ -231,6 +233,27 @@ describe("systemNow", () => {
       expect(reading).toBeGreaterThanOrEqual(before)
       expect(reading).toBeLessThanOrEqual(Date.now())
     }
+  })
+})
+
+describe("systemTimerPort", () => {
+  it("runs the callback once the delay has passed", () => {
+    using time = new FakeTime()
+    let calls = 0
+    systemTimerPort.set(() => calls++, 50)
+    time.tick(49)
+    expect(calls).toBe(0)
+    time.tick(1)
+    expect(calls).toBe(1)
+  })
+
+  it("never runs a callback cleared before its delay", () => {
+    using time = new FakeTime()
+    let calls = 0
+    const handle = systemTimerPort.set(() => calls++, 50)
+    systemTimerPort.clear(handle)
+    time.tick(100)
+    expect(calls).toBe(0)
   })
 })
 

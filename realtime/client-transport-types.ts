@@ -20,13 +20,13 @@ export enum TransportStatus {
   Stopped = 5,
 }
 
-/** A `change.hint` that was contiguous with the cursor and therefore applied. */
+/** A `change.hint` that moved the cursor: the next sequence, or one a pull reported past it. */
 export interface AppliedHint {
   /** The group whose cursor moved. */
   groupId: string
   /** Present when the server named the aggregate; the cursor rule never depends on it. */
   aggregate?: string
-  /** The sequence the group's cursor now stands at. */
+  /** The sequence the hint carried; the outcome's `cursor` is where the group now stands. */
   sequence: number
 }
 
@@ -99,6 +99,12 @@ export interface CursorPort {
   /** Apply a pushed sequence. `PersistentCursorStore` satisfies this port. */
   apply(change: SequenceChange): ApplyOutcome | Promise<ApplyOutcome>
   /**
+   * Move a group's cursor to the sequence a pull reported; returns whether it moved. Optional:
+   * without it the transport ignores the number `pull` returns. `PersistentCursorStore` and
+   * `CursorTracker` implement it.
+   */
+  advanceTo?(groupId: string, sequence: number): boolean | Promise<boolean>
+  /**
    * Record that a pull reached the server, so the sync time survives a reload.
    *
    * Optional so a stateless cursor source stays valid; `PersistentCursorStore` implements it over
@@ -127,8 +133,15 @@ export interface ClientTransportOptions {
    *
    * A pull that has not settled after `pullTimeoutMs` is reported as {@link PullTimeoutError} and
    * treated as failed, and `signal` aborts: forward it to `fetch` so the request stops too.
+   *
+   * Return the sequence the server says the pull reached (for example the response's `through`):
+   * a hint the cursor is not contiguous with then moves it there. Returning nothing keeps the
+   * cursor where it was until a hint arrives that is the next sequence.
    */
-  pull: (gap: GapReport, options: { signal: AbortSignal }) => void | Promise<void>
+  pull: (
+    gap: GapReport,
+    options: { signal: AbortSignal },
+  ) => number | void | Promise<number | void>
   /**
    * Time a `pull` may take before it counts as failed (default 30 s). Pulls run one at a time, so
    * without this a pull that never settles would hold every later hint and reconnect pull.

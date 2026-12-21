@@ -20,7 +20,12 @@ export enum TodoStatus {
   Cancelled,
 }
 
-/** The STATUS of an event. */
+/**
+ * The STATUS of an event.
+ *
+ * @deprecated Use `IcsEventStatus` from `@spy4x/time/ics`: the same members and values, in
+ *   capitals. It goes in 2.0.
+ */
 export enum EventStatus {
   Tentative = 1,
   Confirmed,

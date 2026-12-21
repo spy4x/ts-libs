@@ -1,0 +1,16 @@
+{
+  "id": "cbtxn_1MrUb3LkdIwHu7ixo2KNXfWb",
+  "object": "customer_balance_transaction",
+  "amount": -2700,
+  "checkout_session": null,
+  "created": 1799000000,
+  "credit_note": null,
+  "currency": "eur",
+  "customer": "cus_NffrFeUfNV2Hib",
+  "description": "Referral reward: one free month",
+  "ending_balance": -2700,
+  "invoice": null,
+  "livemode": false,
+  "metadata": {},
+  "type": "adjustment"
+}

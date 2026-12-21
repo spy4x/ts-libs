@@ -132,8 +132,9 @@ export interface HtmlShellOptions {
   title?: string
   /**
    * The letter's language, a BCP 47 tag such as `de` or `pt-BR`, written to `<html lang>` so
-   * screen readers and clients read it in that language. Default `"en"`. A tag `Intl` does not
-   * accept throws, and the canonical form is written.
+   * screen readers and clients read it in that language. Default `"en"`, but only when `lang` is
+   * omitted: an empty string, or an empty list `[]` from untyped JavaScript, throws the same
+   * `TypeError` as a tag `Intl` does not accept. A valid tag is written in canonical form.
    */
   lang?: string
   /**

@@ -18,6 +18,8 @@
  */
 
 import { dirname, isAbsolute, join } from "@std/path"
+import { workingDirectory } from "@spy4x/platform/server/process"
+import { fsError, isFsError, runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import type { AppliedMigration, Migration, MigrationDriver } from "./migrate.ts"
 
 /** What a write reports back: the driver's own counts, unconverted. */
@@ -98,15 +100,22 @@ export interface OpenSqliteDbOptions {
   /** Base for a relative {@link path}. Defaults to the current working directory. */
   root?: string
   /**
-   * Create the database's parent directory. Defaults to `Deno.mkdirSync`, which
-   * needs `--allow-write`; a caller on a test task that grants nothing may inject a
-   * no-op or a recording double.
+   * Create the database's parent directory. A returned promise is awaited. Defaults to a
+   * recursive `mkdir` on the running runtime, which on Deno needs `--allow-write`; a caller
+   * on a test task that grants nothing may inject a no-op or a recording double.
    */
   createDirectory?: (directory: string) => void
   /** Apply to the connection. Defaults to `PRAGMA foreign_keys = ON`. */
   foreignKeys?: boolean
   /** Apply to the connection. Defaults to `PRAGMA journal_mode = WAL`. */
   writeAheadLog?: boolean
+  /**
+   * Milliseconds a statement waits for another connection's lock before it fails with
+   * "database is locked", applied as `PRAGMA busy_timeout`. A whole number, 0 or more;
+   * 0 is SQLite's own default and means no wait. Defaults to
+   * {@link DEFAULT_SQLITE_BUSY_TIMEOUT_MS}.
+   */
+  busyTimeoutMs?: number
   /**
    * Milliseconds a statement on the returned handle waits for an open transaction.
    * Defaults to {@link DEFAULT_TRANSACTION_WAIT_MS}. See {@link SqliteDbOptions}.
@@ -157,6 +166,15 @@ export type SqliteDelay = (milliseconds: number) => {
  * makes, against the silent corruption that having no bound at all replaced.
  */
 export const DEFAULT_TRANSACTION_WAIT_MS = 5_000
+
+/**
+ * How long {@link openSqliteDb}'s connection waits for another connection's lock.
+ *
+ * A backup, a replication tool or a migration in a second process takes the write lock
+ * for moments at a time. Five seconds turns those moments into a short wait instead of
+ * a failed write, and still fails a lock held by something stuck.
+ */
+export const DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 5_000
 
 /**
  * Thrown when a handle is used after the transaction it belongs to has ended.
@@ -484,8 +502,10 @@ export class SqliteDb {
    * at once and waits for it as long as the connection's `PRAGMA busy_timeout` allows.
    * A plain, deferred `BEGIN` that reads and then writes fails at the write with
    * "database is locked", without waiting, when another connection committed in
-   * between. The cost: a read-only transaction takes the write lock too. Set
-   * `busy_timeout` on every connection that writes; SQLite's default is 0, no wait.
+   * between. The cost: a read-only transaction takes the write lock too. How long it
+   * waits is {@link OpenSqliteDbOptions.busyTimeoutMs}, which {@link openSqliteDb}
+   * applies; a handle made from a driver directly waits only as long as its own
+   * `busy_timeout`, and SQLite's default is 0, no wait.
    *
    * `fn` is given a **scoped handle** over the same driver, and that handle is the only
    * way into the connection until the transaction ends. Two callers may therefore call
@@ -675,7 +695,7 @@ export function resolveSqlitePath(
   } = {},
 ): string {
   const configured = options.path ?? options.environment?.[SqliteEnvName.Path]
-  const root = options.root ?? Deno.cwd()
+  const root = options.root ?? workingDirectory()
   if (configured === undefined || configured === "") {
     return join(root, DEFAULT_SQLITE_FILE)
   }
@@ -686,25 +706,35 @@ export function resolveSqlitePath(
 }
 
 /**
- * Open a connection, create its directory, and apply the two pragmas.
+ * Open a connection, create its directory, and apply the pragmas: `busy_timeout`,
+ * then `foreign_keys` and `journal_mode` unless they are opted out.
  *
- * Both pragmas are read back, and the open fails when either did not take. That is
- * not ceremony: `journal_mode` stays `memory` for an in-memory database, and a
- * foreign key that is not enforced is a constraint the schema claims and the runtime
- * ignores.
+ * `foreign_keys` and `journal_mode` are read back, and the open fails when either did
+ * not take. That is not ceremony: `journal_mode` stays `memory` for an in-memory
+ * database, and a foreign key that is not enforced is a constraint the schema claims
+ * and the runtime ignores. `busy_timeout` takes any whole number on every build, so it
+ * is not read back; it goes first, so switching to WAL waits for a lock too.
  *
  * A failed open closes the driver before rethrowing, so a driver that published a
  * half-open handle cannot be leaked.
+ *
+ * @throws {RangeError} when `busyTimeoutMs` is not a whole number of 0 or more,
+ * before the driver opens.
  */
 export async function openSqliteDb(options: OpenSqliteDbOptions): Promise<SqliteDb> {
+  const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_SQLITE_BUSY_TIMEOUT_MS
+  if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0) {
+    throw new RangeError(`busyTimeoutMs must be a whole number of 0 or more, got ${busyTimeoutMs}`)
+  }
   const path = resolveSqlitePath(options)
-  ensureDirectory(path, options.createDirectory ?? defaultCreateDirectory)
+  await ensureDirectory(path, options.createDirectory ?? defaultCreateDirectory)
   const driver = await options.createDriver({ path })
   try {
     const db = new SqliteDb(driver, path, DEFAULT_TRANSACTION_STATEMENTS, {
       transactionWaitMs: options.transactionWaitMs,
       delay: options.delay,
     })
+    await db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`)
     if (options.foreignKeys ?? true) {
       await db.exec("PRAGMA foreign_keys = ON")
       if (!(await db.foreignKeysEnabled())) {
@@ -810,7 +840,7 @@ export async function removeSqliteFiles(
       await remove(file)
       removed.push(file)
     } catch (error) {
-      if (!(error instanceof Deno.errors.NotFound)) throw error
+      if (!isFsError(error, "NotFound")) throw error
     }
   }
   return removed
@@ -995,28 +1025,36 @@ async function assertTableExists(db: SqliteDb, table: string): Promise<void> {
   }
 }
 
-function defaultCreateDirectory(directory: string): void {
-  Deno.mkdirSync(directory, { recursive: true })
+function defaultCreateDirectory(directory: string): Promise<void> {
+  return runtimeFileSystem.mkdirp(directory)
 }
 
+/**
+ * Remove one file, throwing `NotFound` when it is missing. The port's `remove` treats a
+ * missing file as removed, which would list a sidecar that never existed.
+ */
 async function defaultRemove(file: string): Promise<void> {
-  await Deno.remove(file)
+  if (!(await runtimeFileSystem.exists(file))) throw fsError("NotFound", `No such file: ${file}`)
+  await runtimeFileSystem.remove(file)
 }
 
 /**
  * Create the database's parent directory.
  *
- * `Deno.mkdirSync` with `recursive: true` does not throw on an existing directory, so
- * the `AlreadyExists` branch is the belt to that braces: a caller-injected
- * implementation may be a plain `mkdir`. `:memory:` has no directory.
+ * A recursive `mkdir` does not throw on an existing directory, so the `AlreadyExists`
+ * branch is the belt to that braces: a caller-injected implementation may be a plain
+ * `mkdir`. `:memory:` has no directory.
  */
-function ensureDirectory(path: string, createDirectory: (directory: string) => void): void {
+async function ensureDirectory(
+  path: string,
+  createDirectory: (directory: string) => void,
+): Promise<void> {
   if (path === MEMORY_PATH) return
   const directory = dirname(path)
   if (directory === "" || directory === ".") return
   try {
-    createDirectory(directory)
+    await createDirectory(directory)
   } catch (error) {
-    if (!(error instanceof Deno.errors.AlreadyExists)) throw error
+    if (!isFsError(error, "AlreadyExists")) throw error
   }
 }

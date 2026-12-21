@@ -181,16 +181,21 @@ const SLUG_SPELLINGS: Record<string, string> = {
   "ќ": "kj",
   "ӣ": "i",
   "ӯ": "u",
+  "й": "i",
+  "ў": "u",
+  "ї": "i",
+  "ҷ": "j",
 }
-const SPELLED_IN_SLUG = /[ßæœþðђјљњћџѕѓќӣӯ]/g
+const SPELLED_IN_SLUG = /[ßæœþðђјљњћџѕѓќӣӯйўїҷ]/g
 
 /**
  * A slug of only `a-z`, digits and single dashes, for an address that refuses other scripts.
  *
  * The text goes through {@link slugify}, then {@link cyrillicToLatin}, so `"Футболка"` is
  * `"futbolka"`. Latin letters without an `a-z` form are spelled out (`ß` is `ss`, `æ` is `ae`),
- * and so are the Serbian and Macedonian Cyrillic letters (`љ` is `lj`, `ѓ` is `gj`) and Tajik
- * `ӣ` and `ӯ` (`i`, `u`). Letters of any other script
+ * and so are the Serbian and Macedonian Cyrillic letters (`љ` is `lj`, `ѓ` is `gj`), Tajik
+ * `ӣ`, `ӯ` and `ҷ` (`i`, `u`, `j`), and `й`, `ў` and `ї`, which {@link slugify} keeps whole
+ * (`i`, `u`, `i`, so `"Офлайн"` is `"oflain"`). Letters of any other script
  * are dropped, and so is a word made only of them. Dashes at either end are dropped before the
  * slug is cut to `maxLength`, and a dash the cut leaves at the end is dropped too. The result
  * matches `^[a-z0-9]+(?:-[a-z0-9]+)*$`, or is `""` when nothing is left; the caller picks a
@@ -218,6 +223,23 @@ export function asciiSlug(text: string, maxLength?: number): string {
 }
 
 /**
+ * Counts the words and the Chinese or Japanese characters of `text`.
+ *
+ * `cjkCharacters` is the number of Han, Hiragana and Katakana characters, with the marks and
+ * punctuation they share (`、`, `。`, `ー`, `「`, `」`). `words` is the number of runs of
+ * non-whitespace left once those characters are taken out.
+ *
+ * Chinese and Japanese put no spaces between words, so each of their characters is counted alone,
+ * in `cjkCharacters`. Korean is spaced, so it counts by words. `readingMinutes` uses this count.
+ */
+export function countWords(text: string): { words: number; cjkCharacters: number } {
+  return {
+    words: text.replace(CJK_CHARACTER, " ").match(/\S+/g)?.length ?? 0,
+    cjkCharacters: text.match(CJK_CHARACTER)?.length ?? 0,
+  }
+}
+
+/**
  * Whole minutes a reader needs for `text`, at least 1.
  *
  * Words are runs of non-whitespace, so Markdown syntax (`##`, `-`, a link's address) counts the
@@ -236,8 +258,7 @@ export function readingMinutes(text: string, wordsPerMinute = 230): number {
   if (!Number.isFinite(wordsPerMinute) || wordsPerMinute <= 0) {
     throw new Error(`wordsPerMinute must be a positive number, received: ${wordsPerMinute}`)
   }
-  const characters = text.match(CJK_CHARACTER)?.length ?? 0
-  const words = text.replace(CJK_CHARACTER, " ").match(/\S+/g)?.length ?? 0
+  const { words, cjkCharacters: characters } = countWords(text)
   const charactersPer230Words = KANA.test(text)
     ? JAPANESE_CHARACTERS_PER_230_WORDS
     : CHINESE_CHARACTERS_PER_230_WORDS

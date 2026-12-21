@@ -1,7 +1,11 @@
 /**
- * Sets one new version in every workspace member's `deno.json` and in the header of `llms.txt`,
- * the first step of a release (`AGENTS.md`, "Releasing"). It writes nothing when any file refuses
- * the version. The background lead runs it from `.ringmaster/release.json`.
+ * Sets one new version in every workspace member's `deno.json` and regenerates `llms.txt` at that
+ * version, the first step of a release (`AGENTS.md`, "Releasing"). The release PR is the only one
+ * that rewrites `llms.txt`, `infra/postgres-schemas.json` (the SQL of every `*_POSTGRES_*` export
+ * as released) and `CHANGELOG.md` (`## Unreleased` becomes the version). It writes nothing when a
+ * config refuses the version, a changed schema export has no upgrade note under `## Unreleased`
+ * (`postgres-schemas.ts`), or `llms.txt` cannot be built. The background lead runs it from
+ * `.ringmaster/release.json`.
  *
  * ```bash
  * deno task release:bump 1.131.0
@@ -10,7 +14,16 @@
  * @module
  */
 import { workspaceDirs } from "./contract.ts"
-import { header } from "./llms.ts"
+import { buildLlms } from "./llms.ts"
+import {
+  assertNotes,
+  discoverSchemas,
+  parseSnapshot,
+  releaseChangelog,
+  snapshotText,
+} from "./postgres-schemas.ts"
+
+const SNAPSHOT = "infra/postgres-schemas.json"
 
 /** A plain `X.Y.Z` version: no prefix, pre-release or build part, no leading zeros. */
 const PLAIN_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -99,19 +112,46 @@ export function planBumps(version: string, configs: Map<string, string>): Map<st
 }
 
 /**
- * Swaps the header of `llms.txt` from version `current` to `next`, leaving every other byte as it
- * was: a version bump changes nothing else in the file, its fingerprint included.
- *
- * @throws When the text does not start with the header at `current`, so `llms.txt` is stale.
+ * Everything a release bump writes: each member's new config text, the new `llms.txt`, the new
+ * `infra/postgres-schemas.json` and the new `CHANGELOG.md`.
  */
-export function bumpLlmsHeader(text: string, current: string, next: string): string {
-  const old = header(current).join("\n") + "\n"
-  if (!text.startsWith(old)) {
-    throw new Error(
-      `llms.txt: the header is not at ${current}; run \`deno task llms\` first, then bump`,
-    )
+export interface ReleasePlan {
+  configs: Map<string, string>
+  llms: string
+  snapshot: string
+  changelog: string
+}
+
+/** The schema state a release is checked against, see `postgres-schemas.ts`. */
+export interface SchemaState {
+  current: Map<string, string>
+  snapshot: Map<string, string>
+  changelog: string
+}
+
+/**
+ * Plans a release bump without writing anything: first the new configs, which refuses a bad
+ * version before the slow render, then the upgrade notes, then `llms.txt` rendered at the new
+ * version.
+ *
+ * @param render Builds the text of `llms.txt` for a version (`buildLlms`).
+ * @throws When `planBumps` refuses the version, a changed `*_POSTGRES_*` export has no upgrade
+ *   note, or the render fails; then there is no plan to write.
+ */
+export async function planRelease(
+  version: string,
+  configs: Map<string, string>,
+  render: (version: string) => Promise<string>,
+  { current, snapshot, changelog }: SchemaState,
+): Promise<ReleasePlan> {
+  const planned = planBumps(version, configs)
+  assertNotes(current, snapshot, changelog)
+  return {
+    configs: planned,
+    llms: await render(version),
+    snapshot: snapshotText(current),
+    changelog: releaseChangelog(changelog, version),
   }
-  return header(next).join("\n") + "\n" + text.slice(old.length)
 }
 
 if (import.meta.main) {
@@ -126,20 +166,25 @@ if (import.meta.main) {
   for (const dir of dirs) {
     configs.set(dir, await Deno.readTextFile(new URL(`${dir}/deno.json`, root)))
   }
-  const llmsUrl = new URL("llms.txt", root)
-  let planned: Map<string, string>
-  let llms: string
+  let plan: ReleasePlan
   try {
-    planned = planBumps(version, configs)
-    const current = currentVersion([...configs.values()][0])
-    llms = bumpLlmsHeader(await Deno.readTextFile(llmsUrl), current, version)
+    plan = await planRelease(version, configs, buildLlms, {
+      current: await discoverSchemas(root),
+      snapshot: parseSnapshot(await Deno.readTextFile(new URL(SNAPSHOT, root))),
+      changelog: await Deno.readTextFile(new URL("CHANGELOG.md", root)),
+    })
   } catch (error) {
     console.error(`Version bump refused: ${(error as Error).message}`)
     Deno.exit(1)
   }
-  for (const [dir, text] of planned) {
+  for (const [dir, text] of plan.configs) {
     await Deno.writeTextFile(new URL(`${dir}/deno.json`, root), text)
   }
-  await Deno.writeTextFile(llmsUrl, llms)
-  console.log(`Set ${version} in all ${planned.size} packages and in the llms.txt header.`)
+  await Deno.writeTextFile(new URL("llms.txt", root), plan.llms)
+  await Deno.writeTextFile(new URL(SNAPSHOT, root), plan.snapshot)
+  await Deno.writeTextFile(new URL("CHANGELOG.md", root), plan.changelog)
+  console.log(
+    `Set ${version} in all ${plan.configs.size} packages and regenerated llms.txt, ` +
+      `${SNAPSHOT} and CHANGELOG.md.`,
+  )
 }

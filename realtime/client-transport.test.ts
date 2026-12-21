@@ -2,7 +2,8 @@
  * Client transport: handshake cursors, fetch-before-apply, acks, heartbeat, backoff, gate.
  *
  * Every case is driven by `FakeClock` and `FakeSocket` — no sleep, no network, no `--allow-net`.
- * The cases that matter most are the ones ADR 002 is built on: the handshake
+ * The cases that matter most are the ones ADR 002 (Seed's decision record
+ * `docs/decisions/002-realtime-transport-and-sync.md` in `spy4x/seed`) is built on: the handshake
  * advertises the cursor the client actually holds (not a hardcoded `0`); a hint — contiguous or
  * not — triggers a pull and the cursor moves only once that pull succeeds; a reconnect pulls every
  * held cursor once, unprompted; and the reconnect backoff resets only once a message has actually
@@ -30,7 +31,7 @@ import {
   TransportStatus,
 } from "./client-transport.ts"
 import { RealtimeRequestError } from "./errors.ts"
-import { PersistentCursorStore } from "./cursor.ts"
+import { ApplyStatus, PersistentCursorStore } from "./cursor.ts"
 import {
   drainMicrotasks,
   FakeClock,
@@ -58,7 +59,10 @@ interface HarnessOptions {
   /** Pre-seeded durable cursors, as a warm client would have. */
   cursors?: Record<string, number>
   cursorsPort?: (store: PersistentCursorStore) => CursorPort
-  pull?: (gap: GapReport, options: { signal: AbortSignal }) => void | Promise<void>
+  pull?: (
+    gap: GapReport,
+    options: { signal: AbortSignal },
+  ) => void | number | Promise<void | number>
   pullTimeoutMs?: number
 }
 
@@ -425,6 +429,128 @@ describe("ClientTransport gap handling", () => {
     }])
     expect(applied).toBe(0)
     expect(harness.store.cursorFor("group-1")).toBe(4)
+  })
+
+  describe("a pull that reports the sequence it reached", () => {
+    const receivedSequence = (gap: GapReport) => gap.received
+
+    async function deliver(harness: Harness, ...sequences: number[]): Promise<void> {
+      await harness.open()
+      for (const sequence of sequences) {
+        harness.factory.latest.receive(hintFrame("group-1", sequence))
+        await drainMicrotasks()
+      }
+    }
+
+    it("advances the cursor to the reached sequence on every missed hint", async () => {
+      const harness = createHarness({ cursors: { "group-1": 4 }, pull: receivedSequence })
+      const outcomes: unknown[] = []
+      harness.transport.onChange((_hint, outcome) => outcomes.push(outcome))
+
+      await deliver(harness, 9, 10, 11, 12)
+
+      expect(harness.store.cursorFor("group-1")).toBe(12)
+      expect(harness.gaps.map((gap) => gap.since)).toEqual([4, 9, 10, 11])
+      expect(outcomes).toEqual([9, 10, 11, 12].map((cursor) => ({
+        status: ApplyStatus.Applied,
+        groupId: "group-1",
+        cursor,
+      })))
+    })
+
+    it("leaves the cursor and stays silent when the pull returns nothing", async () => {
+      const harness = createHarness({ cursors: { "group-1": 4 } })
+      let applied = 0
+      harness.transport.onChange(() => applied++)
+
+      await deliver(harness, 9, 10)
+
+      expect(harness.store.cursorFor("group-1")).toBe(4)
+      expect(harness.gaps.map((gap) => gap.since)).toEqual([4, 4])
+      expect(applied).toBe(0)
+    })
+
+    it("ignores the number when the cursor port cannot advance", async () => {
+      const harness = createHarness({
+        cursors: { "group-1": 4 },
+        pull: receivedSequence,
+        cursorsPort: (store) => ({
+          syncRequest: () => store.syncRequest(),
+          cursorFor: (groupId) => store.cursorFor(groupId),
+          apply: (change) => store.apply(change),
+        }),
+      })
+      let applied = 0
+      harness.transport.onChange(() => applied++)
+
+      await deliver(harness, 9)
+
+      expect(harness.store.cursorFor("group-1")).toBe(4)
+      expect(applied).toBe(0)
+    })
+
+    it("takes the ordinary path when the port declines to advance", async () => {
+      const harness = createHarness({
+        cursors: { "group-1": 4 },
+        pull: receivedSequence,
+        cursorsPort: (store) => ({
+          syncRequest: () => store.syncRequest(),
+          cursorFor: (groupId) => store.cursorFor(groupId),
+          apply: (change) => store.apply(change),
+          advanceTo: () => false,
+        }),
+      })
+      let applied = 0
+      harness.transport.onChange(() => applied++)
+
+      await deliver(harness, 9)
+
+      expect(harness.store.cursorFor("group-1")).toBe(4)
+      expect(applied).toBe(0)
+    })
+
+    it("takes the ordinary path when the reached sequence is not past the cursor", async () => {
+      const harness = createHarness({ cursors: { "group-1": 4 }, pull: () => 4 })
+      const outcomes: unknown[] = []
+      harness.transport.onChange((_hint, outcome) => outcomes.push(outcome))
+
+      await deliver(harness, 5, 9)
+
+      // Hint 5 is the next sequence, so the ordinary path applies it; hint 9 is a gap again.
+      expect(outcomes).toEqual([{ status: ApplyStatus.Applied, groupId: "group-1", cursor: 5 }])
+      expect(harness.store.cursorFor("group-1")).toBe(5)
+    })
+
+    for (const reached of [Number.NaN, 12.5, Number.POSITIVE_INFINITY]) {
+      it(`reports a TypeError and keeps the cursor when the pull returns ${reached}`, async () => {
+        const harness = createHarness({ cursors: { "group-1": 4 }, pull: () => reached })
+        let applied = 0
+        harness.transport.onChange(() => applied++)
+
+        await deliver(harness, 9)
+
+        expect(harness.errors.length).toBe(1)
+        expect(harness.errors[0]).toBeInstanceOf(TypeError)
+        expect(harness.errors[0]?.message).toContain(`group-1`)
+        expect(harness.store.cursorFor("group-1")).toBe(4)
+        expect(applied).toBe(0)
+      })
+    }
+
+    it("leaves the cursor when the pull fails", async () => {
+      const harness = createHarness({
+        cursors: { "group-1": 4 },
+        pull: () => Promise.reject(new Error("fetch failed")),
+      })
+      let applied = 0
+      harness.transport.onChange(() => applied++)
+
+      await deliver(harness, 9)
+
+      expect(harness.store.cursorFor("group-1")).toBe(4)
+      expect(applied).toBe(0)
+      expect(harness.errors.at(-1)?.message).toBe("fetch failed")
+    })
   })
 
   it("requests the eventual gap's pull from the caught-up cursor, not from the start", async () => {

@@ -4,7 +4,12 @@
  * @module
  */
 
-import { childElement, childElements, textContent, type XmlElement } from "@spy4x/caldav/xml"
+import {
+  childElement,
+  childElements,
+  textContent,
+  type XmlElement,
+} from "@spy4x/platform/universal/xml"
 import { err, ok, type Result } from "@spy4x/platform/universal/result"
 import {
   checkRowCount,
@@ -28,7 +33,9 @@ const CAMT053_NS = "urn:iso:std:iso:20022:tech:xsd:camt.053."
 /**
  * Read a CAMT.053 file: its booked entries (`Ntry` with status `BOOK`; pending and informational
  * ones are not in the balances, so they are left out), its opening balance (`OPBD`, or `PRCD`, the
- * previous closing) and its closing balance (`CLBD`). A file with a DTD is refused as
+ * previous closing) and its closing balance (`CLBD`). A batch entry, one with several transactions
+ * (`TxDtls`), becomes one row per transaction when their amounts add up to the entry's, and one row
+ * with no payee otherwise. A file with a DTD is refused as
  * `"forbidden"` before any entry is read; a file holding more than one statement as
  * `"unsupported"`.
  */
@@ -103,39 +110,92 @@ export function parseCamt053(
       continue
     }
     const currency = attribute(child(entry, ns, "Amt"), "Ccy")
-    const details = child(child(entry, ns, "NtryDtls"), ns, "TxDtls")
-    const party = amount.value < 0 ? "Cdtr" : "Dbtr"
-    const row: StatementRow = definedOnly({
-      line,
-      date,
-      amount: amount.value,
-      currency,
-      payee: text1(details, ns, "RltdPties", party, "Nm") ||
-        text1(details, ns, "RltdPties", party, "Pty", "Nm"),
-      memo: childElements(child(details, ns, "RmtInf"), ns, "Ustrd")
-        .map((element) => textContent(element).trim()).join(" ") ||
-        text1(entry, ns, "AddtlNtryInf"),
-      reference: text1(entry, ns, "AcctSvcrRef") || text1(entry, ns, "NtryRef"),
-    })
-    // The amount the payer instructed, when it was in another currency than the booked one.
-    const instructed = child(
-      child(child(details, ns, "AmtDtls"), ns, "InstdAmt"),
-      ns,
-      "Amt",
-    )
-    const originalCurrency = attribute(instructed, "Ccy")
-    if (originalCurrency && originalCurrency !== currency) {
-      const original = readDecimal(textContent(instructed), originalCurrency)
-      if (!original.ok) {
-        rowErrors.push({ line, reason: `original amount: ${original.error}` })
-        continue
-      }
-      row.originalAmount = amount.value < 0 ? 0 - original.value : original.value
-      row.originalCurrency = originalCurrency
+    const entryMemo = text1(entry, ns, "AddtlNtryInf")
+    const reference = text1(entry, ns, "AcctSvcrRef") || text1(entry, ns, "NtryRef")
+    const transactions = childElements(child(entry, ns, "NtryDtls"), ns, "TxDtls")
+    const split = transactions.length > 1
+      ? splitAmounts(transactions, ns, text1(entry, ns, "CdtDbtInd"), currency, amount.value)
+      : [amount.value]
+    // A batch entry yields one row per transaction, so the entry count alone does not bound rows.
+    checkRowCount(result.rows.length + (split?.length ?? 1), limits.maxRows)
+    if (!split) {
+      // A batch whose parts do not add up to the entry: no one payee or memo is the entry's.
+      result.rows.push(definedOnly({
+        line,
+        date,
+        amount: amount.value,
+        currency,
+        memo: entryMemo,
+        reference,
+      }))
+      continue
     }
-    result.rows.push(row)
+    for (const [index, value] of split.entries()) {
+      const details = transactions[index] ?? NONE
+      const party = value < 0 ? "Cdtr" : "Dbtr"
+      const row: StatementRow = definedOnly({
+        line,
+        date,
+        amount: value,
+        currency,
+        payee: text1(details, ns, "RltdPties", party, "Nm") ||
+          text1(details, ns, "RltdPties", party, "Pty", "Nm"),
+        memo: childElements(child(details, ns, "RmtInf"), ns, "Ustrd")
+          .map((element) => textContent(element).trim()).join(" ") || entryMemo,
+        reference,
+      })
+      // The amount the payer instructed, when it was in another currency than the booked one.
+      const instructed = child(
+        child(child(details, ns, "AmtDtls"), ns, "InstdAmt"),
+        ns,
+        "Amt",
+      )
+      const originalCurrency = attribute(instructed, "Ccy")
+      if (originalCurrency && originalCurrency !== currency) {
+        const original = readDecimal(textContent(instructed), originalCurrency)
+        if (!original.ok) {
+          rowErrors.push({ line, reason: `original amount: ${original.error}` })
+          continue
+        }
+        row.originalAmount = value < 0 ? 0 - original.value : original.value
+        row.originalCurrency = originalCurrency
+      }
+      result.rows.push(row)
+    }
   }
   return result
+}
+
+/**
+ * The signed amount of each transaction (`TxDtls`) of a batch entry, when every one states an
+ * amount (`Amt`, else `AmtDtls/TxAmt/Amt`) in the entry's `currency` and, each signed by its own
+ * `CdtDbtInd` or else the entry's `indicator`, they add up to the entry's `total`. Otherwise
+ * `undefined`. One pass over `transactions`.
+ */
+function splitAmounts(
+  transactions: readonly XmlElement[],
+  ns: string,
+  indicator: string,
+  currency: string,
+  total: number,
+): number[] | undefined {
+  const amounts: number[] = []
+  let sum = 0
+  for (const details of transactions) {
+    const amountElement = childElement(details, ns, "Amt") ??
+      child(child(child(details, ns, "AmtDtls"), ns, "TxAmt"), ns, "Amt")
+    if (attribute(amountElement, "Ccy") !== currency) return undefined
+    const amount = signedAmount(
+      details,
+      ns,
+      amountElement,
+      text1(details, ns, "CdtDbtInd") || indicator,
+    )
+    if (!amount.ok) return undefined
+    amounts.push(amount.value)
+    sum += amount.value
+  }
+  return sum === total ? amounts : undefined
 }
 
 /** An empty element, so a missing step in a path reads as empty text instead of throwing. */
@@ -164,10 +224,16 @@ function attribute(element: XmlElement, name: string): string {
     ""
 }
 
-/** `Amt` in minor units of its `Ccy`, negative when `CdtDbtInd` is `DBIT`. */
-function signedAmount(element: XmlElement, ns: string): Result<number, string> {
-  const amountElement = child(element, ns, "Amt")
-  const indicator = text1(element, ns, "CdtDbtInd")
+/**
+ * `element`'s `Amt` in minor units of its `Ccy`, negative when its `CdtDbtInd` is `DBIT`; a caller
+ * may pass another amount element and mark.
+ */
+function signedAmount(
+  element: XmlElement,
+  ns: string,
+  amountElement = child(element, ns, "Amt"),
+  indicator = text1(element, ns, "CdtDbtInd"),
+): Result<number, string> {
   const amount = readDecimal(
     textContent(amountElement),
     attribute(amountElement, "Ccy"),

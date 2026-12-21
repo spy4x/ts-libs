@@ -6,6 +6,8 @@ import {
   createDenoTest,
   HOST_IMPORT,
   isUnitTestFile,
+  listFiles,
+  platformParts,
   prepareBundle,
   RUNTIME_TEST_EXCLUDED,
   RUNTIME_TEST_ROOTS,
@@ -54,16 +56,6 @@ function fakeHost() {
   return { host, registered }
 }
 
-async function listUnder(root: string): Promise<string[]> {
-  const files: string[] = []
-  for await (const entry of Deno.readDir(root)) {
-    const path = `${root}/${entry.name}`
-    if (entry.isDirectory) files.push(...await listUnder(path))
-    else files.push(path)
-  }
-  return files
-}
-
 describe("selectRuntimeTestFiles", () => {
   it("keeps unit test files only, leaves out the excluded ones, and sorts them", () => {
     const files = [
@@ -87,10 +79,21 @@ describe("selectRuntimeTestFiles", () => {
   })
 
   it("accepts the repository's own lists: every file they name exists", async () => {
-    const files = (await Promise.all(RUNTIME_TEST_ROOTS.map(listUnder))).flat()
+    const files = (await Promise.all(RUNTIME_TEST_ROOTS.map(listFiles))).flat()
     const tests = selectRuntimeTestFiles(files, RUNTIME_TEST_EXCLUDED, RUNTIME_TEST_SKIPPED)
     expect(tests).toContain("platform/universal/text.test.ts")
     expect(tests).toContain("search/mod.test.ts")
+    expect(tests).toContain("platform/rate-limit/hono.test.ts")
+    expect(tests).toContain("server/db/migrate-reader-runtime.test.ts")
+    expect(tests).toContain("server/db/sqlite-runtime.test.ts")
+    expect(tests).toContain("server/subscribers/file-store-runtime.test.ts")
+  })
+
+  it("lists a root that is a file as itself and throws on a root that is gone", async () => {
+    expect(await listFiles("infra/scripts/test-runtimes.ts")).toEqual([
+      "infra/scripts/test-runtimes.ts",
+    ])
+    await expect(listFiles("infra/scripts/gone.test.ts")).rejects.toThrow()
   })
 })
 
@@ -211,14 +214,25 @@ describe("assertPackagesListed", () => {
     expect(() => assertPackagesListed(["platform"], ["platform/server"], {})).not.toThrow()
   })
 
+  it("throws on a platform subfolder that no root covers unless it is named Deno-only", () => {
+    const packages = ["platform", "platform/api"]
+    expect(() => assertPackagesListed(packages, ["platform/server"], {})).toThrow("platform/api")
+    expect(() => assertPackagesListed(packages, ["platform/server"], { "platform/api": "why" }))
+      .not.toThrow()
+  })
+
   it("throws on a Deno-only name that is no package or that a root covers", () => {
     expect(() => assertPackagesListed(["net"], ["net"], { gone: "why" })).toThrow("gone")
     expect(() => assertPackagesListed(["net"], ["net"], { net: "why" })).toThrow("net")
   })
 
   it("accepts the repository's workspace: every package is run or named Deno-only", async () => {
-    const packages = workspaceDirs(await Deno.readTextFile("deno.jsonc"))
+    const packages = [
+      ...workspaceDirs(await Deno.readTextFile("deno.jsonc")),
+      ...await platformParts(),
+    ]
     expect(packages).toContain("net")
+    expect(packages).toContain("platform/api")
     assertPackagesListed(packages)
   })
 })

@@ -23,6 +23,7 @@ import {
   withUnauthorizedHook,
 } from "./calls.ts"
 import { FakeClock } from "./testing.ts"
+import { withProperties } from "@integration-testing"
 
 /** Compile-time check: a real `ClientTransport` fills the socket port. */
 export const asSocketTransport = (transport: ClientTransport): SocketCallTransport => transport
@@ -300,6 +301,18 @@ describe("the HTTP port", () => {
     const { fetcher } = recordingFetch(Response.json(body, { status: 500 }))
 
     await expect(port(fetcher).query("x")).rejects.toMatchObject({ code: "internal" })
+  })
+
+  it("rejects an unserialisable payload as bad_request, unsent and with no timer", async () => {
+    const { requests, fetcher } = recordingFetch(Response.json({ result: 1 }))
+    const clock = new FakeClock()
+
+    await expect(port(fetcher, { clock }).command("x", { n: 1n })).rejects.toMatchObject({
+      code: "bad_request",
+    })
+
+    expect(requests).toEqual([])
+    expect(clock.pendingTimers).toBe(0)
   })
 
   it("treats a failed fetch as a lost connection", async () => {
@@ -965,31 +978,33 @@ describe("sendCommand", () => {
     const realSet = globalThis.setTimeout
     const realClear = globalThis.clearTimeout
     const pending = new Set<unknown>()
-    globalThis.setTimeout = ((handler: TimerHandler, ms?: number, ...args: unknown[]) => {
-      const id = realSet(handler, ms, ...args)
-      if (ms === 20_000) pending.add(id)
-      return id
-    }) as typeof setTimeout
-    globalThis.clearTimeout = ((id?: number) => {
-      pending.delete(id)
-      realClear(id)
-    }) as typeof clearTimeout
+    const fakes = {
+      setTimeout: ((handler: TimerHandler, ms?: number, ...args: unknown[]) => {
+        const id = realSet(handler, ms, ...args)
+        if (ms === 20_000) pending.add(id)
+        return id
+      }) as typeof setTimeout,
+      clearTimeout: ((id?: number) => {
+        pending.delete(id)
+        realClear(id)
+      }) as typeof clearTimeout,
+    }
     try {
-      const call = sendCommand(port, "x", {}, {
-        signal: controller.signal,
-        delayMs: 20_000,
-        random: () => 1,
-      })
-      await new Promise((resolve) => realSet(resolve, 5))
-      expect(pending.size).toBe(1)
-      controller.abort(new Error("page closed"))
+      await withProperties(globalThis, fakes, async () => {
+        const call = sendCommand(port, "x", {}, {
+          signal: controller.signal,
+          delayMs: 20_000,
+          random: () => 1,
+        })
+        await new Promise((resolve) => realSet(resolve, 5))
+        expect(pending.size).toBe(1)
+        controller.abort(new Error("page closed"))
 
-      await expect(call).rejects.toThrow("page closed")
-      expect(pending.size).toBe(0)
+        await expect(call).rejects.toThrow("page closed")
+        expect(pending.size).toBe(0)
+      })
     } finally {
       for (const id of pending) realClear(id as number)
-      globalThis.setTimeout = realSet
-      globalThis.clearTimeout = realClear
     }
   })
 

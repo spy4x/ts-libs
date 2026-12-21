@@ -43,10 +43,15 @@ export interface ErrorReporterOptions {
    * runs for weeks keeps reporting. Unset, the cap lasts the whole session.
    */
   windowMs?: number
-  /** The page's address, read when a report is made. Its query and fragment are dropped. */
+  /** The page's address, read when a report is made. Its query and fragment are masked. */
   pageUrl?: () => string | undefined
   /** Path segments that follow one of these names are secrets (`invite` masks `/invite/<token>`). */
   redactPathAfter?: string[]
+  /**
+   * Milliseconds a send may take before it is abandoned and `report` resolves to `false`, so a
+   * collector that never answers cannot hold up the request being reported. Defaults to 5000.
+   */
+  timeoutMs?: number
   /** Replaces the global `fetch`; tests use it. */
   fetch?: typeof fetch
   /** Replaces `Math.random`; tests use it. */
@@ -123,7 +128,8 @@ const PASSWORD_IN_WEB_PATH =
 const WEB_SCHEMES = ["http:", "https:", "ws:", "wss:"]
 
 /**
- * `url` as origin and path only, with credentials, query and fragment dropped.
+ * `url` as origin and path, with credentials dropped and any query or fragment masked
+ * (`?<REDACTED>`, `#<REDACTED>`).
  *
  * A password that holds a `/`, `?`, `#` or `\` ends the host early, so the platform reads the rest
  * of it as the path or query. So an address is masked whole, as `scheme://<REDACTED>`, when a `:`
@@ -157,11 +163,21 @@ export function scrubUrl(url: string, redactPathAfter: string[] = []): string {
     const origin = parsed.origin !== "null"
       ? parsed.origin
       : `${parsed.protocol}${/^[^:]+:\/\//.test(url) ? `//${parsed.host}` : ""}`
-    return `${origin}${segments.join("/")}`
+    const query = parsed.search ? `?${MASK}` : ""
+    const fragment = parsed.hash ? `#${MASK}` : ""
+    return `${origin}${segments.join("/")}${query}${fragment}`
   } catch {
     // Not a URL the platform can parse: a relative script path, or an address an error quotes
-    // because it is malformed. Drop everything up to the last `@` after `://`, then the query.
-    return url.replace(/^([a-z][a-z\d+.-]*:\/\/)\S*@/i, "$1").split(/[?#]/)[0]
+    // because it is malformed. Drop everything up to the last `@` after `://`, then mask the query
+    // and fragment.
+    const clean = url.replace(/^([a-z][a-z\d+.-]*:\/\/)\S*@/i, "$1")
+    const hashAt = clean.indexOf("#")
+    const beforeHash = hashAt === -1 ? clean : clean.slice(0, hashAt)
+    const hash = hashAt === -1 ? "" : clean.slice(hashAt + 1)
+    const queryAt = beforeHash.indexOf("?")
+    const base = queryAt === -1 ? beforeHash : beforeHash.slice(0, queryAt)
+    const query = queryAt === -1 ? "" : beforeHash.slice(queryAt + 1)
+    return `${base}${query ? `?${MASK}` : ""}${hash ? `#${MASK}` : ""}`
   }
 }
 
@@ -381,8 +397,26 @@ export function scrubCommand(command: string): string {
 }
 
 /**
- * Free text with the secrets it may carry masked: URLs lose their query, `Bearer` values, and the
- * value of anything named like a password, token, cookie or key.
+ * A relative path's query or fragment in free text: `/notes?a=1`, `/cb#top`, `/a?b=c#d`. Skips
+ * `://` so an already-scrubbed full address is not re-matched, and consumes `<REDACTED>` produced
+ * by earlier steps so a secret inside a query does not leave two markers. A `?` or `#` before the
+ * end, a space or regular-expression syntax is no query ({@link NOT_A_QUERY}), so a regular
+ * expression such as `/[.*+?^${}()|]/` stays. A `$` and a letter start an OData query
+ * (`?$select=id`), so that is masked.
+ */
+const NOT_A_QUERY = String.raw`(?![\s^(){}|*+\\]|\$(?![A-Za-z])|$)`
+const RELATIVE_QUERY_OR_FRAGMENT = new RegExp(
+  String.raw`(^|[\s"'(=[]|:(?!\/\/))(\/[^\s"'<>)?#]*)` +
+    String.raw`(?:\?${NOT_A_QUERY}((?:${MASK}|[^\s"'<>#)])*)` +
+    String.raw`(?:#${NOT_A_QUERY}((?:${MASK}|[^\s"'<>)])*))?` +
+    String.raw`|#${NOT_A_QUERY}((?:${MASK}|[^\s"'<>)])*))`,
+  "g",
+)
+
+/**
+ * Free text with the secrets it may carry masked: query strings and fragments (`?<REDACTED>`,
+ * `#<REDACTED>`), `Bearer` values, and the value of anything named like a password, token, cookie
+ * or key.
  *
  * Such a value is masked up to its closing quote when quoted, past any escaped quote (`\"`), to the
  * end of its line when the quote never closes, and otherwise up to the end of its word, past a `,`,
@@ -402,6 +436,10 @@ export function scrubCommand(command: string): string {
  * Secrets known by their shape go whatever names them: a PEM private key block to its end line
  * (or the end of the text), an age secret key, and tokens known by their prefix
  * ({@link PREFIXED_TOKEN}). Text longer than 4,000 characters is cut there ({@link cutAtWord}).
+ *
+ * A relative path's query or fragment (`/reset?code=…`, `/#/reset?code=…`) is masked, except where
+ * its `?` or `#` ends the text or stands before a space, `^`, `(`, `)`, `{`, `}`, `|`, `*`, `+`,
+ * `\`, or a `$` with no letter after it: there it is regular-expression syntax, as in `/a?(b)/`.
  */
 export function scrubText(text: string, redactPathAfter: string[] = []): string {
   return cutAtWord(text)
@@ -432,9 +470,23 @@ export function scrubText(text: string, redactPathAfter: string[] = []): string 
     // After the names: masked earlier, an unsure address would take the name of a secret out of
     // the text before the step above masks the value in the next word.
     .replace(UNSURE_TO_END, `://${MASK}`)
-    // A relative path loses its query and fragment: `GET /reset?code=…`. After the unsure
+    // A relative path's query and fragment are masked (`GET /reset?<REDACTED>`). After the unsure
     // addresses: a query ends at a quote, which would cut their marker off.
-    .replace(/(^|[\s"'(=:[])(\/[^\s"'<>)?#]*)[?#][^\s"'<>)]*/g, "$1$2")
+    .replace(
+      RELATIVE_QUERY_OR_FRAGMENT,
+      (
+        found: string,
+        start: string,
+        path: string,
+        query: string | undefined,
+        hashAfterQuery: string | undefined,
+        hashOnly: string | undefined,
+      ) => {
+        const hash = hashAfterQuery ?? hashOnly ?? ""
+        if (!query && !hash) return found
+        return `${start}${path}${query ? `?${MASK}` : ""}${hash ? `#${MASK}` : ""}`
+      },
+    )
 }
 
 /** One frame of Sentry's stack trace. */
@@ -491,6 +543,7 @@ export function createErrorReporter(options: ErrorReporterOptions): ErrorReporte
   const redact = options.redactPathAfter ?? []
   const sampleRate = options.sampleRate ?? 1
   const maxPerSession = options.maxPerSession ?? 20
+  const timeoutMs = options.timeoutMs ?? 5_000
   const random = options.random ?? Math.random
   const now = options.now ?? Date.now
   let sent = 0
@@ -549,6 +602,7 @@ export function createErrorReporter(options: ErrorReporterOptions): ErrorReporte
         body: envelope,
         keepalive: true,
         credentials: "omit",
+        signal: AbortSignal.timeout(timeoutMs),
       })
       // The body is never read; letting go of it frees the connection on a long-running server.
       await response.body?.cancel()

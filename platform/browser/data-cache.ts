@@ -17,7 +17,7 @@
  * whole scope in one transaction, so an item the server dropped goes too, and a single item can be
  * put or deleted when one pushed change arrives. It holds server state only: writes made offline
  * wait in the outbox (`@spy4x/realtime/outbox-indexeddb`). Name the database for the signed-in user
- * and `clear` the scopes at sign-out. `browser/indexeddb` is the small plumbing under it (a lazily
+ * and `finish` it at sign-out. `browser/indexeddb` is the small plumbing under it (a lazily
  * opened database, promises for a request and a transaction), exported so a store of your own does
  * not repeat it. `requestPersistentStorage` asks for `navigator.storage.persist()` and answers
  * whether it was granted. Ask once the first offline write is queued: Safari clears the storage of a

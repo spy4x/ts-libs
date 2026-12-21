@@ -4,10 +4,10 @@
  */
 
 import type { ArkError, ArkErrors } from "arktype"
-import type { FieldErrors } from "./fields.ts"
-import { valuesOf } from "./flat-issues.ts"
+import type { FieldError, FieldErrors } from "./fields.ts"
+import { appendToList, groupedIssues, valuesOf } from "./flat-issues.ts"
 import { FORM_FIELD } from "./model.ts"
-import type { ValidationIssues } from "./validate.ts"
+import type { ValidationIssue, ValidationIssues } from "./validate.ts"
 
 /**
  * Longest path segment, in characters, a redacted message keeps; a longer one is cut and ends
@@ -61,10 +61,10 @@ export interface RedactedIssues {
  */
 export function redactIssues(rejection: ArkErrors): RedactedIssues {
   const lines: string[] = []
-  const errors: ValidationIssues = {}
-  const fields: FieldErrors = {}
+  const errors = new Map<string, ValidationIssue[]>()
+  const fields = new Map<string, FieldError>()
   let count = 0
-  for (const list of Object.values(rejection.flatByPath)) {
+  for (const [, list] of groupedIssues(rejection)) {
     for (const issue of list) {
       count++
       if (count > REDACTED_ISSUES_MAX) continue
@@ -72,17 +72,22 @@ export function redactIssues(rejection: ArkErrors): RedactedIssues {
       const problem = problemOf(issue)
       lines.push(messageOf(path, problem, issue))
       const key = path === "" ? FORM_FIELD : path
-      errors[key] = [...(errors[key] ?? []), { code: issue.code, path, message: problem }]
-      if (!Object.hasOwn(fields, key)) {
+      appendToList(errors, key, { code: issue.code, path, message: problem })
+      if (!fields.has(key)) {
         const values = valuesOf(issue)
-        fields[key] = Object.keys(values).length > 0
-          ? { code: issue.code, values }
-          : { code: issue.code }
+        fields.set(
+          key,
+          Object.keys(values).length > 0 ? { code: issue.code, values } : { code: issue.code },
+        )
       }
     }
   }
   if (count > REDACTED_ISSUES_MAX) lines.push(`and ${count - REDACTED_ISSUES_MAX} more`)
-  return { summary: lines.join("\n"), errors, fields }
+  return {
+    summary: lines.join("\n"),
+    errors: Object.fromEntries(errors),
+    fields: Object.fromEntries(fields),
+  }
 }
 
 /** The branches of a union issue, each failed for its own reason. */

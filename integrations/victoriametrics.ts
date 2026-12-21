@@ -21,12 +21,12 @@
  */
 
 import { type } from "arktype"
+import { cleanText, failure } from "./_json-request.ts"
 import {
   isoFromText,
   isoTime,
   type OpsAuth,
   type OpsConnection,
-  opsFailure,
   opsGet,
   type OpsReadResult,
   opsSuccess,
@@ -116,10 +116,10 @@ export const queryVictoriaMetrics = async (
   options: QueryVictoriaMetricsOptions,
 ): Promise<OpsReadResult<VictoriaMetricsSample[]>> => {
   if (typeof options !== "object" || options === null) {
-    return opsFailure("invalid options: expected an options object")
+    return failure("invalid options: expected an options object")
   }
   if (typeof options.query !== "string" || options.query.trim() === "") {
-    return opsFailure("invalid options: query is empty")
+    return failure("invalid options: query is empty")
   }
   const read = await opsGet({
     service: "victoriametrics",
@@ -129,13 +129,15 @@ export const queryVictoriaMetrics = async (
     query: { query: options.query },
     maxBytes: MAX_BYTES,
   })
-  if (!read.ok) return opsFailure(read.error)
+  if (!read.ok) return failure(read.error)
   const answer = Query(read.body)
   if (answer instanceof type.errors) {
-    return opsFailure("victoriametrics answer is not a query result")
+    return failure("victoriametrics answer is not a query result")
   }
   if (answer.data.resultType !== "vector") {
-    return opsFailure(`victoriametrics answered a ${answer.data.resultType}, not a vector`)
+    return failure(
+      `victoriametrics answered a ${cleanText(answer.data.resultType, [])}, not a vector`,
+    )
   }
   const samples: VictoriaMetricsSample[] = []
   for (const item of answer.data.result) {
@@ -143,7 +145,7 @@ export const queryVictoriaMetrics = async (
     const time = sample instanceof type.errors ? undefined : isoTime(sample.value[0] * 1000)
     const value = sample instanceof type.errors ? undefined : toValue(sample.value[1])
     if (sample instanceof type.errors || time === undefined || value === undefined) {
-      return opsFailure("victoriametrics answered a sample that is not [time, value]")
+      return failure("victoriametrics answered a sample that is not [time, value]")
     }
     samples.push({ labels: sample.metric, time, value })
   }
@@ -163,7 +165,7 @@ export const readFiringVmalertAlerts = async (
   options: ReadFiringVmalertAlertsOptions,
 ): Promise<OpsReadResult<VmalertAlert[]>> => {
   if (typeof options !== "object" || options === null) {
-    return opsFailure("invalid options: expected an options object")
+    return failure("invalid options: expected an options object")
   }
   const read = await opsGet({
     service: "vmalert",
@@ -172,9 +174,9 @@ export const readFiringVmalertAlerts = async (
     path: "/api/v1/alerts",
     maxBytes: MAX_BYTES,
   })
-  if (!read.ok) return opsFailure(read.error)
+  if (!read.ok) return failure(read.error)
   const answer = Alerts(read.body)
-  if (answer instanceof type.errors) return opsFailure("vmalert answer is not an alerts list")
+  if (answer instanceof type.errors) return failure("vmalert answer is not an alerts list")
   const alerts: VmalertAlert[] = []
   for (const alert of answer.data.alerts) {
     if (alert.state !== "firing") continue
@@ -182,7 +184,7 @@ export const readFiringVmalertAlerts = async (
     const activeAt = isoFromText(alert.activeAt)
     const value = toValue(alert.value)
     if (name === undefined || activeAt === undefined || value === undefined) {
-      return opsFailure("vmalert answered an alert without a name, a valid activeAt or a value")
+      return failure("vmalert answered an alert without a name, a valid activeAt or a value")
     }
     alerts.push({
       name,

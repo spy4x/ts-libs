@@ -8,7 +8,13 @@ import { describeFileSystemContract } from "./fs-contract.test.ts"
 describeFileSystemContract("fakeFs", () => {
   const fs = fakeFs()
   const root = "/scratch"
-  return fs.mkdirp(root).then(() => ({ fs, root, close: () => Promise.resolve() }))
+  return fs.mkdirp(root).then(() => ({
+    fs,
+    root,
+    modeOf: (path) => Promise.resolve(fs.modes.get(path)),
+    umask: 0,
+    close: () => Promise.resolve(),
+  }))
 })
 
 Deno.test("fakeFs treats the folders of seeded files as existing", async () => {
@@ -53,6 +59,19 @@ Deno.test("fakeFs moves and removes the exact bytes with the file", async () => 
   expect(await fs.readBytes!("/data/b.bin")).toEqual(new TextEncoder().encode("text"))
   await fs.remove("/data/b.bin")
   expect(await fs.readBytes!("/data/b.bin")).toBeNull()
+})
+
+Deno.test("fakeFs remove ignores trailing slashes and `/` holds everything", async () => {
+  const fs = fakeFs()
+  await fs.mkdirp("/scratch/empty")
+  await fs.mkdirp("/scratch/full")
+  await fs.writeText("/scratch/full/a.txt", "kept")
+  await fs.remove("/scratch/empty/")
+  expect(await fs.exists("/scratch/empty")).toBe(false)
+  await expect(fs.remove("/scratch/full/")).rejects.toThrow()
+  expect(await fs.exists("/scratch/full/a.txt")).toBe(true)
+  await expect(fs.remove("/")).rejects.toThrow()
+  expect(await fs.exists("/scratch")).toBe(true)
 })
 
 Deno.test("fakeFs mkdirp gives its mode to the folder whether it is new or existed already", async () => {

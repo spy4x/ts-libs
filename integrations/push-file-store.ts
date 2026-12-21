@@ -212,8 +212,8 @@ function checkedSubscription(value: unknown): PushSubscriptionJson {
  */
 function isPublicName(host: string): boolean {
   if (parseIp(host) !== null) return isPublicAddress(host)
-  const lower = host.toLowerCase()
-  return lower.includes(".") && !lower.endsWith(".") && !/(^|\.)internal$/.test(lower)
+  // `URL` has already lower-cased the host.
+  return host.includes(".") && !host.endsWith(".") && !/(^|\.)internal$/.test(host)
 }
 
 /**

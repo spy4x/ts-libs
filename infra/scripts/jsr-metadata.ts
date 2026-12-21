@@ -11,6 +11,10 @@
  * `JSR_API_TOKEN` environment variable (a JSR personal access token with `package:update` scope
  * for the `spy4x` scope — see CONTRIBUTING.md "Maintaining" for where to create one). The token
  * is read once, used only in the `Authorization` header, and never logged or printed.
+ *
+ * `deno task jsr:metadata -- --check` sends nothing and needs no token: it reads every package
+ * from the public API and fails, listing each field, when JSR differs from the file. A tag build
+ * applies the file and then runs this check (`.woodpecker.yml`, `jsr-metadata`).
  */
 
 interface RepositoryConfig {
@@ -107,6 +111,85 @@ export async function sendRequest(request: PatchRequest, token: string): Promise
   }
 }
 
+/** The fields of JSR's `GET /scopes/{scope}/packages/{package}` answer this script compares. */
+export interface LivePackage {
+  description?: string
+  runtimeCompat?: Record<string, boolean | null | undefined>
+  githubRepository?: { owner: string; name: string } | null
+}
+
+/** Drops the runtimes JSR or the file leaves unknown (`null` or absent), so only flags compare. */
+function knownRuntimes(compat: Record<string, boolean | null | undefined> = {}): string {
+  const known = Object.entries(compat).filter(([, flag]) => typeof flag === `boolean`).sort()
+  return JSON.stringify(Object.fromEntries(known))
+}
+
+/**
+ * Lists, one line each, every field of one package whose live value on JSR differs from the
+ * file: the description, the runtime flags (a runtime JSR marks `false` differs from one the file
+ * leaves out) and the linked GitHub repository.
+ */
+export function packageDifferences(
+  packageName: string,
+  metadata: PackageMetadata,
+  repository: RepositoryConfig,
+  live: LivePackage,
+): string[] {
+  const differences: string[] = []
+  if ((live.description ?? ``) !== metadata.description) {
+    differences.push(
+      `${packageName}: description is ${JSON.stringify(live.description ?? ``)}, ` +
+        `the file has ${JSON.stringify(metadata.description)}`,
+    )
+  }
+  const liveRuntimes = knownRuntimes(live.runtimeCompat)
+  const fileRuntimes = knownRuntimes({ ...metadata.runtimeCompat })
+  if (liveRuntimes !== fileRuntimes) {
+    differences.push(
+      `${packageName}: runtimeCompat is ${liveRuntimes}, the file has ${fileRuntimes}`,
+    )
+  }
+  const linked = live.githubRepository
+  if (linked?.owner !== repository.owner || linked?.name !== repository.name) {
+    const shown = linked ? `${linked.owner}/${linked.name}` : `not linked`
+    differences.push(
+      `${packageName}: githubRepository is ${shown}, the file has ` +
+        `${repository.owner}/${repository.name}`,
+    )
+  }
+  return differences
+}
+
+/**
+ * `--check` mode: reads every package from JSR's public API (no token) and returns 0 when all of
+ * them match the file, else prints each difference, or the failed read, and returns 1.
+ */
+export async function runCheck(
+  metadata: MetadataFile,
+  log: (line: string) => void = console.log,
+): Promise<number> {
+  const problems: string[] = []
+  for (const [packageName, packageMetadata] of Object.entries(metadata.packages)) {
+    const url = `${API_BASE}/scopes/${SCOPE}/packages/${packageName}`
+    const response = await fetch(url)
+    if (!response.ok) {
+      problems.push(`${packageName}: GET ${url} -> ${response.status}: ${await response.text()}`)
+      continue
+    }
+    const live = await response.json() as LivePackage
+    problems.push(...packageDifferences(packageName, packageMetadata, metadata.repository, live))
+  }
+  if (problems.length === 0) {
+    log(
+      `JSR matches infra/jsr-metadata.json for ${Object.keys(metadata.packages).length} packages.`,
+    )
+    return 0
+  }
+  log(`JSR differs from infra/jsr-metadata.json (apply it with \`deno task jsr:metadata\`):`)
+  for (const problem of problems) log(`  ${problem}`)
+  return 1
+}
+
 function printRequest(request: PatchRequest): void {
   console.log(`${request.method} ${request.url}`)
   console.log(`  ${JSON.stringify(request.body)}`)
@@ -119,7 +202,9 @@ if (import.meta.main) {
   )
   const requests = buildAllRequests(metadata)
 
-  if (dryRun) {
+  if (Deno.args.includes(`--check`)) {
+    Deno.exit(await runCheck(metadata))
+  } else if (dryRun) {
     console.log(`Dry run: ${requests.length} request(s), nothing sent.\n`)
     for (const request of requests) printRequest(request)
   } else {

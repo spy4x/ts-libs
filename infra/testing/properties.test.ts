@@ -1,6 +1,6 @@
 import { assertEquals, assertRejects, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
-import { withProperties } from "./properties.ts"
+import { loggedErrors, withProperties } from "./properties.ts"
 
 describe("withProperties", () => {
   it("replaces a property inside the callback and restores it afterwards", () => {
@@ -59,6 +59,20 @@ describe("withProperties", () => {
     assertEquals(target, { name: "real" })
   })
 
+  it("rejects a key the typed target does not have", () => {
+    const target = { name: "real" }
+    // @ts-expect-error `nmae` is not a property of the target
+    withProperties(target, { nmae: "fake" }, () => {})
+  })
+
+  it("restores at once for a thenable that is not a Promise", () => {
+    const target = { name: "real" }
+    const thenable = { then: () => {} }
+    const result = withProperties(target, { name: "fake" }, () => thenable)
+    assertEquals(result, thenable)
+    assertEquals(target.name, "real")
+  })
+
   it("restores the outer swap when a nested swap of the same property ends", () => {
     const target = { name: "real" }
     withProperties(target, { name: "outer" }, () => {
@@ -71,5 +85,26 @@ describe("withProperties", () => {
   it("throws instead of leaving a property it cannot remove in place", () => {
     const target = Object.defineProperty({}, "fixed", { value: 1, configurable: false })
     assertThrows(() => withProperties(target, { fixed: undefined }, () => {}), TypeError, "fixed")
+  })
+})
+
+describe("loggedErrors", () => {
+  it("records what console.error got instead of printing it, and restores it", async () => {
+    const original = console.error
+    const logged = await loggedErrors(() => {
+      console.error("first", 1)
+      console.error(new Error("second"))
+      return Promise.resolve()
+    })
+    assertEquals(logged.length, 2)
+    assertEquals(logged[0], ["first", 1])
+    assertEquals((logged[1][0] as Error).message, "second")
+    assertEquals(console.error, original)
+  })
+
+  it("restores console.error when the callback rejects", async () => {
+    const original = console.error
+    await assertRejects(() => loggedErrors(() => Promise.reject(new Error("boom"))), Error, "boom")
+    assertEquals(console.error, original)
   })
 })

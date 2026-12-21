@@ -99,7 +99,7 @@ describe("healthchecksConfigFromEnv", () => {
 
   it("reads process.env by default on a runtime without Deno", () => {
     const config = withProperties(
-      globalThis,
+      globalThis as typeof globalThis & { process?: unknown },
       { Deno: undefined, process: { env: { HEALTHCHECKS_PING_URL: PING_URL } } },
       () => healthchecksConfigFromEnv(),
     )

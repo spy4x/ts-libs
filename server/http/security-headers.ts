@@ -11,17 +11,23 @@
  *
  * `securityHeaders`, `securityHeaderList`, `withSecurityHeaders`, `withScriptNonce`,
  * `nginxAddHeaders`, `inlineBlockHashes` and the types
- * `SecurityHeadersOptions`, `ExtraSources` and `NginxAddHeadersOptions`.
+ * `SecurityHeadersOptions`, `ExtraSources`, `CrossOriginResourcePolicy` and
+ * `NginxAddHeadersOptions`.
  *
  * `await securityHeaders({ shellHtml, extraSources })` returns Hono middleware over `secureHeaders`:
  * a Content-Security-Policy that allows only the app's own origin (`'self'`; images also `data:`;
  * no objects; `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and
- * `X-Content-Type-Options: nosniff`. `shellHtml` is the built `index.html`: the hash of each inline
- * `<script>` and `<style>` block in it is allowed, so the policy needs no `unsafe-inline`. A service
+ * `X-Content-Type-Options: nosniff` and Hono's `Cross-Origin-Resource-Policy: same-origin`, which
+ * `crossOriginResourcePolicy` changes to `same-site` or `cross-origin` for a server whose files
+ * other origins load, such as a feed's images in a browser feed reader; any other value throws.
+ * `shellHtml` is the built `index.html`: the hash of each inline `<script>` and `<style>` block in
+ * it is allowed, so the policy needs no `unsafe-inline`. A service
  * worker from the app's own origin needs nothing extra. `extraSources` appends sources per directive
  * (`scriptSrc`, `styleSrc`, `imgSrc`, `connectSrc`, `fontSrc`, `mediaSrc`, `workerSrc`,
- * `manifestSrc`, `formAction`) and never replaces the defaults. `formAction` also limits where a
- * form's post may be redirected, so a page whose form ends on another origin names that origin there.
+ * `manifestSrc`, `formAction`, `frameSrc`) and never replaces the defaults. `formAction` also
+ * limits where a form's post may be redirected, so a page whose form ends on another origin names
+ * that origin there. `frameSrc` writes `frame-src 'self' <sources>` for a page that embeds another
+ * origin in a frame, such as a bot-check widget; without it frames fall back to `default-src`.
  * `styleSrcAttr` writes a `style-src-attr` directive, only when it lists a source:
  * `["'unsafe-inline'"]` allows `style` attributes (colours a component sets from data) while
  * `<style>` blocks and stylesheets stay on `style-src`. Each value is one source: an empty value, or one with whitespace, `;`, `,` or a character outside
@@ -103,6 +109,7 @@ export type ExtraSources = Partial<
     | "workerSrc"
     | "manifestSrc"
     | "formAction"
+    | "frameSrc"
     | "styleSrcAttr",
     readonly string[]
   >
@@ -119,13 +126,27 @@ export interface SecurityHeadersOptions {
    * Sources to allow beyond `'self'`, such as `https://cdn.example.com` in `imgSrc`. A service
    * worker served from the app's own origin needs none: `workerSrc` falls back to `script-src`.
    * `formAction` also limits where a form's post may be redirected, so a page whose form ends on
-   * another origin names that origin there. `styleSrcAttr` adds a `style-src-attr` directive, which
+   * another origin names that origin there. `frameSrc` adds a `frame-src` directive for a page
+   * that frames another origin; without it frames fall back to `default-src 'self'`.
+   * `styleSrcAttr` adds a `style-src-attr` directive, which
    * has no default and is written only when the list is not empty: `["'unsafe-inline'"]` allows
    * `style` attributes, such as colours a component sets from data, while `<style>` blocks and
    * stylesheets stay on `style-src`.
    */
   extraSources?: ExtraSources
+  /**
+   * The `Cross-Origin-Resource-Policy` header: `same-origin` (the default) lets only the app's own
+   * origin load its responses, `same-site` its whole site, and `cross-origin` any origin, for
+   * files other sites load, such as a feed's images in a feed reader that runs in a browser.
+   * It applies to every response the middleware covers, and the middleware replaces a value the
+   * route set, so mount a second `securityHeaders({ crossOriginResourcePolicy: "cross-origin" })`
+   * on the public files' paths only, before the app-wide one.
+   */
+  crossOriginResourcePolicy?: CrossOriginResourcePolicy
 }
+/** A value of the `Cross-Origin-Resource-Policy` header. */
+export type CrossOriginResourcePolicy = `same-origin` | `same-site` | `cross-origin`
+const RESOURCE_POLICIES: readonly unknown[] = [`same-origin`, `same-site`, `cross-origin`]
 
 /** One source: printable ASCII with no space, and neither separator of a policy. */
 const ONE_SOURCE = /^[\x21-\x2b\x2d-\x3a\x3c-\x7e]+$/
@@ -153,7 +174,8 @@ function assertSources(extra: ExtraSources): void {
  * on a response, or render it with {@link nginxAddHeaders}. The middleware sets this same list,
  * except that it keeps a Content-Security-Policy the route set itself.
  *
- * Throws when a value in `extraSources` is not one CSP source (see {@link ExtraSources}).
+ * Throws when a value in `extraSources` is not one CSP source (see {@link ExtraSources}), and when
+ * `crossOriginResourcePolicy` is not one of its three values.
  *
  * @example
  * ```ts
@@ -167,6 +189,12 @@ export async function securityHeaderList(
 ): Promise<[name: string, value: string][]> {
   const extra = options.extraSources ?? {}
   assertSources(extra)
+  const resourcePolicy = options.crossOriginResourcePolicy ?? `same-origin`
+  if (!RESOURCE_POLICIES.includes(resourcePolicy)) {
+    throw new Error(
+      `crossOriginResourcePolicy must be "same-origin", "same-site" or "cross-origin"`,
+    )
+  }
   const html = options.shellHtml ?? ``
   const more = (key: keyof ExtraSources) => [...extra[key] ?? []]
   const optional = (key: keyof ExtraSources) =>
@@ -186,11 +214,13 @@ export async function securityHeaderList(
       ...optional(`mediaSrc`),
       ...optional(`workerSrc`),
       ...optional(`manifestSrc`),
+      ...optional(`frameSrc`),
       ...(extra.styleSrcAttr?.length ? { styleSrcAttr: more(`styleSrcAttr`) } : {}),
     },
     xFrameOptions: `DENY`,
     referrerPolicy: `no-referrer`,
     xContentTypeOptions: `nosniff`,
+    crossOriginResourcePolicy: resourcePolicy,
   })
   // Hono's `secureHeaders` does the header work and offers the result only on a response, so the
   // list is read once from an empty one.
@@ -245,7 +275,9 @@ export function withScriptNonce(
  * styles from `'self'` plus the hashes of the inline blocks in `shellHtml`; images from `'self'` and
  * `data:`; connections from `'self'`; no objects; `base-uri`, `form-action` `'self'`;
  * `frame-ancestors 'none'`; `X-Frame-Options: DENY`; `Referrer-Policy: no-referrer`;
- * `X-Content-Type-Options: nosniff`. It sets the list {@link securityHeaderList} returns for the
+ * `X-Content-Type-Options: nosniff`; `Cross-Origin-Resource-Policy: same-origin` unless
+ * `crossOriginResourcePolicy` says otherwise. It sets the list {@link securityHeaderList} returns
+ * for the
  * same options, replacing a header of the same name the route set, and removes `X-Powered-By`.
  * The one exception is a Content-Security-Policy the route set itself: it is kept, so a route can
  * tighten its own policy, such as `sandbox; default-src 'none'` for an uploaded file.
@@ -351,6 +383,8 @@ const NGINX_VALUE_MAX_BYTES = 4093
 /** What ends a quoted nginx string or its line: `"`, `\` and every control character. */
 // deno-lint-ignore no-control-regex
 const NGINX_UNSAFE = /["\\\x00-\x1f\x7f]/
+/** Measures a value in bytes, as nginx counts it. */
+const ENCODER = new TextEncoder()
 
 /**
  * Renders headers as nginx configuration for an `include` file: one
@@ -410,7 +444,7 @@ export function nginxAddHeaders(
         )
       }
     }
-    const bytes = new TextEncoder().encode(value).length
+    const bytes = ENCODER.encode(value).length
     if (bytes > NGINX_VALUE_MAX_BYTES) {
       throw new Error(
         `The value of ${name} cannot be written into nginx configuration: it is ${bytes} bytes, ` +

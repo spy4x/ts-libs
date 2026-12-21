@@ -1,5 +1,5 @@
 import { assertEquals } from "@std/assert"
-import { classifyFileEntry } from "./files.ts"
+import { classifyFileEntry, isPlaintextEnvName } from "./files.ts"
 
 // A real named pipe (`mkfifo`) can't be created in either test tier — the unit tier has no write
 // permission at all, and the integration tier's `--allow-write=.volumes` grant covers no
@@ -32,4 +32,23 @@ Deno.test("classifyFileEntry: skips a matching name that is neither a symlink no
   // this must be skipped silently, never collected, never thrown.
   const entry = fakeEntry(".env.local", { isFile: false, isSymlink: false })
   assertEquals(classifyFileEntry(entry, () => true), "skip")
+})
+
+Deno.test("isPlaintextEnvName: takes .env, .env.<name> and <name>.env, refuses look-alikes", () => {
+  const cases: [string, boolean][] = [
+    [`.env`, true],
+    [`.env.prod`, true],
+    [`.env.prod.local`, true],
+    [`mig.env`, true],
+    [`.envrc`, false],
+    [`.env-prod`, false],
+    [`.env.swp`, false],
+    [`.env.swo`, false],
+    [`.env.prod.swp`, false],
+    [`.env.example`, false],
+    [`.env.age`, false],
+    [`.env.sops-backup`, false],
+    [`README.md`, false],
+  ]
+  for (const [name, expected] of cases) assertEquals(isPlaintextEnvName(name), expected, name)
 })

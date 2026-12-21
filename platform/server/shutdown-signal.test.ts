@@ -176,8 +176,11 @@ describe("shutdownSignal without injected listeners", () => {
     const Deno = {
       addSignalListener: fake.addSignalListener,
       removeSignalListener: fake.removeSignalListener,
-    }
-    withProperties(globalThis, { Deno, process: { on: () => {}, off: () => {} } }, () => {
+    } as unknown as typeof globalThis.Deno
+    withProperties(globalThis as typeof globalThis & { process?: unknown }, {
+      Deno,
+      process: { on: () => {}, off: () => {} },
+    }, () => {
       const signal = shutdownSignal()
       expect(fake.listening()).toEqual(["SIGINT", "SIGTERM"])
       fake.fire("SIGTERM")
@@ -189,7 +192,10 @@ describe("shutdownSignal without injected listeners", () => {
   it("listens through process.on on a runtime without Deno, as Node and Bun are", () => {
     const fake = fakeSignals()
     const process = { on: fake.addSignalListener, off: fake.removeSignalListener }
-    withProperties(globalThis, { Deno: undefined, process }, () => {
+    withProperties(globalThis as typeof globalThis & { process?: unknown }, {
+      Deno: undefined,
+      process,
+    }, () => {
       const signal = shutdownSignal()
       expect(fake.listening()).toEqual(["SIGINT", "SIGTERM"])
       fake.fire("SIGINT")

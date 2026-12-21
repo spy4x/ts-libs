@@ -1,7 +1,6 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
-import { parseXml, type XmlElement } from "@spy4x/caldav/xml"
 import {
   blogPostingJsonLd,
   breadcrumbItems,
@@ -17,6 +16,7 @@ import {
   rssXml,
   sitemapXml,
 } from "./seo.ts"
+import { parseXml, type XmlElement } from "./xml.ts"
 
 /** The trail a route states for `/products/widgets`, root first, current page last. */
 const TRAIL = [
@@ -737,6 +737,19 @@ ${urlset}
       `<video:title>Tom&apos;s &lt;b&gt;&quot;tour&quot;&lt;/b&gt;</video:title>`,
     )
     expect(video === undefined ? undefined : textOf(video, "description")).toBe("Q&A")
+  })
+
+  it("writes a valid sitemap when a title holds a control character or a lone surrogate", () => {
+    const xml = sitemapXml([{
+      url: "https://shop.example/a",
+      videos: [{ ...VIDEO, title: "Bell\u0007 one\r\ntwo \uD800end", description: "ok" }],
+    }])
+    const video = find(parseFeed(xml), "video")
+
+    expect(xml).toContain(`<video:title>Bell one&#13;\ntwo \uFFFDend</video:title>`)
+    expect(video === undefined ? undefined : textOf(video, "title")).toBe(
+      "Bell one\r\ntwo \uFFFDend",
+    )
   })
 
   it("refuses a video with neither a content nor a player address", () => {

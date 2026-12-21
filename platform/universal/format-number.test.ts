@@ -150,8 +150,13 @@ describe("formatBytes", () => {
     expect(formatBytes(1536, `de`)).toBe(`1,5 kB`)
   })
 
-  it("treats a tag Intl refuses like no tag, in English, instead of throwing", () => {
+  it("reads an underscore tag such as de_DE like its dashed form", () => {
+    expect(formatBytes(1536, `de_DE`)).toBe(formatBytes(1536, `de-DE`))
+    expect(formatBytes(1536, `de_DE`)).toBe(`1,5 kB`)
     expect(formatBytes(1536, `en_US`)).toBe("1.5 KB")
+  })
+
+  it("treats a tag Intl refuses like no tag, in English, instead of throwing", () => {
     expect(formatBytes(1536, `!!`)).toBe("1.5 KB")
   })
 

@@ -38,7 +38,11 @@ export type StorageRead<T> =
 export interface TypedStorage<T> {
   /** Parse and, when a schema was given, validate the stored value. */
   get(): StorageRead<T>
-  /** Serialise and, when a schema was given, validate before writing. */
+  /**
+   * Serialise and, when a schema was given, validate the JSON before writing, as `get()` reads it.
+   * A schema that transforms its value takes the output only when it serialises back to the input
+   * (a `Date` for `string.date.iso.parse`); otherwise pass the input shape.
+   */
   set(value: T): StorageRead<T>
   /** Remove the key. */
   del(): void
@@ -129,15 +133,41 @@ export function makeStorage<T>(
         storage.setItem(key, JSON.stringify(value))
         return { status: "ok", value }
       }
-      const result = validate(options.schema, value)
+      // Validate what will be stored, as `get()` will read it: a schema that transforms its value
+      // (`string.date.iso.parse`) expects the stored shape, a string, not the `Date` it returns.
+      let raw: string | undefined
+      try {
+        raw = JSON.stringify(value)
+      } catch (error) {
+        return rejectWrite(error instanceof Error ? error.message : "value is not serialisable")
+      }
+      if (raw === undefined) return rejectWrite("value is not serialisable")
+      const result = validate(options.schema, JSON.parse(raw))
       if (result.error) return rejectWrite(result.error.description)
-      storage.setItem(key, JSON.stringify(result.data))
+      storage.setItem(key, storedText(options.schema, result.data) ?? raw)
       return { status: "ok", value: result.data as unknown as T }
     },
 
     del(): void {
       storage.removeItem(key)
     },
+  }
+}
+
+/**
+ * The schema's output as JSON, when that JSON passes the schema again; otherwise `undefined`.
+ *
+ * Storing the output keeps whatever the schema removed (an undeclared key it deletes) out of
+ * storage. A schema whose output does not serialise back to its input (`string.json.parse` gives
+ * an object where a string is expected) returns `undefined`, and the caller stores its input.
+ */
+function storedText(schema: Type, output: unknown): string | undefined {
+  try {
+    const text = JSON.stringify(output)
+    if (text === undefined || validate(schema, JSON.parse(text)).error) return undefined
+    return text
+  } catch {
+    return undefined
   }
 }
 

@@ -63,6 +63,15 @@
  *   `base64("\0" + user + "\0" + pass)`, which nodemailer prefers over LOGIN, and it
  *   is the case a LOGIN-only form list misses: `base64(pass)` sits inside it only
  *   when `len(user) ≡ 1 (mod 3)`.
+ * - **Every SMTP send is traceable.** `trace: { requestId?, ip? }` on the message (the
+ *   shape `requestInfoFromContext(c)` returns) puts `requestId` into an `X-Request-Id`
+ *   header, a version 7 UUID when omitted, and the SMTP sender logs one line per send
+ *   attempt through `SmtpOptions.log`:
+ *   `[email:smtp] outcome=<sent|rejected|failed|refused> requestId=<id> ip=<ip>`, with
+ *   ` to=<recipients>` only when `SmtpOptions.logRecipients` is `true`. Tracing never
+ *   stops a mail: a `requestId` outside `[A-Za-z0-9_=-]{1,255}` is replaced by a generated
+ *   one (`requestIdReplaced=1`) and an `ip` that is not an IP address is logged as
+ *   `ip=invalid`, so neither can inject a header or a log line.
  * - **Attachments cannot read files or fetch URLs.** The transport is configured
  *   with nodemailer's `disableFileAccess` and `disableUrlAccess`, so an attachment
  *   carrying a `path` or an `href` is refused rather than read — the caller's option
@@ -128,7 +137,10 @@ export interface ConsoleSenderOptions {
  * A sender that logs instead of sending, for local runs and for tests that need a
  * port implementation without a mail server.
  *
- * It logs the envelope, the attachment count and a bounded body preview.
+ * Each message logs one line with every recipient and reply-to address, the
+ * body length and the attachment count, then a preview of the body
+ * (`previewChars`, 500 by default). Do not use it where the log must hold no
+ * personal data. It has no credential in scope to log.
  */
 export function createConsoleSender(options: ConsoleSenderOptions = {}): EmailSender {
   const log = options.log ?? ((line: string) => console.log(line))

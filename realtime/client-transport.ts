@@ -46,7 +46,9 @@
  * } from "@spy4x/realtime"
  *
  * // Reads the changes and applies them to the app's store.
- * declare const api: { get(path: string, options: { signal: AbortSignal }): Promise<void> }
+ * declare const api: {
+ *   get(path: string, options: { signal: AbortSignal }): Promise<{ through: number }>
+ * }
  * declare const store: { applyHint(hint: AppliedHint): void }, logger: Pick<Console, "warn">
  *
  * const cursors = new PersistentCursorStore({
@@ -58,8 +60,9 @@
  *   socketFactory: createWebSocketFactory(),
  *   clock: createSystemClock(),
  *   cursors,
- *   pull: (gap, { signal }) =>
- *     api.get(`/api/groups/${gap.groupId}/changes?since=${gap.since}`, { signal }),
+ *   // Return the sequence the server says the pull reached.
+ *   pull: async (gap, { signal }) =>
+ *     (await api.get(`/api/groups/${gap.groupId}/changes?since=${gap.since}`, { signal })).through,
  *   gate: async () => ({ allowed: (await fetch("/api/auth/me")).ok }),
  * })
  *
@@ -70,8 +73,9 @@
  *
  * Every hint that is not a duplicate — a genuine gap and a merely-contiguous one
  * alike — is pulled before anything moves, and `onChange` fires only once that
- * pull has actually succeeded: a hint carries no payload, so its arrival alone
- * is no proof the client holds the data. `pull` is
+ * pull has actually succeeded and either the hint was the next sequence or the
+ * pull reported a sequence past the cursor: a hint carries no payload, so its
+ * arrival alone is no proof the client holds the data. `pull` is
  * therefore the one path a failure can be seen on, and it is also the one a host
  * keeps running on an interval when `onSyncDegraded` fires.
  *

@@ -44,11 +44,11 @@ export const fieldErrorsSchema: Type<FieldErrors> = type({
  * ```
  */
 export function fieldErrors(errors: ArkErrors): FieldErrors {
-  const fields: FieldErrors = {}
+  const fields = new Map<string, FieldError>()
   for (const { path, code, values } of flatIssues(errors)) {
     const key = path === "" ? FORM_FIELD : path
-    if (Object.hasOwn(fields, key)) continue
-    fields[key] = Object.keys(values).length > 0 ? { code, values } : { code }
+    if (fields.has(key)) continue
+    fields.set(key, Object.keys(values).length > 0 ? { code, values } : { code })
   }
-  return fields
+  return Object.fromEntries(fields)
 }

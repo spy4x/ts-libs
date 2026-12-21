@@ -418,6 +418,17 @@ export function createHttpCallPort(options: HttpCallPortOptions): CallPort {
     { signal, timeoutMs = portTimeoutMs }: CallPortOptions,
   ): Promise<unknown> {
     if (signal?.aborted) throw signal.reason
+    // Before the timer and the `fetch` catch: a payload that cannot be encoded is no lost
+    // connection, and retrying it would fail the same way.
+    let json: string | undefined
+    try {
+      json = payload === undefined ? undefined : JSON.stringify(payload)
+    } catch (error) {
+      throw new RealtimeRequestError(
+        "bad_request",
+        error instanceof Error ? error.message : "the payload cannot be serialised",
+      )
+    }
     const controller = new AbortController()
     let timedOut = false
     const timer = clock.setTimeout(() => {
@@ -438,7 +449,7 @@ export function createHttpCallPort(options: HttpCallPortOptions): CallPort {
               "X-Realtime-User": options.userId,
               ...extraHeaders,
             },
-            body: payload === undefined ? undefined : JSON.stringify(payload),
+            body: json,
             credentials: options.credentials ?? "same-origin",
             signal: controller.signal,
           },

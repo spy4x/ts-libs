@@ -28,7 +28,30 @@ export interface FileSystemFixture {
   fs: FileSystemPort
   /** Absolute path of an existing, empty folder that belongs to this case alone. */
   root: string
+  /** The permission bits (`& 0o777`) of `path`, `undefined` when unknown. */
+  modeOf(path: string): Promise<number | undefined>
+  /** The process umask masking a new file's mode; `0` for the in-memory fake, which has none. */
+  umask: number
   close(): Promise<void>
+}
+
+/** The permission bits of `path`; fails where the platform has none, instead of passing unseen. */
+export async function permissionBits(path: string): Promise<number> {
+  const { mode } = await Deno.stat(path)
+  if (mode === null) throw new Error("this platform reports no file permissions")
+  return mode & 0o777
+}
+
+/**
+ * The umask new files under `root` get, read from a probe folder made with every bit asked for.
+ * `Deno.umask()` would need a `--allow-sys` grant the integration tier does not give.
+ */
+export async function processUmask(root: string): Promise<number> {
+  const probe = `${root}/.umask-probe`
+  await Deno.mkdir(probe, { mode: 0o777 })
+  const bits = await permissionBits(probe)
+  await Deno.remove(probe)
+  return 0o777 & ~bits
 }
 
 /** Opens a fresh fixture for one case. */
@@ -37,11 +60,16 @@ export type OpenFileSystem = () => Promise<FileSystemFixture>
 /** Runs `body` on a fresh fixture and closes it, whether the body passed or not. */
 async function withFixture(
   open: OpenFileSystem,
-  body: (fs: FileSystemPort, root: string) => Promise<void>,
+  body: (
+    fs: FileSystemPort,
+    root: string,
+    modeOf: FileSystemFixture["modeOf"],
+    umask: number,
+  ) => Promise<void>,
 ): Promise<void> {
   const fixture = await open()
   try {
-    await body(fixture.fs, fixture.root)
+    await body(fixture.fs, fixture.root, fixture.modeOf, fixture.umask)
   } finally {
     await fixture.close()
   }
@@ -326,11 +354,71 @@ export function describeFileSystemContract(
       })
     })
 
+    it("sync flushes a folder, so a rename into it is kept", async () => {
+      await withFixture(open, async (fs, root) => {
+        await fs.mkdirp(`${root}/sub`)
+        await fs.writeText(`${root}/sub/a.txt`, "kept")
+        await fs.sync!(`${root}/sub`)
+        expect(await fs.readText(`${root}/sub/a.txt`)).toBe("kept")
+        await expectNotFound(fs.sync!(`${root}/absent`))
+      })
+    })
+
     it("sync flushes a file its owner may only read", async () => {
       await withFixture(open, async (fs, root) => {
         await fs.writeText(`${root}/ro.txt`, "kept", { mode: 0o444 })
+        // Root, or the in-memory fake, may write the file anyway, so a sync that opens it for
+        // writing would pass too: the case proves nothing there and says so.
+        if (await fs.appendText(`${root}/ro.txt`, "").then(() => true, () => false)) {
+          console.warn(
+            "skipped: this file system lets the process write a read-only file (root, a fake)",
+          )
+          return
+        }
         await fs.sync!(`${root}/ro.txt`)
         expect(await fs.readText(`${root}/ro.txt`)).toBe("kept")
+      })
+    })
+
+    it("a mode applies only to the file a write creates", async () => {
+      await withFixture(open, async (fs, root, modeOf, umask) => {
+        const writes = {
+          text: (path: string, mode: number) => fs.writeText(path, "x", { mode }),
+          bytes: (path: string, mode: number) =>
+            fs.writeBytes!(path, new Uint8Array([1]), { mode }),
+          stream: (path: string, mode: number) =>
+            fs.writeStream!(path, ReadableStream.from([new Uint8Array([1])]), { mode }),
+        }
+        for (const [name, write] of Object.entries(writes)) {
+          const path = `${root}/${name}.bin`
+          await write(path, 0o600)
+          expect(await modeOf(path)).toBe(0o600)
+          await write(path, 0o644)
+          expect(await modeOf(path)).toBe(0o600)
+          const wide = `${root}/${name}.wide`
+          await write(wide, 0o666)
+          expect(await modeOf(wide)).toBe(0o666 & ~umask)
+        }
+      })
+    })
+
+    it("remove of the same empty folder twice at once resolves both", async () => {
+      await withFixture(open, async (fs, root) => {
+        await fs.mkdirp(`${root}/gone`)
+        await Promise.all([fs.remove(`${root}/gone`), fs.remove(`${root}/gone`)])
+        expect(await fs.exists(`${root}/gone`)).toBe(false)
+      })
+    })
+
+    it("remove deletes an empty folder and rejects one with content", async () => {
+      await withFixture(open, async (fs, root) => {
+        await fs.mkdirp(`${root}/empty`)
+        await fs.remove(`${root}/empty`)
+        expect(await fs.exists(`${root}/empty`)).toBe(false)
+        await fs.mkdirp(`${root}/full`)
+        await fs.writeText(`${root}/full/a.txt`, "kept")
+        await expect(fs.remove(`${root}/full`)).rejects.toThrow()
+        expect(await fs.readText(`${root}/full/a.txt`)).toBe("kept")
       })
     })
 

@@ -38,6 +38,8 @@
  *
  * - The page holds every change in `(after, through]`: the current state of each row created or
  *   changed, and a tombstone (kind and id, nothing else) for each row deleted or gone from the group.
+ *   A row deleted and then restored within the range may come as both: the device removes the
+ *   tombstoned rows before it puts the upserts, so the live row stays.
  *   `through` is the cursor to store, and the next page's `after` while `more` is true.
  * - `changesAnswerSchema` is the arktype type of the answer. `changesAfterSchema` reads the `after`
  *   query parameter: a non-negative safe integer in plain digits, anything else a bad request.
@@ -116,9 +118,9 @@
  * const notes = await copy.read(`notes`, groupId)
  * ```
  *
- * - With a stored cursor, the pull asks `after=<cursor>` and applies each page as it comes: rows put,
- *   tombstoned rows removed and the cursor stored in one IndexedDB transaction, so a crash never
- *   leaves the cursor ahead of the rows.
+ * - With a stored cursor, the pull asks `after=<cursor>` and applies each page as it comes:
+ *   tombstoned rows removed, rows put and the cursor stored in one IndexedDB transaction, so a
+ *   crash never leaves the cursor ahead of the rows.
  * - With no copy, a copy at cursor `0`, or when the server answers `too-old`, it reads from `0`,
  *   keeps every page in memory and replaces the group's copy once the last page is in: a full read
  *   interrupted halfway leaves the old copy in place. Cursor `0` is where an app keeps rows a write
@@ -136,6 +138,9 @@
  *   the copy; the next pull brings it back from the server, where nothing was lost.
  * - A server restored from a backup whose sequence climbs back to a device's cursor with different
  *   rows is not detected: the device keeps the rows it held.
+ * - `fetch` gets `{ full }` as its third argument: `true` on every page of a full read, `false` on
+ *   an incremental pull. A server may answer a full read with fewer rows than the group holds (a
+ *   window of the newest); the copy then holds that as its whole state.
  * - `fetch` rejecting (a refusal, no network) rejects the pull. When the person may no longer read
  *   the group, `copy.drop(groupId)` removes its rows and cursor; `copy.clear()` at sign-out removes
  *   every copy and finishes the instance.
@@ -291,7 +296,13 @@ export interface ChangesCopy<Rows> {
   cursor(groupId: string): Promise<number | undefined>
   /** Every row of one kind of the group. Order: a full read's, then rows added since. */
   read<K extends keyof Rows & string>(kind: K, groupId: string): Promise<Rows[K][]>
-  /** Puts the upserts, removes the tombstoned rows and stores `through`, all or nothing. */
+  /** One row of one kind of the group by id, or `undefined`. Optional: older copies lack it. */
+  get?<K extends keyof Rows & string>(
+    kind: K,
+    groupId: string,
+    id: string,
+  ): Promise<Rows[K] | undefined>
+  /** Removes the tombstoned rows, puts the upserts and stores `through`, all or nothing. */
   apply(groupId: string, change: ChangesApply<Rows>): Promise<void>
   /** Makes the group's copy hold exactly `rows` at `through`, all or nothing. */
   replace(groupId: string, rows: RowsByKind<Rows>, through: number): Promise<void>
@@ -356,8 +367,17 @@ export function createChangesCopy<Rows>(options: ChangesCopyOptions<Rows>): Chan
     async read(kind, groupId) {
       return (await store.read(scope(kind, groupId))).map((stored) => stored.value) as never
     },
+    async get(kind, groupId, id) {
+      return (await store.get(scope(kind, groupId), id))?.value as never
+    },
     apply(groupId, change) {
+      // Tombstones first: a row among the upserts is live, so its tombstone is the older change.
       return store.batch([
+        ...change.tombstones.map((gone) => ({
+          op: "delete" as const,
+          scope: scope(gone.kind, groupId),
+          id: gone.id,
+        })),
         ...kinds.flatMap((kind) =>
           (change.upserts[kind] ?? []).map((row) => ({
             op: "put" as const,
@@ -365,11 +385,6 @@ export function createChangesCopy<Rows>(options: ChangesCopyOptions<Rows>): Chan
             item: { key: idOf(kind, row), value: row },
           }))
         ),
-        ...change.tombstones.map((gone) => ({
-          op: "delete" as const,
-          scope: scope(gone.kind, groupId),
-          id: gone.id,
-        })),
         putCursor(groupId, change.through),
       ])
     },
@@ -402,8 +417,13 @@ export interface ChangesPullOptions<Rows> {
   /**
    * Asks the server for the changes of `groupId` after `after` and resolves with its answer as
    * received, over REST or the socket. A refusal rejects, and reaches the caller of the pull.
+   *
+   * `read.full` is `true` on every page of a full read (no copy, cursor `0`, after `too-old`, and
+   * the one restart after a cut) and `false` on every page of an incremental pull. A server may
+   * answer a full read with fewer rows than the group holds (a window of the newest); the copy
+   * then holds that as its whole state.
    */
-  fetch(groupId: string, after: number): Promise<unknown>
+  fetch(groupId: string, after: number, read: { full: boolean }): Promise<unknown>
   /**
    * Runs one pull at a time, so two pulls never apply pages out of order. Default: one lock for
    * this tab. Tabs that share the copy share a Web Lock (`createWebLock` of `./outbox`).
@@ -441,8 +461,12 @@ export function createChangesPull<Rows>(
   const lock = options.lock ?? createPromiseLock()
   const kinds = Object.keys(options.kinds) as (keyof Rows & string)[]
 
-  async function page(groupId: string, after: number): Promise<ChangesApply<Rows> & ChangesPage> {
-    const answer = changesAnswerSchema.assert(await options.fetch(groupId, after))
+  async function page(
+    groupId: string,
+    after: number,
+    full: boolean,
+  ): Promise<ChangesApply<Rows> & ChangesPage> {
+    const answer = changesAnswerSchema.assert(await options.fetch(groupId, after, { full }))
     if (answer.status === "too-old") throw new CursorTooOldSignal()
     if (
       answer.after !== after || answer.through < after || answer.through > answer.current ||
@@ -471,13 +495,14 @@ export function createChangesPull<Rows>(
     let pages = 0
     try {
       for (;;) {
-        const next = await page(groupId, after)
+        const next = await page(groupId, after, true)
         pages++
+        // Tombstones first, as in `apply`: a row among the upserts outlives its tombstone.
+        for (const gone of next.tombstones) rows.get(gone.kind)!.delete(gone.id)
         for (const kind of kinds) {
           const id = (options.kinds[kind] as ChangesKind<unknown>).id
           for (const row of next.upserts[kind]) rows.get(kind)!.set(id(row), row)
         }
-        for (const gone of next.tombstones) rows.get(gone.kind)!.delete(gone.id)
         after = next.through
         if (!next.more) break
       }
@@ -507,7 +532,7 @@ export function createChangesPull<Rows>(
     let tombstones = 0
     try {
       for (;;) {
-        const next = await page(groupId, after)
+        const next = await page(groupId, after, false)
         pages++
         await copy.apply(groupId, next)
         upserts += kinds.reduce((sum, kind) => sum + next.upserts[kind].length, 0)

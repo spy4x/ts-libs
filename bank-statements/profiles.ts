@@ -13,7 +13,8 @@ import {
   NEGATIVE_STYLES,
 } from "@spy4x/platform/universal/money-core"
 import { uuidV7 } from "@spy4x/platform/universal/uuid"
-import { detectDatePatterns } from "@spy4x/time/date"
+import { type DatePattern, detectDatePatterns } from "@spy4x/time/date"
+import { differentReadings } from "./date-readings.ts"
 import { HEADER_WORDS } from "./header-words.ts"
 import { csvRecords, foldHeader, type StatementProfile } from "./profile.ts"
 import { quote } from "./statement.ts"
@@ -112,7 +113,8 @@ export interface ProfileMatch {
  * Rank `profiles` by how well `sample`, the start of a decoded CSV file, fits their fingerprint:
  * the header line split on the profile's delimiter must have its column count, and the score is
  * the share of header names equal in the same place. Profiles that do not fit at all are left out;
- * the best fit comes first. Pass the built-in list plus the household's own.
+ * the best fit comes first. Pass the built-in list plus the household's own. Only a profile with
+ * score 1 reads the file: `parseWithProfile` refuses a header with other names.
  */
 export function matchProfile(
   sample: string,
@@ -138,18 +140,41 @@ export function matchProfile(
 /** How many lines {@link guessProfile} looks at. */
 const GUESS_LINES = 60
 
+/** A header that holds an amount word whole, as `Betrag` does and `Umsatzsteuer` does not. */
+const WHOLE_AMOUNT_WORD = new RegExp(`(?<!\\p{L})(?:${HEADER_WORDS.amount.source})(?!\\p{L})`, "u")
+
 /**
  * Build a candidate profile for a CSV file from the file alone, for a person to confirm: the
  * delimiter, the header line (the first line with as many columns as most lines), the date column
  * and pattern, the amount as a debit and credit pair or one signed column, the number format, and
- * the balance, payee, description and reference columns by their header names. `currency` is the
- * account's, used when no column holds currency codes; `encoding` is set to `"utf-8"`, since the
- * text is already decoded. `null` when no header, date column or amount column is found.
+ * the balance, payee, description and reference columns by their header names. A signed amount
+ * column is the first numeric one whose header holds an amount word whole (`Betrag`), else the
+ * first whose header contains one (`Umsatzsteuer`), else the first numeric one. A header that
+ * names an original amount (`Originalbetrag`) is never chosen by its name, and the reference and
+ * balance columns are never the amount. `currency` is the account's, used when no column holds
+ * currency codes; `encoding` is set to `"utf-8"`, since the text is already decoded. `null`
+ * when no header, date column or amount column is found.
+ *
+ * The date pattern is the first that fits every date. When a file's days are all 12 or lower,
+ * several patterns fit and read the dates differently; use {@link guessProfileAndDates} to learn
+ * that.
  */
-export function guessProfile(
+export function guessProfile(text: string, currency: string): StatementProfile | null {
+  return guessProfileAndDates(text, currency)?.profile ?? null
+}
+
+/**
+ * {@link guessProfile}, and the date patterns it could not choose between. `datePatterns` is set
+ * only when two or more patterns fit every date of the date column but read them differently, as
+ * in a file whose days are all 12 or lower (`03/05/2026` is 3 May or 5 March). Like the profile, it
+ * is judged from the first 60 lines only. It lists one pattern for each different reading, the
+ * profile's own `date.pattern` first. An app asks the person which is right, then sets
+ * `profile.date.pattern` to that pattern before reading the file.
+ */
+export function guessProfileAndDates(
   text: string,
   currency: string,
-): StatementProfile | null {
+): { profile: StatementProfile; datePatterns?: DatePattern[] } | null {
   if (!isCurrencyCode(currency)) {
     throw new RangeError(`unknown currency ${quote(currency)}`)
   }
@@ -182,18 +207,25 @@ export function guessProfile(
   const dateColumn = header.findIndex((_, column) => detectDatePatterns(cells(column)).length > 0)
   if (dateColumn === -1) return null
   const balance = named(HEADER_WORDS.balance)
+  const reference = named(HEADER_WORDS.reference)
   const numeric = header.map((_, column) => column).filter((column) =>
-    column !== dateColumn && column !== balance && cells(column).some((cell) => cell !== "") &&
-    detectNumberFormat(cells(column)).length > 0
+    column !== dateColumn && column !== balance && column !== reference &&
+    cells(column).some((cell) => cell !== "") && detectNumberFormat(cells(column)).length > 0
   )
   const pair = numeric.findIndex((column, index) =>
     numeric[index + 1] === column + 1 &&
     isDebitCreditPair(cells(column), cells(column + 1))
   )
+  const namedAmount = numeric.filter((column) =>
+    HEADER_WORDS.amount.test(header[column]) && !header[column].includes("original")
+  )
   const amount: StatementProfile["amount"] | undefined = pair !== -1
     ? { debit: numeric[pair], credit: numeric[pair] + 1 }
     : numeric.length > 0
-    ? { column: numeric[0] }
+    ? {
+      column: namedAmount.find((column) => WHOLE_AMOUNT_WORD.test(header[column])) ??
+        namedAmount[0] ?? numeric[0],
+    }
     : undefined
   if (!amount) return null
   const amountColumns = "column" in amount ? [amount.column] : [amount.debit, amount.credit]
@@ -207,6 +239,7 @@ export function guessProfile(
     cells(column).every((cell) => isCurrencyCode(cell))
   )
 
+  const datePatterns = detectDatePatterns(cells(dateColumn))
   const profile: StatementProfile = {
     id: uuidV7(),
     name: "Guessed profile",
@@ -215,7 +248,7 @@ export function guessProfile(
     headerLine: lines[headerIndex].line,
     date: {
       column: dateColumn,
-      pattern: detectDatePatterns(cells(dateColumn))[0],
+      pattern: datePatterns[0],
     },
     amount,
     numberFormat,
@@ -223,12 +256,13 @@ export function guessProfile(
     currency: currencyColumn === -1 ? { code: currency } : { column: currencyColumn },
     payee: named(HEADER_WORDS.payee),
     description: named(HEADER_WORDS.description),
-    reference: named(HEADER_WORDS.reference),
+    reference,
     balance,
     fingerprint: { headers: header, columns, delimiter },
   }
   for (const key of ["payee", "description", "reference", "balance"] as const) {
     if (profile[key] === undefined) delete profile[key]
   }
-  return profile
+  const rivals = differentReadings(cells(dateColumn), datePatterns)
+  return rivals.length > 1 ? { profile, datePatterns: rivals } : { profile }
 }

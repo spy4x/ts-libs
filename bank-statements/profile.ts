@@ -29,6 +29,7 @@ import {
   type ParsedStatement,
   quote,
   type RowError,
+  StatementError,
   type StatementLimits,
   type StatementRow,
 } from "./statement.ts"
@@ -234,7 +235,8 @@ export function foldHeader(name: string): string {
  * Read CSV text with a profile. The profile is checked against {@link statementProfile} first,
  * and a bad one throws a `TypeError`. Each row that does not read (a bad date, an amount that is
  * not a number in the profile's format, a broken quote) becomes a row error with its line; the
- * other rows still read.
+ * other rows still read. A file whose header does not match the profile's fingerprint (missing,
+ * another number of columns, or other names) is refused with a `StatementError`.
  */
 export function parseWithProfile(
   text: string,
@@ -246,7 +248,8 @@ export function parseWithProfile(
     throw new TypeError(`bad profile: ${checked.summary}`)
   }
   checkTextSize(text, limits.maxBytes)
-  const records = csvRecords(text, profile.headerLine).slice(1)
+  const [header, ...records] = csvRecords(text, profile.headerLine)
+  checkHeader(header, profile)
   checkRowCount(records.length, limits.maxRows)
 
   const rows: StatementRow[] = []
@@ -266,6 +269,36 @@ export function parseWithProfile(
     } else rows.push(row)
   }
   return { format: "csv", rows, rowErrors }
+}
+
+/** Throws a `malformed` {@link StatementError} unless `header` is what the fingerprint expects. */
+function checkHeader(
+  header: { line: number; text: string } | undefined,
+  { headerLine, delimiter, fingerprint }: StatementProfile,
+): void {
+  if (header === undefined) {
+    throw new StatementError("malformed", `the file has no header on line ${headerLine}`)
+  }
+  const parsed = parseCsv(header.text, { delimiter })
+  // A file with CR-only line endings parses as several records in one "line".
+  const cells = parsed.ok && parsed.value.length === 1 ? parsed.value[0] : []
+  if (cells.length !== fingerprint.columns) {
+    throw new StatementError(
+      "malformed",
+      `the header on line ${header.line} does not read as ${fingerprint.columns} columns`,
+    )
+  }
+  const differs = fingerprint.headers.findIndex((name, at) =>
+    foldHeader(name) !== foldHeader(cells[at] ?? "")
+  )
+  if (differs !== -1) {
+    throw new StatementError(
+      "malformed",
+      `column ${differs + 1} of the header is ${quote(cells[differs] ?? "")}, the profile expects ${
+        quote(fingerprint.headers[differs])
+      }`,
+    )
+  }
 }
 
 /** One row read with `profile` from its cells, or the reason it does not read. */
@@ -307,8 +340,9 @@ export function readRow(
     if (debit.value !== 0 && credit.value !== 0) {
       return "both a debit and a credit"
     }
-    // Some banks write a debit as negative, some as positive: either way it takes money out.
-    amount = Math.abs(credit.value) - Math.abs(debit.value)
+    // Some banks write a debit as negative, some as positive: either way it takes money out. A
+    // credit keeps its sign, so a reversal written as a negative credit takes money out too.
+    amount = credit.value - Math.abs(debit.value)
   }
 
   const row: StatementRow = definedOnly({

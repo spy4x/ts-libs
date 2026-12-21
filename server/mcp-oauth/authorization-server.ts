@@ -1,9 +1,10 @@
 /**
- * A single-user OAuth 2.1 authorization server for remote MCP connectors (claude.ai, the Claude
- * apps and Claude Code). Public clients only, identified by Client ID Metadata Documents; S256
- * PKCE only; tokens bound to one resource; codes single-use; refresh tokens rotated, and a reused
- * one revokes its whole grant. The app decides who the owner is through `confirmOwner`, an owner
- * password asked on the consent page (`ownerPassword`), or both.
+ * An OAuth 2.1 authorization server for remote MCP connectors (claude.ai, the Claude apps and
+ * Claude Code), single-user unless the app sets `approveSubject`. Public clients only, identified
+ * by Client ID Metadata Documents; S256 PKCE only; tokens bound to one resource; codes single-use;
+ * refresh tokens rotated, and a reused one revokes its whole grant. The app decides who the owner
+ * is through `confirmOwner`, an owner password asked on the consent page (`ownerPassword`), or
+ * both, and with `approveSubject` whose grant an approval is.
  * @module
  */
 
@@ -146,16 +147,46 @@ export interface AuthorizationServerOptions {
   store: OAuthStore
   /**
    * True only when the request comes from the owner, e.g. when the `Remote-User` header that
-   * Authelia's forward-auth sets names the owner. Called on both the consent page and its
-   * submission; `false` answers `403` and does nothing. Optional when `ownerPassword` is set; with
-   * both set, a request must pass this check and an approval must also carry the password.
+   * Authelia's forward-auth sets names the owner, or, in a multi-user app, when the request carries
+   * a signed-in session. Called on both the consent page and its submission; `false` answers `403`
+   * and does nothing. A `Response` is sent as it is, without the consent page's headers, and does
+   * nothing else — for instance, a redirect to the app's sign-in page (back to the full
+   * `/authorize` URL on `GET`, and to the app's own page on `POST`, whose URL has no query). Any
+   * page returned here must set `Content-Security-Policy` with `frame-ancestors 'none'` itself.
+   * Optional when `ownerPassword` is set; with both set, a request must pass this check and an
+   * approval must also carry the password.
    *
    * A header such as `Remote-User` proves nothing by itself: anyone can send it. Trust it only when
    * every route into this app passes forward-auth, which strips a forged one. So serve `app` on its
    * own host (the issuer's), entirely behind forward-auth, and never mount it on the public MCP
-   * host. `/authorize` answers `403` to any request whose host is not the issuer's.
+   * host. `/authorize` answers `403` to any request whose host is not the issuer's. A check of the
+   * app's own session cookie has no such limit: the module doc (`mod.ts`), "Many people, one
+   * host", says when one host may serve both.
    */
-  confirmOwner?(c: Context): boolean | Promise<boolean>
+  confirmOwner?(c: Context): boolean | Response | Promise<boolean | Response>
+  /**
+   * Names whose grant an approval is, for an app with many people. Called on an approval only,
+   * after every other check passed (host, same origin, `confirmOwner`, an unused and unexpired
+   * consent, the owner password), never on a denial. `form` holds the approval's fields, the app's
+   * own inputs from `renderConsent` included, without the owner password; each field appears once,
+   * as a form repeating one is refused. The request body is read already, so read fields here, not
+   * from `c`.
+   *
+   * A non-empty string is the subject: an opaque value of the app's, such as the id of a row it
+   * just wrote holding the person, their group and what they may do. It is stored with the code,
+   * every token and the grant record, kept through refresh rotation, and returned as
+   * `VerifiedAccessToken.subject`. A `Response` is sent as it is, without the consent page's
+   * headers, issues no code and keeps the consent usable, so the app can show its page again with
+   * an error. Any page returned here must set `Content-Security-Policy` with
+   * `frame-ancestors 'none'` itself so another site cannot frame the approval button. A throw, or
+   * an empty string, issues no code and spends the consent, and the request fails as a server
+   * error.
+   */
+  approveSubject?(
+    c: Context,
+    consent: ConsentDetails,
+    form: URLSearchParams,
+  ): string | Response | Promise<string | Response>
   /**
    * Ask for the owner's password on the consent page, for an app with no forward-auth in front of
    * `/authorize`. The default page then shows a password input; an approval must carry the right
@@ -180,8 +211,12 @@ export interface AuthorizationServerOptions {
   scopes?: readonly string[]
   /** Resolves `client_id` URLs. Defaults to {@link createClientMetadataFetcher} with defaults. */
   clients?: ClientMetadataSource
-  /** Renders the consent page as HTML. Defaults to a plain built-in page. */
-  renderConsent?: (details: ConsentDetails) => string
+  /**
+   * Renders the consent page as HTML. Defaults to a plain built-in page. It gets the request, for
+   * example to read the app's session and offer the person their own choices, and may be async. A
+   * throw answers 500; the pending consent, saved before the render, stays saved.
+   */
+  renderConsent?: (details: ConsentDetails, c: Context) => string | Promise<string>
   /** Access token lifetime in milliseconds. Defaults to 15 minutes. */
   accessTokenTtlMs?: number
   /**
@@ -457,6 +492,7 @@ export function createAuthorizationServer(
       clientId: grant.clientId,
       resource: grant.resource,
       scope,
+      ...(grant.subject === undefined ? {} : { subject: grant.subject }),
     }
     const hasRecord = !newGrant && grant.grantExpiresAt !== undefined
     const savedGrant = hasRecord ||
@@ -486,21 +522,13 @@ export function createAuthorizationServer(
     })
   }
 
-  /** The consent page for `pending`, with `passwordError` when it is shown again after one. */
-  function consentPage(
-    c: Context,
+  /** What the consent page for `pending` shows, with `passwordError` after a refused password. */
+  function consentDetails(
     consentId: string,
     pending: PendingAuthorization,
-    passwordError?: { status: 400 | 403; message: string },
-  ): Response {
-    c.header("Cache-Control", "no-store")
-    c.header("Referrer-Policy", "no-referrer")
-    c.header("X-Frame-Options", "DENY")
-    c.header(
-      "Content-Security-Policy",
-      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
-    )
-    const html = renderConsent({
+    passwordError?: string,
+  ): ConsentDetails {
+    return {
       consentId,
       action: AUTHORIZE_PATH,
       clientId: pending.clientId,
@@ -512,9 +540,33 @@ export function createAuthorizationServer(
       resource: pending.resource,
       scopes: pending.scope === "" ? [] : pending.scope.split(" "),
       ...(ownerPassword === undefined ? {} : { passwordField: OWNER_PASSWORD_FIELD }),
-      ...(passwordError === undefined ? {} : { passwordError: passwordError.message }),
-    })
+      ...(passwordError === undefined ? {} : { passwordError }),
+    }
+  }
+
+  /** The consent page for `pending`, with `passwordError` when it is shown again after one. */
+  async function consentPage(
+    c: Context,
+    consentId: string,
+    pending: PendingAuthorization,
+    passwordError?: { status: 400 | 403; message: string },
+  ): Promise<Response> {
+    c.header("Cache-Control", "no-store")
+    c.header("Referrer-Policy", "no-referrer")
+    c.header("X-Frame-Options", "DENY")
+    c.header(
+      "Content-Security-Policy",
+      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    )
+    const html = await renderConsent(consentDetails(consentId, pending, passwordError?.message), c)
     return c.html(html, passwordError?.status ?? 200)
+  }
+
+  /** The answer that stops a request `confirmOwner` refuses, or `undefined` when it passes. */
+  async function ownerRefusal(c: Context): Promise<Response | undefined> {
+    const confirmed = await confirmOwner(c)
+    if (confirmed instanceof Response) return confirmed
+    return confirmed ? undefined : page(c, 403, "Only the owner can approve access.")
   }
 
   /** Store key for the server-wide count of password attempts. */
@@ -609,7 +661,8 @@ export function createAuthorizationServer(
 
   app.get(AUTHORIZE_PATH, async (c) => {
     if (!onIssuerHost(c)) return page(c, 403, "Approve access on the authorization server's host.")
-    if (!(await confirmOwner(c))) return page(c, 403, "Only the owner can approve access.")
+    const refused = await ownerRefusal(c)
+    if (refused !== undefined) return refused
     const params = readParams(new URL(c.req.url).searchParams)
     if (params === undefined) return page(c, 400, "Malformed authorization request.")
 
@@ -664,7 +717,8 @@ export function createAuthorizationServer(
   app.post(AUTHORIZE_PATH, async (c) => {
     if (!onIssuerHost(c)) return page(c, 403, "Approve access on the authorization server's host.")
     if (sameOrigin(c.req.raw) !== undefined) return page(c, 403, "Cross-site request refused.")
-    if (!(await confirmOwner(c))) return page(c, 403, "Only the owner can approve access.")
+    const refused = await ownerRefusal(c)
+    if (refused !== undefined) return refused
     let params: Params | undefined
     try {
       params = readParams(
@@ -675,7 +729,10 @@ export function createAuthorizationServer(
     }
     const consentId = params?.get("consent_id")
     const decision = params?.get("decision")
-    if (consentId === undefined || (decision !== "approve" && decision !== "deny")) {
+    if (
+      params === undefined || consentId === undefined ||
+      (decision !== "approve" && decision !== "deny")
+    ) {
       return page(c, 400, "Malformed consent.")
     }
     const pendingKey = await sha256Hex(consentId)
@@ -686,12 +743,29 @@ export function createAuthorizationServer(
     if (decision === "approve") {
       // Taking the consent first keeps it single-use while the password is checked, and gives the
       // page its details to show again. A refused password puts it back, so the owner can retry.
-      const refusal = await passwordRefusal(c, params?.get(OWNER_PASSWORD_FIELD))
+      const refusal = await passwordRefusal(c, params.get(OWNER_PASSWORD_FIELD))
       if (refusal !== undefined) {
         await store.savePending(pendingKey, pending)
         if (typeof refusal === "number") return lockedOut(c, refusal)
         return consentPage(c, consentId, pending, refusal)
       }
+    }
+    let subject: string | undefined
+    if (decision === "approve" && options.approveSubject !== undefined) {
+      const form = new URLSearchParams(
+        [...params].filter(([name]) => name !== OWNER_PASSWORD_FIELD),
+      )
+      const answer = await options.approveSubject(c, consentDetails(consentId, pending), form)
+      if (answer instanceof Response) {
+        // The app refused this approval, perhaps for a field it asks for: like a refused password,
+        // the consent goes back, so the same page can be submitted again.
+        await store.savePending(pendingKey, pending)
+        return answer
+      }
+      if (typeof answer !== "string" || answer === "") {
+        throw new TypeError("approveSubject must return a non-empty string or a Response")
+      }
+      subject = answer
     }
     if (decision === "deny") {
       return redirect(c, pending.redirectUri, {
@@ -711,6 +785,7 @@ export function createAuthorizationServer(
       scope: pending.scope,
       expiresAt: now + codeTtl,
       grantExpiresAt: now + grantTtl,
+      ...(subject === undefined ? {} : { subject }),
     })
     return redirect(c, pending.redirectUri, { code, state: pending.state })
   })
@@ -838,11 +913,11 @@ export function createAuthorizationServer(
     const token = params.get("token")
     if (token === undefined) return tokenError(c, "invalid_request", "token is required")
     const key = await sha256Hex(token)
-    // A refresh token stands for the whole grant: ending only it would leave the grant's access
-    // token working, so it revokes the grant, as a reused one does.
-    const refresh = await store.findRefreshToken(key)
-    if (refresh !== undefined) await store.revokeGrant(refresh.grantId, clock.now() + revokeTtl)
-    else await store.deleteAccessToken(key)
+    // Either kind of token ends the whole grant, as a reused refresh token does (RFC 7009 section
+    // 2.1 allows it): ending only the token sent would leave the grant's other token working, and
+    // a client that revokes the token it holds means to sign out.
+    const record = (await store.findRefreshToken(key)) ?? (await store.findAccessToken(key))
+    if (record !== undefined) await store.revokeGrant(record.grantId, clock.now() + revokeTtl)
     c.header("Cache-Control", "no-store")
     c.header("Pragma", "no-cache")
     return c.body(null, 200)
