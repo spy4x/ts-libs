@@ -295,7 +295,13 @@ describe("RedisKvStore.connect authentication", () => {
         { setTimeout: nextTickTimeout },
         () =>
           Promise.race([
-            RedisKvStore.connect("fake-host", 6379, "unit_kv", { password: SECRET }).then(
+            RedisKvStore.connect({
+              hostname: "fake-host",
+              port: 6379,
+              keyPrefix: "unit_kv",
+              password: SECRET,
+              connectAttempts: 1,
+            }).then(
               () => undefined,
               (error: unknown) => error,
             ),
@@ -306,9 +312,11 @@ describe("RedisKvStore.connect authentication", () => {
       clearTimeout(guardTimer)
     }
 
-    assertInstanceOf(failure, DOMException)
-    assertEquals(failure.name, "TimeoutError")
-    assertEquals(failure.message, "AUTH got no reply in time")
+    assertInstanceOf(failure, Error)
+    const cause = failure.cause
+    assertInstanceOf(cause, DOMException)
+    assertEquals(cause.name, "TimeoutError")
+    assertEquals(cause.message, "AUTH got no reply in time")
     assertEquals(conn.closed, true)
   })
 
@@ -425,11 +433,108 @@ describe("RedisKvStore.connect on a socket that is already gone", () => {
   it("throws the unexpected-PING-reply error, not the BadResource from closing the socket", async () => {
     stubConnectWith(createConnThatThrowsOnClose(), ["+NOPE"])
 
-    await assertRejects(
-      () => RedisKvStore.connect("fake-host", 6379, "unit_kv"),
+    const error = await assertRejects(
+      () =>
+        RedisKvStore.connect({
+          hostname: "fake-host",
+          port: 6379,
+          keyPrefix: "unit_kv",
+          connectAttempts: 1,
+        }),
       Error,
-      "Failed to connect to KV: NOPE",
     )
+
+    assertEquals((error.cause as Error).message, "Failed to connect to KV: NOPE")
+  })
+})
+
+describe("RedisKvStore.connect retrying the first connection", () => {
+  const target = { hostname: "kv.example.test", port: 6379, keyPrefix: "unit_kv" }
+
+  it("retries a refused connect and succeeds on a later attempt", async () => {
+    const ok = createFakeConn()
+    ok.reply("+PONG")
+    let calls = 0
+    Deno.connect = (() => {
+      calls++
+      return calls < 3
+        ? Promise.reject(new Deno.errors.ConnectionRefused("refused"))
+        : Promise.resolve(ok.conn)
+    }) as unknown as typeof Deno.connect
+
+    await RedisKvStore.connect({ ...target, connectRetryDelayMs: 0 })
+
+    assertEquals(calls, 3)
+  })
+
+  it("names host, port and attempts when all fail, and keeps the last error", async () => {
+    let calls = 0
+    const last = new Deno.errors.ConnectionRefused("refused")
+    Deno.connect = (() => {
+      calls++
+      return Promise.reject(last)
+    }) as unknown as typeof Deno.connect
+
+    const error = await assertRejects(
+      () => RedisKvStore.connect({ ...target, password: SECRET, connectRetryDelayMs: 0 }),
+      Error,
+      "Redis connect to kv.example.test:6379 failed after 4 attempts",
+    )
+
+    assertEquals(calls, 4)
+    assertEquals(error.cause, last)
+    assertEquals(String(error).includes(SECRET), false)
+  })
+
+  it("says it timed out after the bound when the last error is a timeout", async () => {
+    Deno.connect = (() =>
+      Promise.reject(
+        new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+      )) as unknown as typeof Deno.connect
+
+    await assertRejects(
+      () => RedisKvStore.connect({ ...target, connectAttempts: 2, connectRetryDelayMs: 0 }),
+      Error,
+      "Redis connect to kv.example.test:6379 failed after 2 attempts: timed out after 5000 ms",
+    )
+  })
+
+  it("waits connectRetryDelayMs between attempts, not after the last", async () => {
+    const delays: number[] = []
+    Deno.connect = (() => Promise.reject(new Error("down"))) as unknown as typeof Deno.connect
+
+    await withProperties(
+      globalThis,
+      {
+        setTimeout: ((callback: () => void, ms?: number) => {
+          delays.push(ms ?? -1)
+          return originalSetTimeout(callback, 0)
+        }) as typeof setTimeout,
+      },
+      () =>
+        assertRejects(() =>
+          RedisKvStore.connect({ ...target, connectAttempts: 3, connectRetryDelayMs: 7 })
+        ),
+    )
+
+    assertEquals(delays.filter((ms) => ms === 7), [7, 7])
+  })
+
+  it("does not retry a refused password", async () => {
+    const conn = createFakeConn()
+    conn.reply("-WRONGPASS invalid username-password pair")
+    let calls = 0
+    Deno.connect = (() => {
+      calls++
+      return Promise.resolve(conn.conn)
+    }) as unknown as typeof Deno.connect
+
+    await assertRejects(
+      () => RedisKvStore.connect({ ...target, password: SECRET, connectRetryDelayMs: 0 }),
+      RedisKvStoreAuthError,
+    )
+
+    assertEquals(calls, 1)
   })
 })
 
