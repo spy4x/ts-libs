@@ -34,7 +34,7 @@ Deno.test("reports the accepted recipient list without sending anything", async 
   )
 })
 
-Deno.test("logs a summary line and a body preview", () => {
+Deno.test("logs a summary and preview without the subject (#1079)", () => {
   const sink = makeSink()
   const sender = createConsoleSender({ log: sink.log })
 
@@ -43,7 +43,7 @@ Deno.test("logs a summary line and a body preview", () => {
       assertEquals(sink.lines.length, 2)
       assertEquals(
         sink.lines[0],
-        `[email:console] to=a@example.com,b@example.com subject="Hi" text=9B attachments=0`,
+        "[email:console] to=a@example.com,b@example.com text=9B attachments=0",
       )
       assertEquals(sink.lines[1], "Body text")
     })
@@ -61,7 +61,7 @@ Deno.test("logs the replyTo addresses when the message has them", async () => {
   assertEquals(
     sink.lines[0],
     `[email:console] to=a@example.com replyTo=hello@example.com,owner@example.com ` +
-      `subject="Hi" text=9B attachments=0`,
+      "text=9B attachments=0",
   )
 })
 

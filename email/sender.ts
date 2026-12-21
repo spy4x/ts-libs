@@ -138,7 +138,7 @@ export interface ConsoleSenderOptions {
  * port implementation without a mail server.
  *
  * Each message logs one line with every recipient and reply-to address, the
- * subject, the body length and the attachment count, then a preview of the body
+ * body length and the attachment count, then a preview of the body
  * (`previewChars`, 500 by default). Do not use it where the log must hold no
  * personal data. It has no credential in scope to log.
  */
@@ -172,7 +172,6 @@ export function createConsoleSender(options: ConsoleSenderOptions = {}): EmailSe
 
       log(
         `[email:console] to=${addresses.join(",")}${replyToPart} ` +
-          `subject=${JSON.stringify(message.subject)} ` +
           `text=${body.length}B attachments=${message.attachments?.length ?? 0}`,
       )
       log(preview(body, previewChars))

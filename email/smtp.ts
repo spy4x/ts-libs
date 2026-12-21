@@ -23,7 +23,8 @@
  *    module through `error` is scrubbed of the password, the `user:pass` pair,
  *    and their base64 AUTH-LOGIN encodings. A send error counts the recipients
  *    and masks any address of theirs the server echoes; the addresses
- *    themselves come back only in `accepted` and `rejected`.
+ *    themselves come back only in `accepted` and `rejected`. Transport diagnostics
+ *    over 4096 characters or containing both a credential and an `@` are omitted.
  *
  * The repo dependency policy is _own the small, keep the huge_ — and it names an
  * SMTP lib among the things to keep rather than write, because SMTP is a tarpit:
@@ -90,9 +91,9 @@
  * }))
  * ```
  *
- * `createConsoleSender()` implements the port by logging instead: envelope, subject,
- * body preview, attachment count. Local and test flows need no mail server. Pass
- * `log` to capture the output somewhere else.
+ * `createConsoleSender()` implements the port by logging the envelope, a body preview
+ * and the attachment count. Local and test flows need no mail server. Pass `log` to
+ * capture the output somewhere else.
  *
  * @module
  */
@@ -310,14 +311,11 @@ export function createSmtpSender(
           accepted: [],
           rejected: [],
           duplicates: recipients.duplicates,
-          // The address-shape scan runs after the credential pass: masking an address-shaped
-          // part of a password first would leave the rest of it for that pass to miss.
-          error: hideAddressShapes(
-            redact(
-              `SMTP send failed (${options.host}, ${envelope.length} recipient(s)): ` +
-                hideAddresses(describeError(error), envelope),
-              matcher,
-            ),
+          error: smtpDiagnostic(
+            `SMTP send failed (${options.host}, ${envelope.length} recipient(s)): ` +
+              describeError(error),
+            matcher,
+            envelope,
           ),
         }
       }
@@ -455,8 +453,7 @@ interface CredentialMatcher {
  * hiding what went wrong. A password that short is guessable anyway, and every blob
  * nodemailer sends for it is still matched: padded base64 is at least four characters, and
  * the PLAIN and `user:pass` blobs carry the user name. {@link CredentialMatcher.plainSentinel}
- * keeps the PLAIN
- * case covered at any password length.
+ * keeps the PLAIN case covered at any password length.
  */
 const MIN_SCANNABLE_CREDENTIAL = 4
 
@@ -613,6 +610,9 @@ function tryDecodePercent(value: string): string | undefined {
 /** Placeholder for a recipient address in an error: callers log that text. */
 const REDACTED_EMAIL = "<REDACTED:EMAIL>"
 
+/** UTF-16 code units of diagnostic to scan, including the prefix and redaction markers. */
+const MAX_SMTP_DIAGNOSTIC_LENGTH = 4096
+
 /**
  * Anything shaped like an address: a quoted or unquoted local part, `@`, a domain.
  * A server may echo a recipient in a form the envelope does not hold (the domain in
@@ -636,6 +636,29 @@ function hideAddresses(text: string, addresses: readonly string[]): string {
 /** `text` with every address-shaped token replaced. Over-masking is the safe direction. */
 function hideAddressShapes(text: string): string {
   return text.replace(ADDRESS_SHAPE_PATTERN, REDACTED_EMAIL)
+}
+
+/**
+ * A credential can consume any part of a mailbox, including the @ itself. When both
+ * occur in the original diagnostic, keep only the count and the credential marker.
+ */
+function smtpDiagnostic(
+  text: string,
+  matcher: CredentialMatcher,
+  envelope: readonly string[],
+): string {
+  const summary = `SMTP send failed (${envelope.length} recipient(s)): `
+  const tooLong = summary + "server diagnostic omitted (too long)"
+  if (text.length > MAX_SMTP_DIAGNOSTIC_LENGTH) return tooLong
+  const scrubbed = redact(text, matcher)
+  if (scrubbed.length > MAX_SMTP_DIAGNOSTIC_LENGTH) return tooLong
+  if (!text.includes("@")) return scrubbed
+  if (scrubbed !== text) return summary + REDACTED_CREDENTIAL
+
+  const masked = hideAddresses(text, envelope)
+  if (masked.length > MAX_SMTP_DIAGNOSTIC_LENGTH) return tooLong
+  const result = hideAddressShapes(masked)
+  return result.length > MAX_SMTP_DIAGNOSTIC_LENGTH ? tooLong : result
 }
 
 /** A message for a thrown value that may not be an `Error`. */
