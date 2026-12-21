@@ -209,11 +209,11 @@ export interface RedisKvStoreConnectOptions extends RedisKvStoreOptions {
   /** Scopes every key the store touches. Must be non-empty. */
   keyPrefix: string
   /**
-   * How many times the first connect is tried before it fails. Default 4. Each try is bounded by
+   * Initial connection attempts. Must be a positive integer. Default 4. Each try is bounded by
    * the connect timeout (5 s for the TCP connect, 5 s more for `AUTH` and `PING`).
    */
   connectAttempts?: number
-  /** Pause between two connect attempts, in milliseconds. Default 2000. */
+  /** Pause between attempts in milliseconds. Must be finite and non-negative. Default 2000. */
   connectRetryDelayMs?: number
 }
 
@@ -421,7 +421,13 @@ export class RedisKvStore {
     }
     const credentials = { username: options.username, password: options.password }
     const attempts = options.connectAttempts ?? DEFAULT_CONNECT_ATTEMPTS
+    if (!Number.isInteger(attempts) || attempts < 1) {
+      throw new TypeError("connectAttempts must be a positive integer")
+    }
     const retryDelayMs = options.connectRetryDelayMs ?? DEFAULT_CONNECT_RETRY_DELAY_MS
+    if (!Number.isFinite(retryDelayMs) || retryDelayMs < 0) {
+      throw new TypeError("connectRetryDelayMs must be finite and non-negative")
+    }
     let lastError: unknown
     for (let attempt = 1; attempt <= attempts; attempt++) {
       try {

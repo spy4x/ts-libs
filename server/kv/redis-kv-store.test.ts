@@ -451,6 +451,52 @@ describe("RedisKvStore.connect on a socket that is already gone", () => {
 describe("RedisKvStore.connect retrying the first connection", () => {
   const target = { hostname: "kv.example.test", port: 6379, keyPrefix: "unit_kv" }
 
+  // #1459: invalid retry settings must fail before opening a socket.
+  for (const connectAttempts of [0, -1, NaN, 1.5, Infinity]) {
+    it(`rejects connectAttempts=${connectAttempts} before connecting`, async () => {
+      const calls = stubConnect([createFakeConn()])
+      await assertRejects(
+        () => RedisKvStore.connect({ ...target, connectAttempts }),
+        TypeError,
+        "connectAttempts",
+      )
+      assertEquals(calls.calls, 0)
+    })
+  }
+
+  for (const connectRetryDelayMs of [-1, NaN, Infinity]) {
+    it(`rejects connectRetryDelayMs=${connectRetryDelayMs} before connecting`, async () => {
+      const calls = stubConnect([createFakeConn()])
+      await assertRejects(
+        () => RedisKvStore.connect({ ...target, connectRetryDelayMs }),
+        TypeError,
+        "connectRetryDelayMs",
+      )
+      assertEquals(calls.calls, 0)
+    })
+  }
+
+  it("reports invalid attempts first when both retry settings are invalid", async () => {
+    const calls = stubConnect([createFakeConn()])
+    await assertRejects(
+      () => RedisKvStore.connect({ ...target, connectAttempts: 0, connectRetryDelayMs: -1 }),
+      TypeError,
+      "connectAttempts",
+    )
+    assertEquals(calls.calls, 0)
+  })
+
+  it("accepts one attempt and a fractional retry delay", async () => {
+    const calls = stubConnect([createFakeConn()])
+    const store = await RedisKvStore.connect({
+      ...target,
+      connectAttempts: 1,
+      connectRetryDelayMs: 0.5,
+    })
+    store.close()
+    assertEquals(calls.calls, 1)
+  })
+
   it("retries a refused connect and succeeds on a later attempt", async () => {
     const ok = createFakeConn()
     ok.reply("+PONG")
