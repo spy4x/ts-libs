@@ -158,6 +158,60 @@ describe("renderMarkdown: images", () => {
   })
 })
 
+describe("Markdown linkImages", () => {
+  const options = { linkImages: true }
+  const md = "![Screen](/a.png)"
+  const img = `<img src="/a.png" alt="Screen" loading="lazy" decoding="async">`
+  const linked = `<a href="/a.png">${img}</a>`
+
+  it("links a root path only when enabled, independently on each call", () => {
+    expect(html(md, options)).toBe(`<p>${linked}</p>\n`)
+    expect(html(md)).toBe(`<p>${img}</p>\n`)
+    expect(html(md, { linkImages: false })).toBe(`<p>${img}</p>\n`)
+  })
+
+  it("links images in segments too", () => {
+    expect(renderMarkdownSegments(md, options).segments).toEqual([
+      { kind: "html", html: `<p>${linked}</p>\n` },
+    ])
+  })
+
+  it("shares the escaped HTTPS address and protects external links", () => {
+    const src = "https://example.org/a%20b?x=1&amp;y=2"
+    expect(html(`![A & B](<https://example.org/a b?x=1&y=2> 'See "A"')`, options)).toBe(
+      `<p><a href="${src}" rel="noopener noreferrer">` +
+        `<img src="${src}" alt="A &amp; B" title="See &quot;A&quot;" ` +
+        `loading="lazy" decoding="async"></a></p>\n`,
+    )
+  })
+
+  for (const alt of ["", "   ", "&nbsp;&#32;"]) {
+    it(`leaves decorative alt ${JSON.stringify(alt)} unlinked`, () => {
+      const source = `![${alt}](/a.png)`
+      expect(html(source, options)).toBe(html(source))
+    })
+  }
+
+  for (const src of ["http://example.org", "//example.org", "/\\example.org", "a", "mailto:a"]) {
+    it(`leaves ${src} unlinked`, () => {
+      const source = `![Screen](${src})`
+      expect(html(source, options)).toBe(html(source))
+    })
+  }
+
+  for (const src of ["data:text/plain,a", "javascript:a", "http://example.org", "//example.org"]) {
+    it(`keeps only the alt for rejected ${src}`, () => {
+      expect(html(`![A & B](${src})`, { ...options, httpsOnly: true })).toBe("<p>A &amp; B</p>\n")
+    })
+  }
+
+  it("skips images inside accepted and rejected links and resumes at the next sibling", () => {
+    expect(html(`[see *${md}*](/docs) [${md}](javascript:a) ${md}`, options)).toBe(
+      `<p><a href="/docs">see <em>${img}</em></a> ${img} ${linked}</p>\n`,
+    )
+  })
+})
+
 describe("renderMarkdown: headings", () => {
   it("gives every heading a slug id and returns them in page order", () => {
     const { html: out, headings } = renderMarkdown(

@@ -1,6 +1,5 @@
 /**
- * Markdown to HTML that is safe to put on a public page, even when the Markdown came from someone
- * the page's visitors should not have to trust (an operator in an admin panel, a user's note).
+ * Markdown to safe HTML for public pages, with `linkImages` to link images to their files.
  *
  * - **Raw HTML is shown, never run.** An HTML block or inline tag in the source (`<script>`,
  *   `<img onerror>`, `<iframe>`) is escaped and appears as text.
@@ -89,6 +88,11 @@ export interface MarkdownOptions {
    * links over `http`, stays text too. Default: `false`, so `http` links render.
    */
   httpsOnly?: boolean
+  /**
+   * Link images to their own root-relative or HTTPS address unless the alt text is blank
+   * or the image is already in a Markdown link. Defaults to false.
+   */
+  linkImages?: boolean
 }
 
 /** One heading of a rendered document, for its table of contents. */
@@ -265,12 +269,18 @@ function joinCjkBreaksBelow(token: Token): void {
   if (`tokens` in token && token.tokens) joinCjkBreaks(token.tokens)
 }
 
+function anchor(url: SafeUrl, inner: string, titleAttr = ""): string {
+  const rel = url.external ? ` rel="noopener noreferrer"` : ""
+  return `<a href="${url.attribute}"${titleAttr}${rel}>${inner}</a>`
+}
+
 /**
  * A `Marked` instance with the safe renderer, which pushes each heading it renders onto
  * `headings`. Heading ids are unique within one instance, so each render makes its own.
  */
 function safeMarked(headings: MarkdownHeading[], options: MarkdownOptions): Marked {
   const { idPrefix = "", httpsOnly = false } = options
+  let linkDepth = 0
   const usedIds = new Set<string>()
 
   /** `base`, or the first of `base-2`, `base-3`, … no earlier heading took. */
@@ -296,12 +306,13 @@ function safeMarked(headings: MarkdownHeading[], options: MarkdownOptions): Mark
         return false
       },
       link({ href, title, tokens }: Tokens.Link) {
+        linkDepth++
         const inner = this.parser.parseInline(tokens)
+        linkDepth--
         const url = safeUrl(href, httpsOnly)
         if (url === null) return inner
         const titleAttr = title ? ` title="${escapeText(title)}"` : ""
-        const rel = url.external ? ` rel="noopener noreferrer"` : ""
-        return `<a href="${url.attribute}"${titleAttr}${rel}>${inner}</a>`
+        return anchor(url, inner, titleAttr)
       },
       image({ href, title, text, tokens }: Tokens.Image) {
         const alt = escapeText(
@@ -310,7 +321,13 @@ function safeMarked(headings: MarkdownHeading[], options: MarkdownOptions): Mark
         const url = safeUrl(href, httpsOnly)
         if (url === null) return alt
         const titleAttr = title ? ` title="${escapeText(title)}"` : ""
-        return `<img src="${url.attribute}" alt="${alt}"${titleAttr} loading="lazy" decoding="async">`
+        const img = `<img src="${url.attribute}" alt="${alt}"${titleAttr}` +
+          ` loading="lazy" decoding="async">`
+        if (!options.linkImages || linkDepth || !decodeText(alt).trim()) return img
+        const eligible = url.external
+          ? /^https:\/\//i.test(url.attribute)
+          : url.attribute.startsWith("/")
+        return eligible ? anchor(url, img) : img
       },
       checkbox({ checked }: Tokens.Checkbox) {
         // `marked` writes the task-list box with no name, so a screen reader says only
