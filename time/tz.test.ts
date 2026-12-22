@@ -17,6 +17,7 @@ import {
   isValidTimeZone,
   minToHHMM,
   resolveWallClock,
+  type TimeZoneOption,
   timeZoneOptions,
   todayInTz,
   tzOffsetMinutes,
@@ -25,8 +26,10 @@ import {
   zoneCity,
   zonedDateTime,
   zoneLabel,
+  type ZoneLabelParts,
   zoneOffsetLabel,
 } from "./tz.ts"
+import { FORMATTER_CACHE_LIMIT, formatterCaches } from "./formatter-cache.ts"
 
 const BERLIN = "Europe/Berlin"
 const NEW_YORK = "America/New_York"
@@ -961,6 +964,156 @@ describe("zoneLabel", () => {
   })
 })
 
+/** The default label's separator: a no-break space, then the dot. */
+const DOT = `${String.fromCharCode(0xa0)}· `
+
+/** What `Intl` itself calls `tz` in `locale`, so a test states the ICU data it relies on. */
+function intlZoneName(locale: string, tz: string, at: Date): string {
+  return new Intl.DateTimeFormat(locale, { timeZone: tz, timeZoneName: "longGeneric" })
+    .formatToParts(at).find((part) => part.type === "timeZoneName")?.value ?? ""
+}
+
+/**
+ * A zone whose Russian name, in this runtime's ICU data, is only its city, or `undefined` when
+ * there is none. Which zones these are differs between ICU builds: Deno names
+ * `Antarctica/Troll` `Troll`, Node 26 `Тролль` and has no such zone, so the test looks one up.
+ */
+function cityNamedZone(at: Date): string | undefined {
+  const found = Intl.supportedValuesOf("timeZone")
+    .find((tz) => intlZoneName("ru", tz, at) === zoneCity(tz))
+  // Deno is the runtime the main check uses, so there the case must not go untested.
+  if (`Deno` in globalThis && !found) throw new Error(`no zone named only by its city in ru`)
+  return found
+}
+
+describe("zoneLabel in another language (#788)", () => {
+  const summer = new Date("2026-07-15T12:00:00Z")
+
+  /** The parts the default join would get, read through a custom `join`. */
+  function partsOf(tz: string, locale?: string): ZoneLabelParts {
+    let seen: ZoneLabelParts | undefined
+    zoneLabel(tz, summer, { locale, join: (parts) => (seen = parts, "") })
+    if (!seen) throw new Error(`join was not called for ${tz}`)
+    return seen
+  }
+
+  it("has no name without a locale and keeps the English label", () => {
+    expect(partsOf(BERLIN).name).toBe("")
+    expect(zoneLabel(BERLIN, summer)).toBe(`Berlin, Europe${DOT}GMT+2`)
+  })
+
+  it("leads with the zone's name in the given language, the city in brackets", () => {
+    expect(zoneLabel(BERLIN, summer, { locale: "de" }))
+      .toBe(`Mitteleuropäische Zeit (Berlin)${DOT}GMT+2`)
+  })
+
+  it("gives no name when Intl answers only an offset", () => {
+    // Node answers `GMT+00:00`, Deno a plain `GMT`: both are no name.
+    expect(intlZoneName("de", UTC_ZONE, summer)).toMatch(/^GMT/)
+    expect(partsOf(UTC_ZONE, "de").name).toBe("")
+    expect(zoneLabel(UTC_ZONE, summer, { locale: "de" })).toBe(`UTC${DOT}GMT+0`)
+  })
+
+  it("gives no name when Intl answers an offset in non-ASCII digits", () => {
+    for (const locale of [`de-u-nu-arab`, `fa`]) {
+      const name = intlZoneName(locale, `Etc/GMT-3`, summer)
+      expect(name).toMatch(/\p{Nd}/u)
+      expect(name).not.toMatch(/\d/)
+      expect(zoneLabel(`Etc/GMT-3`, summer, { locale })).toBe(`GMT-3${DOT}GMT+3`)
+    }
+  })
+
+  it("gives no name when Intl answers the city itself", () => {
+    const tz = cityNamedZone(summer)
+    if (!tz) return
+    expect(partsOf(tz, "ru").name).toBe("")
+    expect(zoneLabel(tz, summer, { locale: "ru" }))
+      .toBe(`${zoneCity(tz)}${DOT}${zoneOffsetLabel(tz, summer, "GMT")}`)
+  })
+
+  it("leaves the English area out when a locale is given but the zone has no name", () => {
+    expect(intlZoneName("de", "Etc/GMT-3", summer)).toMatch(/\d/)
+    expect(zoneLabel("Etc/GMT-3", summer)).toBe(`GMT-3, Etc${DOT}GMT+3`)
+    expect(zoneLabel("Etc/GMT-3", summer, { locale: "de" })).toBe(`GMT-3${DOT}GMT+3`)
+  })
+
+  it("reads a locale written with an underscore as the same tag with a hyphen", () => {
+    expect(zoneLabel(BERLIN, summer, { locale: "de_DE" }))
+      .toBe(zoneLabel(BERLIN, summer, { locale: "de-DE" }))
+    expect(partsOf(BERLIN, "de_DE").name).toBe("Mitteleuropäische Zeit")
+  })
+
+  it("reads a malformed locale as no locale instead of throwing", () => {
+    for (const locale of ["!!", "", 42 as unknown as string]) {
+      expect(zoneLabel(BERLIN, summer, { locale })).toBe(`Berlin, Europe${DOT}GMT+2`)
+    }
+  })
+
+  it("returns an unknown or missing zone as before when a locale is given", () => {
+    expect(zoneLabel("Mars/Olympus_Mons", summer, { locale: "de" })).toBe("Mars/Olympus_Mons")
+    expect(zoneLabel(undefined as unknown as string, summer, { locale: "de" })).toBe("-")
+  })
+
+  it("hands the name to a custom join", () => {
+    expect(partsOf(BERLIN, "de")).toEqual({
+      city: "Berlin",
+      area: "Europe",
+      offset: "GMT+2",
+      name: "Mitteleuropäische Zeit",
+    })
+  })
+
+  it("keeps its formatter caches bounded however many locales callers send", () => {
+    for (let index = 0; index < FORMATTER_CACHE_LIMIT * 3; index++) {
+      zoneLabel(BERLIN, summer, { locale: `en-x-a${String(index).padStart(5, "0")}` })
+    }
+    for (const cache of formatterCaches) {
+      expect(cache.size).toBeLessThanOrEqual(FORMATTER_CACHE_LIMIT)
+    }
+  })
+})
+
+describe("timeZoneOptions in another language (#788)", () => {
+  const summer = new Date("2026-07-15T12:00:00Z")
+
+  function option(tz: string, locale?: string): TimeZoneOption {
+    const [found] = timeZoneOptions(summer, { zones: [tz], locale })
+    if (!found) throw new Error(`no option for ${tz}`)
+    return found
+  }
+
+  it("leads the label with the zone's name in the given language", () => {
+    expect(option(BERLIN, "de").name).toBe("Mitteleuropäische Zeit")
+    expect(option(BERLIN, "de").label).toBe("Mitteleuropäische Zeit (Berlin), GMT+2")
+  })
+
+  it("finds a zone by its name in the given language", () => {
+    expect(option(BERLIN, "de").searchText).toContain("mitteleuro")
+  })
+
+  it("gives no name when Intl answers only an offset", () => {
+    expect(option(UTC_ZONE, "de")).toMatchObject({ name: "", label: "UTC, GMT+0" })
+  })
+
+  it("gives no name when Intl answers the city itself", () => {
+    const tz = cityNamedZone(summer)
+    if (!tz) return
+    expect(option(tz, "ru")).toMatchObject({
+      name: "",
+      label: `${zoneCity(tz)}, ${zoneOffsetLabel(tz, summer, "GMT")}`,
+    })
+  })
+
+  it("reads a locale written with an underscore as the same tag with a hyphen", () => {
+    expect(option(BERLIN, "de_DE")).toEqual(option(BERLIN, "de-DE"))
+    expect(option(BERLIN, "de_DE").name).toBe("Mitteleuropäische Zeit")
+  })
+
+  it("reads a malformed locale as no locale instead of throwing", () => {
+    expect(option(BERLIN, "!!")).toEqual(option(BERLIN))
+  })
+})
+
 describe("timeZoneOptions", () => {
   const summer = new Date("2026-07-15T12:00:00Z")
   const winter = new Date("2026-01-15T12:00:00Z")
@@ -974,6 +1127,7 @@ describe("timeZoneOptions", () => {
       offsetMinutes: 120,
       offset: "GMT+2",
       label: "Berlin, GMT+2",
+      name: "",
       searchText: "europe/berlin berlin europe gmt+2 utc+2",
     })
     expect(timeZoneOptions(winter, { zones: [BERLIN] })[0]?.label).toBe("Berlin, GMT+1")

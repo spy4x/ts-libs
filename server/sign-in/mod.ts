@@ -61,8 +61,17 @@
  * **Expiry and extension.** A session is refused from the millisecond its `expiresAt` is reached. When
  * a request finds less than a quarter of the lifetime left, the session is extended to a full lifetime
  * and `parseAuth` sends the cookie again. An expired, signed-out or unknown-status session is never
- * extended. There is no cache: every request reads the store, so a sign-out takes effect on the next
- * request. A store that caches must drop or update its entry on every write the interface names.
+ * extended. Neither is a session created `Pending`: it lasts `secondFactorMinutes` (10 by default,
+ * `SECOND_FACTOR_MINUTES`), however often it is used, so someone holding only the password cannot
+ * keep one alive by polling. There is no cache: every request reads the store, so a sign-out takes
+ * effect on the next request. A store that caches must drop or update its entry on every write the
+ * interface names.
+ *
+ * **The session is replaced when the second factor completes.** After the app accepts the code,
+ * call `sessions.completeSecondFactorAndRotate(cookieValue, device)` and set the cookie value it
+ * returns. It signs the `Pending` session out and creates a new `Completed` one, so a `Pending`
+ * cookie planted in a victim's browser stops working instead of becoming fully signed in when the
+ * victim enters their code. `completeSecondFactor(sessionId)` keeps the token and is deprecated.
  *
  * **Guards fail closed.** `isAuthenticated1FA` needs a valid session. `isAuthenticated2FA` also needs
  * the second factor settled: `Completed`, or `NotRequired` for a user whose `hasSecondFactor` is false.
@@ -146,14 +155,6 @@
  *   in production: Hono then enforces `Secure`, `Path=/` and no `Domain`, and a sibling subdomain can
  *   no longer plant or shadow the cookie. (`secure: false` and a `__Host-` name cannot be combined;
  *   Hono throws.)
- * - **It does not rotate the session when the second factor completes.** Without rotation, a
- *   `Pending` session cookie planted in a victim's browser becomes fully signed in when the victim
- *   enters their code. To rotate, end the `Pending` session (`sessions.signOut(cookieValue)`) and
- *   start a new one with `secondFactor: Completed` instead of calling `completeSecondFactor`.
- * - **It does not give a `Pending` session its own deadline.** `validate` extends a session that
- *   still owes its second factor like any other, so someone holding only the password can keep one
- *   alive by polling a route that needs one factor. Such a session never passes the second-factor
- *   guard, but the app should give the second-factor step a deadline of its own.
  *
  * @module
  */
@@ -166,6 +167,7 @@ export {
   MAX_SESSION_MINUTES,
   type NewSessionDevice,
   type NewSessionFields,
+  SECOND_FACTOR_MINUTES,
   SecondFactorStatus,
   SESSION_TOUCH_INTERVAL_MS,
   type SessionDevice,

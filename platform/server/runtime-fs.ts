@@ -58,6 +58,7 @@ interface NodeFs {
   appendFile(path: string, data: string): Promise<void>
   rename(from: string, to: string): Promise<void>
   rm(path: string, options: { force?: boolean; recursive?: boolean }): Promise<void>
+  rmdir(path: string): Promise<void>
   mkdir(path: string, options: { recursive: true; mode?: number }): Promise<unknown>
   chmod(path: string, mode: number): Promise<void>
   readdir(
@@ -128,7 +129,21 @@ export const nodeFileSystem: FileSystemPort = {
   },
 
   async remove(path) {
-    await (await nodeFs()).rm(path, { force: true })
+    const fs = await nodeFs()
+    try {
+      await fs.rm(path, { force: true })
+    } catch (error) {
+      // `rm` refuses any folder with `ERR_FS_EISDIR`; `rmdir` removes an empty one and rejects
+      // one with content.
+      const code = (error as { code?: unknown } | null)?.code
+      if (code !== "ERR_FS_EISDIR" && !isFsError(error, "IsADirectory")) throw error
+      try {
+        await fs.rmdir(path)
+      } catch (rmdirError) {
+        // The folder vanished between the two calls.
+        if (!isFsError(rmdirError, "NotFound")) throw rmdirError
+      }
+    }
   },
 
   async mkdirp(path, options) {
@@ -236,8 +251,19 @@ export const nodeFileSystem: FileSystemPort = {
   async sync(path) {
     // Read-only, so a file its owner may only read (`0o444`) syncs too: Linux and macOS flush any
     // descriptor. Windows flushes only a handle opened for writing (`r+`). Neither creates the file.
+    // Windows cannot open a folder for writing, and NTFS keeps a rename without a folder sync.
+    // Nor a read-only file without changing its attributes (`EPERM`): it resolves unflushed.
     const { process } = globalThis as { process?: { platform?: string } }
-    const file = await (await nodeFs()).open(path, process?.platform === "win32" ? "r+" : "r")
+    const windows = process?.platform === "win32"
+    if (windows && (await (await nodeFs()).stat(path)).isDirectory()) return
+    let file
+    try {
+      file = await (await nodeFs()).open(path, windows ? "r+" : "r")
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      if (windows && (code === "EPERM" || code === "EACCES")) return
+      throw error
+    }
     try {
       await file.sync()
     } finally {

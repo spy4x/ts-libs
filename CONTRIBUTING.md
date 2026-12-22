@@ -32,12 +32,13 @@ they change only additively until 2.0.
 
 ## Tests
 
-Two tiers. `deno task test` is the unit tier: fakes only, no network, no Docker, and it is part of
+Three tiers. `deno task test` is the unit tier: fakes only, no network, no Docker, and it is part of
 `deno task check`. `deno task test:integration` is the integration tier: files named
 `*.integration.test.ts`, run against real Postgres, S3-compatible, mail, Redis and CalDAV servers,
 all started by `deno task services:up`. An integration test whose service is missing fails with the
-address and the command that starts it — it never skips. [docs/testing.md](docs/testing.md) has the
-details.
+address and the command that starts it — it never skips. `deno task test:vips` is the vips tier:
+files named `*.vips.test.ts`, run against the `vips` and `exiftool` programs.
+[docs/testing.md](docs/testing.md) has the details.
 
 ## Relationship to other repos
 
@@ -60,10 +61,6 @@ an exact version in its own manifest, so read the version there.
   decrypt tasks.
 - `spy4x/dotfiles` — imports `platform`, `server` and `validation`.
 
-## Naming policy
-
-Three repos, not a monorepo. Publish pins exactly and commits lockfiles.
-
 ## Maintaining
 
 **CI.** The CI badge at the top of [README.md](README.md) links the Woodpecker pipeline at
@@ -73,14 +70,15 @@ credentials appears in the most recent push build or the most recent tag/publish
 PR that added this section for the exact commands run).
 
 **CI cancel setting.** Woodpecker's repository setting "Cancel previous pipelines" lives only in its
-UI and API, so it is written down here (#1238). It is set to cancel on `pull_request` only, never on
+UI and API, so it is written down here (#1238). It cancels on `pull_request` and
+`pull_request_metadata` (#1368), so two quick edits of a ready pull request leave one run; never on
 `push`: the push pipeline on `main` is the first run of the merged tree, and two green PRs can break
 `main` together, which shows only when that pipeline finishes. A token with admin rights on the
 repository applies it:
 
 ```sh
 curl -fsS -X PATCH -H "Authorization: Bearer <token>" -H 'Content-Type: application/json' \
-  --data '{"cancel_previous_pipeline_events":["pull_request"]}' \
+  --data '{"cancel_previous_pipeline_events":["pull_request","pull_request_metadata"]}' \
   https://ci.antonshubin.com/api/repos/10
 ```
 

@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/platform",
-  "version": "1.146.0",
+  "version": "1.154.0",
   "exports": {
     ".": "./universal.ts",
     "./api": "./api/mod.ts",
@@ -69,6 +69,7 @@
     "./universal/image-size": "./universal/image-size.ts",
     "./universal/is-record": "./universal/is-record.ts",
     "./universal/key-value-store": "./universal/key-value-store.ts",
+    "./universal/logger": "./universal/logger.ts",
     "./universal/markdown": "./universal/markdown.ts",
     "./universal/metrics": "./universal/metrics.ts",
     "./universal/money": "./universal/money.ts",
@@ -82,6 +83,7 @@
     "./universal/sort": "./universal/sort.ts",
     "./universal/srcset": "./universal/srcset.ts",
     "./universal/statistics": "./universal/statistics.ts",
+    "./universal/svg-safety": "./universal/svg-safety.ts",
     "./universal/text": "./universal/text.ts",
     "./universal/time": "./universal/time.ts",
     "./universal/time-constants": "./universal/time-constants.ts",

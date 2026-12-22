@@ -34,6 +34,12 @@
  * rounded up, because rounding down advertises a retry that the limiter still rejects. Draft-7's
  * combined `RateLimit` field is not emitted.
  *
+ * A `RateLimit-*` header already on the handler's response wins: the middleware adds only the ones
+ * missing, so a handler can override a value. The one exception is `RateLimit-Remaining` after a
+ * refund under `skipSuccessful`, which always shows the slot given back. The headers go on a copy
+ * of the response, never on the handler's own instance, so a handler may return one shared
+ * module-level `Response` to every request.
+ *
  * ## Counting failures only
  *
  * `skipSuccessful: true` on `createRateLimitMiddleware` spends the budget on failed requests only
@@ -266,7 +272,10 @@ export interface RateLimitMiddlewareOptions<E extends Env = Record<string, never
    * The slot is **reserved before the handler runs** and given back afterwards when the response
    * is successful. Reserving first, instead of only reading the budget and counting afterwards,
    * keeps the limit honest under concurrency: a burst of parallel wrong guesses that all start
-   * before the first one finishes still stops at `limit`. The cost is that a request in flight
+   * before the first one finishes still stops at `limit` on one instance, with either limiter in
+   * `memory.ts` over any store. Across several instances it stops at `limit` only over a store
+   * with an atomic `consume`, such as the Redis one; the Deno KV store from `kv.ts` has none, so
+   * there the burst can pass up to about `limit × instances`. The cost is that a request in flight
    * holds a slot, so a burst of parallel correct requests can see a 429 until earlier ones finish.
    * A handler that throws keeps its slot spent.
    *
@@ -403,21 +412,18 @@ export function createRateLimitMiddleware<E extends Env = Record<string, never>>
         }
       }
       // A response the handler returned itself (`new Response()`, `Response.redirect()`) drops the
-      // headers set above; put them back. A 1xx such as a `101` WebSocket upgrade passes untouched:
-      // the constructor refuses its status, and Deno ties the socket to that exact instance.
+      // headers set above; put them back on a copy. Never on the handler's own instance: it may be
+      // a shared one, reused by the next request, or carry immutable headers. A 1xx such as a `101`
+      // WebSocket upgrade passes untouched: the constructor refuses its status, and Deno ties the
+      // socket to that exact instance.
       const res = c.res
       if (res.status < 200 || res.status > 599) return
       const missing = Object.entries(out).filter(([name]) =>
         replace.has(name) || !res.headers.has(name)
       )
       if (missing.length === 0) return
-      try {
-        for (const [name, value] of missing) res.headers.set(name, value)
-      } catch {
-        // Immutable headers, as on `Response.redirect()` or `fetch()`: rebuild, then set.
-        c.res = new Response(res.body, res)
-        for (const [name, value] of missing) c.res.headers.set(name, value)
-      }
+      c.res = new Response(res.body, res)
+      for (const [name, value] of missing) c.res.headers.set(name, value)
       return
     }
     return c.json({ error: message }, status)

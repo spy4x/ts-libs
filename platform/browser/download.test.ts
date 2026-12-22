@@ -1,5 +1,6 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
+import { withProperties } from "@integration-testing"
 
 import {
   downloadCsv,
@@ -139,17 +140,16 @@ describe("downloadResponseAsFile", () => {
     // `setTimeout`. The platform `setTimeout` is swapped for a stand-in that records the delay
     // it was asked for and never fires, so nothing here waits five real seconds or needs a fake
     // clock library; the original is always restored, even if the assertions below throw.
-    const realSetTimeout = globalThis.setTimeout
     let requestedDelayMs: number | undefined
-    globalThis.setTimeout = ((_callback: () => void, delayMs?: number) => {
+    const setTimeout = ((_callback: () => void, delayMs?: number) => {
       requestedDelayMs = delayMs
       return 0
-    }) as typeof setTimeout
-    try {
-      await downloadResponseAsFile(new Response("data"), "f.csv", { document: doc, objectUrl })
-    } finally {
-      globalThis.setTimeout = realSetTimeout
-    }
+    }) as typeof globalThis.setTimeout
+    await withProperties(
+      globalThis,
+      { setTimeout },
+      () => downloadResponseAsFile(new Response("data"), "f.csv", { document: doc, objectUrl }),
+    )
 
     expect(anchor.href).toBe("blob:default-timer")
     expect(requestedDelayMs).toBe(5000)

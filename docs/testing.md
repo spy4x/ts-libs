@@ -22,17 +22,21 @@ environment, and the date exports that set a time zone. The email tests no longe
 ## The unit tier on Node and Bun
 
 `deno task test:runtimes` runs the unit tests of `bank-statements`, `net`, `platform/rate-limit`,
-`platform/server`, `platform/universal`, `search`, `time` and `validation`, and two single files
-of `server` (`server/db/sqlite-runtime.test.ts`, `server/subscribers/file-store-runtime.test.ts`),
-on Node and on Bun, as CI's `runtimes`
+`platform/server`, `platform/universal`, `search`, `time` and `validation`, and three single files
+of `server` (`server/db/migrate-reader-runtime.test.ts`, `server/db/sqlite-runtime.test.ts`,
+`server/subscribers/file-store-runtime.test.ts`), on Node and on Bun, as CI's `runtimes`
 step does; `deno task test:runtimes node` or `bun` runs one. It needs `node` and `bun` on `PATH`,
 at the versions that step pins. Each test file is bundled with `deno bundle`, and a small
 `Deno.test` built on `node:test` or `bun:test` runs it, while `globalThis.Deno` stays undefined,
 so the code takes its Node or Bun branch.
 
+Every workspace package and every `platform/` subfolder either has a root in `RUNTIME_TEST_ROOTS`
+or is listed in `RUNTIME_DENO_ONLY` with its reason, and the run fails on one that is in neither.
+A new package or `platform/` folder is added to one of them.
+
 A test that needs Deno itself (`Deno.readTextFile` for fixtures, `Deno.errors`, `Deno.env`) cannot
 run there. Neither runs a test that only measures time, nor one that fails on Node or Bun today
-(money formatting, Bun's time-zone names, the zip-bomb cap on Node).
+(a request with a stream body and the zip-bomb cap on Node, a timing bound on Bun).
 `infra/scripts/test-runtimes.ts` lists each such file, or each such test or step by its exact
 name, with the reason. A new test file under those folders runs on Node and Bun by default,
 so write it without `Deno.*`, or add it to the list. Elsewhere in `server`, add a file written for
@@ -80,6 +84,12 @@ example to run two stacks from one checkout. An override must start with `ts-lib
 stacks never clash on ports. `deno task test:integration` reads those ports back with
 `docker compose ps` and passes them to the tests through the variables below, for each one not set
 already. A plain `deno test` of an integration file does not, so run the tier through the task.
+
+CI runs the tier twice: on Postgres 18, the compose file's version, and in the
+`integration-postgres-17` step on Postgres 17, with only `TS_LIBS_IT_POSTGRES_URL` changed. The
+compose file has no Postgres 17 service. To run that pass locally, start a `postgres:17` container
+and set `TS_LIBS_IT_POSTGRES_URL` to it before `deno task test:integration`, which keeps a variable
+already set.
 
 ## Writing an integration test
 
@@ -131,9 +141,10 @@ TS_LIBS_IT_STALWART_URL          http://127.0.0.1:58080   (JMAP admin and DAV)
 ```
 
 Every container that takes a credential uses `integration-test-only` as user, password and
-database name; the second Redis (`redis-auth`) uses it as its password. It is the one
-credential-shaped string this repository commits: throw-away data, loopback only, and unmistakable
-in a log.
+database name; the second Redis (`redis-auth`) uses it as its password: throw-away data, loopback
+only, and unmistakable in a log. Two other test credentials are committed: Garage's all-zero key
+(`GARAGE_CREDENTIALS` in `infra/testing/services.ts`, since Garage refuses that string) and the
+age key files under `server/env-age64/__fixtures__/`.
 
 ## The vips tier
 

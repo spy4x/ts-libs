@@ -47,6 +47,11 @@ export interface ErrorReporterOptions {
   pageUrl?: () => string | undefined
   /** Path segments that follow one of these names are secrets (`invite` masks `/invite/<token>`). */
   redactPathAfter?: string[]
+  /**
+   * Milliseconds a send may take before it is abandoned and `report` resolves to `false`, so a
+   * collector that never answers cannot hold up the request being reported. Defaults to 5000.
+   */
+  timeoutMs?: number
   /** Replaces the global `fetch`; tests use it. */
   fetch?: typeof fetch
   /** Replaces `Math.random`; tests use it. */
@@ -394,12 +399,17 @@ export function scrubCommand(command: string): string {
 /**
  * A relative path's query or fragment in free text: `/notes?a=1`, `/cb#top`, `/a?b=c#d`. Skips
  * `://` so an already-scrubbed full address is not re-matched, and consumes `<REDACTED>` produced
- * by earlier steps so a secret inside a query does not leave two markers.
+ * by earlier steps so a secret inside a query does not leave two markers. A `?` or `#` before the
+ * end, a space or regular-expression syntax is no query ({@link NOT_A_QUERY}), so a regular
+ * expression such as `/[.*+?^${}()|]/` stays. A `$` and a letter start an OData query
+ * (`?$select=id`), so that is masked.
  */
+const NOT_A_QUERY = String.raw`(?![\s^(){}|*+\\]|\$(?![A-Za-z])|$)`
 const RELATIVE_QUERY_OR_FRAGMENT = new RegExp(
   String.raw`(^|[\s"'(=[]|:(?!\/\/))(\/[^\s"'<>)?#]*)` +
-    String.raw`(?:\?((?:${MASK}|[^\s"'<>#)])*)(?:#((?:${MASK}|[^\s"'<>)])*))?` +
-    String.raw`|#((?:${MASK}|[^\s"'<>)])*))`,
+    String.raw`(?:\?${NOT_A_QUERY}((?:${MASK}|[^\s"'<>#)])*)` +
+    String.raw`(?:#${NOT_A_QUERY}((?:${MASK}|[^\s"'<>)])*))?` +
+    String.raw`|#${NOT_A_QUERY}((?:${MASK}|[^\s"'<>)])*))`,
   "g",
 )
 
@@ -426,6 +436,10 @@ const RELATIVE_QUERY_OR_FRAGMENT = new RegExp(
  * Secrets known by their shape go whatever names them: a PEM private key block to its end line
  * (or the end of the text), an age secret key, and tokens known by their prefix
  * ({@link PREFIXED_TOKEN}). Text longer than 4,000 characters is cut there ({@link cutAtWord}).
+ *
+ * A relative path's query or fragment (`/reset?code=…`, `/#/reset?code=…`) is masked, except where
+ * its `?` or `#` ends the text or stands before a space, `^`, `(`, `)`, `{`, `}`, `|`, `*`, `+`,
+ * `\`, or a `$` with no letter after it: there it is regular-expression syntax, as in `/a?(b)/`.
  */
 export function scrubText(text: string, redactPathAfter: string[] = []): string {
   return cutAtWord(text)
@@ -529,6 +543,7 @@ export function createErrorReporter(options: ErrorReporterOptions): ErrorReporte
   const redact = options.redactPathAfter ?? []
   const sampleRate = options.sampleRate ?? 1
   const maxPerSession = options.maxPerSession ?? 20
+  const timeoutMs = options.timeoutMs ?? 5_000
   const random = options.random ?? Math.random
   const now = options.now ?? Date.now
   let sent = 0
@@ -587,6 +602,7 @@ export function createErrorReporter(options: ErrorReporterOptions): ErrorReporte
         body: envelope,
         keepalive: true,
         credentials: "omit",
+        signal: AbortSignal.timeout(timeoutMs),
       })
       // The body is never read; letting go of it frees the connection on a long-running server.
       await response.body?.cancel()

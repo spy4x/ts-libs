@@ -5,6 +5,7 @@
  */
 
 import { decodeTextFile, type SingleByteEncoding, sniffCsv } from "@spy4x/platform/universal/csv"
+import type { DatePattern } from "@spy4x/time/date"
 import { parseCamt053 } from "./camt053.ts"
 import { parseMt940 } from "./mt940.ts"
 import { parseOfx } from "./ofx.ts"
@@ -54,7 +55,7 @@ export function detectFormat(bytes: Uint8Array): StatementFormat {
   ) {
     return "qif"
   }
-  if (/^(\{1:|:20:)/.test(text) && /^:6[02][FM]:/m.test(text)) return "mt940"
+  if (startsMt940(text) && /^:6[02][FM]:/m.test(text)) return "mt940"
   const { delimiter } = sniffCsv(text)
   const lines = text.split("\n")
   if (lines.length > 1 && lines[0].includes(delimiter)) return "csv"
@@ -67,12 +68,33 @@ export function detectFormat(bytes: Uint8Array): StatementFormat {
     : "unknown"
 }
 
+/** Whether one of the first five non-blank lines of `text` opens an MT940 message. */
+function startsMt940(text: string): boolean {
+  let start = 0
+  for (let seen = 0; seen < 5 && start < text.length; start++) {
+    let end = text.indexOf("\n", start)
+    if (end === -1) end = text.length
+    const line = text.slice(start, end)
+    if (line.trim() !== "") {
+      if (line.startsWith("{1:") || line.startsWith(":20:")) return true
+      seen++
+    }
+    start = end
+  }
+  return false
+}
+
 /** Settings for {@link readStatement}. */
 export interface ReadStatementOptions extends StatementLimits {
   /** How to read a CSV file; {@link matchProfile} or {@link guessProfile} finds one. */
   profile?: StatementProfile
   /** The account's currency, for a QIF file, which names none. */
   currency?: string
+  /**
+   * How a QIF file writes its dates, such as the `datePatterns` entry a person picked. Default:
+   * {@link parseQif} decides. A CSV file's profile names its own.
+   */
+  datePattern?: DatePattern
 }
 
 /**
@@ -108,7 +130,11 @@ export function readStatement(
       if (!options.currency) {
         throw new StatementError("unsupported", "a QIF file needs a currency")
       }
-      return parseQif(text, { ...limits, currency: options.currency })
+      return parseQif(text, {
+        ...limits,
+        currency: options.currency,
+        datePattern: options.datePattern,
+      })
     case "csv":
       if (!options.profile) {
         throw new StatementError("unsupported", "a CSV file needs a profile")

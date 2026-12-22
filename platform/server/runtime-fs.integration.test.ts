@@ -5,17 +5,29 @@
 
 import { createScratchFolder, removeScratchFolder } from "@integration-testing"
 import { expect } from "@std/expect"
-import { describeFileSystemContract } from "./fs-contract.test.ts"
+import { describeFileSystemContract, permissionBits, processUmask } from "./fs-contract.test.ts"
 import { nodeFileSystem, runtimeFileSystem } from "./runtime-fs.ts"
 
 describeFileSystemContract("nodeFileSystem", async () => {
   const root = await createScratchFolder("it_node_fs")
-  return { fs: nodeFileSystem, root, close: () => removeScratchFolder(root) }
+  return {
+    fs: nodeFileSystem,
+    root,
+    modeOf: permissionBits,
+    umask: await processUmask(root),
+    close: () => removeScratchFolder(root),
+  }
 }, { locks: false })
 
 describeFileSystemContract("runtimeFileSystem", async () => {
   const root = await createScratchFolder("it_runtime_fs")
-  return { fs: runtimeFileSystem, root, close: () => removeScratchFolder(root) }
+  return {
+    fs: runtimeFileSystem,
+    root,
+    modeOf: permissionBits,
+    umask: await processUmask(root),
+    close: () => removeScratchFolder(root),
+  }
 })
 
 Deno.test("nodeFileSystem creates a file with the permission bits asked for, as bytes, text or a stream", async () => {

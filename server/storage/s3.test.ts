@@ -718,6 +718,42 @@ describe("S3Storage failure messages", () => {
     }
   })
 
+  it("mask signatures a proxy page encodes twice, escapes or quotes from the header", async () => {
+    const mixedSecret = encodeURIComponent(CREDENTIALS.secretAccessKey)
+      .replace("%2F", "%2f")
+    const forms = [
+      "X-Amz-Signature%253Dsig-double-upper",
+      "X-Amz-Signature%253dsig-double-lower",
+      "X-Amz-Signature&equals;sig-named-ref",
+      "Authorization: AWS4-HMAC-SHA256 Credential=x/y, SignedHeaders=host, Signature=sig-header",
+      "Signature%3Dsig-header-pct",
+      "&lt;SignatureProvided&gt;sig-escaped&lt;/SignatureProvided&gt;",
+      "&lt;CanonicalRequest&gt;GET /a sig-amp&amp;sig-amp-tail&lt;/CanonicalRequest&gt;",
+      "&#60;StringToSign&#62;sig-numeric-ref&#60;/StringToSign&#62;",
+      `secret ${mixedSecret}`,
+    ]
+    for (const form of forms) {
+      const { fetch } = fakeFetch(() => new Response(`proxy error ${form} end`, { status: 400 }))
+      const error = await assertRejects(
+        () => garage(fetch).delete("uploads", "a.png"),
+        StorageError,
+      )
+      assert(!/sig-|wJalr/.test(error.message), `${form} leaked: ${error.message}`)
+      assert(error.message.includes("<REDACTED>"), error.message)
+      assert(error.message.endsWith(" end"), error.message)
+    }
+  })
+
+  it("mask a 64 KiB body of parameter prefixes in linear time", async () => {
+    // Without a cap on the parameter name this body took about a second to mask.
+    const body = "X-Amz-".repeat(Math.floor(64 * 1024 / 6))
+    const { fetch } = fakeFetch(() => new Response(body, { status: 400 }))
+    const started = performance.now()
+    await assertRejects(() => garage(fetch).delete("uploads", "a.png"), StorageError)
+    const elapsed = performance.now() - started
+    assert(elapsed < 300, `masking took ${Math.round(elapsed)} ms`)
+  })
+
   it("mask the signing fields of an S3 error that reaches the excerpt unrecognised", async () => {
     // A proxy page that quotes the store's XML without its `<Error>` root.
     const body = `upstream said <StringToSign>AWS4-HMAC-SHA256 secret-scope</StringToSign>` +
@@ -866,10 +902,14 @@ describe("S3Storage deadlines", () => {
 describe("S3Storage without an fs", () => {
   it("downloads through the running runtime's file system, which works on Node and Bun too", async () => {
     const written: string[] = []
-    const fakes: Pick<typeof runtimeFileSystem, "writeStream" | "rename"> = {
+    const fakes: Pick<typeof runtimeFileSystem, "writeStream" | "sync" | "rename"> = {
       writeStream: async (path, source) => {
         written.push(path)
         return (await new Response(source).arrayBuffer()).byteLength
+      },
+      sync: (path) => {
+        written.push(`sync ${path}`)
+        return Promise.resolve()
       },
       rename: (from, to) => {
         written.push(`${from} -> ${to}`)
@@ -881,7 +921,6 @@ describe("S3Storage without an fs", () => {
       // A bare file name has no parent folder to make, so `mkdirp` stays out of it.
       assertEquals(await garage(fetch).download("uploads", "a.png", "copy.png"), 3)
     })
-    assertEquals(written.length, 2)
-    assertEquals(written[1], `${written[0]} -> copy.png`)
+    assertEquals(written, [written[0], `sync ${written[0]}`, `${written[0]} -> copy.png`, `sync .`])
   })
 })

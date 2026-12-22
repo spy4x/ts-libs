@@ -4,7 +4,9 @@
  *
  * "Atomic" here means the target path is only ever replaced by `rename`, which is atomic within
  * one filesystem — a reader sees either the old document or the new one, never a partial write.
- * The temporary file carries the pid so two processes sharing a directory cannot collide on it.
+ * The temporary file name carries a random version 7 UUID, so two writers never share one, even
+ * with the same pid and counter (every container app runs as pid 1). The pid and the counter only
+ * make a leftover file easy to trace.
  *
  * Everything goes through a {@link FileSystemPort}, so all of this is testable with an in-memory
  * fake under the root test task's `--allow-read --allow-env` grant.
@@ -16,6 +18,7 @@ import type { ArkErrors } from "arktype"
 import { dirname } from "@std/path"
 import { isArkErrors } from "@spy4x/validation"
 
+import { uuidV7 } from "../universal/uuid.ts"
 import type { FileSystemPort, WriteTextOptions } from "./ports.ts"
 
 /** Result of reading a JSON document. */
@@ -70,51 +73,99 @@ export async function readJsonFile<T>(
 
 /** Where a temporary file should live, given the document it will replace. */
 export interface TempPathOptions {
-  /** Uniquifier, normally the process id. */
+  /** Normally the process id; traces a leftover file, does not make the name unique. */
   pid: number
-  /** Uniquifier, normally a monotonic counter. */
+  /** Normally a monotonic counter; traces a leftover file, does not make the name unique. */
   sequence: number
 }
 
 /**
- * Build the temp path for an atomic write: `<path>.<pid>.<sequence>.tmp`.
+ * Build the temp path for an atomic write: `<path>.<pid>.<sequence>.<uuid>.tmp`, with a new
+ * version 7 UUID on every call. The UUID makes the name unique; the pid and sequence only help
+ * trace a leftover file.
  *
  * The suffix is appended rather than prepended so the file stays in the target directory (a
  * rename across filesystems is not atomic) and remains visible to a `*.json` cleanup glob.
  */
 export function tempPathFor(path: string, options: TempPathOptions): string {
-  return `${path}.${options.pid}.${options.sequence}.tmp`
+  return `${path}.${options.pid}.${options.sequence}.${uuidV7()}.tmp`
+}
+
+/** Options of {@link atomicWriteJson}. */
+export interface AtomicWriteJsonOptions extends TempPathOptions {
+  /** The document to replace. */
+  path: string
+  /** What to serialise with `JSON.stringify`. */
+  value: unknown
+  /** Indentation passed to `JSON.stringify`. Default: 2; `0` for compact. */
+  space?: number
+  /** Options for the write of the temporary file, such as its permission bits. */
+  write?: WriteTextOptions
 }
 
 /**
- * Serialise `value` and replace `path` with it atomically.
+ * Serialise `value` and replace `path` with it atomically:
+ * `atomicWriteJson(fs, { path, value, pid, sequence, space?, write? })`.
  *
  * Write-temp-then-rename, with the temp removed if either step throws so a failed write does not
  * leave litter next to the real document. Where the port has `sync`, the temp file is flushed to
- * disk before the rename, so a crash cannot leave an empty document under the real name. With
- * `write.mode`, the document ends up with those permission bits on every write, because each write
- * creates a new temporary file and the rename carries its permissions over: pass `{ mode: 0o600 }`
- * for a document only its owner may read.
+ * disk before the rename, so a crash cannot leave an empty document under the real name, and the
+ * folder after it, so a crash cannot bring back the old document. With
+ * `write.mode`, the temporary file is created with those bits masked by the process umask (as
+ * `open` does), and the rename carries them over to the document on every write: pass
+ * `write: { mode: 0o600 }` for a document only its owner may read, under any common umask.
  *
  * @returns the temp path that was renamed away.
  */
-export async function atomicWriteJson(
+export function atomicWriteJson(
+  fs: FileSystemPort,
+  options: AtomicWriteJsonOptions,
+): Promise<string>
+/**
+ * @deprecated Use `atomicWriteJson(fs, { path, value, pid, sequence, space, write })`; 2.0 removes
+ * this form.
+ *
+ * @param fs The file system to write through.
+ * @param path The document to replace.
+ * @param value What to serialise with `JSON.stringify`.
+ * @param options Where the temporary file lives, see {@link TempPathOptions}.
+ * @param space Indentation passed to `JSON.stringify`. `0` for compact.
+ * @param write Options for the write of the temporary file, such as its permission bits.
+ */
+export function atomicWriteJson(
   fs: FileSystemPort,
   path: string,
   value: unknown,
   options: TempPathOptions,
-  /** Indentation passed to `JSON.stringify`. `0` for compact. */
-  space = 2,
-  /** Options for the write of the temporary file, such as its permission bits. */
+  space?: number,
   write?: WriteTextOptions,
+): Promise<string>
+export async function atomicWriteJson(
+  fs: FileSystemPort,
+  pathOrOptions: string | AtomicWriteJsonOptions,
+  positionalValue?: unknown,
+  positionalOptions?: TempPathOptions,
+  positionalSpace?: number,
+  positionalWrite?: WriteTextOptions,
 ): Promise<string> {
-  const temp = tempPathFor(path, options)
+  const { path, value, space = 2, write, ...tempOptions } = typeof pathOrOptions === "string"
+    ? {
+      ...positionalOptions!,
+      path: pathOrOptions,
+      value: positionalValue,
+      space: positionalSpace,
+      write: positionalWrite,
+    }
+    : pathOrOptions
+  const temp = tempPathFor(path, tempOptions)
   try {
     await fs.mkdirp(dirname(path))
     await fs.writeText(temp, JSON.stringify(value, null, space), write)
     // Without it, a crash soon after the rename can leave an empty file under the real name.
     await fs.sync?.(temp)
     await fs.rename(temp, path)
+    // Without it, a crash soon after the rename can bring the old document back on some disks.
+    await fs.sync?.(dirname(path))
   } catch (error) {
     await fs.remove(temp).catch(() => {})
     throw error

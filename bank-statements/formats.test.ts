@@ -16,6 +16,8 @@ import {
 const FIXTURES = new URL("./fixtures/", import.meta.url)
 const bytes = (name: string) => Deno.readFile(new URL(name, FIXTURES))
 const text = (name: string) => Deno.readTextFile(new URL(name, FIXTURES))
+/** A UK QIF dated 5 and 7 March 2026: no day is above 12, so day-first and month-first both fit. */
+const earlyMarch = "!Type:Bank\nD05/03/2026\nT-4.50\n^\nD07/03/2026\nT-2.00\n^\n"
 
 describe("detectFormat", () => {
   it("names every fixture's format by content", async () => {
@@ -219,6 +221,40 @@ describe("parseQif", () => {
     ])
   })
 
+  it("reports the date patterns when no day settles the order, and reads month-first", () => {
+    const statement = parseQif(earlyMarch, { currency: "GBP" })
+    expect(statement.rows.map((row) => row.date)).toEqual(["2026-05-03", "2026-07-03"])
+    expect(statement.datePatterns).toEqual(["MM/DD/YYYY", "DD/MM/YYYY"])
+  })
+
+  it("reports no date patterns when a day above 12 settles the order", () => {
+    const statement = parseQif(`${earlyMarch}D25/03/2026\nT-1.00\n^\n`, { currency: "GBP" })
+    expect(statement.rows.map((row) => row.date)).toEqual([
+      "2026-03-05",
+      "2026-03-07",
+      "2026-03-25",
+    ])
+    expect(statement.datePatterns).toBeUndefined()
+  })
+
+  it("reports no date patterns when every fitting pattern reads the same dates", () => {
+    const statement = parseQif("!Type:Bank\nD05/05/2026\nT-1.00\n^\n", { currency: "GBP" })
+    expect(statement.rows.map((row) => row.date)).toEqual(["2026-05-05"])
+    expect(statement.datePatterns).toBeUndefined()
+  })
+
+  it("reports no date patterns when no pattern fits a date", () => {
+    const statement = parseQif("!Type:Bank\nDsoon\nT-1.00\n^\n", { currency: "GBP" })
+    expect(statement.rowErrors).toEqual([{ line: 2, reason: `date "soon" is not MM/DD/YYYY` }])
+    expect(statement.datePatterns).toBeUndefined()
+  })
+
+  it("reports no date patterns when the caller names one", () => {
+    const statement = parseQif(earlyMarch, { currency: "GBP", datePattern: "DD/MM/YYYY" })
+    expect(statement.rows.map((row) => row.date)).toEqual(["2026-03-05", "2026-03-07"])
+    expect(statement.datePatterns).toBeUndefined()
+  })
+
   it("refuses an unknown currency as a StatementError", () => {
     expect(() => parseQif("!Type:Bank\n", { currency: "XYZ" })).toThrow(StatementError)
   })
@@ -258,6 +294,35 @@ describe("maxRows", () => {
       `<${prefix}:Ntry xmlns:${prefix}="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"/>`
     const source = (await text("camt053.xml")).replace("</Stmt>", `${entry}</Stmt>`)
     expect(refusal(() => parseCamt053(source, { maxRows: 3 }))).toBe("too-large")
+  })
+
+  /**
+   * A CAMT.053 statement with one booked entry split into `count` payments of 1.00 EUR, then
+   * `unbalanced` booked entries of 1.00 EUR, each one row since its two 1.00 EUR payments do not
+   * add up to it.
+   */
+  function oneBatch(count: number, unbalanced = 0): string {
+    const payment = `<TxDtls><Amt Ccy="EUR">1.00</Amt></TxDtls>`
+    return `<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">` +
+      `<BkToCstmrStmt><Stmt><Ntry><Amt Ccy="EUR">${count}.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>` +
+      `<Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-01-05</Dt></BookgDt>` +
+      `<NtryDtls>${payment.repeat(count)}</NtryDtls></Ntry>` +
+      (`<Ntry><Amt Ccy="EUR">1.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>` +
+        `<BookgDt><Dt>2026-01-06</Dt></BookgDt><NtryDtls>${payment.repeat(2)}</NtryDtls></Ntry>`)
+        .repeat(unbalanced) +
+      `</Stmt></BkToCstmrStmt></Document>`
+  }
+
+  it("counts the rows a CAMT.053 batch entry splits into", () => {
+    expect(refusal(() => parseCamt053(oneBatch(3), { maxRows: 2 }))).toBe("too-large")
+  })
+
+  it("counts an unbalanced CAMT.053 batch entry after a split one", () => {
+    expect(refusal(() => parseCamt053(oneBatch(2, 1), { maxRows: 2 }))).toBe("too-large")
+  })
+
+  it("reads a CAMT.053 file whose rows reach exactly maxRows", () => {
+    expect(parseCamt053(oneBatch(2, 1), { maxRows: 3 }).rows.length).toBe(3)
   })
 })
 
@@ -503,13 +568,45 @@ describe("readStatement", () => {
     )
     const tail = new TextEncoder().encode(";x;1,00;;-1,00\n")
     const file = Uint8Array.from([...head, ...shop, ...tail])
-    const profile = { ...builtInProfiles[1], encoding: "windows-1251" as const }
+    const { fingerprint } = builtInProfiles[1]
+    const profile = {
+      ...builtInProfiles[1],
+      encoding: "windows-1251" as const,
+      // The header above has `a` for `ä`, so its names are not checked, only its column count.
+      fingerprint: { ...fingerprint, headers: [] },
+    }
     expect(readStatement(file, { profile }).rows.map((row) => row.payee)).toEqual(["Магазин"])
+  })
+
+  it("says a QIF's day and month order was not settled, and reads it with a given pattern", () => {
+    const file = new TextEncoder().encode(earlyMarch)
+    const guessed = readStatement(file, { currency: "GBP" })
+    expect(guessed.datePatterns).toEqual(["MM/DD/YYYY", "DD/MM/YYYY"])
+    const told = readStatement(file, { currency: "GBP", datePattern: "DD/MM/YYYY" })
+    expect(told.rows.map((row) => row.date)).toEqual(["2026-03-05", "2026-03-07"])
+    expect(told.datePatterns).toBeUndefined()
   })
 
   it("asks for a profile for CSV and refuses a PDF", () => {
     const encode = (value: string) => new TextEncoder().encode(value)
     expect(() => readStatement(encode("a,b\n1,2\n"))).toThrow("needs a profile")
     expect(() => readStatement(encode("%PDF-1.7\n"))).toThrow("cannot read a pdf file")
+  })
+})
+
+describe("detectFormat MT940 bank header", () => {
+  const detect = (value: string) => detectFormat(new TextEncoder().encode(value))
+  const body = ":20:REF\n:25:ACC\n:28C:1\n:60F:C240101EUR100,00\n:62F:C240101EUR100,00\n"
+
+  it("names an MT940 file with bank header lines above the :20: line", () => {
+    expect(detect(`ABNANL2A\n940\nABNANL2A\n${body}`)).toBe("mt940")
+  })
+
+  it("does not look for :20: below the fifth non-blank line", () => {
+    expect(detect(`A\nB\nC\nD\nE\n${body}`)).not.toBe("mt940")
+  })
+
+  it("still names an ordinary CSV", () => {
+    expect(detect("Date,Amount\n2024-01-01,1.00\n")).toBe("csv")
   })
 })

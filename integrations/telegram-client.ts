@@ -6,6 +6,10 @@
  * clients: a per-request timeout, retries with backoff under a {@link RetryPolicy}, no redirect
  * following, never a thrown error, and never the bot token in a result.
  *
+ * A call goes as JSON, or as a `multipart/form-data` upload when a parameter is a `Blob` or a
+ * `File`, which lets a bot send a file of up to 50 MB instead of a URL Telegram fetches only up to
+ * 20 MB; {@link TelegramClient.call} has an example.
+ *
  * It does not reuse `_post.ts` because Telegram differs where that helper is fixed: every answer,
  * an error included, is a JSON envelope whose `description` is the only useful error text, and
  * long polling needs a caller's `AbortSignal`.
@@ -15,6 +19,7 @@
 
 import { type Type, type } from "arktype"
 import { createPostTransport, type PostClientOptions, type PostTransport } from "./_post.ts"
+import { isRedirect } from "./_redirect.ts"
 import {
   describeTransportError,
   isRequestTimeout,
@@ -334,6 +339,24 @@ export class TelegramClient {
   /**
    * Calls any Bot API method. The typed methods below cover the daily ones; this is for the rest.
    * `result` is not validated: it is typed as `T` on the caller's word.
+   *
+   * `params` goes as JSON, unless a top-level value is a `Blob` (a `File` included): then the call
+   * uploads it as `multipart/form-data`. Each `Blob` becomes a file part, a string goes as it is, a
+   * number or boolean as its text, an object or array as JSON, and an `undefined` or `null` value
+   * is left out. A retry sends the whole file again. A `Blob` nested inside an object is not
+   * supported. Telegram takes an uploaded file up to 50 MB (10 MB for a photo), but fetches a file
+   * given by URL only up to 20 MB.
+   *
+   * ```ts
+   * declare const telegram: TelegramClient
+   * declare const short: Uint8Array<ArrayBuffer> // the video's bytes
+   *
+   * await telegram.call(`sendVideo`, {
+   *   chat_id: `@channel`,
+   *   video: new File([short], `short.mp4`, { type: `video/mp4` }),
+   *   caption: `New Short`,
+   * }, { timeoutMs: 120_000 }) // the default attempt timeout is too short for a large file
+   * ```
    */
   async call<T>(
     method: string,
@@ -352,7 +375,7 @@ export class TelegramClient {
     const policy = options.retry === false
       ? { ...transport.policy, maxAttempts: 1 }
       : transport.policy
-    const body = JSON.stringify(params)
+    const body = requestBody(params)
     const signal = options.signal
     const run = await runWithRetry<Attempt<T>>({
       policy,
@@ -423,7 +446,7 @@ export class TelegramClient {
   /** One HTTP attempt. Never throws. */
   async #once<T>(
     method: string,
-    body: string,
+    body: string | FormData,
     timeoutMs: number,
     callerSignal: AbortSignal | undefined,
   ): Promise<Attempt<T>> {
@@ -434,13 +457,14 @@ export class TelegramClient {
     try {
       const response = await this.#transport.fetcher(`${this.#baseUrl}/${method}`, {
         method: `POST`,
-        headers: { "content-type": `application/json` },
+        // A form gets its multipart content type, with the boundary, from `fetch` itself.
+        headers: typeof body === `string` ? { "content-type": `application/json` } : undefined,
         body,
         // A redirect would carry the token in the path to wherever `Location` points.
         redirect: `manual`,
         signal: callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout,
       })
-      if (response.type === `opaqueredirect` || (response.status >= 300 && response.status < 400)) {
+      if (isRedirect(response)) {
         await releaseResponseBody(response).catch(() => undefined)
         return {
           ok: false,
@@ -492,6 +516,23 @@ export function abortableSleep(ms: number, signal: AbortSignal, wait?: Sleeper):
     // A `wait` that throws at once ends the wait too, so the listener is removed.
     if (wait) settle(Promise.resolve().then(() => wait(ms))).then(done, done)
   })
+}
+
+/**
+ * The body of a call: JSON, or a form when a top-level value is a `Blob`, which only a form can
+ * carry. A `FormData` body can be sent again, so a retry resends the whole file.
+ */
+function requestBody(params: object): string | FormData {
+  const entries = Object.entries(params)
+  if (!entries.some(([, value]) => value instanceof Blob)) return JSON.stringify(params)
+  const form = new FormData()
+  for (const [key, value] of entries) {
+    if (value === undefined || value === null) continue
+    if (value instanceof Blob) form.append(key, value)
+    else if (typeof value === `object`) form.append(key, JSON.stringify(value))
+    else form.append(key, String(value))
+  }
+  return form
 }
 
 /** Reads Telegram's `{ ok, result }` or `{ ok, error_code, description, parameters }` envelope. */

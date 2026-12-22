@@ -7,6 +7,23 @@ import { type MarkdownOptions, renderMarkdown, renderMarkdownSegments } from "./
 const html = (markdown: string, options?: MarkdownOptions) => renderMarkdown(markdown, options).html
 
 describe("renderMarkdown: raw HTML", () => {
+  it("leaves empty input empty", () => {
+    expect(renderMarkdown("")).toEqual({ html: "", headings: [] })
+  })
+
+  it("shows inline and block HTML literally, including entity references", () => {
+    const tag = `<div title="'&copy;">`
+    const escaped = "&lt;div title=&quot;&#39;&amp;copy;&quot;&gt;"
+    expect(html(`See ${tag}`)).toBe(`<p>See ${escaped}</p>\n`)
+    expect(html(tag)).toBe(`<p>${escaped}</p>\n`)
+  })
+
+  it("preserves entities in text but shows them literally in code spans", () => {
+    expect(html("&copy; <code>&copy;</code> `&copy;`")).toBe(
+      "<p>&copy; &lt;code&gt;&copy;&lt;/code&gt; <code>&amp;copy;</code></p>\n",
+    )
+  })
+
   it("shows a script block as text instead of running it", () => {
     expect(html("<script>alert(1)</script>")).toBe(
       "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>\n",
@@ -40,6 +57,10 @@ describe("renderMarkdown: raw HTML", () => {
 })
 
 describe("renderMarkdown: links", () => {
+  it("encodes double quotes and escapes apostrophes in the address", () => {
+    expect(html(`[x](/a"b'c)`)).toBe(`<p><a href="/a%22b&#39;c">x</a></p>\n`)
+  })
+
   for (
     const href of [
       "javascript:alert(1)",
@@ -152,9 +173,67 @@ describe("renderMarkdown: images", () => {
     expect(html("![`&eacute;` \\&amp;](/a.png)")).toContain(`alt="&amp;eacute; &amp;amp;"`)
   })
 
+  it("escapes code inside strong image alt text without its backticks", () => {
+    expect(html('![**Use `" &copy;`**](/a.png)')).toContain('alt="Use &quot; &amp;copy;"')
+  })
+
   it("turns a data: or javascript: image into its alt text", () => {
     expect(html("![pic](data:image/svg+xml;base64,PHN2Zz4=)")).toBe("<p>pic</p>\n")
     expect(html("![pic](javascript:alert(1))")).toBe("<p>pic</p>\n")
+  })
+})
+
+describe("Markdown linkImages", () => {
+  const options = { linkImages: true }
+  const md = "![Screen](/a.png)"
+  const img = `<img src="/a.png" alt="Screen" loading="lazy" decoding="async">`
+  const linked = `<a href="/a.png">${img}</a>`
+
+  it("links a root path only when enabled, independently on each call", () => {
+    expect(html(md, options)).toBe(`<p>${linked}</p>\n`)
+    expect(html(md)).toBe(`<p>${img}</p>\n`)
+    expect(html(md, { linkImages: false })).toBe(`<p>${img}</p>\n`)
+  })
+
+  it("links images in segments too", () => {
+    expect(renderMarkdownSegments(md, options).segments).toEqual([
+      { kind: "html", html: `<p>${linked}</p>\n` },
+    ])
+  })
+
+  it("shares the escaped HTTPS address and protects external links", () => {
+    const src = "https://example.org/a%20b?x=1&amp;y=2"
+    expect(html(`![A & B](<https://example.org/a b?x=1&y=2> 'See "A"')`, options)).toBe(
+      `<p><a href="${src}" rel="noopener noreferrer">` +
+        `<img src="${src}" alt="A &amp; B" title="See &quot;A&quot;" ` +
+        `loading="lazy" decoding="async"></a></p>\n`,
+    )
+  })
+
+  for (const alt of ["", "   ", "&nbsp;&#32;"]) {
+    it(`leaves decorative alt ${JSON.stringify(alt)} unlinked`, () => {
+      const source = `![${alt}](/a.png)`
+      expect(html(source, options)).toBe(html(source))
+    })
+  }
+
+  for (const src of ["http://example.org", "//example.org", "/\\example.org", "a", "mailto:a"]) {
+    it(`leaves ${src} unlinked`, () => {
+      const source = `![Screen](${src})`
+      expect(html(source, options)).toBe(html(source))
+    })
+  }
+
+  for (const src of ["data:text/plain,a", "javascript:a", "http://example.org", "//example.org"]) {
+    it(`keeps only the alt for rejected ${src}`, () => {
+      expect(html(`![A & B](${src})`, { ...options, httpsOnly: true })).toBe("<p>A &amp; B</p>\n")
+    })
+  }
+
+  it("skips images inside accepted and rejected links and resumes at the next sibling", () => {
+    expect(html(`[see *${md}*](/docs) [${md}](javascript:a) ${md}`, options)).toBe(
+      `<p><a href="/docs">see <em>${img}</em></a> ${img} ${linked}</p>\n`,
+    )
   })
 })
 
@@ -168,6 +247,22 @@ describe("renderMarkdown: headings", () => {
     expect(headings).toEqual([
       { depth: 1, id: "getting-started", text: "Getting started" },
       { depth: 2, id: "why-deno-and-not-node", text: "Why Deno? (and not Node)" },
+    ])
+  })
+
+  it("drops backticks from code inside strong heading text and keeps code entities literal", () => {
+    const { html: out, headings } = renderMarkdown("## **Use `<foo> &copy;`**")
+    expect(headings[0].text).toBe("Use <foo> &copy;")
+    expect(out).toContain("<strong>Use <code>&lt;foo&gt; &amp;copy;</code></strong>")
+  })
+
+  it("shares the slug sequence across strong code, strong text and plain text", () => {
+    const { headings } = renderMarkdown("## **Use `foo`**\n## **Use foo**\n## Use foo\n##")
+    expect(headings.map(({ text, id }) => [text, id])).toEqual([
+      ["Use foo", "use-foo"],
+      ["Use foo", "use-foo-2"],
+      ["Use foo", "use-foo-3"],
+      ["", "section"],
     ])
   })
 

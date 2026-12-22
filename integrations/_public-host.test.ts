@@ -44,6 +44,15 @@ Deno.test("tells a host that resolves to a private address from one that does no
   )
 })
 
+Deno.test("tells an http origin to use https, without a lookup", async () => {
+  const { signals, resolver } = fakeResolver(() => Promise.resolve(["93.184.216.34"]))
+  assertEquals(
+    await checkPublicOrigin("http://social.example.com", "url", 1_000, resolver),
+    "invalid options: url must use https",
+  )
+  assertEquals(signals.length, 0)
+})
+
 Deno.test("refuses a private address literal without a lookup", async () => {
   const { signals, resolver } = fakeResolver(() => Promise.resolve(["93.184.216.34"]))
   assertEquals(

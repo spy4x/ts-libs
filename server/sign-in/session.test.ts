@@ -14,6 +14,7 @@ import {
   MAX_DEVICE_NAME_LENGTH,
   MAX_IP_HINT_LENGTH,
   MAX_SESSION_MINUTES,
+  SECOND_FACTOR_MINUTES,
   SecondFactorStatus,
   SESSION_TOUCH_INTERVAL_MS,
   SessionManager,
@@ -85,13 +86,23 @@ describe("SessionManager.create", () => {
 
   it("starts an active session a full lifetime from the injected clock", async () => {
     const { sessions } = setup()
+    for (const secondFactor of [SecondFactorStatus.NotRequired, SecondFactorStatus.Completed]) {
+      const { session } = await sessions.create({ userId: 7, secondFactor })
+      expect(session.status).toBe(SessionStatus.Active)
+      expect(session.secondFactor).toBe(secondFactor)
+      expect(session.expiresAt.getTime()).toBe(T0 + DURATION_MINUTES * MINUTE)
+    }
+  })
+
+  it("starts a session that waits for its second factor with the shorter deadline", async () => {
+    const { sessions } = setup()
     const { session } = await sessions.create({
       userId: 7,
       secondFactor: SecondFactorStatus.Pending,
     })
     expect(session.status).toBe(SessionStatus.Active)
     expect(session.secondFactor).toBe(SecondFactorStatus.Pending)
-    expect(session.expiresAt.getTime()).toBe(T0 + DURATION_MINUTES * MINUTE)
+    expect(session.expiresAt.getTime()).toBe(T0 + SECOND_FACTOR_MINUTES * MINUTE)
   })
 
   it("carries the app's own fields through to the store", async () => {
@@ -440,6 +451,113 @@ describe("SessionManager sign-out and second factor", () => {
     expect(rows.get(gone.session.id)?.status).toBe(SessionStatus.SignedOut)
   })
 
+  it("never extends a session waiting for its second factor past its deadline", async () => {
+    const { sessions, clock, calls } = setup()
+    const { session, cookieValue } = await sessions.create({
+      userId: 7,
+      secondFactor: SecondFactorStatus.Pending,
+    })
+    clock.advance(SECOND_FACTOR_MINUTES * MINUTE - 1) // in a full lifetime's extension zone
+    const valid = await sessions.validate(cookieValue)
+    expect(valid?.extended).toBe(false)
+    expect(valid?.session.expiresAt.getTime()).toBe(session.expiresAt.getTime())
+    clock.advance(1)
+    expect(await sessions.validate(cookieValue)).toBeNull()
+    expect(calls).not.toContain("extend")
+  })
+
+  it("never extends a waiting session stored with a full lifetime by an old version", async () => {
+    const { sessions, clock, calls, rows } = setup()
+    const { session, cookieValue } = await sessions.create({
+      userId: 7,
+      secondFactor: SecondFactorStatus.Pending,
+    })
+    const row = rows.get(session.id) as SessionRecord
+    row.expiresAt = new Date(T0 + DURATION_MINUTES * MINUTE)
+    clock.advance(50 * MINUTE)
+    expect((await sessions.validate(cookieValue))?.extended).toBe(false)
+    expect(calls).not.toContain("extend")
+  })
+
+  it("rotates the session on the second factor: the planted cookie stops working", async () => {
+    interface AppSession extends SessionRecord {
+      keyId: number
+    }
+    const { sessions, rows, clock } = setup<AppSession>()
+    const planted = await sessions.create({
+      userId: 7,
+      keyId: 3,
+      secondFactor: SecondFactorStatus.Pending,
+    })
+    clock.advance(MINUTE)
+
+    const rotated = await sessions.completeSecondFactorAndRotate(planted.cookieValue)
+    expect(rotated).not.toBeNull()
+    expect(rotated?.session.id).not.toBe(planted.session.id)
+    expect(rotated?.session).toMatchObject({
+      userId: 7,
+      keyId: 3,
+      status: SessionStatus.Active,
+      secondFactor: SecondFactorStatus.Completed,
+    })
+    expect(rotated?.session.expiresAt.getTime()).toBe(T0 + MINUTE + DURATION_MINUTES * MINUTE)
+    expect(tokenOf(rotated!.cookieValue)).not.toBe(tokenOf(planted.cookieValue))
+
+    expect(await sessions.validate(planted.cookieValue)).toBeNull()
+    expect(rows.get(planted.session.id)?.status).toBe(SessionStatus.SignedOut)
+    expect(rows.get(planted.session.id)?.secondFactor).toBe(SecondFactorStatus.Pending)
+    expect((await sessions.validate(rotated!.cookieValue))?.session.secondFactor).toBe(
+      SecondFactorStatus.Completed,
+    )
+    expect(await sessions.completeSecondFactorAndRotate(planted.cookieValue)).toBeNull()
+  })
+
+  it("records the device given for the rotated session", async () => {
+    const { sessions, details } = setup()
+    const planted = await sessions.create({ userId: 7, secondFactor: SecondFactorStatus.Pending })
+    const rotated = await sessions.completeSecondFactorAndRotate(planted.cookieValue, {
+      deviceName: "Firefox on Linux",
+      ipHint: "203.0.113.*",
+    })
+    expect(details.get(rotated!.session.id)).toMatchObject({
+      deviceName: "Firefox on Linux",
+      ipHint: "203.0.113.*",
+    })
+  })
+
+  it("rotates nothing for a session that is not live and waiting, or a wrong token", async () => {
+    const { sessions, rows, clock, calls } = setup()
+    const make = (secondFactor: SecondFactorStatus) => sessions.create({ userId: 7, secondFactor })
+    const notRequired = await make(SecondFactorStatus.NotRequired)
+    const completed = await make(SecondFactorStatus.Completed)
+    const signedOut = await make(SecondFactorStatus.Pending)
+    await sessions.signOut(signedOut.cookieValue)
+    const markedExpired = await make(SecondFactorStatus.Pending)
+    ;(rows.get(markedExpired.session.id) as SessionRecord).status = SessionStatus.Expired
+    const wrongToken = await make(SecondFactorStatus.Pending)
+    const ranOut = await make(SecondFactorStatus.Pending)
+    clock.advance(SECOND_FACTOR_MINUTES * MINUTE)
+    calls.length = 0
+
+    const refused = [
+      notRequired.cookieValue,
+      completed.cookieValue,
+      signedOut.cookieValue,
+      markedExpired.cookieValue,
+      flipLast(wrongToken.cookieValue),
+      ranOut.cookieValue,
+      "not a cookie",
+    ]
+    for (const value of refused) {
+      expect({ value, rotated: await sessions.completeSecondFactorAndRotate(value) }).toEqual({
+        value,
+        rotated: null,
+      })
+    }
+    expect(calls.filter((call) => call !== "findById")).toEqual([])
+    expect(rows.get(wrongToken.session.id)?.status).toBe(SessionStatus.Active)
+  })
+
   it("clears only the user's active pending second factors", async () => {
     const { sessions, rows } = setup()
     const make = (userId: number, secondFactor: SecondFactorStatus) =>
@@ -680,6 +798,34 @@ describe("SessionManager options", () => {
       new SessionManager({ store, pepper: PEPPER, durationMinutes: MAX_SESSION_MINUTES })
     )
       .not.toThrow()
+  })
+
+  it("refuses a second-factor deadline that is not whole minutes from 1 to the lifetime", () => {
+    const store = createFakeStore().store
+    for (const secondFactorMinutes of [0, -1, 1.5, Number.NaN, 61]) {
+      expect(() =>
+        new SessionManager({ store, pepper: PEPPER, durationMinutes: 60, secondFactorMinutes })
+      ).toThrow(RangeError)
+    }
+  })
+
+  it("uses the given second-factor deadline, and the lifetime when that is shorter", async () => {
+    for (
+      const [durationMinutes, secondFactorMinutes, expected] of [[60, 3, 3], [5, undefined, 5]]
+    ) {
+      const sessions = new SessionManager({
+        store: createFakeStore().store,
+        pepper: PEPPER,
+        durationMinutes: durationMinutes!,
+        secondFactorMinutes,
+        clock: createClock(),
+      })
+      const { session } = await sessions.create({
+        userId: 7,
+        secondFactor: SecondFactorStatus.Pending,
+      })
+      expect(session.expiresAt.getTime()).toBe(T0 + expected! * MINUTE)
+    }
   })
 })
 

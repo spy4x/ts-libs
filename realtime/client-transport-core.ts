@@ -325,7 +325,10 @@ export class ClientTransport {
     return () => this.#frameHandlers.delete(handler)
   }
 
-  /** Hints that were contiguous with the cursor and applied. Returns an unsubscribe. */
+  /**
+   * Hints whose pull succeeded and that moved the cursor: the hint was the next sequence, or the
+   * pull reported a sequence past the cursor. Returns an unsubscribe.
+   */
   onChange(
     handler: (hint: AppliedHint, outcome: ApplyOutcome) => void,
   ): Unsubscribe {
@@ -564,24 +567,37 @@ export class ClientTransport {
    * the data. Duplicate or older than the cursor → nothing new arrived,
    * ignored, no pull. Anything else — a genuine gap or a hint that is merely the next sequence — is
    * pulled first, with the range the client still needs; only once that pull has actually succeeded
-   * is `cursors.apply` called, which is the one place the durable position moves. A failed pull
-   * leaves the cursor exactly where it was, and a hint that turns out to still be a gap after the
-   * pull (the app's own pull handler did not catch it up) is left for the next one, exactly as
-   * before.
+   * does the durable position move. A pull that reports a sequence past the cursor and a cursor
+   * port that can `advanceTo` it move the cursor there; otherwise `cursors.apply` moves it when the
+   * hint is the next sequence. `onChange` fires on either move. A failed pull leaves the cursor
+   * exactly where it was, and a hint that is still a gap after the pull (the pull reported no
+   * sequence) is left for the next one. A reported sequence that is not a safe integer is reported
+   * as a `TypeError` and ignored.
    */
   async #applyHint(hint: AppliedHint): Promise<void> {
     const cursor = await this.#options.cursors.cursorFor(hint.groupId)
     if (hint.sequence <= cursor) return
 
-    const ok = await this.#runPull({
+    const { ok, reached } = await this.#runPull({
       groupId: hint.groupId,
       since: cursor,
       received: hint.sequence,
     })
     if (!ok) return
 
-    const outcome = await this.#options.cursors.apply(hint)
-    this.#options.cursors.markSynced?.()
+    const { cursors } = this.#options
+    let outcome: ApplyOutcome | undefined
+    if (typeof reached === `number` && cursors.advanceTo) {
+      if (!Number.isSafeInteger(reached)) {
+        this.#report(
+          new TypeError(`pull for group ${hint.groupId} returned ${reached}, not a safe integer`),
+        )
+      } else if (reached > cursor && await cursors.advanceTo(hint.groupId, reached)) {
+        outcome = { status: ApplyStatus.Applied, groupId: hint.groupId, cursor: reached }
+      }
+    }
+    outcome ??= await cursors.apply(hint)
+    cursors.markSynced?.()
     if (outcome.status === ApplyStatus.Applied) {
       for (const handler of this.#changeHandlers) {
         callListener(`an onChange`, handler, hint, outcome)
@@ -599,7 +615,7 @@ export class ClientTransport {
   async #pullHeldCursors(): Promise<void> {
     const request = await this.#options.cursors.syncRequest()
     for (const cursor of request.cursors) {
-      const ok = await this.#runPull({
+      const { ok } = await this.#runPull({
         groupId: cursor.groupId,
         since: cursor.sequence,
         received: cursor.sequence,
@@ -618,18 +634,18 @@ export class ClientTransport {
    * Whatever it does after that is ignored. `stop()` abandons the pull in flight without a report,
    * and a stopped transport starts none, so it leaves no timer behind.
    */
-  #runPull(gap: GapReport): Promise<boolean> {
-    if (this.#stopped) return Promise.resolve(false)
+  #runPull(gap: GapReport): Promise<{ ok: boolean; reached?: number }> {
+    if (this.#stopped) return Promise.resolve({ ok: false })
     const controller = new AbortController()
-    return new Promise<boolean>((resolve) => {
+    return new Promise((resolve) => {
       let done = false
-      const finish = (ok: boolean, error?: Error) => {
+      const finish = (ok: boolean, error?: Error, reached?: number | void) => {
         if (done) return
         done = true
         this.#clock.clearTimeout(timer)
         this.#abandonPull = null
         if (error) this.#report(error)
-        resolve(ok)
+        resolve(typeof reached === `number` ? { ok, reached } : { ok })
       }
       const timer = this.#clock.setTimeout(() => {
         const error = new PullTimeoutError(gap.groupId, this.#pullTimeoutMs)
@@ -640,8 +656,12 @@ export class ClientTransport {
         controller.abort()
         finish(false)
       }
-      new Promise<void>((pulled) => pulled(this.#options.pull(gap, { signal: controller.signal })))
-        .then(() => finish(true), (error: unknown) => finish(false, toError(error)))
+      new Promise<number | void>((pulled) =>
+        pulled(this.#options.pull(gap, { signal: controller.signal }))
+      ).then(
+        (reached) => finish(true, undefined, reached),
+        (error: unknown) => finish(false, toError(error)),
+      )
     })
   }
 

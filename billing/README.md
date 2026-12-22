@@ -1,8 +1,10 @@
 # @spy4x/billing
 
-Take payments through one provider-neutral interface: start a checkout, open the customer portal,
+Take payments through one provider-neutral interface: start a subscription or a one-time purchase
+checkout, open the customer portal,
 turn a verified webhook into a provider-neutral event, read a subscription as the provider holds it,
-and act for an operator: read and refund the last payment, give time at no charge, and cancel now
+and act for an operator: read and refund the last payment, read a customer's first payment, credit
+a customer's balance, give time at no charge, and cancel now
 or at the period's end. Stripe is the first adapter, over its REST API with `fetch` and no SDK. Paddle is planned behind the same interface
 ([spy4x/ts-libs#363](https://github.com/spy4x/ts-libs/issues/363)).
 
@@ -14,11 +16,117 @@ deno add jsr:@spy4x/billing
 
 Runs on: server.
 
+## Rewards in account credit
+
+A reward such as a referral's free month, paid once the friend's first payment is past the refund
+window without a refund or a dispute, uses these members of `createStripeBilling`:
+
+- `readFirstPayment({ customerId })` answers the customer's first payment that moved money, or
+  `null`: its `paidAt`, `refunded`, `disputed` and `cardFingerprint`. `readLastPayment` gives the
+  same fields for a subscription's newest payment.
+- `disputed` is `true` once the customer opened a chargeback, whatever its outcome.
+- `cardFingerprint` is the same for one direct card number across customers, so matching values
+  identify two accounts that paid with the same card; wallet payments (Apple Pay, Google Pay) may
+  carry the tokenized number's fingerprint instead of the physical card's, so a mismatch does not
+  rule out the same card. `null` for a payment that was not by card.
+- `creditBalance({ customerId, amount, currency, description, idempotencyKey })` adds `amount`
+  (a positive integer in the unit `PaidPayment.amount` uses) to the customer's balance, which
+  their next invoices use before charging. Use one idempotency key per reward, so a retried job
+  grants it once.
+
+```ts
+import type { BillingProvider } from "@spy4x/billing"
+
+declare const billing: Required<BillingProvider> // from createStripeBilling
+declare const friend: string, referrer: string, rewardId: string
+
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000
+const [friendFirst, referrerFirst] = await Promise.all([
+  billing.readFirstPayment({ customerId: friend }),
+  billing.readFirstPayment({ customerId: referrer }),
+])
+const payment = friendFirst.ok ? friendFirst.value : null
+const referrerCard = referrerFirst.ok ? referrerFirst.value?.cardFingerprint ?? null : null
+const sameCard = payment !== null && payment.cardFingerprint !== null &&
+  payment.cardFingerprint === referrerCard
+if (
+  payment !== null && referrerFirst.ok && !payment.disputed && payment.amountRefunded === 0 &&
+  !sameCard && Date.now() - payment.paidAt.getTime() > THIRTY_DAYS_MS
+) {
+  await billing.creditBalance({
+    customerId: referrer,
+    amount: payment.amount,
+    currency: payment.currency,
+    description: "Referral reward: one free month",
+    idempotencyKey: `${rewardId}-referrer`,
+  })
+}
+```
+
 ## Promotion codes
 
 Pass `allowPromotionCodes: true` to `createCheckout` and Stripe Checkout shows a code field. Create
 the codes and their limits (first-time customers only, how many, until when) in Stripe's dashboard,
 under Product catalog, Coupons.
+
+## Tax
+
+Pass `automaticTax: true` to `createCheckout` and Stripe Tax adds the tax from the buyer's address.
+Checkout then always asks for the billing address and lets a business enter its VAT number. With
+`customerId`, Checkout may update the customer's address and name from what was typed. Set
+up Stripe Tax and your tax registrations in Stripe's dashboard first; registering and filing stay
+yours.
+
+## One-time purchases
+
+List the products you sell once, each with its one-time Stripe price, and start a checkout with
+`createPurchaseCheckout`. A product in no `ProductRef` is refused as `unknown_plan`.
+
+```ts
+import { BillingEventType, createStripeBilling } from "@spy4x/billing"
+
+declare const secretKey: string, webhookSecret: string, rawBody: Uint8Array, headers: Headers
+
+const billing = createStripeBilling({
+  secretKey,
+  webhookSecret,
+  plans: [{ planId: "pro", priceId: "price_pro" }],
+  products: [{ productId: "lifetime", priceId: "price_lifetime" }],
+})
+
+// Redirect the customer to `checkout.value.url`.
+const checkout = await billing.createPurchaseCheckout({
+  productId: "lifetime",
+  successUrl: "https://app.example.com/billing/done",
+  cancelUrl: "https://app.example.com/billing",
+  reference: "account_42", // comes back as `purchase.reference`
+})
+
+const parsed = await billing.parseEvent(rawBody, headers)
+if (parsed.ok && parsed.event?.type === BillingEventType.PurchaseCompleted) {
+  const { productId, quantity, reference, paymentId } = parsed.event.purchase
+  // Grant the product; keep `paymentId` to refund it later with `refundPayment`.
+}
+```
+
+`PurchaseCompleted` comes from `checkout.session.completed` once the session is paid, or from
+`checkout.session.async_payment_succeeded` when a delayed payment method, such as a bank debit,
+pays later. Subscribe the webhook endpoint to both. Subscription checkouts and unpaid sessions
+parse to `null`.
+
+`createPurchaseCheckout` sets `spy4x_product_id` and `spy4x_quantity` in session metadata. A paid
+payment session without `spy4x_product_id` parses to `null`, even if a Payment Link sets
+`product_id` and `quantity`. With `spy4x_product_id` present, an invalid product ID or a missing
+or invalid `spy4x_quantity` returns `malformed_payload`.
+
+## Managed Payments
+
+Pass `managedPayments: true` to `createStripeBilling` to sell through Stripe Managed Payments:
+Stripe becomes the merchant of record and calculates, collects and files sales tax, VAT and GST, so
+you need no tax registrations of your own. Both checkouts then send `managed_payments[enabled]=true`
+and leave out every Stripe Tax field, even when `automaticTax` is asked for: Stripe refuses
+`automatic_tax`, `tax_id_collection` and `customer_update` with Managed Payments, and collects the
+billing address it needs itself. Your Stripe account must be approved for Managed Payments first.
 
 ## Re-read on webhook
 

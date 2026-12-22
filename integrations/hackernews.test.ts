@@ -152,6 +152,12 @@ Deno.test("keeps the text of an error reply out of the message", async () => {
   const { fetcher } = stub(() => json({ error: marker, message: marker }, 400))
   const result = await readHackerNewsItemResults({ id: 5, fetch: fetcher, sleep: recorder().sleep })
   assertEquals(result.error, "hacker news answered HTTP 400")
+  const find = await findHackerNewsStoriesByUrl({
+    url: "https://a.example/",
+    fetch: fetcher,
+    sleep: recorder().sleep,
+  })
+  assertEquals(find.error, "hacker news answered HTTP 400")
 })
 
 Deno.test("finds the stories of an address, ignoring scheme, trailing slash and utm tags", async () => {

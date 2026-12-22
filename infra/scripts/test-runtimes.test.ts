@@ -7,6 +7,7 @@ import {
   HOST_IMPORT,
   isUnitTestFile,
   listFiles,
+  platformParts,
   prepareBundle,
   RUNTIME_TEST_EXCLUDED,
   RUNTIME_TEST_ROOTS,
@@ -83,6 +84,7 @@ describe("selectRuntimeTestFiles", () => {
     expect(tests).toContain("platform/universal/text.test.ts")
     expect(tests).toContain("search/mod.test.ts")
     expect(tests).toContain("platform/rate-limit/hono.test.ts")
+    expect(tests).toContain("server/db/migrate-reader-runtime.test.ts")
     expect(tests).toContain("server/db/sqlite-runtime.test.ts")
     expect(tests).toContain("server/subscribers/file-store-runtime.test.ts")
   })
@@ -212,14 +214,25 @@ describe("assertPackagesListed", () => {
     expect(() => assertPackagesListed(["platform"], ["platform/server"], {})).not.toThrow()
   })
 
+  it("throws on a platform subfolder that no root covers unless it is named Deno-only", () => {
+    const packages = ["platform", "platform/api"]
+    expect(() => assertPackagesListed(packages, ["platform/server"], {})).toThrow("platform/api")
+    expect(() => assertPackagesListed(packages, ["platform/server"], { "platform/api": "why" }))
+      .not.toThrow()
+  })
+
   it("throws on a Deno-only name that is no package or that a root covers", () => {
     expect(() => assertPackagesListed(["net"], ["net"], { gone: "why" })).toThrow("gone")
     expect(() => assertPackagesListed(["net"], ["net"], { net: "why" })).toThrow("net")
   })
 
   it("accepts the repository's workspace: every package is run or named Deno-only", async () => {
-    const packages = workspaceDirs(await Deno.readTextFile("deno.jsonc"))
+    const packages = [
+      ...workspaceDirs(await Deno.readTextFile("deno.jsonc")),
+      ...await platformParts(),
+    ]
     expect(packages).toContain("net")
+    expect(packages).toContain("platform/api")
     assertPackagesListed(packages)
   })
 })

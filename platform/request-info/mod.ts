@@ -3,9 +3,7 @@
  * from a Hono context.
  *
  * {@link requestInfoFromContext} reads the client IP through `platform/rate-limit/client-ip.ts`'s
- * trust boundary rather than trusting `X-Forwarded-For` unconditionally — see `request-info.ts`
- * for the bug this fixes and the two decisions behind its `Env`-generic, `APIContext`-free
- * signature.
+ * trust boundary rather than trusting `X-Forwarded-For` unconditionally.
  *
  * @module
  */

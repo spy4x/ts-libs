@@ -377,29 +377,35 @@ export class RecordingFanout implements UserFanout {
 /**
  * One end of a fake `BroadcastChannel` (an `OutboxChannel`). A message reaches the other end's
  * listeners, never its own, in a later microtask, as a real channel delivers it later. `posted`
- * counts what this end sent; `close` stops delivery both ways. Make a connected pair with
+ * counts what this end sent. After `close`, this end hears nothing, and a post to it throws an
+ * `InvalidStateError` `DOMException`, as a real channel's does. Make a connected pair with
  * {@link channelPair}.
  */
 export class FakeChannel implements OutboxChannel {
-  /** How many messages this end posted. */
+  /** How many messages this end posted; a post that threw because the end was closed is not one. */
   posted = 0
   /** The other end. */
   peer?: FakeChannel
-  /** Whether `close` was called: nothing reaches or leaves this end. */
+  /** Whether `close` was called: nothing reaches this end, and posting to it throws. */
   closed = false
   readonly #listeners: (() => void)[] = []
-  /** Counts the message and delivers it to the other end's listeners in a later microtask. */
+  /**
+   * Counts the message and delivers it to the other end's listeners in a later microtask. Throws
+   * an `InvalidStateError` `DOMException` once this end is closed, as a real `BroadcastChannel`
+   * does.
+   */
   postMessage(_message: unknown): void {
+    if (this.closed) throw new DOMException("BroadcastChannel is closed", "InvalidStateError")
     this.posted++
     const peer = this.peer
-    if (this.closed || !peer) return
+    if (!peer) return
     queueMicrotask(() => peer.#deliver())
   }
   /** Adds a listener for messages from the other end. */
   addEventListener(_type: "message", listener: () => void): void {
     this.#listeners.push(listener)
   }
-  /** Stops delivery both ways, as a test's `finally` does. */
+  /** Stops delivery to this end and makes a post to it throw, as a test's `finally` does. */
   close(): void {
     this.closed = true
   }

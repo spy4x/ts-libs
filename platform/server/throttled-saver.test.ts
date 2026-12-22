@@ -1,8 +1,32 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
-import { fakeClock, fakeFs, fakeTimers } from "./_fake-fs.ts"
-import { ThrottledJsonSaver } from "./throttled-saver.ts"
+import { fakeClock, fakeFs as baseFakeFs, fakeTimers } from "./_fake-fs.ts"
+import type { WriteTextOptions } from "./ports.ts"
+import { systemTimerPort, type TimerPort } from "../universal/time.ts"
+import {
+  systemTimerPort as saverSystemTimerPort,
+  ThrottledJsonSaver,
+  type TimerPort as SaverTimerPort,
+} from "./throttled-saver.ts"
+
+/**
+ * The fake filesystem, except that `failWrites` holds a document path and refuses every temp file
+ * written next to it: a temp name carries a random UUID, so a test cannot list it in advance.
+ */
+function fakeFs() {
+  const fs = baseFakeFs()
+  return {
+    ...fs,
+    writeText: (path: string, content: string, options?: WriteTextOptions) => {
+      const refused = [...fs.failWrites].some((target) =>
+        path.startsWith(`${target}.`) && path.endsWith(".tmp")
+      )
+      if (refused) return Promise.reject(new Error(`write refused: ${path}`))
+      return fs.writeText(path, content, options)
+    },
+  }
+}
 
 /**
  * Let a detached write finish. `markDirty` never returns a promise, so the write it starts can only
@@ -183,11 +207,11 @@ describe("ThrottledJsonSaver", () => {
     await drain()
     expect(h.saver.writes).toBe(2)
     const renames = h.fs.calls.filter((call) => call.op === "rename")
-    expect(renames.map((call) => call.path)).toEqual([
-      "/dir/state.json.99.0.tmp",
-      "/dir/state.json.99.1.tmp",
-    ])
-    expect(h.fs.files.has("/dir/state.json.99.0.tmp")).toBe(false)
+    const [first, second] = renames.map((call) => call.path)
+    expect(renames.length).toBe(2)
+    expect(first.startsWith("/dir/state.json.99.0.")).toBe(true)
+    expect(second.startsWith("/dir/state.json.99.1.")).toBe(true)
+    expect(h.fs.files.has(first)).toBe(false)
   })
 
   const detachesFailures = "reports a timer-driven failure through onFlushError, not unhandled"
@@ -205,7 +229,7 @@ describe("ThrottledJsonSaver", () => {
       flushBatchSize: 1,
       onFlushError: (error) => errors.push(error),
     })
-    fs.failWrites.add("/dir/state.json.1.0.tmp")
+    fs.failWrites.add("/dir/state.json")
     saver.markDirty()
     await drain()
     expect(errors.length).toBe(1)
@@ -216,7 +240,7 @@ describe("ThrottledJsonSaver", () => {
 
   it("rejects an explicit flush when the write fails", async () => {
     const h = harness()
-    h.fs.failWrites.add("/dir/state.json.99.0.tmp")
+    h.fs.failWrites.add("/dir/state.json")
     h.saver.markDirty()
     await expect(h.saver.flush()).rejects.toThrow("write refused")
   })
@@ -239,7 +263,7 @@ describe("ThrottledJsonSaver", () => {
       onFlushError: (error) => errors.push(error),
     })
 
-    fs.failWrites.add("/s.json.1.0.tmp")
+    fs.failWrites.add("/s.json")
     items = 1
     saver.markDirty()
     await drain()
@@ -458,7 +482,7 @@ describe("ThrottledJsonSaver", () => {
 
   it("keeps the marks made during a failed write in the batch count", async () => {
     const h = gatedHarness({ elapsed: false, flushBatchSize: 5 })
-    h.fs.failWrites.add("/s.json.1.0.tmp")
+    h.fs.failWrites.add("/s.json")
     h.mark(1)
     h.mark(2)
     const flushed = h.saver.flush()
@@ -468,6 +492,7 @@ describe("ThrottledJsonSaver", () => {
     h.mark(4)
     h.gates.shift()?.()
     await expect(flushed).rejects.toThrow("write refused")
+    h.fs.failWrites.clear()
     // Two marks from before the failed write plus two during it, plus this one, reach the batch.
     h.mark(5)
     await drain()
@@ -490,7 +515,7 @@ describe("ThrottledJsonSaver", () => {
           throw new Error("handler broke")
         },
       })
-      h.fs.failWrites.add("/s.json.1.0.tmp")
+      h.fs.failWrites.add("/s.json")
       h.mark(1)
       await waitForCount(h.gates, 1)
       h.gates.shift()?.()
@@ -519,7 +544,7 @@ describe("ThrottledJsonSaver defaults", () => {
         pid: 1,
         flushBatchSize: 1,
       })
-      fs.failWrites.add("/s.json.1.0.tmp")
+      fs.failWrites.add("/s.json")
       saver.markDirty()
       await drain()
     } finally {
@@ -535,6 +560,16 @@ describe("ThrottledJsonSaver defaults", () => {
     saver.markDirty()
     await saver.flush()
     const renamed = fs.calls.find((call) => call.op === "rename")
-    expect(renamed?.path).toBe(`/s.json.${Deno.pid}.0.tmp`)
+    expect(renamed?.path.startsWith(`/s.json.${Deno.pid}.0.`)).toBe(true)
+  })
+})
+
+describe("TimerPort", () => {
+  it("is the same type and value as the deprecated exports here", () => {
+    type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true
+      : false
+    const same: Equal<TimerPort, SaverTimerPort> = true
+    expect(same).toBe(true)
+    expect(saverSystemTimerPort).toBe(systemTimerPort)
   })
 })

@@ -176,6 +176,20 @@ Deno.test("decryptValue: a value encrypted for a DIFFERENT identity fails to dec
   await assertRejects(() => decryptValue(encryptedForA, b.identity))
 })
 
+Deno.test("decryptValue: a damaged identity fails without quoting any part of it", async () => {
+  const { identity, recipient } = await generateIdentityKeyFile()
+  const encrypted = await encryptValue(`x`, recipient)
+  const last = identity.at(-1) === `Q` ? `P` : `Q`
+  for (const damaged of [identity.slice(0, -1) + last, identity.slice(0, -5)]) {
+    const error = await assertRejects(() => decryptValue(encrypted, damaged), Error)
+    assertEquals(
+      error.message,
+      `the age identity does not parse — the AGE-SECRET-KEY-1 line is damaged`,
+    )
+    assertEquals(error.cause, undefined)
+  }
+})
+
 // ─── fixture interop: a `.env.age` produced outside this module decrypts unchanged ─────────
 
 Deno.test("decryptValue: decrypts a value produced by the age 1.3.x CLI with the fixture key", async () => {

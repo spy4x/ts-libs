@@ -129,8 +129,8 @@
  *   verifier is compared in constant time. `offline_access` is accepted but not advertised, since
  *   refresh tokens are always issued.
  * - **Revocation.** `POST /revoke` (RFC 7009) lets a client sign itself out. It takes `token` and
- *   an optional `token_type_hint`, which is ignored: both kinds are looked up. A refresh token
- *   revokes its whole grant, as a reused one does, and an access token only itself. The answer is
+ *   an optional `token_type_hint`, which is ignored: both kinds are looked up. Either kind revokes
+ *   its whole grant, as a reused refresh token does, so the client is signed out. The answer is
  *   `200` with an empty body whether the token was live, unknown, expired or already revoked, so the
  *   endpoint cannot be used to find out which tokens exist. Like `/token`, it takes public clients
  *   only: client authentication answers `401 invalid_client`. The metadata advertises it as
@@ -200,7 +200,13 @@
  *     hasher,
  *     // One IPv6 /64 counts as one address, as it does for the rate limiter.
  *     clientAddress: (c) =>
- *       clientIpBucket(clientIp(c.req.raw, peerAddress, "x-forwarded-for", { trustedProxies })),
+ *       clientIpBucket(
+ *         clientIp(c.req.raw, {
+ *           remoteAddr: peerAddress,
+ *           trustedProxy: "x-forwarded-for",
+ *           trustedProxies,
+ *         }),
+ *       ),
  *   },
  * })
  * ```
@@ -301,9 +307,12 @@
  * import { type Context, Hono } from "hono"
  * import { MemoryOAuthStore } from "@spy4x/server/mcp-oauth/memory-store"
  *
- * // The app's own: the signed-in person from the session cookie, and a grant row it writes.
+ * // The app's own: the signed-in person from the session cookie, their groups, a grant row it
+ * // writes, and an HTML escape.
  * declare function sessionPerson(c: Context): Promise<string | undefined>
+ * declare function groupsOf(person: string): Promise<string[]>
  * declare function saveGrantRow(person: string, group: string): Promise<string>
+ * declare function escapeHtml(text: string): string
  *
  * const origin = "https://app.example.com"
  * const resource = `${origin}/api/v1/mcp`
@@ -320,9 +329,14 @@
  *       : "/sign-in"
  *     return c.redirect(to, 303)
  *   },
- *   // Adds a group picker to the built-in page.
- *   renderConsent: (details) =>
- *     defaultConsentPage(details).replace("<button", `<select name="group">…</select><button`),
+ *   // Adds a picker of the signed-in person's own groups to the built-in page.
+ *   renderConsent: async (details, c) => {
+ *     const person = await sessionPerson(c) // confirmOwner just saw it
+ *     const groups = person === undefined ? [] : await groupsOf(person)
+ *     const options = groups.map((group) => `<option>${escapeHtml(group)}</option>`).join("")
+ *     return defaultConsentPage(details)
+ *       .replace("<button", `<select name="group">${options}</select><button`)
+ *   },
  *   approveSubject: async (c, _consent, form) => {
  *     const person = await sessionPerson(c) // confirmOwner just saw it
  *     const group = form.get("group")
@@ -387,6 +401,10 @@
  * `[...prefix, "approval", key]`. Another process can open the same
  * file to list or revoke grants while the app runs. The store does not close the handle.
  *
+ * For Postgres, run `MCP_OAUTH_POSTGRES_SCHEMA` once, then pass a postgres.js pool to
+ * `new PostgresOAuthStore({ sql })`. Import both from `@spy4x/server/mcp-oauth/postgres-store`.
+ * As with Deno KV, rate-limit `/authorize` to bound pending consents.
+ *
  * ## What it does not do
  *
  * - No dynamic client registration. Claude, the Claude apps and Claude Code all use a Client ID
@@ -395,10 +413,6 @@
  * - No confidential clients, no `client_credentials` grant, no OpenID Connect.
  * - No rate limiting beyond the cap on wrong owner passwords: mount
  *   `@spy4x/platform/rate-limit/hono` in front of `/authorize` and `/token`.
- * - No store over another database. `MemoryOAuthStore` loses every grant on restart, after which
- *   Claude asks the owner to connect again; `KvOAuthStore` keeps them. For anything else, implement
- *   `OAuthStore` and run it through the same rules; `consumeCode`, `consumeRefreshToken`,
- *   `takePending`, `takeApprovalCode` and `takeAttempt` must be atomic.
  * - No issuer with a path: the issuer is a bare origin, and the endpoints sit at its root.
  *
  * @module

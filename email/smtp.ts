@@ -23,7 +23,8 @@
  *    module through `error` is scrubbed of the password, the `user:pass` pair,
  *    and their base64 AUTH-LOGIN encodings. A send error counts the recipients
  *    and masks any address of theirs the server echoes; the addresses
- *    themselves come back only in `accepted` and `rejected`.
+ *    themselves come back only in `accepted` and `rejected`. Transport diagnostics
+ *    over 4096 characters or containing both a credential and an `@` are omitted.
  *
  * The repo dependency policy is _own the small, keep the huge_ — and it names an
  * SMTP lib among the things to keep rather than write, because SMTP is a tarpit:
@@ -40,18 +41,23 @@
  *
  * ## Configuration
  *
- * | Option                | Default                | Notes                                                           |
- * | --------------------- | ---------------------- | --------------------------------------------------------------- |
- * | `host`                | —                      | Relay hostname.                                                 |
- * | `port`                | —                      | `465` selects implicit TLS; any other port starts in the clear. |
- * | `user` / `pass`       | —                      | SMTP AUTH credentials.                                          |
- * | `from`                | —                      | `addr@example.com` or `Name <addr@example.com>`.                |
- * | `secure`              | `port === 465`         | Implicit TLS before EHLO.                                       |
- * | `requireTls`          | `true` when not secure | Force STARTTLS; `false` allows sending in the clear.            |
- * | `name`                | nodemailer's           | EHLO name.                                                      |
- * | `connectionTimeoutMs` | nodemailer's           | TCP connect timeout.                                            |
- * | `greetingTimeoutMs`   | nodemailer's           | Server greeting timeout.                                        |
- * | `socketTimeoutMs`     | nodemailer's           | Socket inactivity timeout.                                      |
+ * | Option                | Default              | Notes                                      |
+ * | --------------------- | -------------------- | ------------------------------------------ |
+ * | `host`                | —                    | Relay hostname.                            |
+ * | `port`                | —                    | `465` selects implicit TLS.                |
+ * | `user` / `pass`       | —                    | SMTP AUTH credentials.                     |
+ * | `from`                | —                    | `a@example.com` or `Name <a@example.com>`. |
+ * | `secure`              | `port === 465`       | Implicit TLS before EHLO.                  |
+ * | `requireTls`          | `true` unless secure | Force STARTTLS; `false` allows plain text. |
+ * | `name`                | nodemailer's         | EHLO name.                                 |
+ * | `connectionTimeoutMs` | `10_000`             | TCP connect timeout.                       |
+ * | `greetingTimeoutMs`   | `10_000`             | Server greeting timeout.                   |
+ * | `socketTimeoutMs`     | `60_000`             | Socket inactivity timeout.                 |
+ *
+ * The timeouts are bounded because nodemailer's own defaults are two minutes to connect and ten
+ * minutes of silence, which would hold a request that awaits `send()` just as long. Each must be a
+ * positive number of milliseconds no larger than `2 ** 31 - 1`, the most a timer holds: a larger
+ * one fires at once on Node.
  *
  * **The library never reads the environment** — no `Deno.env`, at module scope or
  * anywhere else. Read your configuration in the application and pass it in.
@@ -85,9 +91,9 @@
  * }))
  * ```
  *
- * `createConsoleSender()` implements the port by logging instead: envelope, subject,
- * body preview, attachment count. Local and test flows need no mail server. Pass
- * `log` to capture the output somewhere else.
+ * `createConsoleSender()` implements the port by logging the envelope, a body preview
+ * and the attachment count. Local and test flows need no mail server. Pass `log` to
+ * capture the output somewhere else.
  *
  * @module
  */
@@ -104,8 +110,14 @@ import {
   listUnsubscribeHeaders,
 } from "./message.ts"
 import type { EmailSender, SendResult } from "./sender.ts"
+// `@std/uuid`, not `@spy4x/platform`'s `uuidV7`: platform already imports this package.
+import { generate as uuidV7 } from "@std/uuid/v7"
+import { parseIp } from "@spy4x/net/ip"
 
 export type { EmailSender, SendFailure, SendResult, SendSuccess } from "./sender.ts"
+
+/** The request ids Hono's `hono/request-id` middleware accepts; no space or line break. */
+const REQUEST_ID = /^[\w=-]{1,255}$/
 
 /** Placeholder that replaces a credential in any string this module reports. */
 export const REDACTED_CREDENTIAL = "<REDACTED:CREDENTIAL>"
@@ -139,12 +151,27 @@ export interface SmtpOptions {
   requireTls?: boolean
   /** Name announced in EHLO. Defaults to nodemailer's. */
   name?: string
-  /** Milliseconds before the TCP connect is abandoned. */
+  /** Milliseconds before the TCP connect is abandoned. Defaults to 10 000. */
   connectionTimeoutMs?: number
-  /** Milliseconds to wait for the server greeting. */
+  /** Milliseconds to wait for the server greeting. Defaults to 10 000. */
   greetingTimeoutMs?: number
-  /** Milliseconds of socket inactivity before the connection is dropped. */
+  /** Milliseconds of socket inactivity before the connection is dropped. Defaults to 60 000. */
   socketTimeoutMs?: number
+  /**
+   * Sink for the one line each send attempt logs: `[email:smtp]
+   * outcome=<sent|rejected|failed|refused> requestId=<id> ip=<ip>`, `ip=` only when the
+   * message's `trace` has one. `refused` is a message that failed validation before any send.
+   * A replaced request id adds `requestIdReplaced=1`; an `ip` that is not an IP logs `ip=invalid`.
+   * Defaults to `console.log`. The line names no recipient unless {@link logRecipients} is set,
+   * and never a credential. A sink that throws never changes the send's result.
+   */
+  log?: (line: string) => void
+  /**
+   * Append ` to=<recipients>` (the envelope, comma-joined) to the `sent`, `rejected` and
+   * `failed` lines. Defaults to `false`: a log keeps no subscriber's address. A `refused`
+   * line never carries it.
+   */
+  logRecipients?: boolean
 }
 
 /** The slice of a nodemailer transport this adapter calls. */
@@ -193,6 +220,7 @@ export function createSmtpSender(
   const config = transportConfig(options)
   const from = parseAddress(options.from)
   const matcher = credentialMatcher(options)
+  const log = options.log ?? ((line: string) => console.log(line))
 
   // Per-sender, not per-module: one transport belongs to this configuration and is
   // built on the first send, so constructing a sender opens nothing. A failed load
@@ -203,6 +231,26 @@ export function createSmtpSender(
 
   return {
     async send(message: EmailMessage): Promise<SendResult> {
+      // Tracing never stops a mail: a value that could inject a header or a log line is
+      // replaced or masked instead of failing the send. A refused message is traced too, and
+      // its `trace` is unchecked, so any shape is read without throwing.
+      const given: unknown = message?.trace
+      const { requestId: givenId, ip: givenIp }: Record<string, unknown> =
+        typeof given === "object" && given !== null ? given as Record<string, unknown> : {}
+      const replaced = givenId !== undefined &&
+        (typeof givenId !== "string" || !REQUEST_ID.test(givenId))
+      const requestId = givenId === undefined || replaced ? uuidV7() : givenId as string
+      const ip = givenIp === undefined
+        ? ""
+        : ` ip=${typeof givenIp === "string" && parseIp(givenIp) !== null ? givenIp : "invalid"}`
+      const trace = `requestId=${requestId}${replaced ? " requestIdReplaced=1" : ""}${ip}`
+      // A log sink that throws never changes what a send returns: the mail may already be out.
+      const logSend = (outcome: string, to = "") => {
+        try {
+          log(`[email:smtp] outcome=${outcome} ${trace}${to}`)
+        } catch { /* logging never changes a send */ }
+      }
+
       let parsed: MessageAddresses
       try {
         assertSendableMessage(message)
@@ -210,6 +258,8 @@ export function createSmtpSender(
       } catch (error) {
         // Nothing was sent and nothing will be: a bad recipient list fails the
         // whole message rather than quietly dropping the entry that did not parse.
+        // No `to=`: the recipients did not parse and could inject a log line.
+        logSend("refused")
         return {
           ok: false,
           error: redact(describeError(error), matcher),
@@ -221,10 +271,11 @@ export function createSmtpSender(
 
       const { recipients, replyTo } = parsed
       const envelope = recipients.addresses.map((address) => address.address)
+      const to = options.logRecipients ? ` to=${envelope.join(",")}` : ""
 
       try {
         const info = await (await resolveTransport()).sendMail(
-          mailOptions(message, from, recipients.addresses, replyTo?.addresses),
+          mailOptions(message, from, recipients.addresses, replyTo?.addresses, requestId),
         )
         const accepted = info.accepted === undefined ? envelope : [...info.accepted]
         const rejected = info.rejected === undefined ? [] : [...info.rejected]
@@ -232,6 +283,7 @@ export function createSmtpSender(
         // A partial send is a failure. Reporting the accepted subset as success
         // would hide the recipients who never got the mail.
         if (rejected.length > 0) {
+          logSend("rejected", to)
           return {
             ok: false,
             accepted,
@@ -245,6 +297,7 @@ export function createSmtpSender(
           }
         }
 
+        logSend("sent", to)
         return {
           ok: true,
           accepted,
@@ -252,19 +305,17 @@ export function createSmtpSender(
           messageId: info.messageId,
         }
       } catch (error) {
+        logSend("failed", to)
         return {
           ok: false,
           accepted: [],
           rejected: [],
           duplicates: recipients.duplicates,
-          // The address-shape scan runs after the credential pass: masking an address-shaped
-          // part of a password first would leave the rest of it for that pass to miss.
-          error: hideAddressShapes(
-            redact(
-              `SMTP send failed (${options.host}, ${envelope.length} recipient(s)): ` +
-                hideAddresses(describeError(error), envelope),
-              matcher,
-            ),
+          error: smtpDiagnostic(
+            `SMTP send failed (${options.host}, ${envelope.length} recipient(s)): ` +
+              describeError(error),
+            matcher,
+            envelope,
           ),
         }
       }
@@ -310,11 +361,9 @@ function transportConfig(options: SmtpOptions): SMTPTransportOptions {
   // already TLS before EHLO.
   if (!secure && (options.requireTls ?? true)) config.requireTLS = true
   if (options.name !== undefined) config.name = options.name
-  if (options.connectionTimeoutMs !== undefined) {
-    config.connectionTimeout = options.connectionTimeoutMs
-  }
-  if (options.greetingTimeoutMs !== undefined) config.greetingTimeout = options.greetingTimeoutMs
-  if (options.socketTimeoutMs !== undefined) config.socketTimeout = options.socketTimeoutMs
+  config.connectionTimeout = timeout(options.connectionTimeoutMs, `connectionTimeoutMs`, 10_000)
+  config.greetingTimeout = timeout(options.greetingTimeoutMs, `greetingTimeoutMs`, 10_000)
+  config.socketTimeout = timeout(options.socketTimeoutMs, `socketTimeoutMs`, 60_000)
 
   return config
 }
@@ -337,17 +386,19 @@ function mailOptions(
   from: EmailAddress,
   recipients: readonly EmailAddress[],
   replyTo: readonly EmailAddress[] | undefined,
+  requestId: string,
 ): SendMailOptions {
   const options: SendMailOptions = {
     from: mailbox(from),
     to: recipients.map(mailbox),
     subject: message.subject,
+    headers: {
+      ...(message.listUnsubscribe && listUnsubscribeHeaders(message.listUnsubscribe)),
+      "X-Request-Id": requestId,
+    },
   }
 
   if (replyTo !== undefined) options.replyTo = replyTo.map(mailbox)
-  if (message.listUnsubscribe !== undefined) {
-    options.headers = listUnsubscribeHeaders(message.listUnsubscribe)
-  }
   if (hasBody(message.text)) options.text = message.text
   if (hasBody(message.html)) options.html = message.html
   if (message.attachments !== undefined && message.attachments.length > 0) {
@@ -402,8 +453,7 @@ interface CredentialMatcher {
  * hiding what went wrong. A password that short is guessable anyway, and every blob
  * nodemailer sends for it is still matched: padded base64 is at least four characters, and
  * the PLAIN and `user:pass` blobs carry the user name. {@link CredentialMatcher.plainSentinel}
- * keeps the PLAIN
- * case covered at any password length.
+ * keeps the PLAIN case covered at any password length.
  */
 const MIN_SCANNABLE_CREDENTIAL = 4
 
@@ -414,9 +464,9 @@ const BASE64_RUN_PATTERN = /[A-Za-z0-9+/=_-]{12,}/g
  * Every textual form of the credentials that could reach an error string.
  *
  * The blob list is the fix for the bug this shipped with. AUTH LOGIN sends
- * `base64(pass)` on its own — `nodemailer@10.0.10 dist/esm/smtp-connection/index.js:520-530`
- * — so covering it looked sufficient. But `:1301-1306` offers PLAIN *first*, `:422`
- * selects `_supportedAuth[0] || 'PLAIN'`, and the PLAIN payload is
+ * `base64(pass)` on its own, so covering it looked sufficient. But nodemailer's
+ * `smtp-connection` lists PLAIN *first* among the advertised mechanisms, picks the
+ * first one it can run or falls back to `'PLAIN'`, and the PLAIN payload is
  * `base64("\0" + user + "\0" + pass)`. Base64 groups by three bytes, so
  * `base64(pass)` is a substring of the PLAIN blob only when `len(user) ≡ 1 (mod 3)`
  * — for every other username length the password was recoverable from the error
@@ -560,6 +610,9 @@ function tryDecodePercent(value: string): string | undefined {
 /** Placeholder for a recipient address in an error: callers log that text. */
 const REDACTED_EMAIL = "<REDACTED:EMAIL>"
 
+/** UTF-16 code units of diagnostic to scan, including the prefix and redaction markers. */
+const MAX_SMTP_DIAGNOSTIC_LENGTH = 4096
+
 /**
  * Anything shaped like an address: a quoted or unquoted local part, `@`, a domain.
  * A server may echo a recipient in a form the envelope does not hold (the domain in
@@ -585,10 +638,49 @@ function hideAddressShapes(text: string): string {
   return text.replace(ADDRESS_SHAPE_PATTERN, REDACTED_EMAIL)
 }
 
+/**
+ * A credential can consume any part of a mailbox, including the @ itself. When both
+ * occur in the original diagnostic, keep only the count and the credential marker.
+ */
+function smtpDiagnostic(
+  text: string,
+  matcher: CredentialMatcher,
+  envelope: readonly string[],
+): string {
+  const summary = `SMTP send failed (${envelope.length} recipient(s)): `
+  const tooLong = summary + "server diagnostic omitted (too long)"
+  if (text.length > MAX_SMTP_DIAGNOSTIC_LENGTH) return tooLong
+  const scrubbed = redact(text, matcher)
+  if (scrubbed.length > MAX_SMTP_DIAGNOSTIC_LENGTH) return tooLong
+  if (!text.includes("@")) return scrubbed
+  if (scrubbed !== text) return summary + REDACTED_CREDENTIAL
+
+  const masked = hideAddresses(text, envelope)
+  if (masked.length > MAX_SMTP_DIAGNOSTIC_LENGTH) return tooLong
+  const result = hideAddressShapes(masked)
+  return result.length > MAX_SMTP_DIAGNOSTIC_LENGTH ? tooLong : result
+}
+
 /** A message for a thrown value that may not be an `Error`. */
 function describeError(error: unknown): string {
   if (error instanceof Error) return error.message === "" ? error.name : error.message
   return String(error)
+}
+
+/** The most milliseconds a timer holds; Node fires a larger delay after 1 ms. */
+const MAX_TIMER_MS = 2 ** 31 - 1
+
+/**
+ * A timeout option, or its default when omitted.
+ *
+ * @throws {RangeError} when the value is not between 1 and {@link MAX_TIMER_MS}.
+ */
+function timeout(value: number | undefined, name: string, fallback: number): number {
+  if (value === undefined) return fallback
+  if (!(value >= 1 && value <= MAX_TIMER_MS)) {
+    throw new RangeError(`SmtpOptions.${name} must be 1–${MAX_TIMER_MS} ms, got ${value}`)
+  }
+  return value
 }
 
 /** Reject a configuration value the transport cannot use. */

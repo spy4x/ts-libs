@@ -24,6 +24,7 @@ import {
 import { type EmailMessage, icalAttachment } from "./message.ts"
 import { type IcsEvent, IcsEventStatus, type IcsOptions } from "@spy4x/time/ics"
 import type { SendFailure, SendResult } from "./sender.ts"
+import { validate as isUuidV7 } from "@std/uuid/v7"
 
 const PASSWORD = "test-password-not-real"
 const USER = "user@example.com"
@@ -34,6 +35,7 @@ const BASE_OPTIONS: SmtpOptions = {
   user: USER,
   pass: PASSWORD,
   from: "Booking <booking@example.com>",
+  log: () => {},
 }
 
 const MESSAGE: EmailMessage = {
@@ -164,6 +166,41 @@ Deno.test("passes the optional timeouts and EHLO name through", async () => {
   assertEquals(recorded.configs[0].connectionTimeout, 5000)
   assertEquals(recorded.configs[0].greetingTimeout, 6000)
   assertEquals(recorded.configs[0].socketTimeout, 7000)
+})
+
+Deno.test("bounds every timeout by default, well under nodemailer's minutes", async () => {
+  const { sender, recorded } = makeSender()
+  await sender.send(MESSAGE)
+
+  assertEquals(recorded.configs[0].connectionTimeout, 10_000)
+  assertEquals(recorded.configs[0].greetingTimeout, 10_000)
+  assertEquals(recorded.configs[0].socketTimeout, 60_000)
+})
+
+Deno.test("refuses a timeout that is not a positive number a timer can hold", () => {
+  const keys = [`connectionTimeoutMs`, `greetingTimeoutMs`, `socketTimeoutMs`] as const
+  const values = [-1, 0, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31]
+  for (const key of keys) {
+    for (const value of values) {
+      assertThrows(
+        () =>
+          createSmtpSender(
+            { ...BASE_OPTIONS, [key]: value },
+            recorder({ configs: [], messages: [] }),
+          ),
+        RangeError,
+        `SmtpOptions.${key} must be`,
+      )
+    }
+  }
+})
+
+Deno.test("accepts the largest timeout a timer can hold", async () => {
+  const { sender, recorded } = makeSender({ socketTimeoutMs: 2 ** 31 - 1, greetingTimeoutMs: 1 })
+  await sender.send(MESSAGE)
+
+  assertEquals(recorded.configs[0].socketTimeout, 2 ** 31 - 1)
+  assertEquals(recorded.configs[0].greetingTimeout, 1)
 })
 
 // ---------- no module-scope state ----------
@@ -465,7 +502,7 @@ Deno.test("redacts the password from a transport error", async () => {
   const failed = failure(await sender.send(MESSAGE))
 
   assertFalse(failed.error.includes(PASSWORD), "the password must not survive")
-  assertStringIncludes(failed.error, REDACTED_CREDENTIAL)
+  assertStringIncludes(failed.error, `535 auth failed for ${REDACTED_CREDENTIAL}`)
 })
 
 Deno.test("redacts a user:pass connection string echoed by the transport", async () => {
@@ -482,9 +519,9 @@ Deno.test("redacts a user:pass connection string echoed by the transport", async
 /**
  * The AUTH PLAIN payload nodemailer actually sends, which AUTH LOGIN never showed.
  *
- * `nodemailer@10.0.10 dist/esm/smtp-connection/index.js:1301-1306` offers PLAIN
- * before LOGIN, `:422` selects `_supportedAuth[0] || 'PLAIN'`, and `:520-525`
- * builds the payload as `base64("\0" + user + "\0" + pass)`. Because base64 groups
+ * nodemailer's `smtp-connection` offers PLAIN before LOGIN, picks the first
+ * mechanism it can run or falls back to `'PLAIN'`, and builds the payload as
+ * `base64("\0" + user + "\0" + pass)`. Because base64 groups
  * by three bytes, `base64(pass)` — the only form this module originally covered —
  * is a substring of that blob only when `len(user) ≡ 1 (mod 3)`.
  */
@@ -619,21 +656,19 @@ Deno.test("reports a thrown non-Error without leaking the credentials", async ()
   assertStringIncludes(failed.error, "string failure")
 })
 
-/**
- * The error raised *before* anything is sent goes through the same scrubber.
- *
- * That path had no test, so deleting its `redact` call left the suite green.
- * It is reachable with the arguments in the wrong order — `send({ to:
- * password })` is a one-character slip — and the address parser quotes the value
- * it could not parse into the message, so the credential lands in whatever logs
- * the returned error.
- */
-Deno.test("keeps a credential that a bad recipient carried out of the error", async () => {
-  const { sender } = makeSender()
-  const failed = failure(await sender.send({ ...MESSAGE, to: `<${PASSWORD}` }))
+// A missing content type makes validation report the filename before SMTP is called.
+Deno.test("redacts a credential in the attachment validation error (#1079)", async () => {
+  const { sender, recorded } = makeSender()
+  const failed = failure(
+    await sender.send({
+      ...MESSAGE,
+      attachments: [{ filename: PASSWORD, contentType: "", content: "fixture" }],
+    }),
+  )
 
-  assertFalse(failed.error.includes(PASSWORD), "the password must not survive a parse failure")
+  assertEquals(failed.error, `Attachment ${REDACTED_CREDENTIAL} has no contentType`)
   assertEquals(failed.accepted, [])
+  assertEquals(recorded.configs, [])
 })
 
 Deno.test("leaves the error readable when the password is shorter than four characters", async () => {
@@ -678,15 +713,100 @@ Deno.test("finds a credential in an unpadded or single-padded base64 run", async
   }
 })
 
-Deno.test("redacts a whole password that holds an address-shaped part", async () => {
+Deno.test("omits a diagnostic when the password contains @ (#1079)", async () => {
   const { sender } = makeSender({ pass: "pa@ss wordnotreal" }, {
     fail: new Error("535 auth failed: pa@ss wordnotreal"),
   })
   const failed = failure(await sender.send(MESSAGE))
 
-  assertFalse(failed.error.includes("wordnotreal"), failed.error)
-  assertStringIncludes(failed.error, `535 auth failed: ${REDACTED_CREDENTIAL}`)
+  assertEquals(failed.error, `SMTP send failed (1 recipient(s)): ${REDACTED_CREDENTIAL}`)
 })
+
+Deno.test("omits a short credential pair echoed with SMTP recipients (#1079)", async () => {
+  const pass = "pw"
+  const { sender } = makeSender({ pass }, {
+    fail: new Error(`535 auth failed for ${USER}:${pass}, then for guest@example.com`),
+  })
+  const failed = failure(await sender.send({ ...MESSAGE, to: [USER, "guest@example.com"] }))
+
+  assertEquals(failed.error, `SMTP send failed (2 recipient(s)): ${REDACTED_CREDENTIAL}`)
+})
+
+for (
+  const [index, { pass, echoed, to }] of [
+    { pass: "fixture-person", echoed: "fixture-person@private.example", to: undefined },
+    { pass: "private.example", echoed: "fixture-person@private.example", to: undefined },
+    { pass: "private", echoed: "fixture-private@tenant.private.example", to: undefined },
+    { pass: "person@private", echoed: "fixture-person@private.example", to: undefined },
+    {
+      pass: "Person@Private",
+      echoed: "Fixture-Person@Private.Example",
+      to: "fixture-person@private.example",
+    },
+    {
+      pass: "fixture-person@private.example",
+      echoed: "fixture-person@private.example",
+    },
+    { pass: "fixture", echoed: '"A fixture"@private.example', to: "other@example.com" },
+    { pass: "private", echoed: "other@private.example", to: "other@example.com" },
+  ].entries()
+) {
+  const name = `omits a diagnostic with a credential inside a mailbox (#1079, case ${index + 1})`
+  Deno.test(name, async () => {
+    const { sender } = makeSender({ pass }, {
+      fail: new Error(`550 <${echoed}>: mailbox unavailable`),
+    })
+    const failed = failure(await sender.send({ ...MESSAGE, to: to ?? echoed }))
+
+    assertEquals(failed.error, `SMTP send failed (1 recipient(s)): ${REDACTED_CREDENTIAL}`)
+  })
+}
+
+Deno.test("omits an oversized SMTP diagnostic in full (#1079)", async () => {
+  const summary = "SMTP send failed (smtp.example.com, 1 recipient(s)): "
+  const diagnostic = "550 " + "x".repeat(4096 - summary.length - 4)
+  const { sender: atLimit } = makeSender({}, { fail: new Error(diagnostic) })
+  // Replacing a long password would bring this diagnostic back under the limit.
+  const oversized = diagnostic.slice(0, 1 - PASSWORD.length) + PASSWORD
+  const { sender: overLimit } = makeSender({}, { fail: new Error(oversized) })
+
+  assert(
+    failure(await atLimit.send(MESSAGE)).error === summary + diagnostic,
+    "a diagnostic at the limit must be retained",
+  )
+  assert(
+    failure(await overLimit.send(MESSAGE)).error ===
+      "SMTP send failed (1 recipient(s)): server diagnostic omitted (too long)",
+    "a diagnostic over the limit must be omitted in full",
+  )
+})
+
+Deno.test("omits an SMTP diagnostic if redaction grows it beyond the limit (#1079)", async () => {
+  const prefix = "SMTP send failed (smtp.example.com, 1 recipient(s)): "
+  const pass = "pass"
+  const detail = "x".repeat(4096 - prefix.length - pass.length - 1) + " " + pass
+  const { sender } = makeSender({ pass }, { fail: new Error(detail) })
+
+  assert(
+    failure(await sender.send(MESSAGE)).error ===
+      "SMTP send failed (1 recipient(s)): server diagnostic omitted (too long)",
+    "the address scan must also skip a diagnostic that grew past the limit",
+  )
+})
+
+for (const to of ["a@b.com", "other@example.com"]) {
+  Deno.test(`omits a diagnostic expanded by address masking for ${to} (#1079)`, async () => {
+    const prefix = "SMTP send failed (smtp.example.com, 1 recipient(s)): "
+    const detail = "x".repeat(4096 - prefix.length - 8) + " a@b.com"
+    const { sender } = makeSender({}, { fail: new Error(detail) })
+
+    assert(
+      failure(await sender.send({ ...MESSAGE, to })).error ===
+        "SMTP send failed (1 recipient(s)): server diagnostic omitted (too long)",
+      "the address marker must count towards the diagnostic limit",
+    )
+  })
+}
 
 Deno.test("masks an address the server echoes in a form the envelope does not hold", async () => {
   const { sender } = makeSender({}, {
@@ -1049,10 +1169,10 @@ Deno.test("sends only the url target and no Post header when oneClick is not set
   assertFalse(sink.mime.includes("List-Unsubscribe-Post"))
 })
 
-Deno.test("adds no List-Unsubscribe header or headers key without listUnsubscribe", async () => {
+Deno.test("adds no List-Unsubscribe header without listUnsubscribe", async () => {
   const recorded: Recorded = { configs: [], messages: [] }
   await createSmtpSender(BASE_OPTIONS, recorder(recorded)).send(MESSAGE)
-  assertFalse("headers" in recorded.messages[0])
+  assertEquals(Object.keys(recorded.messages[0].headers ?? {}), ["X-Request-Id"])
 })
 
 Deno.test("refuses a bad listUnsubscribe and sends nothing", async () => {
@@ -1094,4 +1214,223 @@ Deno.test("sends a non-ASCII unsubscribe link as plain ASCII", async () => {
   const line = sink.mime.replaceAll(/\r\n(?=[ \t])/g, "").split("\r\n")
     .find((l) => l.startsWith("List-Unsubscribe:"))
   assertEquals(line, "List-Unsubscribe: <https://example.com/%C3%BC?x=%C3%BC>")
+})
+
+// ---------- trace: X-Request-Id and the send log line ----------
+
+Deno.test("sends the caller's request id as X-Request-Id and logs it in one line", async () => {
+  const sink = { mime: "" }
+  const lines: string[] = []
+  const sender = createSmtpSender(
+    { ...BASE_OPTIONS, log: (line) => lines.push(line) },
+    mimeFactory(sink),
+  )
+
+  const result = await sender.send({
+    ...MESSAGE,
+    trace: { requestId: "0193f7a2-1b2c-7d3e-8f40-123456789abc", ip: "192.0.2.7" },
+  })
+
+  assert(result.ok, JSON.stringify(result))
+  // nodemailer renders the name as `X-Request-ID`; header names are case-insensitive.
+  assert(
+    sink.mime.toLowerCase().split("\r\n")
+      .includes("x-request-id: 0193f7a2-1b2c-7d3e-8f40-123456789abc"),
+    sink.mime,
+  )
+  assertEquals(lines, [
+    "[email:smtp] outcome=sent requestId=0193f7a2-1b2c-7d3e-8f40-123456789abc ip=192.0.2.7",
+  ])
+})
+
+Deno.test("generates a version 7 request id when the caller gives none", async () => {
+  const lines: string[] = []
+  const { sender, recorded } = makeSender({ log: (line) => lines.push(line) })
+
+  await sender.send(MESSAGE)
+
+  const id = recorded.messages[0].headers
+    ? (recorded.messages[0].headers as Record<string, string>)["X-Request-Id"]
+    : undefined
+  assert(id !== undefined && isUuidV7(id), `expected a version 7 UUID, got ${id}`)
+  assertEquals(lines, [`[email:smtp] outcome=sent requestId=${id}`])
+})
+
+Deno.test("logs a failed send once with its request id", async () => {
+  const lines: string[] = []
+  const { sender } = makeSender(
+    { log: (line) => lines.push(line) },
+    { fail: new Error("connection refused") },
+  )
+
+  await sender.send({ ...MESSAGE, trace: { requestId: "req-1" } })
+
+  assertEquals(lines, ["[email:smtp] outcome=failed requestId=req-1"])
+})
+
+Deno.test("logs a partly refused send as rejected", async () => {
+  const lines: string[] = []
+  const { sender } = makeSender(
+    { log: (line) => lines.push(line) },
+    { info: { accepted: [], rejected: ["guest@example.com"] } },
+  )
+
+  await sender.send({ ...MESSAGE, trace: { requestId: "req-1" } })
+
+  assertEquals(lines, ["[email:smtp] outcome=rejected requestId=req-1"])
+})
+
+Deno.test("replaces a header-injecting request id with a generated one and sends", async () => {
+  const bad = [
+    "req-1\r\nBcc: victim@example.com",
+    "req-1\nBcc: victim@example.com",
+    "req 1",
+    "",
+    "a".repeat(256),
+  ]
+  for (const requestId of bad) {
+    const lines: string[] = []
+    const { sender, recorded } = makeSender({ log: (line) => lines.push(line) })
+    const result = await sender.send({ ...MESSAGE, trace: { requestId } })
+    assert(result.ok, JSON.stringify(requestId))
+    const id = (recorded.messages[0].headers as Record<string, string>)["X-Request-Id"]
+    assert(isUuidV7(id), `expected a version 7 UUID for ${JSON.stringify(requestId)}, got ${id}`)
+    assertEquals(
+      lines,
+      [`[email:smtp] outcome=sent requestId=${id} requestIdReplaced=1`],
+      JSON.stringify(requestId),
+    )
+  }
+})
+
+Deno.test("logs ip=invalid for a client ip that is not an IP address and still sends", async () => {
+  for (const ip of ["192.0.2.7\r\nX-Evil: 1", "unknown", "192.0.2.7:80"]) {
+    const lines: string[] = []
+    const { sender } = makeSender({ log: (line) => lines.push(line) })
+    const result = await sender.send({ ...MESSAGE, trace: { requestId: "req-1", ip } })
+    assert(result.ok, JSON.stringify(ip))
+    assertEquals(
+      lines,
+      ["[email:smtp] outcome=sent requestId=req-1 ip=invalid"],
+      JSON.stringify(ip),
+    )
+  }
+})
+
+const throwingLog = (): never => {
+  throw new Error("log sink down")
+}
+
+Deno.test("a throwing log sink does not change a successful send", async () => {
+  const { sender } = makeSender({ log: throwingLog })
+  const { sender: quiet } = makeSender()
+
+  const result = await sender.send(MESSAGE)
+
+  assertEquals(result, await quiet.send(MESSAGE))
+  assert(result.ok, JSON.stringify(result))
+})
+
+Deno.test("a throwing log sink does not turn a transport failure into a rejection", async () => {
+  const { sender } = makeSender({ log: throwingLog }, { fail: new Error("connection refused") })
+  const { sender: quiet } = makeSender({}, { fail: new Error("connection refused") })
+
+  const result = await sender.send(MESSAGE)
+
+  assertEquals(result, await quiet.send(MESSAGE))
+  assertFalse(result.ok)
+})
+
+Deno.test("a throwing log sink does not change a partly refused send", async () => {
+  const info = { accepted: [], rejected: ["guest@example.com"] }
+  const { sender } = makeSender({ log: throwingLog }, { info })
+  const { sender: quiet } = makeSender({}, { info })
+
+  assertEquals(await sender.send(MESSAGE), await quiet.send(MESSAGE))
+})
+
+Deno.test("logs one refused line for a refused message with a valid trace", async () => {
+  const lines: string[] = []
+  const { sender, recorded } = makeSender({ log: (line) => lines.push(line), logRecipients: true })
+
+  const result = await sender.send({
+    ...MESSAGE,
+    to: "not an address",
+    trace: { requestId: "req-1", ip: "192.0.2.7" },
+  })
+
+  assertFalse(result.ok)
+  assertEquals(recorded.messages, [])
+  assertEquals(lines, ["[email:smtp] outcome=refused requestId=req-1 ip=192.0.2.7"])
+})
+
+Deno.test("logs a refused line with a generated id when the message has no trace", async () => {
+  const lines: string[] = []
+  const { sender } = makeSender({ log: (line) => lines.push(line) })
+
+  assertFalse((await sender.send({ ...MESSAGE, to: "not an address" })).ok)
+
+  assertEquals(lines.length, 1)
+  assert(
+    /^\[email:smtp\] outcome=refused requestId=[0-9a-f-]{36}$/.test(lines[0]),
+    lines[0],
+  )
+})
+
+Deno.test("logs one refused line for a refused message with a malformed trace", async () => {
+  const cases: [unknown, RegExp][] = [
+    [
+      { requestId: 42 },
+      /^\[email:smtp\] outcome=refused requestId=[0-9a-f-]{36} requestIdReplaced=1$/,
+    ],
+    [{ requestId: "req-1", ip: 7 }, /^\[email:smtp\] outcome=refused requestId=req-1 ip=invalid$/],
+    ["x", /^\[email:smtp\] outcome=refused requestId=[0-9a-f-]{36}$/],
+    [null, /^\[email:smtp\] outcome=refused requestId=[0-9a-f-]{36}$/],
+  ]
+  for (const [trace, expected] of cases) {
+    const lines: string[] = []
+    const { sender } = makeSender({ log: (line) => lines.push(line) })
+    const result = await sender.send(
+      { ...MESSAGE, to: "not an address", trace } as unknown as EmailMessage,
+    )
+    assertFalse(result.ok, JSON.stringify(trace))
+    assertEquals(lines.length, 1, JSON.stringify(trace))
+    assert(expected.test(lines[0]), `${JSON.stringify(trace)}: ${lines[0]}`)
+  }
+})
+
+Deno.test("a throwing log sink does not change a refused message's result", async () => {
+  const { sender } = makeSender({ log: throwingLog })
+  const { sender: quiet } = makeSender()
+  const message = { ...MESSAGE, to: "not an address" }
+
+  assertEquals(await sender.send(message), await quiet.send(message))
+})
+
+Deno.test("logs the envelope recipients only with logRecipients: true", async () => {
+  for (const logRecipients of [undefined, true]) {
+    const lines: string[] = []
+    const { sender } = makeSender({ log: (line) => lines.push(line), logRecipients })
+    await sender.send({ ...MESSAGE, trace: { requestId: "req-1" } })
+    assertEquals(
+      lines,
+      [`[email:smtp] outcome=sent requestId=req-1${logRecipients ? " to=guest@example.com" : ""}`],
+    )
+  }
+})
+
+Deno.test("logs recipients of failed and rejected sends with logRecipients: true", async () => {
+  const behaviours: [string, StubBehaviour][] = [
+    ["failed", { fail: new Error("connection refused") }],
+    ["rejected", { info: { accepted: [], rejected: ["guest@example.com"] } }],
+  ]
+  for (const [outcome, behaviour] of behaviours) {
+    const lines: string[] = []
+    const { sender } = makeSender(
+      { log: (line) => lines.push(line), logRecipients: true },
+      behaviour,
+    )
+    await sender.send({ ...MESSAGE, trace: { requestId: "req-1" } })
+    assertEquals(lines, [`[email:smtp] outcome=${outcome} requestId=req-1 to=guest@example.com`])
+  }
 })

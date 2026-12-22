@@ -90,3 +90,15 @@ Deno.test("never puts the GlitchTip token in an error", async () => {
     error: "glitchtip answered HTTP 401: Invalid token <REDACTED:TOKEN>",
   })
 })
+
+Deno.test("cleans the issue id it quotes in an error", async () => {
+  const id = `1\n\u001b[31mfake log line${"x".repeat(500)}`
+  const { fetcher } = stub(() =>
+    json([{ id, title: "x", count: 1, firstSeen: "never", lastSeen: "never" }])
+  )
+  const read = await readGlitchTipIssues({ ...PROJECT, fetch: fetcher })
+  assert(!read.success)
+  assert(!/\p{Cc}/u.test(read.error), read.error)
+  assert(read.error.length < 300, read.error)
+  assertStringIncludes(read.error, "glitchtip issue 1 [31mfake log line")
+})

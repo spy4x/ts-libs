@@ -29,7 +29,7 @@ export function assertLink(value: string, name: string, schemes = LINKABLE_SCHEM
   try {
     parsed = new URL(value)
   } catch {
-    throw new TypeError(`${name} must be an absolute URL, got ${JSON.stringify(value)}`)
+    throw new TypeError(`${name} must be an absolute URL`)
   }
   if (!schemes.includes(parsed.protocol)) {
     throw new TypeError(

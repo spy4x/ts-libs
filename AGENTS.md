@@ -89,6 +89,9 @@ tests): a new member is optional, or it waits for 2.0 (#565).
    `deno task check:cold install:frozen check publish:dry`. The background lead cuts
    releases from `.ringmaster/release.json`: that bump, those checks, the tag `v{version}` and the
    JSR package list.
+   A change to any `*_POSTGRES_*` SQL export needs a line naming it under `### Upgrade` in the
+   `## Unreleased` section of `CHANGELOG.md`, saying what an app must run (#1432). `schemas:check`
+   and `release:bump` refuse the change without it.
 2. After it merges, tag that merge commit on `main` with `v<version>` and push the tag without
    asking. Woodpecker's `publish` step runs `deno publish` with the `JSR_TOKEN` secret after the
    unit and integration steps pass.
@@ -123,12 +126,15 @@ consumers can install. A PR that changed it before this rule restores it with
 memory and fails on an empty or name-only summary, or when a known search (`SEARCHES` in
 `infra/scripts/llms.ts`) misses its module line; fix that in the module doc's first sentence.
 
+Only `release:bump` writes `infra/postgres-schemas.json` too: the SQL of every `*_POSTGRES_*`
+export as of the last release, which `schemas:check` compares the code with.
+
 ## Checks
 
 `deno task check` runs `fmt:check`, `lint`, `lines:check`, `ts:check`, `doc:examples`, `doc:lint`,
-`llms:check`, `test`, `test:bundle` and `test:heavy` in parallel and prints one line per task; a
-failing task also prints its errors (`infra/scripts/check.ts`). It needs no containers, so a
-package PR can be verified anywhere.
+`llms:check`, `schemas:check`, `test`, `test:bundle` and `test:heavy` in parallel and prints one
+line per task; a failing task also prints its errors (`infra/scripts/check.ts`). It needs no
+containers, so a package PR can be verified anywhere.
 
 Run `deno task check:push` as the last command before every push, after any edit since the last
 `check`: it runs `fmt:check` and `lines:check` in about a second without the limiter, so a

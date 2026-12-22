@@ -1,7 +1,8 @@
 /// <reference lib="deno.unstable" />
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
-import { Hono } from "hono"
+import { type Context, Hono } from "hono"
+import { loggedErrors } from "@integration-testing"
 import { encodeBase64Url } from "@std/encoding/base64url"
 import { randomBase64Url, sha256Hex } from "@spy4x/platform/tokens"
 import { createApprovalCode } from "./approval-code.ts"
@@ -20,7 +21,7 @@ import {
 import type { ClientMetadataSource } from "./client-metadata.ts"
 import { KvOAuthStore } from "./kv-store.ts"
 import { MemoryOAuthStore } from "./memory-store.ts"
-import { type CodeRecord, OAuthStoreContentionError } from "./model.ts"
+import { type CodeRecord, type OAuthStore, OAuthStoreContentionError } from "./model.ts"
 import { CLAUDE_REDIRECT_URI } from "./redirect-uri.ts"
 import { createResourceServer, type ResourceGuardEnv } from "./resource-server.ts"
 
@@ -1186,14 +1187,30 @@ describe("createAuthorizationServer", () => {
       expect(await t.store.listGrants()).toEqual([])
     })
 
-    it("with an access token: only that token stops, and the refresh token still refreshes", async () => {
-      const t = setup()
+    async function revokesGrantByAccessToken(t: ReturnType<typeof setup>, store: OAuthStore) {
       const tokens = await signedIn(t)
       expect((await revoke(t, { token: tokens.access_token })).status).toBe(200)
       expect((await t.callMcp(tokens.access_token)).status).toBe(401)
       const refreshed = await refreshWith(t, tokens.refresh_token)
-      expect(refreshed.status).toBe(200)
-      expect((await t.callMcp((await refreshed.json()).access_token)).status).toBe(200)
+      expect(refreshed.status).toBe(400)
+      expect((await refreshed.json()).error).toBe("invalid_grant")
+      expect(await store.listGrants()).toEqual([])
+    }
+
+    it("with an access token: the whole grant ends and its refresh token fails", async () => {
+      const t = setup()
+      await revokesGrantByAccessToken(t, t.store)
+    })
+
+    it("with an access token on Deno KV: the whole grant ends", async () => {
+      const kv = await Deno.openKv(":memory:")
+      try {
+        // The setup's clock starts at 1_000_000 and stays there in this test.
+        const store = new KvOAuthStore(kv, { clock: { now: () => 1_000_000 } })
+        await revokesGrantByAccessToken(setup({ store }), store)
+      } finally {
+        kv.close()
+      }
     })
 
     it("revokes a refresh token sent with an access_token hint, since the hint is only a hint", async () => {
@@ -1569,7 +1586,13 @@ describe("createAuthorizationServer", () => {
         throw new Error("the grant row could not be written")
       })
       const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
-      const failed = await t.postConsent({ consent_id: id, decision: "approve" })
+      let failed!: Response
+      const logged = await loggedErrors(async () => {
+        failed = await t.postConsent({ consent_id: id, decision: "approve" })
+      })
+      expect(logged.map(([error]) => (error as Error).message)).toEqual([
+        "the grant row could not be written",
+      ])
       expect(failed.status).toBe(500)
       expect(failed.headers.has("location")).toBe(false)
       expect(t.codes).toEqual([])
@@ -1580,7 +1603,14 @@ describe("createAuthorizationServer", () => {
     it("issues no code when approveSubject returns an empty subject", async () => {
       const t = withSubject(() => "")
       const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
-      expect((await t.postConsent({ consent_id: id, decision: "approve" })).status).toBe(500)
+      let failed!: Response
+      const logged = await loggedErrors(async () => {
+        failed = await t.postConsent({ consent_id: id, decision: "approve" })
+      })
+      expect(logged.map(([error]) => (error as Error).message)).toEqual([
+        "approveSubject must return a non-empty string or a Response",
+      ])
+      expect(failed.status).toBe(500)
       expect(t.codes).toEqual([])
     })
 
@@ -1865,6 +1895,68 @@ describe("one origin for the issuer and the resource, many people", () => {
     })
     expect(called.status).toBe(200)
     expect(await called.json()).toEqual({ subject: "grant-row-1" })
+  })
+})
+
+describe("an async renderConsent that reads the request", () => {
+  /** Waits a turn, then adds the request's method to the built-in page. */
+  async function withMethod(details: ConsentDetails, c: Context): Promise<string> {
+    await Promise.resolve()
+    return defaultConsentPage(details).replace("<button", `<p>via ${c.req.method}</p><button`)
+  }
+
+  function expectConsentHeaders(response: Response) {
+    expect(response.headers.get("cache-control")).toBe("no-store")
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer")
+    expect(response.headers.get("x-frame-options")).toBe("DENY")
+    expect(response.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    )
+  }
+
+  it("renders the page on GET /authorize with the consent page's headers", async () => {
+    const t = setup({ renderConsent: withMethod })
+    const page = await t.getAuthorize(await t.authorizeParams())
+    expect(page.status).toBe(200)
+    expectConsentHeaders(page)
+    expect(await page.clone().text()).toContain("<p>via GET</p>")
+    const id = await t.consentId(page)
+    expect((await t.postConsent({ consent_id: id, decision: "approve" })).status).toBe(302)
+  })
+
+  it("renders the page again after a wrong password, with 403 and the same headers", async () => {
+    const t = setup({ confirmOwner: undefined, ownerPassword, renderConsent: withMethod })
+    const id = await t.consentId(await t.getAuthorize(await t.authorizeParams(), false))
+    const wrong = await t.postConsent({
+      consent_id: id,
+      decision: "approve",
+      [OWNER_PASSWORD_FIELD]: "an invented wrong password",
+    })
+    expect(wrong.status).toBe(403)
+    expectConsentHeaders(wrong)
+    const html = await wrong.text()
+    expect(html).toContain("<p>via POST</p>")
+    expect(html).toContain(`<p id="owner-password-error" role="alert">`)
+  })
+
+  it("answers 500 when it rejects, and the pending consent stays usable", async () => {
+    let id = ""
+    const t = setup({
+      renderConsent: async (details) => {
+        await Promise.resolve()
+        id = details.consentId
+        throw new Error("the page could not be rendered")
+      },
+    })
+    let failed!: Response
+    const logged = await loggedErrors(async () => {
+      failed = await t.getAuthorize(await t.authorizeParams())
+    })
+    expect(logged.map(([error]) => (error as Error).message)).toEqual([
+      "the page could not be rendered",
+    ])
+    expect(failed.status).toBe(500)
+    expect((await t.postConsent({ consent_id: id, decision: "approve" })).status).toBe(302)
   })
 })
 

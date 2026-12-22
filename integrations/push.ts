@@ -4,7 +4,7 @@
  * The store is a two-method port ({@link PushSubscriptionStore}) and the subscription is
  * `platform/model`'s `PushSubscriptionJson`, not a second shape.
  *
- * Keys, encryption (RFC 8291) and VAPID signing come from `@negrel/webpush` and
+ * Encryption (RFC 8291) and VAPID signing come from WebCrypto, `@negrel/webpush` and
  * `@negrel/http-ece` (see `push-crypto.ts`). The library's own `pushMessage` is not used: it
  * calls the global `fetch`, follows redirects and takes no signal. The request is sent here.
  *
@@ -284,7 +284,7 @@ export const createWebPushSender = async (
     let body: ArrayBuffer
     let authorization: string
     try {
-      body = await encryptPayload(server, subscription.keys, message)
+      body = await encryptPayload(subscription.keys, message)
       authorization = await vapidAuthorization(server, endpoint)
     } catch {
       return fail("malformed subscription keys or endpoint")

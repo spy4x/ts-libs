@@ -4,7 +4,7 @@
  * @module
  */
 
-import { systemTimerPort, type TimerPort } from "./throttled-saver.ts"
+import { systemTimerPort, type TimerPort } from "../universal/time.ts"
 
 /** Options of {@link startIntervalRunner}. */
 export interface IntervalRunnerOptions {
@@ -76,8 +76,8 @@ export function startIntervalRunner(options: IntervalRunnerOptions): () => void 
     throw new RangeError("tickTimeoutMs must be from 1 to 2147483647 (about 24.8 days)")
   }
   let stopped = false
-  let handle: number | undefined
-  let timeoutHandle: number | undefined
+  let handle: ReturnType<TimerPort["set"]> | undefined
+  let timeoutHandle: ReturnType<TimerPort["set"]> | undefined
 
   /** The tick's task, rejected after `tickTimeoutMs` when it has not settled by then. */
   const run = (): Promise<unknown> => {
@@ -88,7 +88,7 @@ export function startIntervalRunner(options: IntervalRunnerOptions): () => void 
     return new Promise((resolve, reject) => {
       // Each tick owns its timeout: an abandoned tick that settles late must not clear the next
       // tick's. `timeoutHandle` only tracks the newest one, for `stop`.
-      let own: number | undefined = timers.set(() => {
+      let own: ReturnType<TimerPort["set"]> | undefined = timers.set(() => {
         if (timeoutHandle === own) timeoutHandle = undefined
         own = undefined
         reject(new Error(`interval task did not settle within ${tickTimeoutMs} ms`))

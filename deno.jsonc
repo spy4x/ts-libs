@@ -25,8 +25,8 @@
   ],
   "tasks": {
     // Runs `fmt:check`, `lint`, `lines:check`, `ts:check`, `doc:examples`, `doc:lint`,
-    // `llms:check`, `test`, `test:bundle` and `test:heavy` in parallel and prints only a line per
-    // task, plus the output of a task that failed. See `infra/scripts/check.ts`.
+    // `llms:check`, `schemas:check`, `test`, `test:bundle` and `test:heavy` in parallel and prints
+    // only a line per task, plus the output of a task that failed. See `infra/scripts/check.ts`.
     //
     // `check`, `test:integration`, `test:runtimes`, `test:vips` and `demo-video` run through
     // `infra/scripts/heavy.sh`, which takes a slot of the machine-wide limiter in the owner's
@@ -63,7 +63,6 @@
     // The published docs (#1056): `doc:examples` type-checks the code blocks in the JSDoc of the
     // entry points, of the files they re-export from (#1069) and in the READMEs, `doc:lint` runs
     // `deno doc --lint` over the entry points.
-    // Files listed in `infra/scripts/doc-check-pending.ts` are skipped until they are fixed.
     "doc:examples": "deno run --allow-read --allow-run=deno infra/scripts/doc-check.ts examples",
     "doc:lint": "deno run --allow-read --allow-run=deno infra/scripts/doc-check.ts lint",
     // CI emulation: the named tasks (default `check`) with `CI=true` and an empty `DENO_DIR`
@@ -125,7 +124,8 @@
     // checkout's compose project and its random host ports (`docker compose ps`) and pass them on
     // as the `TS_LIBS_IT_*` variables the tests read, for every one not set already (#1055); it
     // reads no other variable. The quotes keep the task shell from expanding the `*` as a glob.
-    "test:integration": "bash infra/scripts/heavy.sh deno run --allow-run=deno,docker '--allow-env=TS_LIBS_IT_*' --allow-read=. infra/scripts/test-integration.ts",
+    // `--allow-sys=umask` sets the child's umask to `022`, whatever the host's (#1407).
+    "test:integration": "bash infra/scripts/heavy.sh deno run --allow-run=deno,docker '--allow-env=TS_LIBS_IT_*' --allow-read=. --allow-sys=umask infra/scripts/test-integration.ts",
     // `@spy4x/server/images` against the real `vips`, `exiftool` and `heif-enc` (#762), which neither tier
     // installs: CI's `vips` step adds them to the Deno image, and `docs/testing.md` gives the local
     // command. Files named `*.vips.test.ts`; `--ignore=.volumes` as in the integration tier.
@@ -156,8 +156,14 @@
     // Fails when a workspace member does not exist on JSR yet, with the link to create it (#914).
     // CI runs it on every PR and tag, so a new package fails its own PR, not the tag build.
     "jsr:exists": "deno run --allow-read --allow-net=jsr.io infra/scripts/jsr-packages.ts exists",
-    // `release:bump <X.Y.Z>`: sets that version in every member's `deno.json` and regenerates
-    // `llms.txt` at it, or changes nothing and fails. The background lead runs it from
+    // Fails when a `*_POSTGRES_*` SQL export changed since the last release
+    // (`infra/postgres-schemas.json`) and `CHANGELOG.md` has no "Upgrade" line naming it under
+    // `## Unreleased` (#1432). Only `release:bump` writes the snapshot. See
+    // `infra/scripts/postgres-schemas.ts`.
+    "schemas:check": "deno run --allow-read infra/scripts/postgres-schemas.ts",
+    // `release:bump <X.Y.Z>`: sets that version in every member's `deno.json`, regenerates
+    // `llms.txt` and `infra/postgres-schemas.json` at it and renames `## Unreleased` in
+    // `CHANGELOG.md`, or changes nothing and fails. The background lead runs it from
     // `.ringmaster/release.json`.
     "release:bump": "deno run --allow-read --allow-write --allow-run=deno infra/scripts/release-bump.ts",
     // `jsr:published <version>`: after a tag build's `publish` step, polls JSR for up to five

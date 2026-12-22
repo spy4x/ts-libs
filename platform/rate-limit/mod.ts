@@ -170,6 +170,7 @@ export {
   clientIpBucket,
   type ClientIpBucketOptions,
   type ClientIpOptions,
+  type ClientIpSourceOptions,
   FORWARDED_HEADERS,
   humanRetry,
   type TrustedProxyHeader,

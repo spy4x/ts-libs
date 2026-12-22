@@ -1,4 +1,4 @@
-import { assertEquals, assertThrows } from "@std/assert"
+import { assertEquals, assertStringIncludes, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 
 import {
@@ -263,6 +263,98 @@ describe("clientIp with trustedProxies", () => {
       visitor({ "x-real-ip": "192.0.2.1", "cf-connecting-ip": "198.51.100.7" }),
       "192.0.2.1",
     )
+  })
+})
+
+describe("clientIp with an options object", () => {
+  /** All three headers present with distinct values, so a wrong pick is caught. */
+  const allThree = {
+    "cf-connecting-ip": "203.0.113.9",
+    "x-forwarded-for": "198.51.100.7, 10.0.0.1",
+    "x-real-ip": "192.0.2.1",
+  }
+  const firstHops: Record<TrustedProxyHeader, string> = {
+    "cf-connecting-ip": "203.0.113.9",
+    "x-forwarded-for": "198.51.100.7",
+    "x-real-ip": "192.0.2.1",
+  }
+  const cloudflare = ["104.16.0.0/13"]
+
+  it("returns the placeholder when there is no peer address", () => {
+    assertEquals(clientIp(request(allThree), {}), UNKNOWN_CLIENT_IP)
+  })
+
+  it("returns the placeholder for a bare request", () => {
+    assertEquals(clientIp(request()), UNKNOWN_CLIENT_IP)
+  })
+
+  it("returns the peer address and ignores every header unless a proxy is trusted", () => {
+    const req = request(allThree)
+    assertEquals(clientIp(req, { remoteAddr: "10.0.0.5" }), "10.0.0.5")
+    assertEquals(clientIp(req, { remoteAddr: "10.0.0.5", trustedProxy: false }), "10.0.0.5")
+  })
+
+  for (const header of FORWARDED_HEADERS) {
+    it(`reads only the first hop of ${header} when it is the trusted header`, () => {
+      const ip = clientIp(request(allThree), { remoteAddr: "10.0.0.5", trustedProxy: header })
+      assertEquals(ip, firstHops[header])
+    })
+  }
+
+  it("reads the header when the peer is inside trustedProxies", () => {
+    const ip = clientIp(request(allThree), {
+      remoteAddr: "104.16.0.1",
+      trustedProxy: "cf-connecting-ip",
+      trustedProxies: cloudflare,
+    })
+    assertEquals(ip, "203.0.113.9")
+  })
+
+  it("returns the peer address when the peer is outside trustedProxies", () => {
+    const ip = clientIp(request(allThree), {
+      remoteAddr: "10.0.0.5",
+      trustedProxy: "cf-connecting-ip",
+      trustedProxies: cloudflare,
+    })
+    assertEquals(ip, "10.0.0.5")
+  })
+
+  it("returns the peer address when the trusted header is not one IP address", () => {
+    const req = request({ "x-real-ip": "192.0.2.1:8080" })
+    assertEquals(clientIp(req, { remoteAddr: "10.0.0.5", trustedProxy: "x-real-ip" }), "10.0.0.5")
+  })
+
+  it("throws a TypeError naming the three headers for trustedProxy true", () => {
+    const options = { remoteAddr: "10.0.0.5", trustedProxy: true } as unknown as {
+      trustedProxy: TrustedProxyHeader
+    }
+    const error = assertThrows(() => clientIp(request(allThree), options), TypeError)
+    for (const header of FORWARDED_HEADERS) assertStringIncludes(error.message, `"${header}"`)
+  })
+
+  it("throws a RangeError on a malformed range, as the positional form does", () => {
+    assertThrows(
+      () => clientIp(request(), { remoteAddr: "10.0.0.5", trustedProxies: ["104.16.0.0/33"] }),
+      RangeError,
+    )
+  })
+
+  it("returns what the positional form returns for the same request", () => {
+    const cases: [string, readonly string[] | undefined][] = [
+      ["absent", undefined],
+      ["including the peer", ["10.0.0.0/8"]],
+      ["excluding the peer", cloudflare],
+    ]
+    for (const trustedProxy of [false, ...FORWARDED_HEADERS] as const) {
+      for (const [label, trustedProxies] of cases) {
+        const req = request(allThree)
+        assertEquals(
+          clientIp(req, { remoteAddr: "10.0.0.5", trustedProxy, trustedProxies }),
+          clientIp(req, "10.0.0.5", trustedProxy, { trustedProxies }),
+          `trustedProxy=${trustedProxy}, trustedProxies ${label}`,
+        )
+      }
+    }
   })
 })
 

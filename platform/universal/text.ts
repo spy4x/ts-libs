@@ -181,16 +181,21 @@ const SLUG_SPELLINGS: Record<string, string> = {
   "ќ": "kj",
   "ӣ": "i",
   "ӯ": "u",
+  "й": "i",
+  "ў": "u",
+  "ї": "i",
+  "ҷ": "j",
 }
-const SPELLED_IN_SLUG = /[ßæœþðђјљњћџѕѓќӣӯ]/g
+const SPELLED_IN_SLUG = /[ßæœþðђјљњћџѕѓќӣӯйўїҷ]/g
 
 /**
  * A slug of only `a-z`, digits and single dashes, for an address that refuses other scripts.
  *
  * The text goes through {@link slugify}, then {@link cyrillicToLatin}, so `"Футболка"` is
  * `"futbolka"`. Latin letters without an `a-z` form are spelled out (`ß` is `ss`, `æ` is `ae`),
- * and so are the Serbian and Macedonian Cyrillic letters (`љ` is `lj`, `ѓ` is `gj`) and Tajik
- * `ӣ` and `ӯ` (`i`, `u`). Letters of any other script
+ * and so are the Serbian and Macedonian Cyrillic letters (`љ` is `lj`, `ѓ` is `gj`), Tajik
+ * `ӣ`, `ӯ` and `ҷ` (`i`, `u`, `j`), and `й`, `ў` and `ї`, which {@link slugify} keeps whole
+ * (`i`, `u`, `i`, so `"Офлайн"` is `"oflain"`). Letters of any other script
  * are dropped, and so is a word made only of them. Dashes at either end are dropped before the
  * slug is cut to `maxLength`, and a dash the cut leaves at the end is dropped too. The result
  * matches `^[a-z0-9]+(?:-[a-z0-9]+)*$`, or is `""` when nothing is left; the caller picks a
@@ -218,6 +223,23 @@ export function asciiSlug(text: string, maxLength?: number): string {
 }
 
 /**
+ * Counts the words and the Chinese or Japanese characters of `text`.
+ *
+ * `cjkCharacters` is the number of Han, Hiragana and Katakana characters, with the marks and
+ * punctuation they share (`、`, `。`, `ー`, `「`, `」`). `words` is the number of runs of
+ * non-whitespace left once those characters are taken out.
+ *
+ * Chinese and Japanese put no spaces between words, so each of their characters is counted alone,
+ * in `cjkCharacters`. Korean is spaced, so it counts by words. `readingMinutes` uses this count.
+ */
+export function countWords(text: string): { words: number; cjkCharacters: number } {
+  return {
+    words: text.replace(CJK_CHARACTER, " ").match(/\S+/g)?.length ?? 0,
+    cjkCharacters: text.match(CJK_CHARACTER)?.length ?? 0,
+  }
+}
+
+/**
  * Whole minutes a reader needs for `text`, at least 1.
  *
  * Words are runs of non-whitespace, so Markdown syntax (`##`, `-`, a link's address) counts the
@@ -236,8 +258,7 @@ export function readingMinutes(text: string, wordsPerMinute = 230): number {
   if (!Number.isFinite(wordsPerMinute) || wordsPerMinute <= 0) {
     throw new Error(`wordsPerMinute must be a positive number, received: ${wordsPerMinute}`)
   }
-  const characters = text.match(CJK_CHARACTER)?.length ?? 0
-  const words = text.replace(CJK_CHARACTER, " ").match(/\S+/g)?.length ?? 0
+  const { words, cjkCharacters: characters } = countWords(text)
   const charactersPer230Words = KANA.test(text)
     ? JAPANESE_CHARACTERS_PER_230_WORDS
     : CHINESE_CHARACTERS_PER_230_WORDS
@@ -742,7 +763,7 @@ export function cyrillicToLatin(value: string): string {
 /** A query or a name, folded and split into words. */
 interface Prepared {
   words: string[]
-  /** The words joined with nothing between them. */
+  /** The original words joined, before adding the joined form as a word for matching. */
   compact: string
 }
 
@@ -766,7 +787,7 @@ function latinOf(prepared: Prepared): Prepared | undefined {
   if (!/[а-яґєі]/.test(prepared.compact)) return undefined
   // `ь` and `ъ` have no Latin spelling, so a word of only those letters disappears.
   const words = prepared.words.map(cyrillicToLatin).filter(Boolean)
-  return { words, compact: words.join("") }
+  return { words, compact: cyrillicToLatin(prepared.compact) }
 }
 
 /** A name ready to match: `"DatePicker"` gives the words `date`, `picker` and `datepicker`. */
@@ -1072,6 +1093,117 @@ export function matchEntry(query: string, entry: SearchEntry): EntryMatch | null
   const queries = querySpellings(query)
   if (queries.length === 0) return { how: "prefix", score: 0 }
   return bestMatch(queries, entry)
+}
+
+interface IndexedTerm {
+  text: string
+  words: number[]
+  compacts: number[]
+}
+
+// A single edit leaves at least two of the first three code units in order, even when it
+// moves one across the boundary. Only index this fixed window, even for book-length names.
+function pairs(text: string): string[] {
+  return [text[0] + text[1], text[0] + text[2], text[1] + text[2]]
+}
+
+/** Postings refer to individual names so two aliases cannot satisfy one query together. */
+class NameIndex {
+  terms = new Map<string, IndexedTerm>()
+  buckets = new Map<string, IndexedTerm[]>()
+
+  add(name: Prepared, id: number) {
+    for (const text of new Set([...name.words, name.compact])) {
+      if (!text) continue
+      let term = this.terms.get(text)
+      if (!term) {
+        term = { text, words: [], compacts: [] }
+        this.terms.set(text, term)
+        const keys = new Set([text[0]])
+        if (text.length === 2) keys.add(text)
+        if (text.length >= 3) {
+          for (const key of pairs(text)) keys.add(key)
+        }
+        for (const key of keys) {
+          const bucket = this.buckets.get(key)
+          if (bucket) bucket.push(term)
+          else this.buckets.set(key, [term])
+        }
+      }
+      if (text === name.compact) term.compacts.push(id)
+      if (text !== name.compact || name.words.includes(text)) term.words.push(id)
+    }
+  }
+
+  find(query: Prepared): Set<number> {
+    const hits = new Set<number>()
+    if (!query.words.length) return hits
+    // As in shapeOf, a compact prefix is sufficient even across word boundaries.
+    for (const term of this.buckets.get(query.compact.slice(0, 2)) ?? []) {
+      if (!term.text.startsWith(query.compact)) continue
+      for (const id of term.compacts) hits.add(id)
+    }
+    let names: Set<number> | undefined
+    for (const word of query.words) {
+      const matching = new Set<number>()
+      const typo = word.length >= 4
+      for (const key of typo ? new Set(pairs(word)) : [word.slice(0, 2)]) {
+        for (const term of this.buckets.get(key) ?? []) {
+          if (typo ? !nearPrefix(word, term.text) : !term.text.startsWith(word)) continue
+          for (const id of term.words) {
+            if (!names || names.has(id)) matching.add(id)
+          }
+        }
+      }
+      if (!matching.size) return hits
+      names = matching
+    }
+    for (const id of names ?? []) hits.add(id)
+    return hits
+  }
+}
+
+/**
+ * Index labels and aliases once for repeated filters with the same matches as {@link matchEntry}.
+ * The returned function keeps input order and duplicates. Rebuild after changing entries or names.
+ *
+ * @example
+ * ```ts
+ * const filter = indexEntryMatches([{ label: "Toast" }, { label: "Toad" }])
+ * filter("toad").length // 2
+ * ```
+ */
+export function indexEntryMatches<E extends SearchEntry>(
+  entries: readonly E[],
+): (query: string) => E[] {
+  const items = [...entries]
+  const owners: number[] = []
+  const cyrillic = new NameIndex()
+  const latin = new NameIndex()
+  const transliterated = new NameIndex()
+  items.forEach((entry, position) => {
+    for (const text of [entry.label, ...entry.aliases ?? []]) {
+      const name = spell(prepareName(text))
+      const id = owners.push(position) - 1
+      if (name.latin) {
+        cyrillic.add(name.plain, id)
+        transliterated.add(name.latin, id)
+      } else latin.add(name.plain, id)
+    }
+  })
+  return (query) => {
+    const readings = querySpellings(query)
+    if (!readings.length) return items.slice()
+    const hits = new Set<number>()
+    for (const reading of readings) {
+      for (const id of cyrillic.find(reading.plain)) hits.add(owners[id])
+      for (const id of latin.find(reading.plain)) hits.add(owners[id])
+      // As in bestMatch, transliterate only when exactly one spelling has Cyrillic.
+      const across = reading.latin ? latin.find(reading.latin) : transliterated.find(reading.plain)
+      for (const id of across) hits.add(owners[id])
+    }
+    return [...hits].sort((a, b) => a - b).map((position) => items[position])
+  }
 }
 
 /**

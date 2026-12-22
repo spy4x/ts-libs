@@ -13,20 +13,21 @@ export const HEADER_WORDS = {
   balance: /balance|saldo|solde|остаток/,
   payee: /payee|recipient|beneficiary|counterparty|empfänger|получатель|bénéficiaire/,
   description: /description|memo|details|purpose|verwendungszweck|назначение|libellé/,
-  reference: /reference|^ref/,
+  reference: /reference|referenz|\bref(?:nr|no)?\b/,
+  amount: /amount|betrag|umsatz|montant|сумма/,
 }
 
 /**
  * Column-name words that `guessProfile` does not need, since it finds those columns by their
- * values (date, amount, debit and credit, currency, and the rest), and the small words between
- * them, as in "Datum der Buchung".
+ * values (date, debit and credit, currency, and the rest), and the small words between them, as
+ * in "Datum der Buchung".
  */
 const MORE_HEADER_WORDS = [
   // Dates.
   "date|datum|buchung|buchungstag|buchungsdatum|valuta|valutadatum|wertstellung|booking|posted|posting",
   "transaction|transactions|value|day|time|jour|opération|valeur|дата|операции|операция|проводки",
   // Amounts, debit and credit.
-  "amount|betrag|umsatz|sum|total|montant|сумма|debit|credit|soll|haben|withdrawal|withdrawals",
+  "sum|total|debit|credit|soll|haben|withdrawal|withdrawals",
   "deposit|deposits|paid|money|débit|crédit|belastung|gutschrift|дебет|кредит|приход|расход",
   "списание|зачисление|поступление|fee|fees|gebühr|frais|комиссия|original|originalbetrag",
   // Currency.

@@ -1,11 +1,12 @@
 {
   "name": "@spy4x/bank-statements",
-  "version": "1.146.0",
+  "version": "1.154.0",
   "exports": {
     ".": "./mod.ts",
     "./pdf": "./pdf.ts",
     "./pdf-worker": "./pdf-worker.ts",
     "./infer": "./infer.ts",
+    "./purchase": "./purchase.ts",
     "./app-exports": "./app-exports.ts"
   },
   "publish": {
