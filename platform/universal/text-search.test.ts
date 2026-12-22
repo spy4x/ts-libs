@@ -4,6 +4,7 @@ import { expect } from "@std/expect"
 import {
   cyrillicToLatin,
   fold,
+  indexEntryMatches,
   matchEntry,
   searchEntries,
   type SearchEntry,
@@ -21,6 +22,89 @@ const entries: SearchEntry[] = [
 function labels(query: string): string[] {
   return searchEntries(query, entries).map((match) => match.entry.label)
 }
+
+describe("indexEntryMatches", () => {
+  const items = [
+    ...entries,
+    { label: "RésuméBuilder", aliases: ["amber", "violet"] },
+    { label: "ink" },
+    { label: "йод" },
+    { label: "хъжэ" },
+    { label: "Гос Portal" },
+    { label: "аб в" },
+    { label: "go" },
+    { label: "Combobx" },
+    entries[0],
+  ]
+  const matches = indexEntryMatches(items)
+
+  it("keeps typo hits alongside exact hits in input order, including duplicates", () => {
+    expect(matches("combobx")).toEqual([entries[0], { label: "Combobx" }, entries[0]])
+  })
+
+  for (
+    const query of [
+      "",
+      "  ",
+      "!!!",
+      "[];'",
+      "combobbox",
+      "combox",
+      "xombobox",
+      "ocmbobox",
+      "cmbobox",
+      "cXombobox",
+      "combo",
+      "com",
+      "cox",
+      "go",
+      "comx",
+      "résumé",
+      "builder res",
+      "res umeb",
+      "pick date",
+      "calendar",
+      "amber violet",
+      "builder violet",
+      "ещфые",
+      "njcn",
+      "тост",
+      "gosuslugi",
+      "gos portal",
+      "гос portal",
+      "abvabv",
+      "абв абв",
+      "q",
+      "qe",
+      "ь",
+      "absent",
+      "date ".repeat(16) + "absent",
+    ]
+  ) {
+    it(`agrees with matchEntry for ${JSON.stringify(query)}`, () => {
+      expect(matches(query)).toEqual(items.filter((item) => matchEntry(query, item)))
+    })
+  }
+
+  it("never rereads labels or aliases after indexing", () => {
+    let reads = 0
+    const item = {
+      get label() {
+        reads++
+        return "alpha"
+      },
+      get aliases() {
+        reads++
+        return ["beta"]
+      },
+    }
+    const find = indexEntryMatches([item, ...entries])
+    reads = 0
+    expect(find("bet")[0]).toBe(item)
+    expect(find("absent")).toEqual([])
+    expect(reads).toBe(0)
+  })
+})
 
 describe("matchEntry", () => {
   it("matches the label exactly, ignoring case and accents", () => {
@@ -66,6 +150,34 @@ describe("matchEntry", () => {
     expect(matchEntry("GosUslugi", { label: "ГосУслуги" })?.how).toBe("translit")
     expect(matchEntry("ГосУслуги", { label: "GosUslugi" })?.how).toBe("translit")
     expect(matchEntry("tost", { label: "Тост" })?.how).toBe("translit")
+  })
+
+  it("rejects a glued Latin repetition of a Cyrillic label (#1119)", () => {
+    expect(matchEntry("gosuslugigosuslugi", { label: "Гос Услуги" })).toBeNull()
+  })
+
+  it("rejects a glued Latin prefix that repeats part of a Cyrillic label (#1119)", () => {
+    expect(matchEntry("gosuslugigosus", { label: "Гос Услуги" })).toBeNull()
+  })
+
+  it("matches a Cyrillic label's Latin spelling and its prefix across the space", () => {
+    const entry = { label: "Гос Услуги" }
+    expect(matchEntry("gosuslugi", entry)?.how).toBe("translit")
+    expect(matchEntry("gosusl", entry)?.how).toBe("translit")
+  })
+
+  it("matches the joined Latin spelling as a word in a Cyrillic label", () => {
+    const entry = { label: "Гос Услуги" }
+    expect(matchEntry("usl gosusl", entry)?.how).toBe("translit")
+  })
+
+  it("ranks a spaced Latin repeat below a genuine Cyrillic label prefix (#1119)", () => {
+    const query = "gosuslugi gosuslugi"
+    const repeat = matchEntry(query, { label: "Гос Услуги" })
+    const prefix = matchEntry(query, { label: "Гос Услуги Гос Услуги Онлайн" })
+    expect(repeat?.how).toBe("translit")
+    expect(prefix?.how).toBe("translit")
+    expect(repeat?.score).toBeLessThan(prefix!.score)
   })
 
   it("matches a Cyrillic query to its English look-alike through one typo", () => {
