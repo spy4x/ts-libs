@@ -7,6 +7,23 @@ import { type MarkdownOptions, renderMarkdown, renderMarkdownSegments } from "./
 const html = (markdown: string, options?: MarkdownOptions) => renderMarkdown(markdown, options).html
 
 describe("renderMarkdown: raw HTML", () => {
+  it("leaves empty input empty", () => {
+    expect(renderMarkdown("")).toEqual({ html: "", headings: [] })
+  })
+
+  it("shows inline and block HTML literally, including entity references", () => {
+    const tag = `<div title="'&copy;">`
+    const escaped = "&lt;div title=&quot;&#39;&amp;copy;&quot;&gt;"
+    expect(html(`See ${tag}`)).toBe(`<p>See ${escaped}</p>\n`)
+    expect(html(tag)).toBe(`<p>${escaped}</p>\n`)
+  })
+
+  it("preserves entities in text but shows them literally in code spans", () => {
+    expect(html("&copy; <code>&copy;</code> `&copy;`")).toBe(
+      "<p>&copy; &lt;code&gt;&copy;&lt;/code&gt; <code>&amp;copy;</code></p>\n",
+    )
+  })
+
   it("shows a script block as text instead of running it", () => {
     expect(html("<script>alert(1)</script>")).toBe(
       "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>\n",
@@ -40,6 +57,10 @@ describe("renderMarkdown: raw HTML", () => {
 })
 
 describe("renderMarkdown: links", () => {
+  it("encodes double quotes and escapes apostrophes in the address", () => {
+    expect(html(`[x](/a"b'c)`)).toBe(`<p><a href="/a%22b&#39;c">x</a></p>\n`)
+  })
+
   for (
     const href of [
       "javascript:alert(1)",

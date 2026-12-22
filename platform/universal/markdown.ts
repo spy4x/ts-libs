@@ -69,6 +69,7 @@
 import { Marked, Parser, TextRenderer, type Token, type Tokens } from "marked"
 import { unescape } from "@std/html/entities"
 import entityList from "@std/html/named-entity-list.json" with { type: "json" }
+import { escapeHtml } from "@spy4x/email/html"
 import { slugify } from "./text.ts"
 
 /** `unescape`'s options with the HTML spec's full named entity list. */
@@ -129,11 +130,6 @@ const HTML_ENTITIES: Record<string, string> = {
   ">": "&gt;",
   '"': "&quot;",
   "'": "&#39;",
-}
-
-/** `value` with every `&<>"'` escaped, so it shows literally in text or an attribute. */
-function escapeAll(value: string): string {
-  return value.replace(/[&<>"']/g, (char) => HTML_ENTITIES[char])
 }
 
 /**
@@ -221,7 +217,7 @@ function safeUrl(href: string, httpsOnly: boolean): SafeUrl | null {
     return null // A lone surrogate: not an address anything can follow.
   }
   return {
-    attribute: escapeAll(encoded),
+    attribute: escapeHtml(encoded),
     external: scheme === "http" || scheme === "https" || protocolRelative,
   }
 }
@@ -302,7 +298,7 @@ function safeMarked(headings: MarkdownHeading[], options: MarkdownOptions): Mark
     walkTokens: joinCjkBreaksBelow,
     renderer: {
       html({ text, block }: Tokens.HTML | Tokens.Tag) {
-        return block ? `<p>${escapeAll(text.trimEnd())}</p>\n` : escapeAll(text)
+        return block ? `<p>${escapeHtml(text.trimEnd())}</p>\n` : escapeHtml(text)
       },
       text(token: Tokens.Text | Tokens.Escape) {
         // After an inline tag such as `<code>`, `marked` flags the following text as already
@@ -347,7 +343,7 @@ function safeMarked(headings: MarkdownHeading[], options: MarkdownOptions): Mark
         const id = uniqueId(idPrefix + (slugify(text) || "section"))
         headings.push({ depth, id, text })
         const body = this.parser.parseInline(tokens)
-        return `<h${depth} id="${escapeAll(id)}">${body}</h${depth}>\n`
+        return `<h${depth} id="${escapeHtml(id)}">${body}</h${depth}>\n`
       },
     },
   })
