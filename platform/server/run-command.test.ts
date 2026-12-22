@@ -759,8 +759,13 @@ describe("nodeSpawner", () => {
 })
 
 describe("runCommand without an injected spawner", () => {
-  // Only the Deno side is tested: the Node side loads the real `node:child_process`, and
-  // `run-command.ts` has no seam to fake that loader for the default spawner.
+  if (!("Deno" in globalThis)) {
+    it("runs a real child through the default Node spawner", async () => {
+      const result = await runCommand(["node", "-p", "'node-spawn'"])
+      expect(result).toMatchObject({ success: true, code: 0, stdout: "node-spawn\n", stderr: "" })
+    })
+  }
+
   it("runs the command through Deno.Command on Deno", async () => {
     const built: { command: string; args: string[] }[] = []
     class FakeCommand {
