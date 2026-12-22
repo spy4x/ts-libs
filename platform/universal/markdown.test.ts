@@ -152,6 +152,10 @@ describe("renderMarkdown: images", () => {
     expect(html("![`&eacute;` \\&amp;](/a.png)")).toContain(`alt="&amp;eacute; &amp;amp;"`)
   })
 
+  it("escapes code inside strong image alt text without its backticks", () => {
+    expect(html('![**Use `" &copy;`**](/a.png)')).toContain('alt="Use &quot; &amp;copy;"')
+  })
+
   it("turns a data: or javascript: image into its alt text", () => {
     expect(html("![pic](data:image/svg+xml;base64,PHN2Zz4=)")).toBe("<p>pic</p>\n")
     expect(html("![pic](javascript:alert(1))")).toBe("<p>pic</p>\n")
@@ -222,6 +226,22 @@ describe("renderMarkdown: headings", () => {
     expect(headings).toEqual([
       { depth: 1, id: "getting-started", text: "Getting started" },
       { depth: 2, id: "why-deno-and-not-node", text: "Why Deno? (and not Node)" },
+    ])
+  })
+
+  it("drops backticks from code inside strong heading text and keeps code entities literal", () => {
+    const { html: out, headings } = renderMarkdown("## **Use `<foo> &copy;`**")
+    expect(headings[0].text).toBe("Use <foo> &copy;")
+    expect(out).toContain("<strong>Use <code>&lt;foo&gt; &amp;copy;</code></strong>")
+  })
+
+  it("shares the slug sequence across strong code, strong text and plain text", () => {
+    const { headings } = renderMarkdown("## **Use `foo`**\n## **Use foo**\n## Use foo\n##")
+    expect(headings.map(({ text, id }) => [text, id])).toEqual([
+      ["Use foo", "use-foo"],
+      ["Use foo", "use-foo-2"],
+      ["Use foo", "use-foo-3"],
+      ["", "section"],
     ])
   })
 
