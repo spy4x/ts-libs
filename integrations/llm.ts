@@ -135,6 +135,7 @@ import { type Type, type } from "arktype"
 import { BodyReadTimeoutError, readBoundedJson } from "@spy4x/net/bounded-body"
 import { isLoopbackHost } from "@spy4x/net/ip"
 import { TOKEN_SHAPE } from "./_json-request.ts"
+import { isRedirect } from "./_redirect.ts"
 import { describeTransportError, isRequestTimeout, releaseResponseBody } from "./retry.ts"
 
 /** Where a provider's OpenAI-compatible API lives and how it differs from OpenAI's. */
@@ -550,7 +551,7 @@ export const chatJson = async <S extends Type>(
     return fail("network-error", `request failed (${describeTransportError(cause)})`)
   }
 
-  if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+  if (isRedirect(response)) {
     await releaseResponseBody(response).catch(() => {})
     await tellGuard((guard) => guard.release?.())
     return fail("redirected", "the server answered with a redirect, which is not followed")
