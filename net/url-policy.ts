@@ -6,7 +6,7 @@
  *   1. Parse + scheme/host shape, reusing `net/url-shape`'s scheme, character
  *      and parse rules verbatim.
  *   2. Reject special-use hostnames (`localhost`, `*.localhost`, `.local`,
- *      `.invalid`) and embedded credentials.
+ *      `.internal`, `.invalid`) and embedded credentials.
  *   3. For IP literals, verify the address is globally routable. For DNS
  *      hostnames, resolve A/AAAA and reject if ANY result is non-public or
  *      the lookup fails.
@@ -429,6 +429,7 @@ export function isLocalHostname(host: string): boolean {
   if (SPECIAL_HOSTNAMES.has(lower)) return true
   if (lower.endsWith(".localhost")) return true
   if (lower.endsWith(".local")) return true
+  if (lower.endsWith(".internal")) return true
   if (lower.endsWith(".invalid")) return true
   return false
 }

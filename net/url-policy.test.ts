@@ -129,6 +129,30 @@ describe("validatePublicUrl", () => {
     )
   })
 
+  it("rejects .internal before DNS and resolves names with internal in other labels", async () => {
+    const lookups: string[] = []
+    const resolver = {
+      resolve(host: string) {
+        lookups.push(host)
+        return Promise.resolve(["93.184.216.34"])
+      },
+    }
+    for (const host of ["printer.internal", "api.Printer.InTeRnAl."]) {
+      const error = await assertRejects(
+        () => validatePublicUrl(`https://${host}/`, { resolver }),
+        UrlValidationError,
+      )
+      assertEquals(error.code, "special_use", host)
+    }
+    assertEquals(lookups, [])
+
+    const ordinary = ["internal.example.com", "notinternal.example"]
+    for (const host of ordinary) {
+      await validatePublicUrl(`https://${host}/`, { resolver })
+    }
+    assertEquals(lookups, ordinary)
+  })
+
   it("rejects a fully-qualified special-use host with a trailing dot", async () => {
     // Regression: the WHATWG parser keeps `localhost.` (only the root label is
     // dropped for real domains), so an exact-match special-use set missed it.
