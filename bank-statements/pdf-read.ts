@@ -77,11 +77,23 @@ export interface ExtractPdfLinesOptions {
   maxPages?: number
   /** Most lines in the whole document. Default {@link DEFAULT_MAX_ROWS}, 100,000. */
   maxLines?: number
+  /**
+   * Most milliseconds the read may take, from opening the file to its last page. Past it the read
+   * stops and the file is refused as `"too-large"`. A finite number from 1 to 2^31 - 1, else the
+   * read rejects with a `RangeError`. Default {@link DEFAULT_TIMEOUT_MS}, 10 seconds.
+   */
+  timeoutMs?: number
+  /**
+   * The URL of a module worker script that is, or imports, `@spy4x/bank-statements/pdf-worker`.
+   * The read runs there and stops at `timeoutMs`, CPU work included. Give it when the app is
+   * bundled; run from source, `extractPdfLines` finds the entry by itself.
+   */
+  worker?: URL
 }
 
 /** Why {@link extractPdfLines} refused a file. */
 export type PdfRefusalCode =
-  /** Over `maxBytes`, `maxCharacters`, `maxPages` or `maxLines`. */
+  /** Over `maxBytes`, `maxCharacters`, `maxPages` or `maxLines`, or slower than `timeoutMs`. */
   | "too-large"
   /** Protected by a password. */
   | "encrypted"
@@ -106,6 +118,12 @@ export const DEFAULT_MAX_PAGES = 50
  * and a tenth of the 10 MiB a file may have.
  */
 export const DEFAULT_MAX_CHARACTERS = 1_000_000
+
+/**
+ * The default `timeoutMs`: a dense 50-page statement of 260,000 characters reads in about 0.3
+ * seconds, so this leaves it over 30 times the room, and still frees a job queue within seconds.
+ */
+export const DEFAULT_TIMEOUT_MS = 10_000
 
 /** What a `"no-text-layer"` refusal says. */
 export const NO_TEXT_LAYER_MESSAGE =
@@ -157,31 +175,72 @@ export type OpenPdf = (data: Uint8Array, options: PdfLoadOptions) => Promise<Pdf
 const refuse = (code: PdfRefusalCode, message: string): Result<never, PdfRefusal> =>
   err({ code, message })
 
+/** The refusal of a file pdf.js cannot read. */
+export const refuseMalformed = (): Result<never, PdfRefusal> =>
+  refuse("malformed", "This file is not a PDF that can be read.")
+
 /**
  * The lines of every page of a PDF, opened with `open`. Size and page count are checked before
  * any page's text is read; the text read is counted as it streams in, so a page that inflates
- * past `maxCharacters` stops there.
+ * past `maxCharacters` stops there. Opening, each page and each chunk of text are raced against
+ * `timeoutMs`; past it the reader is cancelled and the document destroyed without waiting. pdf.js
+ * parses a page without yielding to a timer, so this stops a slow page only once it ends;
+ * `extractPdfLines` runs the read in a worker to stop one mid-page.
  */
 export async function readPdfLines(
   bytes: Uint8Array,
   options: ExtractPdfLinesOptions,
   open: OpenPdf,
+  deadline = performance.now() + (options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
 ): Promise<Result<PdfPage[], PdfRefusal>> {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
   const maxCharacters = Math.min(options.maxCharacters ?? DEFAULT_MAX_CHARACTERS, maxBytes)
   const maxPages = options.maxPages ?? DEFAULT_MAX_PAGES
   const maxLines = options.maxLines ?? DEFAULT_MAX_ROWS
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   if (bytes.length > maxBytes) {
     return refuse("too-large", `The file is over ${maxBytes} bytes.`)
   }
-  let document: PdfDocument
+  const remaining = deadline - performance.now()
+  if (remaining <= 0) return tooSlow(timeoutMs)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<typeof LATE>((resolve) => {
+    timer = setTimeout(() => resolve(LATE), Math.ceil(remaining))
+  })
+  /**
+   * `work`, or {@link LATE} once the deadline passes first. The clock is read too: a page that
+   * held the thread past the deadline settles before the timer can fire.
+   */
+  const inTime = async <T>(work: Promise<T>) => {
+    const settled = await Promise.race([work, late])
+    return performance.now() > deadline ? LATE : settled
+  }
+  // Always start cleanup, but never let it replace the result or hold it past the deadline.
+  const cleanUp = async (run: () => Promise<void>) => {
+    try {
+      const done = run().catch(() => {})
+      if (performance.now() < deadline) await Promise.race([done, late])
+    } catch {
+      // pdf.js may also throw synchronously.
+    }
+  }
+  let document: PdfDocument | typeof LATE
+  // pdf.js takes ownership of the buffer it is given, so it gets a copy.
+  let opening: Promise<PdfDocument>
   try {
-    // pdf.js takes ownership of the buffer it is given, so it gets a copy.
-    document = await open(bytes.slice(), PDFJS_OPTIONS)
+    opening = open(bytes.slice(), PDFJS_OPTIONS)
+    document = await inTime(opening)
   } catch (error) {
+    clearTimeout(timer)
     return (error as Error)?.name === "PasswordException"
       ? refuse("encrypted", "This PDF is protected by a password. Remove it and upload again.")
-      : refuse("malformed", "This file is not a PDF that can be read.")
+      : refuseMalformed()
+  }
+  if (document === LATE) {
+    clearTimeout(timer)
+    // A document that opens after all is freed then.
+    opening.then((late) => late.loadingTask.destroy()).catch(() => {})
+    return tooSlow(timeoutMs)
   }
   try {
     if (document.numPages > maxPages) {
@@ -195,14 +254,24 @@ export async function readPdfLines(
     let lineCount = 0
     for (let page = 1; page <= document.numPages; page++) {
       const words: (PdfWord & { y: number })[] = []
-      const reader = (await document.getPage(page)).streamTextContent().getReader()
-      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      const pdfPage = await inTime(document.getPage(page))
+      if (pdfPage === LATE) return tooSlow(timeoutMs)
+      const reader = pdfPage.streamTextContent().getReader()
+      while (true) {
+        const chunk = await inTime(reader.read())
+        if (chunk === LATE) {
+          // Not awaited: the deadline holds even when pdf.js is slow to stop. An Error reason, as
+          // pdf.js needs (see the maxCharacters cancel below).
+          reader.cancel(new Error("too slow")).catch(() => {})
+          return tooSlow(timeoutMs)
+        }
+        if (chunk.done) break
         for (const item of chunk.value.items) {
           characters += item.str?.length ?? 0
           if (characters > maxCharacters) {
             // pdf.js rejects a cancel without an Error reason, and then its `destroy` may never
             // settle, answer with a wrong code or crash its stream controller.
-            await reader.cancel(new Error("too large")).catch(() => {})
+            await cleanUp(() => reader.cancel(new Error("too large")))
             return refuse("too-large", `The PDF holds over ${maxCharacters} characters of text.`)
           }
           // A loop, not a spread: an item of a million words would overflow the call stack.
@@ -219,12 +288,19 @@ export async function readPdfLines(
     if (lineCount === 0) return refuse("no-text-layer", NO_TEXT_LAYER_MESSAGE)
     return ok(pages)
   } catch {
-    return refuse("malformed", "This file is not a PDF that can be read.")
+    return refuseMalformed()
   } finally {
-    // Freeing pdf.js' memory must not turn a result into a crash.
-    await document.loadingTask.destroy().catch(() => {})
+    await cleanUp(() => document.loadingTask.destroy())
+    clearTimeout(timer)
   }
 }
+
+/** What a read that passed its deadline settles to. */
+const LATE = Symbol("late")
+
+/** The refusal of a read that took longer than `timeoutMs`. */
+export const tooSlow = (timeoutMs: number): Result<never, PdfRefusal> =>
+  refuse("too-large", `The PDF takes too long to read: over ${timeoutMs} ms.`)
 
 /**
  * The words of one text item, each with its x. pdf.js gives no position inside an item, so a

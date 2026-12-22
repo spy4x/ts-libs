@@ -1,6 +1,6 @@
 /**
  * Writes the synthetic PDF fixtures: `statement.pdf`, `wrapped.pdf`, `scanned.pdf` and
- * `encrypted.pdf`. Every byte is built here, from made-up rows, so no real statement and no PDF
+ * `encrypted.pdf`, and {@link inflatingPdf}, which tests build in memory. Every byte is built here, from made-up rows, so no real statement and no PDF
  * tool is involved.
  *
  * ```bash
@@ -98,6 +98,33 @@ export function statementPdf(): Uint8Array {
       ["09.01.2026", "Refund Online Shop", "19.99", "2,230.29"],
     ], 700) + text(50, 40, "Page 2 of 2"),
   ]))
+}
+
+/**
+ * A PDF of `pages` pages that all draw one compressed content stream, which inflates to
+ * `mebibytes` MiB of `q Q ` (save and restore the graphics state) and holds no text. 100 MiB
+ * compresses to about 500 KB and builds in well under a second, so tests make it in memory.
+ */
+export async function inflatingPdf(mebibytes: number, pages = 1): Promise<Uint8Array> {
+  const compressor = new CompressionStream("deflate")
+  const compressed = new Response(compressor.readable).arrayBuffer()
+  const writer = compressor.writable.getWriter()
+  const mebibyte = new TextEncoder().encode("q Q ".repeat(1024 * 1024 / 4))
+  for (let index = 0; index < mebibytes; index++) await writer.write(mebibyte)
+  await writer.close()
+  // pdfFile writes Latin-1, one byte per character.
+  const content = Array.from(new Uint8Array(await compressed), (byte) => String.fromCharCode(byte))
+    .join("")
+  const kids = Array.from({ length: pages }, (_, index) => `${4 + index} 0 R`).join(" ")
+  return pdfFile([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${kids}] /Count ${pages} >>`,
+    stream(content, "/Filter /FlateDecode "),
+    ...Array.from(
+      { length: pages },
+      () => "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 3 0 R >>",
+    ),
+  ])
 }
 
 /**
