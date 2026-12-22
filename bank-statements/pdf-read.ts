@@ -191,6 +191,7 @@ export async function readPdfLines(
   bytes: Uint8Array,
   options: ExtractPdfLinesOptions,
   open: OpenPdf,
+  deadline = performance.now() + (options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
 ): Promise<Result<PdfPage[], PdfRefusal>> {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
   const maxCharacters = Math.min(options.maxCharacters ?? DEFAULT_MAX_CHARACTERS, maxBytes)
@@ -200,11 +201,12 @@ export async function readPdfLines(
   if (bytes.length > maxBytes) {
     return refuse("too-large", `The file is over ${maxBytes} bytes.`)
   }
+  const remaining = deadline - performance.now()
+  if (remaining <= 0) return tooSlow(timeoutMs)
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<typeof LATE>((resolve) => {
-    timer = setTimeout(() => resolve(LATE), timeoutMs)
+    timer = setTimeout(() => resolve(LATE), Math.ceil(remaining))
   })
-  const deadline = performance.now() + timeoutMs
   /**
    * `work`, or {@link LATE} once the deadline passes first. The clock is read too: a page that
    * held the thread past the deadline settles before the timer can fire.
@@ -213,10 +215,20 @@ export async function readPdfLines(
     const settled = await Promise.race([work, late])
     return performance.now() > deadline ? LATE : settled
   }
+  // Always start cleanup, but never let it replace the result or hold it past the deadline.
+  const cleanUp = async (run: () => Promise<void>) => {
+    try {
+      const done = run().catch(() => {})
+      if (performance.now() < deadline) await Promise.race([done, late])
+    } catch {
+      // pdf.js may also throw synchronously.
+    }
+  }
   let document: PdfDocument | typeof LATE
   // pdf.js takes ownership of the buffer it is given, so it gets a copy.
-  const opening = open(bytes.slice(), PDFJS_OPTIONS)
+  let opening: Promise<PdfDocument>
   try {
+    opening = open(bytes.slice(), PDFJS_OPTIONS)
     document = await inTime(opening)
   } catch (error) {
     clearTimeout(timer)
@@ -225,11 +237,11 @@ export async function readPdfLines(
       : refuseMalformed()
   }
   if (document === LATE) {
+    clearTimeout(timer)
     // A document that opens after all is freed then.
     opening.then((late) => late.loadingTask.destroy()).catch(() => {})
     return tooSlow(timeoutMs)
   }
-  let stopped = false
   try {
     if (document.numPages > maxPages) {
       return refuse(
@@ -243,15 +255,11 @@ export async function readPdfLines(
     for (let page = 1; page <= document.numPages; page++) {
       const words: (PdfWord & { y: number })[] = []
       const pdfPage = await inTime(document.getPage(page))
-      if (pdfPage === LATE) {
-        stopped = true
-        return tooSlow(timeoutMs)
-      }
+      if (pdfPage === LATE) return tooSlow(timeoutMs)
       const reader = pdfPage.streamTextContent().getReader()
       while (true) {
         const chunk = await inTime(reader.read())
         if (chunk === LATE) {
-          stopped = true
           // Not awaited: the deadline holds even when pdf.js is slow to stop. An Error reason, as
           // pdf.js needs (see the maxCharacters cancel below).
           reader.cancel(new Error("too slow")).catch(() => {})
@@ -263,7 +271,7 @@ export async function readPdfLines(
           if (characters > maxCharacters) {
             // pdf.js rejects a cancel without an Error reason, and then its `destroy` may never
             // settle, answer with a wrong code or crash its stream controller.
-            await reader.cancel(new Error("too large")).catch(() => {})
+            await cleanUp(() => reader.cancel(new Error("too large")))
             return refuse("too-large", `The PDF holds over ${maxCharacters} characters of text.`)
           }
           // A loop, not a spread: an item of a million words would overflow the call stack.
@@ -282,11 +290,8 @@ export async function readPdfLines(
   } catch {
     return refuseMalformed()
   } finally {
+    await cleanUp(() => document.loadingTask.destroy())
     clearTimeout(timer)
-    // Freeing pdf.js' memory must not turn a result into a crash, nor hold a late read past its
-    // deadline.
-    const freed = document.loadingTask.destroy().catch(() => {})
-    if (!stopped) await freed
   }
 }
 

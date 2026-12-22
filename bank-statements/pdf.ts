@@ -87,10 +87,11 @@ export async function extractPdfLines(
   if (typeof timeoutMs !== "number" || !(timeoutMs >= 1 && timeoutMs <= MAX_TIMEOUT_MS)) {
     throw new RangeError(`timeoutMs must be a number from 1 to ${MAX_TIMEOUT_MS}: ${timeoutMs}.`)
   }
-  const inThread = () => readPdfLines(bytes, limits, openWithUnpdf)
+  const deadline = performance.now() + timeoutMs
+  const inThread = () => readPdfLines(bytes, limits, openWithUnpdf, deadline)
   // A file over maxBytes is refused here before any worker starts or any byte is copied.
   if (bytes.length > (limits.maxBytes ?? DEFAULT_MAX_BYTES)) return await inThread()
-  const request = { bytes, options: limits, timeoutMs }
+  const request = { bytes, options: limits, timeoutMs, deadline }
   if (worker) return await readInWorker(worker, request, refuseMalformed)
   const source = sourceWorker()
   return await (source ? readInWorker(source, request, inThread) : inThread())
@@ -112,12 +113,12 @@ function sourceWorker(): URL | undefined {
  */
 function readInWorker(
   url: URL,
-  { bytes, options, timeoutMs }: Omit<ReadRequest, "deadline"> & { timeoutMs: number },
+  { bytes, options, timeoutMs, deadline }: ReadRequest & { timeoutMs: number },
   unloaded: () => Result<PdfPage[], PdfRefusal> | Promise<Result<PdfPage[], PdfRefusal>>,
 ): Promise<Result<PdfPage[], PdfRefusal>> {
   return new Promise((resolve) => {
-    // Counted from the start, so a slow load leaves the read less time, never more.
-    const deadline = Date.now() + timeoutMs
+    // Only the wall clock is shared with the worker.
+    const workerDeadline = Date.now() + (deadline - performance.now())
     let worker: Worker
     try {
       worker = new Worker(url, { type: "module" })
@@ -134,7 +135,8 @@ function readInWorker(
       worker.terminate()
       resolve(result)
     }
-    const timer = setTimeout(() => finish(tooSlow(timeoutMs)), timeoutMs)
+    const remaining = Math.ceil(deadline - performance.now())
+    const timer = setTimeout(() => finish(tooSlow(timeoutMs)), remaining)
     // Before it loaded, the worker's file is missing or broken; after, the worker crashed.
     const failed = (event: Event) => {
       event.preventDefault()
@@ -146,7 +148,7 @@ function readInWorker(
       if (event.data !== WORKER_LOADED) return finish(event.data)
       loaded = true
       try {
-        worker.postMessage({ bytes, options, deadline } satisfies ReadRequest)
+        worker.postMessage({ bytes, options, deadline: workerDeadline } satisfies ReadRequest)
       } catch {
         // An option is not data that can be copied to the worker.
         finish(refuseMalformed())

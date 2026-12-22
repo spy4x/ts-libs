@@ -95,7 +95,7 @@ function fakeOpener(
  * A fake one-page document whose text streams in as `chunks` chunks of one `text` item each,
  * pulled one at a time, that counts the chunks pulled.
  */
-function chunkedOpener(chunks: number, text: string) {
+function chunkedOpener(chunks: number, text: string, hangs?: "cancel" | "destroy") {
   const seen = { pulled: 0, cancelled: 0 }
   const open: OpenPdf = () =>
     Promise.resolve({
@@ -112,10 +112,13 @@ function chunkedOpener(chunks: number, text: string) {
               cancel(reason) {
                 if (!(reason instanceof Error)) throw new Error("cancel must have a valid reason")
                 seen.cancelled++
+                if (hangs === "cancel") return new Promise<void>(() => {})
               },
             }, { highWaterMark: 0 }),
         }),
-      loadingTask: { destroy: () => Promise.resolve() },
+      loadingTask: {
+        destroy: () => hangs === "destroy" ? new Promise<void>(() => {}) : Promise.resolve(),
+      },
     })
   return { open, seen }
 }
@@ -317,6 +320,52 @@ describe("extractPdfLines", () => {
     })
   })
 
+  for (const hangs of ["cancel", "destroy"] as const) {
+    it(`returns the read result at the deadline even if ${hangs} hangs`, async () => {
+      const time = new FakeTime()
+      try {
+        const { open } = chunkedOpener(1, "hello", hangs)
+        const options = { timeoutMs: 1000, maxCharacters: hangs === "cancel" ? 1 : 10 }
+        let settled = false
+        const reading = readPdfLines(new Uint8Array(8), options, open)
+          .finally(() => settled = true)
+        await time.tickAsync(999)
+        expect(settled).toBe(false)
+        await time.tickAsync(1)
+        await time.tickAsync(0)
+        expect(settled).toBe(true)
+        if (hangs === "destroy") expect((await reading).ok).toBe(true)
+        else {
+          expect(await reading).toEqual({
+            ok: false,
+            error: { code: "too-large", message: "The PDF holds over 1 characters of text." },
+          })
+        }
+      } finally {
+        time.restore()
+      }
+    })
+  }
+
+  it("keeps the read result when destroy throws synchronously", async () => {
+    const { open } = fakeOpener(1, [item("hello", 50, 700)])
+    const read = await readPdfLines(new Uint8Array(8), {}, async (data, options) => {
+      const document = await open(data, options)
+      document.loadingTask.destroy = () => {
+        throw new Error("cannot destroy")
+      }
+      return document
+    })
+    expect(read.ok).toBe(true)
+  })
+
+  it("refuses a PDF even when opening throws synchronously", async () => {
+    const read = await readPdfLines(new Uint8Array(8), {}, () => {
+      throw new Error("cannot open")
+    })
+    expect(read).toEqual(refusedAsMalformed)
+  })
+
   it("gives up on a PDF after 10 seconds by default", async () => {
     expect(DEFAULT_TIMEOUT_MS).toBe(10_000)
     const time = new FakeTime()
@@ -406,6 +455,42 @@ describe("extractPdfLines", () => {
       expect(!read.ok && read.error.code).toBe("too-large")
       fail()
       expect(copies).toBe(0)
+
+      // The worker fails before its timer runs. Only the unused budget is left for pdf.js.
+      const time = new FakeTime()
+      const now = performance.now
+      let elapsed = 0
+      performance.now = () => elapsed
+      definePDFJSModule(() => new Promise(() => {}))
+      try {
+        const expected = {
+          ok: false,
+          error: { code: "too-large", message: "The PDF takes too long to read: over 100 ms." },
+        }
+        const expired = extractPdfLines(statement, { timeoutMs: 100 })
+        elapsed += 100
+        fail()
+        expect(copies).toBe(0)
+        expect(await expired).toEqual(expected)
+
+        let settled = false
+        const reading = extractPdfLines(statement, { timeoutMs: 100 })
+          .finally(() => settled = true)
+        elapsed += 80
+        fail()
+        expect(copies).toBe(1)
+        await time.tickAsync(19)
+        expect(settled).toBe(false)
+        await time.tickAsync(1)
+        // Let the worker's promise adopt the result of the inline read.
+        await time.tickAsync(0)
+        expect(settled).toBe(true)
+        expect(await reading).toEqual(expected)
+      } finally {
+        definePDFJSModule(undefined as unknown as () => Promise<unknown>)
+        performance.now = now
+        time.restore()
+      }
     } finally {
       globalThis.Worker = Worker
     }
