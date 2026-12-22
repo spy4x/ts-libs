@@ -1,9 +1,9 @@
-# ts-libs 1.153.1: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.154.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.153.1 after the package>, e.g. jsr:@spy4x/net@1.153.1/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.154.0 after the package>, e.g. jsr:@spy4x/net@1.154.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -1375,6 +1375,7 @@ filterRows	function	@spy4x/platform/universal/text	Keep the rows that every word
 fold	function	@spy4x/platform/universal/text	Fold text for matching: accents removed and lower-cased.
 hasUnsafeTextCharacters	function	@spy4x/platform/universal/text	Whether text a person typed holds one of a fixed list of characters that a display name must not: control characters, which a database may refuse, and the common invisible and text-direction characters.
 hasUnstorableTextCharacters	function	@spy4x/platform/universal/text	Whether text holds a character that no database text column can store and give back unchanged: NUL (U+0000) or a lone surrogate, which is half of a surrogate pair without its other half.
+indexEntryMatches	function	@spy4x/platform/universal/text	Index labels and aliases once for repeated filters with the same matches as matchEntry.
 initials	function	@spy4x/platform/universal/text	Reduce a name to one or two initials, e.g. for an avatar's fallback face.
 levenshtein	function	@spy4x/platform/universal/text	Levenshtein edit distance between two strings, computed over code points.
 maskEmail	function	@spy4x/platform/universal/text	An email address with its local part hidden behind its first character, for showing a person which address they used without spelling it out: `jane.doe@example.com` gives `j***@example.com`.
@@ -2180,6 +2181,9 @@ OAuthKvEntry	interface	@spy4x/server/mcp-oauth/kv-store	One read from OAuthKv.ge
 @spy4x/server/mcp-oauth/memory-store	module	@spy4x/server/mcp-oauth/memory-store	The in-memory OAuthStore: for tests, and for a single process that accepts that a restart signs every client out.
 DEFAULT_MAX_PENDING	constant	@spy4x/server/mcp-oauth/memory-store	Default MemoryOAuthStoreOptions.maxPending: at most about 5 MB of pending consents.
 MemoryOAuthStore	class	@spy4x/server/mcp-oauth/memory-store	Keeps every record in a `Map`.
+@spy4x/server/mcp-oauth/postgres-store	module	@spy4x/server/mcp-oauth/postgres-store	A persistent MCP OAuth store shared by servers using the same Postgres schema.
+MCP_OAUTH_POSTGRES_SCHEMA	constant	@spy4x/server/mcp-oauth/postgres-store	Tables and indexes for PostgresOAuthStore.
+PostgresOAuthStore	class	@spy4x/server/mcp-oauth/postgres-store	Stores OAuth records as JSON text so a client's JSON transforms cannot rename their fields.
 @spy4x/server/outbox	module	@spy4x/server/outbox	`@spy4x/server/outbox` — transactional outbox drain: claim, publish, retry.
 DrainResult	interface	@spy4x/server/outbox	What one `drainOnce` did.
 EnsureScheduledOptions	interface	@spy4x/server/outbox	Options of ensureScheduledOutboxEvent.
