@@ -402,7 +402,7 @@
  * file to list or revoke grants while the app runs. The store does not close the handle.
  *
  * For Postgres, run `MCP_OAUTH_POSTGRES_SCHEMA` once, then pass a postgres.js pool to
- * `new PostgresOAuthStore({ sql })`. Both exports come from `@spy4x/server/mcp-oauth/postgres-store`.
+ * `new PostgresOAuthStore({ sql })`. Import both from `@spy4x/server/mcp-oauth/postgres-store`.
  * As with Deno KV, rate-limit `/authorize` to bound pending consents.
  *
  * ## What it does not do
