@@ -89,6 +89,9 @@ its URL; a `worker` that cannot load refuses every file as `"malformed"`, so a m
 const lines = await extractPdfLines(upload, { worker: new URL("./pdf-worker.js", import.meta.url) })
 ```
 
+In Deno, grant read access to that file with `--allow-read=dist/pdf-worker.js`. Without access,
+the named worker cannot load and even a valid statement is refused as `"malformed"`.
+
 Without a worker, and on Node, which has no `Worker`, the read runs in the calling thread: a
 page crafted to be slow holds the thread and the CPU until pdf.js finishes it (12 to 25 seconds
 for the 100 MiB test file), and only then is the file refused as `"too-large"`. pdf.js loads with
