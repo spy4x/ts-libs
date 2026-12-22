@@ -68,6 +68,34 @@ describe("matchEntry", () => {
     expect(matchEntry("tost", { label: "Тост" })?.how).toBe("translit")
   })
 
+  it("rejects a glued Latin repetition of a Cyrillic label (#1119)", () => {
+    expect(matchEntry("gosuslugigosuslugi", { label: "Гос Услуги" })).toBeNull()
+  })
+
+  it("rejects a glued Latin prefix that repeats part of a Cyrillic label (#1119)", () => {
+    expect(matchEntry("gosuslugigosus", { label: "Гос Услуги" })).toBeNull()
+  })
+
+  it("matches a Cyrillic label's Latin spelling and its prefix across the space", () => {
+    const entry = { label: "Гос Услуги" }
+    expect(matchEntry("gosuslugi", entry)?.how).toBe("translit")
+    expect(matchEntry("gosusl", entry)?.how).toBe("translit")
+  })
+
+  it("matches the joined Latin spelling as a word in a Cyrillic label", () => {
+    const entry = { label: "Гос Услуги" }
+    expect(matchEntry("usl gosusl", entry)?.how).toBe("translit")
+  })
+
+  it("ranks a spaced Latin repeat below a genuine Cyrillic label prefix (#1119)", () => {
+    const query = "gosuslugi gosuslugi"
+    const repeat = matchEntry(query, { label: "Гос Услуги" })
+    const prefix = matchEntry(query, { label: "Гос Услуги Гос Услуги Онлайн" })
+    expect(repeat?.how).toBe("translit")
+    expect(prefix?.how).toBe("translit")
+    expect(repeat?.score).toBeLessThan(prefix!.score)
+  })
+
   it("matches a Cyrillic query to its English look-alike through one typo", () => {
     expect(matchEntry("тост", { label: "Toast" })?.how).toBe("typo")
   })
