@@ -6,6 +6,8 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+## 1.154.0
+
 ### Upgrade
 
 - To use `PostgresOAuthStore`, run `MCP_OAUTH_POSTGRES_SCHEMA` from
