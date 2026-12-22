@@ -1,3 +1,5 @@
+/// <reference lib="deno.unstable" />
+
 // A package that imports itself by its own name (`@spy4x/server/sign-in` inside `server/`)
 // resolves locally through the workspace, so `deno task publish:dry` passes. JSR resolves the
 // same specifier against the registry, where the version being published does not exist yet,
@@ -52,10 +54,29 @@ function selfImportLines(source: string, name: string): number[] {
     `(?:(?:from|import)\\s*["']|import\\s*\\(\\s*["'\`])${name}["'\`/]`,
     "g",
   )
-  const text = source.replace(
-    /^[ \t]*\/\*[\s\S]*?\*\//gm,
-    (comment) => comment.replace(/[^\n]/g, " "),
-  )
+  let text = source
+  if (source.includes("/*") && source.includes(name)) {
+    // Let the TypeScript parser distinguish comments from delimiters in strings and regexes.
+    Deno.lint.runPlugin(
+      {
+        name: "self-import",
+        rules: {
+          comments: {
+            create({ sourceCode }) {
+              for (const { type, range: [start, end] } of sourceCode.getAllComments()) {
+                if (type !== "Block") continue
+                const blank = source.slice(start, end).replace(/[^\n]/g, " ")
+                text = text.slice(0, start) + blank + text.slice(end)
+              }
+              return {}
+            },
+          },
+        },
+      },
+      "source.ts",
+      source,
+    )
+  }
   return [...text.matchAll(ownName)].map((match) => text.slice(0, match.index).split("\n").length)
 }
 
@@ -84,6 +105,37 @@ Deno.test("a real import by the package's own name is a self-import, after a JSD
     `)`,
   ].join("\n")
   assertEquals(selfImportLines(source, "@spy4x/server"), [2, 3, 4])
+})
+
+Deno.test("inline JSDoc ignores example imports and keeps real imports on their lines", () => {
+  const source = [
+    `import "@spy4x/server"; /**`,
+    ` * import { serve } from "@spy4x/server/serve"`,
+    ` * const kv = await import("@spy4x/server/kv")`,
+    ` */ import "@spy4x/server/serve"`,
+    `import("@spy4x/server/kv")`,
+  ].join("\n")
+  assertEquals(selfImportLines(source, "@spy4x/server"), [1, 4, 5])
+})
+
+Deno.test("comment markers in literals and line comments cannot hide real imports", () => {
+  for (
+    const prefix of [
+      `const s = '/*'`,
+      `const s = "\\"/*"`,
+      "const s = `/*`",
+      "const pattern = /[/*]/",
+      "// Don't start a block here: /*",
+    ]
+  ) {
+    const source = `${prefix}\nimport "@spy4x/server" /* end */`
+    assertEquals(selfImportLines(source, "@spy4x/server"), [2], prefix)
+  }
+})
+
+Deno.test("empty and comment-free sources keep their import lines", () => {
+  assertEquals(selfImportLines("", "@spy4x/server"), [])
+  assertEquals(selfImportLines('\nimport("@spy4x/server")', "@spy4x/server"), [2])
 })
 
 Deno.test("no published file imports its own package by name", async () => {
