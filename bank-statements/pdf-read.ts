@@ -409,6 +409,20 @@ export function parsePdfStatement(
     cells[wrapColumn] = `${cells[wrapColumn] ?? ""} ${line.text}`.trim()
     return true
   }
+  /** A dated balance fills the entire description, even when the bank also prints fees. */
+  const readDatedBalance = (line: PdfLine, cells: string[]) => {
+    if (profile.description === undefined) return false
+    const memo = cells[profile.description]
+    if (!memo || (memo !== layout.openingBalanceLabel && memo !== layout.closingBalanceLabel)) {
+      return false
+    }
+    // A pattern may capture the date as free text. Columns have already checked it.
+    if ("pattern" in layout && !accepts("date", cells[profile.date.column] ?? "")) return false
+    if (memo === layout.openingBalanceLabel) opening ??= line
+    else closing = line
+    wrap = null
+    return true
+  }
   let budget = MAX_PATTERN_FILE_WORDS
   for (const { lines } of pages) {
     // A page break ends a description.
@@ -427,6 +441,7 @@ export function parsePdfStatement(
       if ("columns" in layout) {
         const cells = columnCells(line.words, layout)
         if (accepts("date", cells[profile.date.column] ?? "")) {
+          if (readDatedBalance(line, cells)) continue
           candidates.push({ line, cells })
           wrap = wrapColumn === undefined ? null : layout.columns[wrapColumn] ?? null
         } else if (!joinWrapped(line)) wrap = null
@@ -439,6 +454,7 @@ export function parsePdfStatement(
       budget -= line.words.length
       const overBudget = budget < 0
       const match = overBudget ? null : patternCells(line.words, layout.pattern, accepts)
+      if (match && readDatedBalance(line, match.cells)) continue
       const why = overBudget
         ? `is past the file's ${MAX_PATTERN_FILE_WORDS}-word pattern budget`
         : "does not match the pattern"
@@ -470,10 +486,7 @@ export function parsePdfStatement(
   return statement
 }
 
-/**
- * Whether `line` states a balance under `label`: the label's words start the line. A row starts
- * with its date, so one whose memo holds the label, such as `"Opening balance fee"`, stays a row.
- */
+/** Whether the label's words start the line, before looking for a dated row. */
 function statesBalance(line: PdfLine, label: string): boolean {
   return `${line.text} `.startsWith(`${label} `)
 }

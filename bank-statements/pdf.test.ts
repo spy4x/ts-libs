@@ -666,7 +666,12 @@ describe("parsePdfStatement", () => {
     // 100 rows of 500 words are the 50,000-word budget; a long heading before them must not count.
     const row = handPage(["02.01.2026", ...Array(497).fill("word"), "-5.00", "95.00"])
     const heading = handPage(Array(500).fill("Heading"))
-    const parsed = parsePdfStatement([heading, ...Array(101).fill(row)], byPattern)
+    const closing = handPage(["31.12.2025", "Closing", "balance", "0.00", "95.00"])
+    const parsed = parsePdfStatement([heading, ...Array(100).fill(row), closing], {
+      ...byPattern,
+      pdf: { ...byPattern.pdf!, closingBalanceLabel: "Closing balance" },
+    })
+    expect(parsed.closingBalance).toBeUndefined()
     expect(parsed.rows).toHaveLength(100)
     expect(parsed.rowErrors).toHaveLength(1)
     expect(parsed.rowErrors[0].reason).toMatch(/ is past the file's 50000-word pattern budget$/)
@@ -792,6 +797,72 @@ describe("parsePdfStatement wrapped descriptions and stated balances", () => {
     expect(parsePdfStatement(hand, profile).rows.map((row) => row.memo)).toEqual(["Coffee Shop"])
   })
 
+  const dated = (n: number, label: string) =>
+    line(n, 1, [
+      word("31.12.2025", 50),
+      word(label, 130),
+      word("balance", 180),
+      word(n === 1 ? "1,000.00" : `${n}.00`, 360),
+    ])
+  const simplePattern = withSettings({
+    ...noBalanceColumn,
+    pdf: { pattern: [{ type: "date" }, { type: "text" }, { type: "amount" }] },
+  })
+
+  it("reads dated balances from exact descriptions and ends wrapping", () => {
+    const page = {
+      page: 1,
+      lines: [
+        dated(1, "Opening"),
+        dated(2, "Opening"),
+        dated(3, "Transfer"),
+        dated(4, "Closing"),
+        line(5, 1, [word("continued", 130)]),
+        dated(6, "Closing"),
+      ],
+    }
+    for (const profile of [noBalanceColumn, simplePattern]) {
+      const statement = parsePdfStatement([page], profile)
+      expect(statement.openingBalance).toEqual({ amount: 100000, line: 1 })
+      expect(statement.closingBalance).toEqual({ amount: 600, line: 6 })
+      expect(statement.rows.map((row) => row.memo)).toEqual(["Transfer balance"])
+      expect(statement.rowErrors).toEqual([])
+    }
+  })
+
+  it("keeps dated balances as rows without a label or description column", () => {
+    const page = { page: 1, lines: [dated(1, "Opening")] }
+    const { description: _, ...withoutDescription } = noBalanceColumn
+    const profiles = [
+      { ...noBalanceColumn, pdf: byColumns.pdf },
+      withSettings({ ...withoutDescription, pdf: byColumns.pdf }, {
+        openingBalanceLabel: "Opening balance",
+      }),
+    ]
+    for (const profile of profiles) {
+      const statement = parsePdfStatement([page], profile)
+      expect(statement.rows).toMatchObject([{ amount: 100000 }])
+      expect(statement.openingBalance).toBeUndefined()
+    }
+  })
+
+  it("requires a matched pattern and a valid date for dated balances", () => {
+    const page = { page: 1, lines: [dated(1, "Opening")] }
+    expect(parsePdfStatement([page], wrappedPattern).rowErrors[0].reason)
+      .toMatch(/does not match the pattern$/)
+    const invalid = handPage(["31.02.2025", "Opening", "balance", "1,000.00"])
+    const textDate = withSettings({
+      ...noBalanceColumn,
+      pdf: { pattern: [{ type: "text" }, { type: "text" }, { type: "amount" }] },
+    })
+    expect(parsePdfStatement([invalid], textDate).rowErrors[0].reason).toMatch(/^date /)
+    expect(parsePdfStatement([invalid], simplePattern)).toEqual({
+      format: "pdf",
+      rows: [],
+      rowErrors: [],
+    })
+  })
+
   it("reads the first opening balance line and the last closing one", () => {
     const hand: PdfPage[] = [{
       page: 1,
@@ -839,6 +910,7 @@ describe("parsePdfStatement wrapped descriptions and stated balances", () => {
       ],
     }]
     const statement = parsePdfStatement(hand, wrappedColumns)
+    expect(parsePdfStatement(hand, wrappedPattern)).toEqual(statement)
     expect(statement.rows.map(({ line, memo }) => [line, memo])).toEqual([
       [2, "Opening balance fee"],
       [3, "Closing balance fee"],

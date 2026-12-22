@@ -72,10 +72,10 @@ export interface PdfLayoutOptions {
    */
   wrappedDescriptions?: boolean
   /**
-   * The words of the line that states the balance before the first row: `"Opening balance"`. The
-   * first line they start is the statement's `openingBalance`, read from the amount in its last
-   * words, and is never a row. A row starts with its date, so one whose memo holds the words stays
-   * a row. A line whose amount does not read becomes a row error.
+   * The words that state the balance before the first row, such as `"Opening balance"`. They
+   * must start the line or fill the entire description cell of a dated row. A longer memo such
+   * as `"Opening balance fee"` stays a transaction. Balance lines are excluded from the rows.
+   * The last words of the first such line give the opening amount or, if unreadable, a row error.
    */
   openingBalanceLabel?: string
   /** Like `openingBalanceLabel`, for the balance after the last row; the last line counts. */
