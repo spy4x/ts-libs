@@ -17,6 +17,8 @@ import { type OpenPdf, type PdfDocument, readPdfLines } from "./pdf-read.ts"
 import { definePDFJSModule } from "unpdf"
 
 const FIXTURES = new URL("./fixtures/", import.meta.url)
+// The deadline includes worker startup and Deno's first type check of each worker entry.
+const FIXTURE_TIMEOUT_MS = 60_000
 const bytes = (name: string) => Deno.readFile(new URL(name, FIXTURES))
 
 /** The pages of `name`, failing the test when the fixture is refused. */
@@ -27,7 +29,7 @@ async function pages(name: string, change?: [string, string]): Promise<PdfPage[]
     if (!source.includes(change[0])) throw new Error(`${name} has no ${change[0]}`)
     data = new TextEncoder().encode(source.replace(change[0], change[1]))
   }
-  const read = await extractPdfLines(data)
+  const read = await extractPdfLines(data, { timeoutMs: FIXTURE_TIMEOUT_MS })
   if (!read.ok) throw new Error(`${name} was refused: ${read.error.message}`)
   return read.value
 }
@@ -500,9 +502,16 @@ describe("extractPdfLines", () => {
   // there names the app's bundle, not `pdf.ts`.
   it("reads in the worker module the caller names", async () => {
     const statement = await bytes("statement.pdf")
-    const named = await extractPdfLines(statement, { worker: new URL("app-worker.ts", FIXTURES) })
-    expect(named.ok && named.value.length).toBe(2)
-    const missing = await extractPdfLines(statement, { worker: new URL("none.ts", FIXTURES) })
+    const named = await extractPdfLines(statement, {
+      worker: new URL("app-worker.ts", FIXTURES),
+      timeoutMs: FIXTURE_TIMEOUT_MS,
+    })
+    if (!named.ok) throw new Error(`app-worker.ts refused statement.pdf: ${named.error.message}`)
+    expect(named.value).toHaveLength(2)
+    const missing = await extractPdfLines(statement, {
+      worker: new URL("none.ts", FIXTURES),
+      timeoutMs: FIXTURE_TIMEOUT_MS,
+    })
     expect(missing).toEqual(refusedAsMalformed)
   })
 
