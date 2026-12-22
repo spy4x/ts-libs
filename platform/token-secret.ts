@@ -1,6 +1,4 @@
-// The secret rule every token primitive shares. Internal: `platform/deno.json` does not export this
-// file, so `assertUsableSecret` is not public API. `tokens.ts` and `signed-payload.ts` both call it,
-// which is why it lives outside either of them.
+// Shared by tokens.ts and signed-payload.ts, exported through @spy4x/platform/tokens.
 
 import { MIN_SECRET_LENGTH, TokenError, TokenErrorCode } from "./tokens.ts"
 

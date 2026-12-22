@@ -1,9 +1,9 @@
-# ts-libs 1.154.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.155.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.154.0 after the package>, e.g. jsr:@spy4x/net@1.154.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.155.0 after the package>, e.g. jsr:@spy4x/net@1.155.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -74,6 +74,7 @@ profilePrompt	function	@spy4x/bank-statements/infer	The prompt that asks a model
 @spy4x/bank-statements/pdf	module	@spy4x/bank-statements/pdf	Bank statements from PDF: the text layer read with each word's position, grouped into lines, and turned into statement rows by a profile's `pdf` layout.
 DEFAULT_MAX_CHARACTERS	constant	@spy4x/bank-statements/pdf	The default `maxCharacters`: over three times the text of 50 dense pages of 6,000 characters, and a tenth of the 10 MiB a file may have.
 DEFAULT_MAX_PAGES	constant	@spy4x/bank-statements/pdf	The default `maxPages`.
+DEFAULT_TIMEOUT_MS	constant	@spy4x/bank-statements/pdf	The default `timeoutMs`: a dense 50-page statement of 260,000 characters reads in about 0.3 seconds, so this leaves it over 30 times the room, and still frees a job queue within seconds.
 NO_TEXT_LAYER_MESSAGE	constant	@spy4x/bank-statements/pdf	What a `"no-text-layer"` refusal says.
 PdfLine	interface	@spy4x/bank-statements/pdf	The words of one PDF line, left to right.
 PdfPage	interface	@spy4x/bank-statements/pdf	One page's lines, top to bottom.
@@ -82,6 +83,7 @@ PdfRefusalCode	type	@spy4x/bank-statements/pdf	Why extractPdfLines refused a fil
 PdfWord	interface	@spy4x/bank-statements/pdf	A word on a PDF line.
 extractPdfLines	function	@spy4x/bank-statements/pdf	The lines of every page of a PDF, top to bottom, each line's words left to right with their x.
 parsePdfStatement	function	@spy4x/bank-statements/pdf	Read the lines of a PDF statement with a profile that has a `pdf` layout.
+@spy4x/bank-statements/pdf-worker	module	@spy4x/bank-statements/pdf-worker	The worker entry for `extractPdfLines`: a module worker started on this file, or on a bundle of it, reads each PDF it is sent and stops at the read's deadline, CPU work included.
 @spy4x/bank-statements/purchase	module	@spy4x/bank-statements/purchase	Read a purchase (merchant, total, currency, date, items) from the text of an order, receipt or billing page with a language model, into a draft expense in the currency's smallest unit.
 PURCHASE_MAX_CHARS	constant	@spy4x/bank-statements/purchase	How many characters of the page text the model sees by default.
 ProposePurchase	type	@spy4x/bank-statements/purchase	The language model, as a port: resolves to the parsed JSON of the reply, or `null` when there is none.
