@@ -1,5 +1,6 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
+import { withProperties } from "../../infra/testing/+lib.ts"
 
 import {
   automaticLocale,
@@ -164,6 +165,21 @@ describe("createTranslator", () => {
       translator("IT-ch").t("notes.count", { count: 2 })
     })
     expect(made).toEqual({ plural: ["it-CH"], number: ["it-CH"] })
+  })
+
+  it("reuses both formatters with the original locale when canonicalization throws", () => {
+    const locale = "EN-nz"
+    const made = countIntl(() => {
+      withProperties(Intl, {
+        getCanonicalLocales() {
+          throw new RangeError("Cannot canonicalize locale")
+        },
+      }, () => {
+        expect(translator(locale).t("notes.count", { count: 1 })).toBe("1 note")
+        expect(translator(locale).t("notes.count", { count: 2 })).toBe("2 notes")
+      })
+    })
+    expect(made).toEqual({ plural: [locale], number: [locale] })
   })
 
   it("forgets the oldest locale once many locales have been used", () => {
