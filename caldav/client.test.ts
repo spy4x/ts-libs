@@ -1138,6 +1138,33 @@ describe("a caller's signal", () => {
     assertEquals(failure(await pending).code, CalDavErrorCode.Timeout)
   })
 
+  for (
+    const [condition, elapsed, wallTime] of [
+      ["the timer fires before the deadline", 1_000, 999],
+      ["the deadline arrives before the timer fires", 999, 1_000],
+    ] as const
+  ) {
+    it(`returns Timeout when the caller aborts as ${condition}`, async () => {
+      using time = new FakeTime()
+      const fakeDate = globalThis.Date
+      const caller = new AbortController()
+      const { client } = setup(() => new Promise<Response>(() => {}), { timeoutMs: 1_000 })
+      const now = time.now + wallTime
+      const pending = client.getObject(TASK, { signal: caller.signal })
+      try {
+        globalThis.Date = new Proxy(fakeDate, {
+          get: (target, key) => key === "now" ? () => now : Reflect.get(target, key),
+        })
+        // Tick synchronously so the caller aborts before the call can settle.
+        time.tick(elapsed)
+        caller.abort(new Error("the user left"))
+        assertEquals(failure(await pending).code, CalDavErrorCode.Timeout)
+      } finally {
+        globalThis.Date = fakeDate
+      }
+    })
+  }
+
   it("rejects every method with the reason of an already aborted signal, sending nothing", async () => {
     const { client, seen } = setup(() => new Response("", { status: 200 }))
     const reason = new Error("already gone")
