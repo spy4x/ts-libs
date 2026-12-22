@@ -125,9 +125,11 @@ function readInWorker(
       return resolve(unloaded())
     }
     let loaded = false
+    let finished = false
     const finish = (
       result: Result<PdfPage[], PdfRefusal> | Promise<Result<PdfPage[], PdfRefusal>>,
     ) => {
+      finished = true
       clearTimeout(timer)
       worker.terminate()
       resolve(result)
@@ -136,9 +138,11 @@ function readInWorker(
     // Before it loaded, the worker's file is missing or broken; after, the worker crashed.
     const failed = (event: Event) => {
       event.preventDefault()
+      if (finished) return
       finish(loaded ? refuseMalformed() : unloaded())
     }
     worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
+      if (finished) return
       if (event.data !== WORKER_LOADED) return finish(event.data)
       loaded = true
       try {

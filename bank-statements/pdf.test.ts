@@ -351,7 +351,9 @@ describe("extractPdfLines", () => {
       return (user + system) / 1000
     }
     const start = cpuMs()
+    const startedAt = performance.now()
     const read = await extractPdfLines(file, { timeoutMs: 500 })
+    expect(performance.now() - startedAt).toBeLessThanOrEqual(1500)
     expect(read).toEqual({
       ok: false,
       error: { code: "too-large", message: "The PDF takes too long to read: over 500 ms." },
@@ -363,6 +365,50 @@ describe("extractPdfLines", () => {
     const before = cpuMs()
     await sleep(1000)
     expect(cpuMs() - before).toBeLessThan(250)
+  })
+
+  it("retries inline only for startup failures before timeout", async () => {
+    const statement = await bytes("statement.pdf")
+    const { Worker } = globalThis
+    let failure = "constructor"
+    let fail!: () => void
+    class BrokenWorker {
+      onmessage?: (event: MessageEvent) => void
+      onerror?: (event: Event) => void
+      constructor() {
+        if (failure === "constructor") throw new Error("Worker unavailable")
+        fail = () => this.onerror?.(new Event("error"))
+        if (failure === "load") queueMicrotask(fail)
+        if (failure === "read") {
+          queueMicrotask(() => this.onmessage?.(new MessageEvent("message", { data: "loaded" })))
+        }
+      }
+      postMessage() {
+        queueMicrotask(fail)
+      }
+      terminate() {}
+    }
+    Reflect.set(globalThis, "Worker", BrokenWorker)
+    try {
+      expect((await extractPdfLines(statement)).ok).toBe(true)
+      failure = "load"
+      expect((await extractPdfLines(statement)).ok).toBe(true)
+      failure = "read"
+      expect(await extractPdfLines(statement)).toEqual(refusedAsMalformed)
+      failure = "timeout"
+      // An inline read copies the file for pdf.js before it starts parsing.
+      let copies = 0
+      statement.slice = () => {
+        copies++
+        return new Uint8Array()
+      }
+      const read = await extractPdfLines(statement, { timeoutMs: 10 })
+      expect(!read.ok && read.error.code).toBe("too-large")
+      fail()
+      expect(copies).toBe(0)
+    } finally {
+      globalThis.Worker = Worker
+    }
   })
 
   // A bundled app passes the URL of its own bundle of the worker entry, since `import.meta.url`
