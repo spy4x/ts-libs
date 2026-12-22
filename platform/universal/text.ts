@@ -470,7 +470,10 @@ export function hasUnsafeTextCharacters(value: string, options?: UnsafeTextOptio
 }
 
 const ALL_UNSAFE_IN_SINGLE_LINE_TEXT = new RegExp(UNSAFE_IN_SINGLE_LINE_TEXT.source, "gu")
-/** A lone surrogate, matched without the `u` flag: Bun's engine misses some under `\p{Cs}`. */
+/**
+ * Match lone surrogates without the `u` flag. With `\p{Cs}`, Bun 1.3.6 missed some next to
+ * characters in U+F800–U+FFFF. Bun 1.4.4 matched the two cases checked.
+ */
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
 
 /**
@@ -526,7 +529,8 @@ export function removeUnsafeTextCharacters(value: string): string {
  * ```
  */
 export function hasUnstorableTextCharacters(value: string): boolean {
-  // `isWellFormed`, not `\p{Cs}` in a pattern: Bun's engine misses some lone surrogates there.
+  // Use `isWellFormed` because Bun 1.3.6 missed some lone surrogates with `\p{Cs}`.
+  // Bun 1.4.4 matched the two cases checked next to characters in U+F800–U+FFFF.
   return value.includes("\u0000") || !value.isWellFormed()
 }
 
