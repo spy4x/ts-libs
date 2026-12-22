@@ -1,7 +1,6 @@
 // Configuration-secret check shared by the sign-in set. Internal: not exported from `mod.ts`.
 //
-// `platform/tokens.ts` has the same rule in `assertUsableSecret`, but does not export it. Only its
-// floor, `MIN_SECRET_LENGTH`, is shared, so both modules reject the same secrets.
+// This mirrors the platform's assertUsableSecret and shares its MIN_SECRET_LENGTH floor.
 
 import { MIN_SECRET_LENGTH } from "@spy4x/platform/tokens"
 
