@@ -42,6 +42,13 @@ describe("PostgresOAuthStore", () => {
 
   describeOAuthStoreContract("Postgres", (clock) => new PostgresOAuthStore({ sql, clock }))
 
+  it("rejects a transaction that could roll back the password attempt count", async () => {
+    await sql.begin((tx) => {
+      // @ts-expect-error A JavaScript caller can pass the transaction despite the pool type.
+      expect(() => new PostgresOAuthStore({ sql: tx })).toThrow(/needs a pool/)
+    })
+  })
+
   it("leaves no grant or tokens after revocation races saves on another store", async () => {
     const clock = manualClock()
     const a = new PostgresOAuthStore({ sql, clock })
