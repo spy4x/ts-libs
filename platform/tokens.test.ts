@@ -7,6 +7,7 @@
 
 import { assert, assertEquals, assertFalse, assertRejects, assertThrows } from "@std/assert"
 import {
+  assertUsableSecret,
   constantTimeEquals,
   constantTimeEqualsText,
   DEFAULT_TOKEN_BYTES,
@@ -16,7 +17,7 @@ import {
   newOpaqueToken,
   randomBase64Url,
   sha256Hex,
-  type TokenError,
+  TokenError,
   TokenErrorCode,
   ULID_LENGTH,
   verifyOpaqueToken,
@@ -250,6 +251,24 @@ Deno.test("sha256Hex — matches the published digest of a known ASCII input", a
     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
   )
   assertEquals((await sha256Hex("abc")).length, 64)
+})
+
+Deno.test("assertUsableSecret — rejects missing, non-string, blank or non-ASCII input", () => {
+  for (const secret of [undefined, 42, "   ", `${SECRET}\x1fx`, `${SECRET}é`]) {
+    const error = assertThrows(() => assertUsableSecret(secret as string), TokenError)
+    assertEquals(error.code, TokenErrorCode.InvalidSecret)
+    assertEquals(error.message, "secret must be a non-empty string")
+  }
+})
+
+Deno.test("assertUsableSecret — rejects 31 characters even with padding", () => {
+  const error = assertThrows(() => assertUsableSecret(` ${"x".repeat(31)} `), TokenError)
+  assertEquals(error.code, TokenErrorCode.InvalidSecret)
+  assertEquals(error.message, "secret must be at least 32 characters")
+})
+
+Deno.test("assertUsableSecret — accepts 32 printable ASCII characters after trimming", () => {
+  assertUsableSecret(`\t${"x".repeat(30)} ~\n`)
 })
 
 Deno.test("newOpaqueToken — raw is base64url and hash is 64 lower-case hex characters", async () => {
