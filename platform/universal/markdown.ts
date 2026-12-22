@@ -66,7 +66,7 @@
  * @module
  */
 
-import { Marked, TextRenderer, type Token, type Tokens } from "marked"
+import { Marked, Parser, TextRenderer, type Token, type Tokens } from "marked"
 import { unescape } from "@std/html/entities"
 import entityList from "@std/html/named-entity-list.json" with { type: "json" }
 import { slugify } from "./text.ts"
@@ -173,6 +173,12 @@ function decodeText(value: string): string {
  * `` `&eacute;` `` and `\&eacute;` read `&eacute;`, never `é`.
  */
 class PlainTextRenderer extends TextRenderer {
+  readonly #parser = new Parser()
+
+  override strong({ tokens }: Tokens.Strong): string {
+    // The default renderer returns the source between the markers, including code backticks.
+    return this.#parser.parseInline(tokens, this)
+  }
   override codespan({ text }: Tokens.Codespan): string {
     return text.replaceAll("&", "&amp;")
   }
