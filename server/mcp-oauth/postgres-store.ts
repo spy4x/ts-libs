@@ -46,6 +46,7 @@ export class PostgresOAuthStore implements OAuthStore {
   readonly #sql: Sql
   readonly #clock: Clock
 
+  /** Uses the caller's pool and rejects transaction handles. */
   constructor({ sql, clock = systemClock }: PostgresOAuthStoreOptions) {
     if (typeof sql.reserve !== "function") throw new TypeError("PostgresOAuthStore needs a pool")
     this.#sql = sql
