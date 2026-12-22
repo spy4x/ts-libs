@@ -115,6 +115,36 @@ describe("checkCatalogs", () => {
     expect(problems[0].message).toContain("has no lock line")
   })
 
+  it("reports a lock line for a key the English dropped", async () => {
+    const { "notes.empty": _, ...newEnglish } = en
+    const { "notes.empty": __, ...de } = languages.de
+    const locks = await stampLocks(en, { de: languages.de })
+    expect(await checkCatalogs({ source: newEnglish, languages: { de }, locks })).toEqual([{
+      kind: "orphan",
+      language: "de",
+      key: "notes.empty",
+      message: `de "notes.empty" has a lock line, but the English catalog no longer has the key. ` +
+        "Run `deno task i18n:stamp` to drop the line.",
+    }])
+  })
+
+  it("reports a dropped key the catalog still has only as extra", async () => {
+    const { "notes.empty": _, ...newEnglish } = en
+    const problems = await checkGerman(languages.de, newEnglish, en)
+    expect(problems.map((problem) => [problem.kind, problem.key])).toEqual([
+      ["extra", "notes.empty"],
+    ])
+  })
+
+  it("reads blank lines, lines without a tab and CRLF endings in a lock", async () => {
+    const lock = (await stampLocks(en, { de: languages.de })).de
+    const messy = `\n${lock.replaceAll("\n", "\r\n")}no-tab-here\r\n`
+    expect(
+      await checkCatalogs({ source: en, languages: { de: languages.de }, locks: { de: messy } }),
+    )
+      .toEqual([])
+  })
+
   it("reports placeholders that differ from the English", async () => {
     const problems = await checkGerman({
       ...languages.de,
@@ -124,6 +154,93 @@ describe("checkCatalogs", () => {
       "placeholder",
       `de "notes.count" has placeholders n, the English has count. ` +
       "Translate it in the de catalog, then run `deno task i18n:stamp`.",
+    ]])
+  })
+
+  it("reports a placeholder dropped from one plural form", async () => {
+    const ru = {
+      ...languages.ru,
+      "notes.count": {
+        one: "{count} заметка",
+        few: "несколько заметок",
+        many: "{count} заметок",
+        other: "{count} заметки",
+      },
+    }
+    const problems = await checkCatalogs({
+      source: en,
+      languages: { ru },
+      locks: await stampLocks(en, { ru }),
+    })
+    expect(problems.map((problem) => [problem.kind, problem.message])).toEqual([[
+      "placeholder",
+      `ru "notes.count" has placeholders none in its few form, the English other form has count. ` +
+      "Translate it in the ru catalog, then run `deno task i18n:stamp`.",
+    ]])
+  })
+
+  it("requires the placeholder in a one form that covers more numbers than 1", async () => {
+    const ru = {
+      ...languages.ru,
+      "notes.count": {
+        one: "одна заметка",
+        few: "{count} заметки",
+        many: "{count} заметок",
+        other: "{count} заметки",
+      },
+    }
+    const problems = await checkCatalogs({
+      source: en,
+      languages: { ru },
+      locks: await stampLocks(en, { ru }),
+    })
+    expect(problems.map((problem) => problem.message)).toEqual([
+      `ru "notes.count" has placeholders none in its one form, the English other form has count. ` +
+      "Translate it in the ru catalog, then run `deno task i18n:stamp`.",
+    ])
+  })
+
+  it("lets a form that covers exactly one number leave out a placeholder", async () => {
+    const ar = {
+      ...languages.ar,
+      "notes.count": {
+        zero: "لا ملاحظات",
+        one: "ملاحظة واحدة",
+        two: "ملاحظتان",
+        few: "{count} ملاحظات",
+        many: "{count} ملاحظة",
+        other: "{count} ملاحظة",
+      },
+    }
+    const de = { ...languages.de, "notes.count": { one: "Eine Notiz", other: "{count} Notizen" } }
+    expect(
+      await checkCatalogs({
+        source: en,
+        languages: { ar, de },
+        locks: await stampLocks(en, { ar, de }),
+      }),
+    ).toEqual([])
+  })
+
+  it("reports a tag dropped from one plural form", async () => {
+    const source = { "notes.link": { one: "<a>{count} note</a>", other: "<a>{count} notes</a>" } }
+    const ru = {
+      "notes.link": {
+        one: "<a>{count} заметка</a>",
+        few: "{count} заметки",
+        many: "<a>{count} заметок</a>",
+        other: "<a>{count} заметки</a>",
+      },
+    }
+    const problems = await checkCatalogs({
+      source,
+      languages: { ru },
+      locks: await stampLocks(source, { ru }),
+    })
+    expect(problems.map((problem) => [problem.kind, problem.message])).toEqual([[
+      "tag",
+      `ru "notes.link" has tags none in its few form, the English other form has a. ` +
+      "Translate it in the ru catalog, then run `deno task i18n:stamp`.",
     ]])
   })
 

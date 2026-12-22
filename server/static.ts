@@ -1,56 +1,40 @@
 /**
- * Static-file serving for a single root directory.
+ * Static-file serving: a whole root directory for request paths, or one file the caller chose.
  *
- * Two things make this safe enough to expose:
+ * Exports {@link serveStatic}, {@link serveFile}, {@link resolveStaticPath},
+ * {@link isPathInsideRoot}, {@link contentTypeFor}, {@link KNOWN_EXTENSIONS}, the filesystems
+ * {@link denoStaticFs}, {@link nodeStaticFs} and {@link runtimeStaticFs}, and the types of their
+ * options and results.
  *
- * 1. **Path traversal is refused before any filesystem call.** A request path is
- *    percent-decoded **once**, split on `/`, and every segment is checked, so
- *    `..`, a backslash, an absolute path, a NUL byte and any segment that is not
- *    a plain name are rejected. Double-encoding resolves to the control-character
- *    check or to a name that does not exist, never to an escaped path.
- * 2. **Symlink escape is refused at read time.** The adapter compares the
- *    realpath of the resolved file against the realpath of the root, so a symlink
- *    inside the root that points outside it is not served. Only the realpath can
- *    tell — the path string is already inside the root.
+ * **`serveStatic`** serves a request path from a root directory. The path is percent-decoded
+ * **once**, then every segment is checked: `..`, a backslash, an absolute path, a NUL byte and an
+ * encoded separator are all refused **before any filesystem call**. The adapter then compares the
+ * realpath of the resolved file against the realpath of the root, because only the realpath can
+ * reveal a symlink that points outside. A path ending in `/` serves that directory's `index.html`.
+ * An SPA fallback is one flag, not a list of route paths: with `spaFallback`, a missing path, or
+ * one refused for an encoded separator such as `/tasks/a%2Fb`, gets `<root>/index.html`. Every
+ * other refused path gets no response, with or without the flag: a traversal, a backslash, a
+ * control character, a malformed escape such as `%zz`, and an empty segment such as `/docs//`.
+ * `serveStatic` always answers `200` with the whole file: a `Range` or conditional header is
+ * served the same as a plain `GET`.
  *
- An SPA fallback is a single flag (`spaFallback`) or the caller's own catch-all
- * route, not a list of page paths.
+ * **`serveFile`** serves one file at a path the caller built, with no root and no path checks. It
+ * answers `Range` and `If-Range` with `206` or `416`, and `If-None-Match` and `If-Modified-Since`
+ * with `304`, which video playback and resumable downloads need.
  *
- * A file is opened, not read whole. `StaticFs.open` returns the file's size and a
- * `ReadableStream` of its bytes, so memory use stays flat for a request whatever
- * the file's size — a directory of large videos costs the same per-request memory
- * as a directory of icons. For a `GET`, the handle is released the first time one
- * of three things happens to the response body: it is read to the end, the client
- * cancels it, or a read fails. **A `GET` response whose body is never read and
- * never cancelled still holds the handle until garbage collection** — this is
- * exactly what a framework does to a `HEAD` response it discards unread, which is
- * why `HEAD` is handled separately: pass `method: "HEAD"` and the handle is closed
- * before `serveStatic` returns, without `serveStatic` ever wrapping or reading the
- * stream. (`denoStaticFs.open` still builds that stream eagerly as `file.readable`
- * — it exists, `serveStatic` just never touches it for `HEAD`.)
- *
- * `serveStatic`, `resolveStaticPath`, `isPathInsideRoot`, `contentTypeFor`, `denoStaticFs`.
- *
- * The request path is percent-decoded **once**, then every segment is checked: `..`, a backslash, an
- * absolute path, a NUL byte and an encoded separator are all refused **before any filesystem call**. The
- * adapter then compares the realpath of the resolved file against the realpath of the root, because only
- * the realpath can reveal a symlink that points outside. A path ending in `/` serves that directory's
- * `index.html`. An SPA fallback is one flag, not a list of route paths: with `spaFallback`, a missing
- * path, or one refused for an encoded separator such as `/tasks/a%2Fb`, gets `<root>/index.html`. Every
- * other refused path gets no response, with or without the flag: a traversal, a backslash, a control
- * character, a malformed escape such as `%zz`, and an empty segment such as `/docs//`.
- *
- * A file is streamed, not read whole: `StaticFs.open` returns the file's size and a `ReadableStream`, so
- * serving a large file costs the same per-request memory as serving a small one. `Content-Length` comes
- * from that size, never from a buffer. For a `GET`, the handle is released the first time the body is
- * fully read, is cancelled by the client, or fails on a read — but a `GET` response whose body is never
- * read and never cancelled still holds the handle until garbage collection, which is exactly what a
- * framework does to a `HEAD` response it builds fresh and discards unread. Pass `method: "HEAD"` and the
- * response carries the same headers with no body, closed before `serveStatic` returns. Range and
- * conditional requests are not implemented; a request for either is served the same as a plain `GET`.
+ * Both stream a file instead of reading it whole: `StaticFs.open` returns the file's size and a
+ * `ReadableStream`, so serving a large file costs the same per-request memory as serving a small
+ * one. `Content-Length` comes from that size, never from a buffer. For a `GET`, the handle is
+ * released the first time the body is fully read, is cancelled by the client, or fails on a read —
+ * but a `GET` response whose body is never read and never cancelled still holds the handle until
+ * garbage collection, which is exactly what a framework does to a `HEAD` response it builds fresh
+ * and discards unread. A `HEAD` request (`method: "HEAD"` for `serveStatic`) gets the same headers
+ * with no body, the handle closed before the function returns.
  *
  * @module
  */
+
+import { parseRange } from "./http/range.ts"
 
 /** Result of resolving a request path against the static root. */
 export type StaticPathResolution =
@@ -113,7 +97,9 @@ export function contentTypeFor(path: string): string {
   const lastSlash = path.lastIndexOf("/")
   if (lastDot <= lastSlash + 1) return "application/octet-stream"
   const extension = path.slice(lastDot + 1).toLowerCase()
-  return MIME_TYPES[extension] ?? "application/octet-stream"
+  // `Object.hasOwn`: a plain object lookup would return `Object.prototype` members for
+  // `file.constructor` or `file.__proto__` and put a non-string value into the header.
+  return Object.hasOwn(MIME_TYPES, extension) ? MIME_TYPES[extension] : `application/octet-stream`
 }
 
 /** True when every path segment is a plain name. */
@@ -167,9 +153,14 @@ export function resolveStaticPath(requestPath: string, root: string): StaticPath
   }
 
   const segments = withoutLeadingSlash.split("/")
-  for (const segment of segments) {
+  for (const [index, segment] of segments.entries()) {
     if (segment === "..") return { ok: false, reason: "parent_segment" }
     if (!isSafeSegment(segment)) return { ok: false, reason: "not_a_file_path" }
+    // A hidden name (`.env`, `.git`) is not meant to be published. Only the root's own
+    // `.well-known` folder (RFC 8615: ACME challenges, `security.txt`, app links) is served.
+    if (segment.startsWith(".") && !(index === 0 && segment === ".well-known")) {
+      return { ok: false, reason: "not_a_file_path" }
+    }
   }
 
   const normalizedRoot = root.endsWith("/") ? root.slice(0, -1) : root
@@ -283,6 +274,11 @@ const SPA_REASONS: ReadonlySet<StaticRejection> = new Set(["empty_path", "encode
 
 /**
  * Serve one request path from the static root.
+ *
+ * A path with any segment that starts with a dot (`/.env`, `/.git/config`,
+ * `/a/.hidden`) is refused like a traversal, with or without `spaFallback`.
+ * The one exception is the root's own `.well-known/` folder, so
+ * `/.well-known/security.txt` is served; a dotfile inside it is not.
  *
  * A path that ends in `/` serves that directory's `index.html`. The file name is
  * appended before {@link resolveStaticPath} checks the path, so every traversal
@@ -578,34 +574,6 @@ export interface ServeFileOptions {
   cacheControl?: string
 }
 
-/** A byte range of a file, both ends included. */
-interface ByteRange {
-  start: number
-  end: number
-}
-
-/**
- * The one range a `Range` header asks for: a {@link ByteRange}, `"unsatisfiable"` for a range
- * that starts past the end (answered `416`), or `undefined` for a header to ignore — absent,
- * malformed, not in bytes, or asking for several ranges, which is answered with the whole file.
- */
-function parseRange(header: string | null, size: number): ByteRange | "unsatisfiable" | undefined {
-  const match = header?.trim().match(/^bytes=(\d*)-(\d*)$/)
-  if (!match) return undefined
-  const [, first, last] = match
-  if (first === "" && last === "") return undefined
-  if (first === "") {
-    const suffix = Number(last)
-    if (suffix === 0 || size === 0) return "unsatisfiable"
-    return { start: Math.max(0, size - suffix), end: size - 1 }
-  }
-  const start = Number(first)
-  const end = last === "" ? Infinity : Number(last)
-  if (end < start) return undefined
-  if (start >= size) return "unsatisfiable"
-  return { start, end: Math.min(end, size - 1) }
-}
-
 /** Whether `If-None-Match` lists `etag`, compared weakly as RFC 9110 says for this header. */
 function noneMatchHits(header: string, etag: string): boolean {
   const bare = (tag: string) => tag.trim().replace(/^W\//, "")
@@ -680,7 +648,9 @@ function windowStream(
  *   `Accept-Ranges: bytes`. A `HEAD` request gets the same headers and no body.
  *
  * `path` is used as given: no root, no traversal or symlink check. Pass only a path the caller
- * built itself, or use {@link serveStatic} for a request path.
+ * built itself, or use {@link serveStatic} for a request path. Never put a request value into
+ * `path`: `/video/..%2Fapp.env` reaches a route parameter as `../app.env` and would serve that
+ * file.
  *
  * @returns The response, or `undefined` when `path` is missing or not a regular file, for the
  * caller's own `404`.
@@ -691,8 +661,13 @@ function windowStream(
  * import { serveFile } from "@spy4x/server/static"
  *
  * const app = new Hono()
- * app.get("/video/:file", async (c) =>
- *   await serveFile(c.req.raw, `./video/${c.req.param("file")}`) ?? c.notFound())
+ * // The app owns the paths; the request only picks one of them by name.
+ * const videos = new Map([["intro", "./video/intro.mp4"], ["demo", "./video/demo.mp4"]])
+ * app.get("/video/:name", async (c) => {
+ *   const path = videos.get(c.req.param("name"))
+ *   if (!path) return c.notFound()
+ *   return await serveFile(c.req.raw, path) ?? c.notFound()
+ * })
  * ```
  */
 export async function serveFile(

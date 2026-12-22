@@ -18,9 +18,13 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/server/http/cors`](http/cors.ts): CORS origin allow-listing for browser-facing APIs.
 - [`@spy4x/server/http/bearer-auth`](http/bearer-auth.ts): Bearer token verification.
 - [`@spy4x/server/http/same-origin`](http/same-origin.ts): Cross-site request forgery guard for cookie-authenticated APIs.
+- [`@spy4x/server/http/range`](http/range.ts): The `Range` request header, for a partial answer
+  such as a video a browser seeks in.
 - [`@spy4x/server/http/security-headers`](http/security-headers.ts): Security headers for a same-origin single-page app.
 - [`@spy4x/server/http/health`](http/health.ts): A health endpoint over named checks.
 - [`@spy4x/server/http/trusted-proxy`](http/trusted-proxy.ts): Trust the forwarded-client headers only from the proxies in front of the app.
+- [`@spy4x/server/http/turnstile`](http/turnstile.ts): Cloudflare Turnstile token check for forms
+  that a bot could abuse, such as one that sends mail.
 - [`@spy4x/server/export`](export.ts): Versioned data-export envelopes and download responses.
 - [`@spy4x/server/static`](static.ts): Static-file serving for a single root directory.
 - [`@spy4x/server/healthcheck`](healthcheck.ts): Loopback healthcheck for containers with no shell and no HTTP client.
@@ -37,6 +41,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/server/sign-in`](sign-in/mod.ts): The building blocks a sign-in method stands on.
 - [`@spy4x/server/sign-in/password-hash`](sign-in/password-hash.ts): Prints the hash of a password, as `createPasswordHasher` makes it, for an app's config (such as the `ownerPassword.hash` of `@spy4x/server/mcp-oauth`).
 - [`@spy4x/server/webauthn`](webauthn/mod.ts): Passkeys (WebAuthn level 3) for a relying party.
+- [`@spy4x/server/webauthn/testing`](webauthn/testing.ts): A software authenticator for passkey
+  tests, with real Web Crypto keys and the bytes a browser sends.
 - [`@spy4x/server/config`](config/index.ts): Environment to typed config, over an injected `EnvReader`.
 - [`@spy4x/server/config/env`](config/env.ts): Reading environment values without touching the process environment at import time.
 - [`@spy4x/server/request-log`](request-log/log.ts): Request-logging middleware for Hono.
@@ -58,6 +64,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/server/crypto`](crypto.ts): AES-256-GCM at-rest encryption for secrets (OAuth tokens, provider API keys).
 - [`@spy4x/server/user-secrets`](user-secrets.ts): BYOK (bring-your-own-key) secret store.
 - [`@spy4x/server/quota`](quota.ts): Usage quota metering — a countable budget per principal over a long window, decremented by units of business work (one analysis, one export, one document).
+- [`@spy4x/server/quota/postgres`](quota-postgres.ts): The Postgres `QuotaStore`: the meter's
+  counters in one table, one statement per call.
 - [`@spy4x/server/db`](db/index.ts): The Postgres and SQLite layers, plus the migration runner they share.
 - [`@spy4x/server/db/migrate`](db/migrate.ts): The migration runner both adapters share.
 - [`@spy4x/server/db/postgres`](db/postgres.ts): Postgres pool tuning.

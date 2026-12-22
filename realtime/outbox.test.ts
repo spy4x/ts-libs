@@ -56,6 +56,7 @@ const REFUSALS = ["VERSION_CONFLICT", "NOTE_NOT_FOUND", "ROLE_INSUFFICIENT"]
 
 function classify(error: unknown): SendFailure {
   if (!(error instanceof RealtimeRequestError)) return { kind: "unreachable" }
+  if (error.code === "internal") return { kind: "unreachable", serverError: true }
   const code = (error.details as { code?: string } | undefined)?.code
   return CODES[code ?? ""] ?? { kind: "rejected", message: error.message }
 }
@@ -529,6 +530,33 @@ describe("outbox merging edits of one entity", () => {
     expect(outbox.entries()).toEqual([])
   })
 
+  it("gives an edit merged into an unconfirmed create every payload it was sent with", async () => {
+    const { outbox, sent, state } = harness()
+    state.server = () => {
+      throw new ConnectionLostError("closed after the send")
+    }
+    await outbox.submit({ kind: "create", entityId: "n", payload: text("First") })
+    state.server = () => undefined
+    await outbox.submit({ kind: "update", entityId: "n", payload: text("Edited"), version: 1 })
+
+    const last = sent[sent.length - 1].command
+    expect([last.kind, last.payload.title]).toEqual(["update", "Edited"])
+    expect(last.ownCreates).toEqual([text("First")])
+  })
+
+  it("names no own create on an edit of an entity the server confirmed", async () => {
+    const { outbox, sent, state } = harness()
+    state.server = () => {
+      throw new ConnectionLostError("closed after the send")
+    }
+    await outbox.submit({ kind: "update", entityId: "n", payload: text("Edit"), version: 3 })
+    state.server = () => undefined
+    await outbox.submit({ kind: "update", entityId: "n", payload: text("Again"), version: 3 })
+
+    expect(sent[1].command.kind).toBe("update")
+    expect("ownCreates" in sent[1].command).toBe(false)
+  })
+
   it("names no own create on a delete of an entity the server confirmed", async () => {
     const { outbox, sent, state } = harness()
     state.server = () => {
@@ -621,6 +649,74 @@ describe("outbox when the server answers", () => {
       expect(outbox.entries()).toEqual([])
     })
   }
+})
+
+describe("outbox when the server answers internal to one write", () => {
+  const internal = () => new RealtimeRequestError("internal", "boom")
+
+  /** A server that answers `internal` to entity "a" while `failA` holds, and succeeds otherwise. */
+  function poisoned() {
+    const h = harness()
+    const control = { failA: true, lost: false }
+    h.state.server = (call) => {
+      if (control.lost) throw new ConnectionLostError("the socket is not open")
+      if (control.failA && call.command.entityId === "a") throw internal()
+      return item("n", 2)
+    }
+    return { ...h, control }
+  }
+
+  const sentIds = (sent: Sent[]) => sent.map((s) => s.command.entityId)
+
+  it("keeps the write pending and stops after one and two internal answers", async () => {
+    const { outbox, sent } = poisoned()
+    await outbox.submit({ kind: "create", entityId: "a", payload: text("A") })
+    await outbox.submit({ kind: "create", entityId: "b", payload: text("B") })
+    expect(sentIds(sent)).toEqual(["a", "a"])
+    expect(outbox.entries().map((e) => e.status)).toEqual(["pending", "pending"])
+  })
+
+  it("files a rejected conflict at the third internal answer, then sends on", async () => {
+    const { outbox, sent } = poisoned()
+    await outbox.submit({ kind: "create", entityId: "a", payload: text("A") })
+    await outbox.submit({ kind: "create", entityId: "b", payload: text("B") })
+    await outbox.flush()
+    expect(sentIds(sent)).toEqual(["a", "a", "a", "b"])
+    expect(outbox.entries().map((e) => [e.entityId, e.status, e.conflict?.reason])).toEqual([
+      ["a", "conflict", "rejected"],
+    ])
+    expect(outbox.entries()[0].conflict?.message).toBe("boom")
+  })
+
+  it("counts only internal answers: lost connections neither reset nor add", async () => {
+    const { outbox, sent, control } = poisoned()
+    await outbox.submit({ kind: "create", entityId: "a", payload: text("A") })
+    await outbox.submit({ kind: "create", entityId: "b", payload: text("B") })
+    control.lost = true
+    for (let i = 0; i < 5; i++) await outbox.flush()
+    control.lost = false
+    await outbox.flush()
+    expect(outbox.entries().map((e) => e.status)).toEqual(["conflict"])
+    expect(sentIds(sent).at(-1)).toBe("b")
+  })
+
+  it("starts counting again for an edit made after an attempted send", async () => {
+    const { outbox } = poisoned()
+    await outbox.submit({ kind: "update", entityId: "a", payload: text("A"), version: 3 })
+    await outbox.flush()
+    await outbox.submit({ kind: "update", entityId: "a", payload: text("A2"), version: 3 })
+    await outbox.flush()
+    expect(outbox.entries().map((e) => e.status)).toEqual(["pending"])
+  })
+
+  it("sends the write once the server recovers after two internal answers", async () => {
+    const { outbox, control } = poisoned()
+    await outbox.submit({ kind: "create", entityId: "a", payload: text("A") })
+    await outbox.flush()
+    control.failA = false
+    await outbox.flush()
+    expect(outbox.entries()).toEqual([])
+  })
 })
 
 describe("outbox when a change made online joins a write queued offline", () => {
@@ -1628,6 +1724,21 @@ describe("outbox withdraw", () => {
     expect(h.outbox.entries()).toEqual([])
   })
 
+  it("answers dropped to a waiting submit of a lone delete when it is withdrawn", async () => {
+    const h = harness()
+    h.offline()
+    const deleted = h.outbox.submit({
+      kind: "delete",
+      entityId: "n",
+      payload: text("T"),
+      version: 3,
+    })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+    expect(await deleted).toEqual({ kind: "dropped" })
+    expect(h.outbox.entries()).toEqual([])
+  })
+
   it("answers queued to an edit's submit still waiting when the edit merged into a create is withdrawn", async () => {
     const h = harness()
     h.offline()
@@ -1698,6 +1809,83 @@ describe("outbox withdraw", () => {
       expect(h.sent.some((s, i) => i > 0 && s.command.kind === "delete")).toBe(false)
     })
   }
+
+  it("sends an edited lost create as a create again when its delete is withdrawn", async () => {
+    const { h } = await lostSend("create")
+    await h.outbox.submit({ kind: "update", entityId: "n", payload: text("Edit"), version: 1 })
+    await h.outbox.submit({ kind: "delete", entityId: "n", payload: text("Edit"), version: 1 })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+
+    const [restored] = await h.store.readOutbox()
+    expect([restored.kind, restored.ownCreate]).toEqual(["update", true])
+    h.state.online = true
+    h.state.server = ({ command }) => {
+      if (command.kind === "update") throw refused("NOTE_NOT_FOUND")
+      return item("n", 1, "Edit")
+    }
+    await h.outbox.flush()
+
+    const last = h.sent[h.sent.length - 1].command
+    expect([last.kind, last.payload.title]).toEqual(["create", "Edit"])
+    expect(await h.store.readOutbox()).toEqual([])
+  })
+
+  const unmarked = {
+    key: "k-old",
+    kind: "update" as const,
+    payload: text("Old"),
+    baseVersion: 1,
+    attempted: false,
+  }
+  const stored = {
+    key: "k",
+    entityId: "n",
+    payload: text("Now"),
+    baseVersion: 1,
+    attempted: false,
+    status: "pending" as const,
+    queuedAt: "",
+  }
+
+  it("keeps an update unmarked when a snapshot from before ownCreate is withdrawn", async () => {
+    const h = harness()
+    await h.store.putEntry({ ...stored, kind: "delete", before: unmarked })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+
+    const [restored] = await h.store.readOutbox()
+    expect([restored.kind, restored.key, restored.ownCreate]).toEqual([
+      "update",
+      "k-old",
+      undefined,
+    ])
+  })
+
+  it("keeps ownCreate on an update when a snapshot from before it is withdrawn", async () => {
+    const h = harness()
+    await h.store.putEntry({ ...stored, kind: "update", ownCreate: true, before: unmarked })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+
+    const [restored] = await h.store.readOutbox()
+    expect([restored.kind, restored.ownCreate]).toEqual(["update", true])
+  })
+
+  it("clears ownCreate when a snapshot that records no mark is withdrawn", async () => {
+    const h = harness()
+    await h.store.putEntry({
+      ...stored,
+      kind: "update",
+      ownCreate: true,
+      before: { ...unmarked, ownCreate: undefined },
+    })
+
+    expect(await h.outbox.withdraw("n")).toBe(true)
+
+    const [restored] = await h.store.readOutbox()
+    expect(restored.ownCreate).toBeUndefined()
+  })
 
   it("takes back one change per withdraw, so edit, edit, delete and two withdraws send the first edit", async () => {
     const h = harness()
@@ -1798,6 +1986,20 @@ describe("outbox withdraw", () => {
     expect("ownCreates" in last).toBe(false)
   })
 
+  it("names no payload on an edit when the create fell out of the last 20 steps", async () => {
+    const { h } = await lostSend("create")
+    for (let i = 0; i < 25; i++) {
+      await h.outbox.submit({ kind: "update", entityId: "n", payload: text(`E${i}`), version: 1 })
+    }
+    h.state.online = true
+    h.state.server = () => undefined
+    await h.outbox.submit({ kind: "update", entityId: "n", payload: text("E25"), version: 1 })
+
+    const last = h.sent[h.sent.length - 1].command
+    expect([last.kind, last.payload.title]).toEqual(["update", "E25"])
+    expect("ownCreates" in last).toBe(false)
+  })
+
   it("answers false for a conflict that waits for a person", async () => {
     const h = harness()
     h.offline()
@@ -1838,6 +2040,42 @@ describe("outbox with two overlapping submits for one entity", () => {
     const [a, b] = await Promise.all(edits(h))
     expect(a).toEqual({ kind: "conflict", reason: "version" })
     expect(b).toEqual({ kind: "conflict", reason: "version" })
+  })
+
+  it("answers conflict to a waiting submit when theirs is used before it returns", async () => {
+    const h = harness()
+    h.offline()
+    for (const id of ["n", "m", "k"]) {
+      await h.outbox.submit({ kind: "update", entityId: id, payload: text(id), version: 1 })
+    }
+    h.state.online = true
+    h.state.current = item("n", 5, "Theirs")
+    const order: string[] = []
+    let chose: Promise<void> | undefined
+    h.state.server = ({ command }) => {
+      if (command.entityId === "n") throw refused("VERSION_CONFLICT")
+      // The conflict is on screen while the queue still sends: the person uses theirs now.
+      if (command.entityId === "m") {
+        const conflict = h.outbox.entries().find((e) => e.entityId === "n")!
+        chose = h.outbox.useTheirs(conflict).then(() => void order.push("theirs used"))
+      }
+      return item(command.entityId, 2)
+    }
+
+    const mine = await h.outbox.submit({
+      kind: "update",
+      entityId: "n",
+      payload: text("Mine"),
+      version: 1,
+    })
+    order.push("n answered")
+    await chose
+
+    expect(order).toEqual(["theirs used", "n answered"])
+    expect(mine).toEqual({ kind: "conflict", reason: "version" })
+    expect(h.sent.map((s) => s.command.entityId)).toEqual(["n", "m", "k"])
+    expect(h.outbox.entries()).toEqual([])
+    expect(h.cache.items.get("n")?.title).toBe("Theirs")
   })
 
   it("answers queued to the caller whose send was lost and sent to the one whose retry landed", async () => {
@@ -2466,6 +2704,80 @@ describe("outbox tabs told of each other's changes", () => {
     await a.submit(edit("Offline in A"))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect([a.entries().length, b.entries().length]).toEqual([1, 0])
+  })
+
+  /** One offline tab over its own store, with the given channel and `send`. */
+  function soloTab(
+    channel: OutboxChannel,
+    send = (): Promise<Item | undefined> => Promise.resolve(undefined),
+    canSend = () => false,
+  ) {
+    return createOutbox<Text, Item>({
+      store: createMemoryOutboxStore(),
+      lock: createPromiseLock(),
+      canSend,
+      classify,
+      send,
+      fetchServer: () => Promise.resolve(null),
+      channel,
+    })
+  }
+
+  it("throws InvalidStateError from a fake channel posted to after close", () => {
+    const [channel] = channelPair()
+    channel.close()
+    let error: unknown
+    try {
+      channel.postMessage("changed")
+    } catch (thrown) {
+      error = thrown
+    }
+    expect(error).toBeInstanceOf(DOMException)
+    expect((error as DOMException).name).toBe("InvalidStateError")
+    expect(channel.posted).toBe(0)
+  })
+
+  it("tells subscribers a send finished after the channel closed", async () => {
+    const [channel] = channelPair()
+    let online = false
+    let started!: () => void
+    const sending = new Promise<void>((resolve) => (started = resolve))
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    const outbox = soloTab(channel, async () => {
+      started()
+      await answered
+      return item("n", 2)
+    }, () => online)
+    await outbox.submit(edit("Offline"))
+    online = true
+    const heard: number[] = []
+    outbox.subscribe((entries) => heard.push(entries.length))
+    const flushed = outbox.flush()
+    await sending
+    channel.close()
+    answer()
+    await flushed
+    expect(heard.at(-1)).toBe(0)
+    expect(outbox.entries()).toEqual([])
+  })
+
+  it("queues a write made after the channel closed", async () => {
+    const [channel] = channelPair()
+    channel.close()
+    const outbox = soloTab(channel)
+    await outbox.submit(edit("After sign-out"))
+    expect(outbox.entries().map((e) => e.payload.title)).toEqual(["After sign-out"])
+  })
+
+  it("rejects a write whose channel post fails for another reason", async () => {
+    const outbox = soloTab({
+      postMessage: () => {
+        throw new DOMException("cannot clone", "DataCloneError")
+      },
+      addEventListener: () => {},
+    })
+    await expect(outbox.submit(edit("Offline"))).rejects.toThrow("cannot clone")
   })
 
   it("takes a real BroadcastChannel as its channel", () => {

@@ -8,23 +8,9 @@
  * the connection succeeds and `1` otherwise. The probe writes nothing: a web
  * server never echoes a raw TCP byte, it answers HTTP or nothing.
  *
- * A port that accepts connections says nothing about whether the service behind
- * it works: an API that lost its database still listens. Given a `path`, the
- * probe sends a real HTTP `GET` to that loopback path instead and is healthy
- * only when the answer has the expected status (default `200`), so a health
- * route that checks the database turns the container unhealthy when the
- * database goes away.
- *
  * It is a `server/` subpath, not a package of its own: a loopback probe of an
  * HTTP server is a server concern.
  *
- * The probe is separate from the process wrapper ({@link runHealthcheck}) so the
- * decision logic is unit-testable without a socket: `deno test` runs with
- * `--allow-read --allow-env` only, so the connector, the fetcher **and** the timer
- * are injected and neither a real socket nor a real deadline is exercised by a
- * unit test.
- *
-
  * `probeLoopback`, `healthcheckExitCode`, `runHealthcheck`, `resolveHealthcheckPort`, `denoConnector`,
  * `LOOPBACK_HOSTS`, `DEFAULT_TIMEOUT_MS`, `DEFAULT_PORT`.
  *
@@ -60,8 +46,9 @@
  * (`0x1f90`, `1e3`, `+8080` are refused rather than parsed), the same rule this package applies to
  * `content-length`.
  *
- * The probe is separated from the exit so the decision is a return value a test can assert with
- * `--allow-read --allow-env` and no socket.
+ * The probe is separate from the process wrapper ({@link runHealthcheck}), so the decision is a
+ * return value a test can assert with `--allow-read --allow-env` and no socket: the connector,
+ * the fetcher and the timer are injected.
  *
  * @module
  */
@@ -87,7 +74,12 @@ export interface ProbeFetcher {
   fetch: (url: string, init: RequestInit) => Promise<Response>
 }
 
-/** Timer used for deadlines. Injected so a test never waits on the wall clock. */
+/**
+ * Timer used for deadlines. Injected so a test never waits on the wall clock.
+ *
+ * Not an alias of `TimerPort` from `@spy4x/platform/universal/time` because its members are named
+ * `setTimer`/`clearTimer`, not `set`/`clear`; 2.0 (#1215) replaces it with `TimerPort`.
+ */
 export interface ProbeTimer {
   /** Calls `handler` once after `ms` milliseconds and returns a handle for `clearTimer`. */
   setTimer: (handler: () => void, ms: number) => ReturnType<typeof setTimeout>

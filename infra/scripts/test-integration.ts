@@ -24,6 +24,13 @@ const BASE_ARGS = [
   `--ignore=.volumes`,
 ]
 
+/**
+ * Node's `process`, which Deno provides as a global. It is read from `globalThis` rather than
+ * imported from `node:process`: that import brings Node's global types into the type check every
+ * file shares, and `setTimeout` elsewhere then returns a Node `Timeout` instead of a number.
+ */
+const process = (globalThis as unknown as { process: { umask(mask: number): number } }).process
+
 const TIER_GLOB = `**/*.integration.test.ts`
 
 /** `deno test` flags whose value may follow as a separate argument. */
@@ -59,6 +66,9 @@ async function serviceEnv(): Promise<Record<string, string>> {
 }
 
 if (import.meta.main) {
+  // The tests create files and folders without a `mode` as controls that a `mode` changes the bits,
+  // so the child needs the usual umask: under `077` a default file is owner-only already (#1407).
+  process.umask(0o022)
   const command = new Deno.Command(`deno`, {
     args: integrationTestArgs(Deno.args),
     env: await serviceEnv(),

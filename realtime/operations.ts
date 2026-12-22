@@ -177,8 +177,9 @@
  * is not one of the socket's codes, and for an error `authenticate` throws: the message and details
  * stay on the server.
  *
- * The handler has no timer of its own: a call lasts as long as the operation, or until the caller
- * goes away (`signal`). It does no rate limiting either; put the app's limiter in front.
+ * A call lasts as long as the operation, until the caller goes away (`signal`), or, when
+ * `handlerTimeoutMs` is set, until that timeout aborts `signal` and answers `timeout`. The handler
+ * does no rate limiting; put the app's limiter in front.
  *
  * ## Checking a payload
  *

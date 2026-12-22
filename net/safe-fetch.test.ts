@@ -7,6 +7,7 @@ import {
   safeFetch,
   SafeFetchMethod,
 } from "./safe-fetch.ts"
+import { withProperties } from "@integration-testing"
 import { fakeFetch } from "./_fake-fetcher.test.ts"
 import { type DnsResolver, UrlValidationError, validatePublicUrl } from "./url-policy.ts"
 
@@ -1246,40 +1247,36 @@ describe("defaultFetcher", () => {
     // `redirect: "manual"` is the whole guard: with the platform default the
     // runtime would follow a Location behind this module's back.
     const seen: string[] = []
-    const original = globalThis.fetch
-    globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) => {
+    const fetch = ((_input: string | URL | Request, init?: RequestInit) => {
       seen.push(String(init?.redirect))
       return Promise.resolve(new Response("ok", { status: 200 }))
-    }) as typeof fetch
-    try {
-      await defaultFetcher.fetch("https://example.com/", {
+    }) as typeof globalThis.fetch
+    await withProperties(globalThis, { fetch }, () =>
+      defaultFetcher.fetch("https://example.com/", {
         redirect: "manual",
         method: "GET",
-      })
-    } finally {
-      globalThis.fetch = original
-    }
+      }))
     assertEquals(seen, ["manual"])
   })
 
   it("hands the method, headers and signal to the platform fetch unchanged", async () => {
     const seen: (RequestInit | undefined)[] = []
-    const original = globalThis.fetch
-    globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) => {
+    const fetch = ((_input: string | URL | Request, init?: RequestInit) => {
       seen.push(init)
       return Promise.resolve(new Response("ok", { status: 200 }))
-    }) as typeof fetch
+    }) as typeof globalThis.fetch
     const signal = new AbortController().signal
-    try {
-      await defaultFetcher.fetch("https://example.com/submit", {
-        redirect: "manual",
-        method: "POST",
-        headers: { "x-trace": "one" },
-        signal,
-      })
-    } finally {
-      globalThis.fetch = original
-    }
+    await withProperties(
+      globalThis,
+      { fetch },
+      () =>
+        defaultFetcher.fetch("https://example.com/submit", {
+          redirect: "manual",
+          method: "POST",
+          headers: { "x-trace": "one" },
+          signal,
+        }),
+    )
     assertEquals(seen.length, 1)
     assertEquals(seen[0]?.method, "POST")
     assertEquals(seen[0]?.headers, { "x-trace": "one" })
@@ -1288,34 +1285,34 @@ describe("defaultFetcher", () => {
 
   it("hands the body to the platform fetch, with duplex half for a body read once", async () => {
     const seen: (RequestInit & { duplex?: string })[] = []
-    const original = globalThis.fetch
-    globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) => {
+    const fetch = ((_input: string | URL | Request, init?: RequestInit) => {
       seen.push(init ?? {})
       return Promise.resolve(new Response("ok", { status: 200 }))
-    }) as typeof fetch
+    }) as typeof globalThis.fetch
     const stream = new Response("streamed").body!
     async function* chunks() {
       yield new TextEncoder().encode("generated")
     }
     const generated = chunks() as unknown as BodyInit
     try {
-      await defaultFetcher.fetch("https://example.com/a", {
-        redirect: "manual",
-        method: "POST",
-        body: "text",
-      })
-      await defaultFetcher.fetch("https://example.com/b", {
-        redirect: "manual",
-        method: "POST",
-        body: stream,
-      })
-      await defaultFetcher.fetch("https://example.com/c", {
-        redirect: "manual",
-        method: "POST",
-        body: generated,
+      await withProperties(globalThis, { fetch }, async () => {
+        await defaultFetcher.fetch("https://example.com/a", {
+          redirect: "manual",
+          method: "POST",
+          body: "text",
+        })
+        await defaultFetcher.fetch("https://example.com/b", {
+          redirect: "manual",
+          method: "POST",
+          body: stream,
+        })
+        await defaultFetcher.fetch("https://example.com/c", {
+          redirect: "manual",
+          method: "POST",
+          body: generated,
+        })
       })
     } finally {
-      globalThis.fetch = original
       await stream.cancel()
     }
     assertEquals([seen[0].body, seen[0].duplex], ["text", undefined])
@@ -1328,24 +1325,24 @@ describe("defaultFetcher", () => {
   it("keeps a POST a POST across a 307 when safeFetch uses it by default", async () => {
     // No `fetcher` option: this is the path every production caller takes.
     const methods: string[] = []
-    const original = globalThis.fetch
-    globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) => {
+    const fetch = ((_input: string | URL | Request, init?: RequestInit) => {
       methods.push(String(init?.method))
       return Promise.resolve(
         methods.length === 1
           ? new Response(null, { status: 307, headers: { location: "/done" } })
           : new Response("ok", { status: 200 }),
       )
-    }) as typeof fetch
-    try {
-      const result = await safeFetch("https://example.com/submit", {
-        resolver: ALWAYS_PUBLIC,
-        method: SafeFetchMethod.Post,
-      })
-      assertEquals(result.url, "https://example.com/done")
-    } finally {
-      globalThis.fetch = original
-    }
+    }) as typeof globalThis.fetch
+    const result = await withProperties(
+      globalThis,
+      { fetch },
+      () =>
+        safeFetch("https://example.com/submit", {
+          resolver: ALWAYS_PUBLIC,
+          method: SafeFetchMethod.Post,
+        }),
+    )
+    assertEquals(result.url, "https://example.com/done")
     assertEquals(methods, ["POST", "POST"])
   })
 })

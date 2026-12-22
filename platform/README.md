@@ -1,6 +1,7 @@
 # `@spy4x/platform`
 
-Universal, server and browser helpers. No framework, no domain types, no validator.
+Universal, server and browser helpers. Validation uses arktype, and `./rate-limit/hono` and
+`./request-info` take Hono types.
 
 ```bash
 deno add jsr:@spy4x/platform
@@ -76,6 +77,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/universal/honeypot`](universal/honeypot.ts): The server half of a honeypot form field.
 - [`@spy4x/platform/universal/i18n`](universal/i18n.ts): Translations from flat JSON catalogs, with `Intl` doing the language work.
 - [`@spy4x/platform/universal/ical-tasks-view`](universal/ical-tasks-view.ts): What a task list shows.
+- [`@spy4x/platform/universal/image-size`](universal/image-size.ts): Read a picture's width and
+  height from its WebP, PNG or SVG bytes.
 - [`@spy4x/platform/universal/is-record`](universal/is-record.ts): A type guard for a value of unknown shape read from JSON, such as an API answer.
 - [`@spy4x/platform/universal/key-value-store`](universal/key-value-store.ts): The `KeyValueStore` port, on a subpath of its own so a consumer can import it without the bare `@spy4x/platform` specifier, which also pulls in `@spy4x/validation`.
 - [`@spy4x/platform/universal/markdown`](universal/markdown.ts): Markdown to HTML that is safe to put on a public page, even when the Markdown came from someone the page's visitors should not have to trust (an operator in an admin panel, a user's note).
@@ -91,6 +94,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/universal/sort`](universal/sort.ts): Multi-column sort rules for a table.
 - [`@spy4x/platform/universal/srcset`](universal/srcset.ts): The attributes of a responsive `<img>` or `<picture>`, from the widths an image is stored at , such as the AVIF and WebP variants `processImage` of `@spy4x/server/images` makes.
 - [`@spy4x/platform/universal/statistics`](universal/statistics.ts): Small statistics helpers.
+- [`@spy4x/platform/universal/svg-safety`](universal/svg-safety.ts): Check SVG text for script and
+  outside references before a site serves it from its own origin.
 - [`@spy4x/platform/universal/text`](universal/text.ts): Small, dependency-free text helpers.
 - [`@spy4x/platform/universal/time`](universal/time.ts): Calendar-date helpers.
 - [`@spy4x/platform/universal/time-constants`](universal/time-constants.ts): Time unit constants, derived so that one unit is always an exact multiple of the one below it.

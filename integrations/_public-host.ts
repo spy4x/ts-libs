@@ -15,6 +15,7 @@ import {
   defaultResolver,
   DnsResolutionError,
   type DnsResolver,
+  UrlValidationError,
   validatePublicUrl,
 } from "@spy4x/net/url-policy"
 
@@ -48,6 +49,9 @@ export const checkPublicOrigin = async (
   } catch (error) {
     if (controller.signal.aborted) return `invalid options: ${field} did not resolve in time`
     if (error instanceof DnsResolutionError) return `invalid options: ${field} does not resolve`
+    if (error instanceof UrlValidationError && error.code === `unsupported_protocol`) {
+      return `invalid options: ${field} must use https`
+    }
     return `invalid options: ${field} must be a public address`
   } finally {
     clearTimeout(timer)

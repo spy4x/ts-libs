@@ -44,6 +44,7 @@ import {
   signInAs,
 } from "./oauth-scenarios.test.ts"
 import { emailKey, NOW } from "./store-contract.test.ts"
+import { withProperties } from "@integration-testing"
 
 function memoryFixture(store: MemoryAuthStore = new MemoryAuthStore()): OAuthFixture {
   const sessions = new SessionManager<AuthSessionRecord>({
@@ -1079,21 +1080,148 @@ describe("createOAuthSignIn: provider answers are bounded", () => {
 
     // The stall timer is fired by hand, so the test never waits on a real clock.
     const timers: { fire: () => void; ms: number }[] = []
-    const realSetTimeout = globalThis.setTimeout
-    globalThis.setTimeout = ((fire: () => void, ms: number) => {
+    const setTimeout = ((fire: () => void, ms: number) => {
       timers.push({ fire, ms })
       // Negative, so the real clearTimeout this id later reaches cannot cancel a real timer.
       return -timers.length
-    }) as typeof setTimeout
-    try {
+    }) as typeof globalThis.setTimeout
+    await withProperties(globalThis, { setTimeout }, async () => {
       const signingIn = refusal(signInAs(oauth, provider, ANN))
       await reading.promise
       for (const timer of timers) if (timer.ms === timeoutMs) timer.fire()
       const error = await signingIn
       expect(error.reason).toBe("token-exchange-failed")
       expect(error.cause).toBeInstanceOf(BodyReadTimeoutError)
-    } finally {
-      globalThis.setTimeout = realSetTimeout
-    }
+    })
   })
+})
+
+describe("createOAuthSignIn: redirects are refused", () => {
+  const TOKEN = "https://provider.test/token"
+  const USER_INFO = "https://provider.test/userinfo"
+  const MORE = "https://provider.test/userinfo?more"
+  const LOCATION = "https://evil.example/steal"
+
+  function redirectResponse(
+    kind: 301 | 302 | 307 | "opaqueredirect",
+    payload: Record<string, unknown>,
+    onCancel: () => void,
+  ): Response {
+    let sent = false
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent) return
+        sent = true
+        controller.enqueue(new TextEncoder().encode(JSON.stringify(payload)))
+        controller.close()
+      },
+      cancel: onCancel,
+    })
+    const status = kind === "opaqueredirect" ? 200 : kind
+    const response = new Response(body, { status, headers: { location: LOCATION } })
+    if (kind === "opaqueredirect") {
+      Object.defineProperty(response, "type", { value: "opaqueredirect" })
+    }
+    return response
+  }
+
+  for (const kind of [301, 302, 307, "opaqueredirect"] as const) {
+    it(`refuses a ${kind} on the token endpoint without following or reading profile`, async () => {
+      const fixture = memoryFixture()
+      const provider = createFakeProvider()
+      const calls: { url: string; redirect: RequestRedirect }[] = []
+      let cancelled = 0
+      const oauth = createOAuthSignIn({
+        ...fakeOptions(fixture, provider),
+        clock: fixedClock(),
+        fetch: (request) => {
+          calls.push({ url: request.url, redirect: request.redirect })
+          if (request.url === TOKEN) {
+            return Promise.resolve(
+              redirectResponse(kind, { access_token: "leaked", token_type: "bearer" }, () => {
+                cancelled++
+              }),
+            )
+          }
+          return provider.fetch(request)
+        },
+      })
+      expect(await failure(signInAs(oauth, provider, ANN))).toBe("token-exchange-failed")
+      expect(calls).toEqual([{ url: TOKEN, redirect: "manual" }])
+      expect(cancelled).toBe(1)
+    })
+
+    it(`refuses a ${kind} on the userinfo endpoint without forwarding the token`, async () => {
+      const fixture = memoryFixture()
+      const provider = createFakeProvider()
+      const calls: { url: string; redirect: RequestRedirect }[] = []
+      let cancelled = 0
+      let completed = false
+      const oauth = createOAuthSignIn({
+        ...fakeOptions(fixture, provider),
+        clock: fixedClock(),
+        provider: {
+          ...fakeProviderConfig(),
+          completeProfile: (profile) => {
+            completed = true
+            return Promise.resolve(profile)
+          },
+        },
+        fetch: (request) => {
+          calls.push({ url: request.url, redirect: request.redirect })
+          if (request.url === USER_INFO) {
+            return Promise.resolve(
+              redirectResponse(kind, { sub: ANN.sub }, () => {
+                cancelled++
+              }),
+            )
+          }
+          return provider.fetch(request)
+        },
+      })
+      expect(await failure(signInAs(oauth, provider, ANN))).toBe("profile-failed")
+      expect(calls).toEqual([
+        { url: TOKEN, redirect: "manual" },
+        { url: USER_INFO, redirect: "manual" },
+      ])
+      expect(cancelled).toBe(1)
+      expect(completed).toBe(false)
+    })
+
+    it(`refuses a ${kind} on completeProfile getJson without a second request`, async () => {
+      const fixture = memoryFixture()
+      const provider = createFakeProvider()
+      const calls: { url: string; redirect: RequestRedirect }[] = []
+      let cancelled = 0
+      const oauth = createOAuthSignIn({
+        ...fakeOptions(fixture, provider),
+        clock: fixedClock(),
+        provider: {
+          ...fakeProviderConfig(),
+          completeProfile: async (profile, { getJson }) => {
+            await getJson(MORE)
+            return profile
+          },
+        },
+        fetch: (request) => {
+          calls.push({ url: request.url, redirect: request.redirect })
+          if (request.url === MORE) {
+            return Promise.resolve(
+              redirectResponse(kind, { email: ANN.email }, () => {
+                cancelled++
+              }),
+            )
+          }
+          return provider.fetch(request)
+        },
+      })
+      expect(await failure(signInAs(oauth, provider, ANN))).toBe("profile-failed")
+      expect(calls).toEqual([
+        { url: TOKEN, redirect: "manual" },
+        { url: USER_INFO, redirect: "manual" },
+        { url: MORE, redirect: "manual" },
+      ])
+      expect(cancelled).toBe(1)
+    })
+  }
 })

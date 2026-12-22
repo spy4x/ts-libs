@@ -83,6 +83,7 @@ export {
   assertSendableMessage,
   type EmailAttachment,
   type EmailMessage,
+  type EmailTrace,
   frameInstantLong,
   frameInstantShort,
   frameWallClockLong,

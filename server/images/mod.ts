@@ -39,6 +39,13 @@
  *   open files while reading the header, or failing to write a variant. A job keeps the original
  *   until the variants exist. Variants written before the failure stay in `outputDir`; remove the
  *   folder or run again, which writes the same names.
+ * - **An unknown fault is final while reading, worth a retry while writing.** A header read that
+ *   fails with a message other than those above is taken as the file's fault and never throws. The
+ *   loader is read once more with libheif's limits lifted, and only a HEIC passes that way; a
+ *   failed orientation read means the photo is upright; any other such failure refuses
+ *   (`ImageRefusal.Unreadable`). A damaged or hostile upload prints messages no list can name, and
+ *   retrying it repeats the same work. Once the header was read, any failure to write a variant
+ *   throws, since the fault may be the machine's.
  * - **Check the bytes first.** Run `matchesContentType` on the upload before `processImage`:
  *   libvips picks a loader by content and ignores the type the browser claimed.
  * - **Header fields are read one at a time** (`vipsheader -f`), since `vipsheader -a` also prints
@@ -49,14 +56,16 @@
  * - **What it needs.** libvips 8.15 or newer with its command-line tools and libheif. On Debian 13:
  *   `libvips-tools`, `libheif-plugin-libde265` (reads HEIC), `libheif-plugin-aomenc` (writes AVIF).
  *   Every call sets `VIPS_BLOCK_UNTRUSTED=1`, which blocks libvips's loaders that are not meant
- *   for untrusted files, and refuses a path that `vips` would read as an option (a leading `-` or
- *   a `[`). A HEIC is read with libheif's limits lifted (`[unlimited]`), since libvips 8.17+
- *   refuses an iPhone's tiled HEIC otherwise: `maxPixels`, checked before decoding, and the
- *   caller's `signal` are the guards.
+ *   for untrusted files, and runs `vips` with no other variable than `PATH` and `TMPDIR`, so a
+ *   decoder bug cannot read the caller's secrets from its environment. It refuses a path that
+ *   `vips` would read as an option (a leading `-` or a `[`). A HEIC is read with libheif's
+ *   limits lifted (`[unlimited]`), since libvips 8.17+ refuses an iPhone's tiled HEIC otherwise:
+ *   `maxPixels`, checked before decoding, and the caller's `signal` are the guards.
  *
  * @module
  */
 
+import { processEnv } from "@spy4x/platform/server/process"
 import { type CommandSpawner, runCommand } from "@spy4x/platform/server/run-command"
 
 /** The widths made unless the caller names others. */
@@ -81,7 +90,7 @@ const LOADERS = new Set(["jpegload", "uhdrload", "pngload", "webpload", "heifloa
  * What a failed `vipsheader` prints when the machine failed it, not the file: memory or file
  * handles ran out (`out of memory`, `Cannot allocate memory`, `ENOMEM`, `Too many open files`,
  * `EMFILE`), in any case, outside the input path it repeats. Such a read throws, since a retry may
- * pass; any other failure refuses.
+ * pass; any other failure is taken as the file's and does not throw (see the module doc).
  */
 const RESOURCE_FAULT = /out of memory|cannot allocate memory|enomem|too many open files|emfile/i
 
@@ -152,9 +161,11 @@ export async function processImage(
   if (widths.length === 0 || !widths.every((w) => Number.isSafeInteger(w) && w > 0)) {
     throw new Error(`Image widths must be positive whole numbers: ${widths.join(", ")}`)
   }
+  const env = vipsEnv()
   const vips = (args: string[]) =>
     runCommand(args, {
-      env: { VIPS_BLOCK_UNTRUSTED: "1" },
+      clearEnv: true,
+      env,
       signal: options.signal,
       spawn: options.spawn,
     })
@@ -234,6 +245,24 @@ export async function processImage(
       !output.some((o, j) => j < i && o.type === v.type && o.width === v.width)
     ),
   }
+}
+
+/**
+ * The whole environment `vips` runs with: the untrusted-loader block, plus the caller's `PATH` and
+ * `TMPDIR` when set. A variable the caller may not read (Deno without `--allow-env` for it) is left
+ * out.
+ */
+function vipsEnv(): Record<string, string> {
+  const env: Record<string, string> = { VIPS_BLOCK_UNTRUSTED: "1" }
+  for (const name of ["PATH", "TMPDIR"]) {
+    try {
+      const value = processEnv.get(name)
+      if (value !== undefined) env[name] = value
+    } catch {
+      // No permission to read it: vips runs without it.
+    }
+  }
+  return env
 }
 
 function vipsFailure(result: { code: number; stderr: string; signal?: string }): Error {

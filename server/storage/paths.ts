@@ -10,24 +10,26 @@ const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i
 
 /**
  * Report whether one path is safe to join onto a bucket: relative, free of a
- * scheme, a backslash or a NUL byte, and free of a `..` segment.
+ * scheme, a backslash or a NUL byte, and free of a `.` or `..` segment.
  *
  * Exported for testability: it must reject a `..` segment and an absolute path,
  * because the local provider builds its object path from caller-supplied keys.
+ * A `.` segment is refused too: a URL parser drops it after the request is
+ * signed, so every S3 call for that key would fail with a signature error.
  */
 export function isSafeObjectPath(path: string): boolean {
   if (path.length === 0 || HAS_SCHEME.test(path) || path.startsWith("/") || path.startsWith("\\")) {
     return false
   }
   if (path.includes("\\") || path.includes("\0")) return false
-  return !path.split("/").some((segment) => segment === "..")
+  return !path.split("/").some((segment) => segment === "." || segment === "..")
 }
 
 /**
  * Build `${basePath}/${bucket}/${path}` for the local provider.
  *
  * Both halves are validated first: an empty or malformed bucket is rejected,
- * and a path that is absolute or carries a `..` segment is rejected rather than
+ * and a path that is absolute or carries a `.` or `..` segment is rejected rather than
  * silently normalised, so a crafted key cannot escape the base directory.
  */
 export function resolveStoragePath(basePath: string, bucket: string, path: string): string {
@@ -86,7 +88,7 @@ export function resolveObjectKey(bucket: string, path: string): string {
   if (!isSafeObjectPath(path)) {
     throw new StorageError(
       "invalid_path",
-      `Object path must be relative and free of '..': ${JSON.stringify(path)}`,
+      `Object path must be relative and free of '.' and '..' segments: ${JSON.stringify(path)}`,
     )
   }
   return `${bucket}/${path}`

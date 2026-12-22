@@ -3,6 +3,8 @@
  * (`runWithRetry`) and inbound webhook verification. Every client is a thin `fetch` wrapper with
  * an injectable transport, so nothing here needs network access to be tested.
  *
+ * End-of-day prices of listed securities come from Twelve Data through `createTwelveDataPrices`.
+ *
  * ## Injectable transport
  *
  * Read the sections below before writing a _unit_ test that touches the network. It cannot: the unit
@@ -239,6 +241,28 @@ export type {
 } from "./linkedin.ts"
 
 export {
+  exchangeYoutubeCode,
+  readYoutubeChannel,
+  refreshYoutubeAccessToken,
+  YOUTUBE_DEFAULT_SCOPES,
+  youtubeAuthorizeUrl,
+} from "./youtube.ts"
+export type {
+  ExchangeYoutubeCodeOptions,
+  ReadYoutubeChannelOptions,
+  RefreshYoutubeAccessTokenOptions,
+  YoutubeAccessToken,
+  YoutubeAuthorizeUrlOptions,
+  YoutubeChannel,
+  YoutubeChannelResult,
+  YoutubeClientOptions,
+  YoutubeRefreshErrorCode,
+  YoutubeRefreshResult,
+  YoutubeTokens,
+  YoutubeTokensResult,
+} from "./youtube.ts"
+
+export {
   checkUmami,
   checkUmamiWebsite,
   createUmamiLink,
@@ -323,6 +347,16 @@ export type {
   RatesErrorCode,
   RatesResult,
 } from "./exchange-rates.ts"
+
+export { createTwelveDataPrices } from "./security-prices.ts"
+export type {
+  PriceError,
+  PriceErrorCode,
+  SecurityPrice,
+  SecurityPriceResult,
+  SecurityPriceSource,
+  TwelveDataPricesOptions,
+} from "./security-prices.ts"
 
 export { chatJson, createChatClient, LLM_DEFAULT_TIMEOUT_MS, LLM_PRESETS } from "./llm.ts"
 export type {

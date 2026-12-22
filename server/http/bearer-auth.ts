@@ -165,21 +165,35 @@ const MIN_REDACTED_LENGTH = 4
  * A secret of 1 to 3 characters is skipped and stays readable in the log: replacing it would
  * garble every line, a one-letter password every such letter. Such a secret is only realistic in a
  * test. A secret of 4 characters or more, such as a short real password, is always replaced.
- * Longer secrets are replaced first, so a secret that is part of another cannot leave the rest
- * of the longer one in the line.
+ * Matches are found in the original line. Each group of overlapping matches gets one marker,
+ * and adjacent groups get separate markers.
  */
 export function redactor(
   secrets: ReadonlyArray<string | undefined>,
 ): (input: string) => string {
   const known = secrets.filter((secret): secret is string =>
     typeof secret === "string" && secret.length >= MIN_REDACTED_LENGTH
-  ).sort((a, b) => b.length - a.length)
+  )
   return (input: string): string => {
-    let output = input
+    // Matches that start together are covered by the one that ends farthest to the right.
+    const matchEnds = new Map<number, number>()
     for (const secret of known) {
-      output = output.split(secret).join(REDACTED_TOKEN)
+      let start = input.indexOf(secret)
+      while (start !== -1) {
+        matchEnds.set(start, Math.max(matchEnds.get(start) ?? 0, start + secret.length))
+        start = input.indexOf(secret, start + 1)
+      }
     }
-    return output
+    if (matchEnds.size === 0) return input
+
+    const parts: string[] = []
+    let end = 0
+    for (const [start, matchEnd] of [...matchEnds].sort(([a], [b]) => a - b)) {
+      if (start >= end) parts.push(input.slice(end, start), REDACTED_TOKEN)
+      end = Math.max(end, matchEnd)
+    }
+    parts.push(input.slice(end))
+    return parts.join("")
   }
 }
 

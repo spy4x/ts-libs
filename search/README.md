@@ -43,11 +43,24 @@ loaded.search("темная", { limit: 10 }).hits[0].labelParts
 
 - Index and query words fold to one form: lower case, accents removed, `ё` as `е`, Cyrillic in
   Latin letters, `kh` as `h`, and `y` and `j` as `i`.
+- A hit whose label, aliases, keywords or detail match the query as spelled (only case and accents
+  ignored) scores up to a quarter more, so it ranks above an otherwise equal hit that matches only
+  after folding: `jam` lists "Jam recipes" before "Yam recipes". The body text is left out of this
+  comparison.
+- A hyphenated word is indexed whole and in parts, and a hyphenated query word matches joined or
+  as all its parts, so `email` and `e-mail` both find "E-mail" and "Email", and `sign-up` finds
+  "Sign up". An index built by an older version lacks the
+  joined words until it is built again.
 - Field weights: aliases = label > keywords > detail > text.
 - Three passes, stopping at the first that finds anything: every word as a word prefix; the query
   read in the other keyboard layout (ЙЦУКЕН and QWERTY); one typo in words of four letters or
-  more. `correction` says which pass answered.
+  more, a swap of two neighbouring letters counting as one (`settigns` finds "Settings").
+  `correction` says which pass answered.
 - Equal scores keep the order the entries were passed in.
+- `search(query, { marks: false })` skips the spelling bonus and the marking, most of the time of a
+  query that matches many entries: hits keep MiniSearch's order and score, `labelParts` and
+  `detailParts` are empty, and there is no `snippet` or `alias`. Without a `limit` it finds the
+  same entries; with one, the top hits can differ, as the spelling bonus is skipped.
 - A hit names an alias only when the alias matched a query word the label does not hold.
 - Words keep their combining marks, so Hindi and Thai labels are marked word by word.
 - `loadIndex` refuses an index whose entries and documents differ in number, or an entry with no

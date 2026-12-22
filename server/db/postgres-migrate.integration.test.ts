@@ -1,7 +1,7 @@
 /**
  * The Postgres migration driver against a real server.
  *
- * `postgres-migrate.test.ts` asserts the statements the driver sends. Three of the claims
+ * `postgres-migrate.test.ts` asserts the statements the driver sends. Four of the claims
  * in this module are not about the text but about what the server does with it, and only
  * a real connection answers them:
  *
@@ -12,7 +12,9 @@
  *    and its history row are separate statements and the `UNIQUE` constraint on the name
  *    cannot undo a body that ran twice;
  *  - `ALTER TABLE … ADD COLUMN IF NOT EXISTS checksum` upgrades a history table that was
- *    created before checksums existed, and rows in it read back as `null`.
+ *    created before checksums existed, and rows in it read back as `null`;
+ *  - a `.no_transaction` migration runs outside any transaction, so the server accepts
+ *    `CREATE INDEX CONCURRENTLY`, which it refuses inside a transaction block.
  *
  * Isolation: every test names its own history table and its own migration-made tables
  * from a random suffix and drops them in a `finally`. They live in the connection's
@@ -367,6 +369,30 @@ describe("the Postgres migration runner against a real server", () => {
       assertEquals(history.map((row) => row.name), ["0001_init", "0002_add"])
       assertStrictEquals(history[0].checksum, null)
       assertStrictEquals(history[1].checksum?.length, 64)
+    })
+  })
+
+  it("applies a CREATE INDEX CONCURRENTLY migration outside a transaction", async () => {
+    await withRun(async ({ sql, table, subject }) => {
+      await sql`CREATE TABLE ${sql(subject)} (id integer PRIMARY KEY, label text)`
+      const index = `${subject}_label`
+      // The statement `.no_transaction` exists for: Postgres refuses it inside a
+      // transaction block, so this fails if the body is ever wrapped in one again.
+      const report = await runMigrations(new PostgresMigrationDriver({ sql, table }), {
+        folder: "/migrations",
+        reader: memoryReader({
+          "0001_index.no_transaction.sql":
+            `CREATE INDEX CONCURRENTLY ${index} ON ${subject} (label)`,
+        }),
+      })
+
+      assertEquals(report, { applied: ["0001_index"], skipped: [], missing: [] })
+      const indexes = await sql<{ indexname: string }[]>`
+        SELECT indexname FROM pg_indexes WHERE tablename = ${subject} AND indexname = ${index}
+      `
+      assertEquals(indexes.map((row) => row.indexname), [index])
+      const history = await new PostgresMigrationDriver({ sql, table }).appliedMigrations()
+      assertEquals(history.map((row) => row.name), ["0001_index"])
     })
   })
 })
@@ -805,7 +831,7 @@ describe("the Postgres migration runner against a client built with fetch_types:
     // A hang here must fail this test in seconds, not stall the suite: race every run
     // against its own timer and clear that timer in `finally`, whichever side wins.
     async function withDeadline<T>(label: string, promise: Promise<T>, ms = 5000): Promise<T> {
-      let timer: number
+      let timer: ReturnType<typeof setTimeout>
       const timeout = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
           () => reject(new Error(`${label} did not finish within ${ms}ms — it hung`)),

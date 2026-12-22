@@ -82,6 +82,16 @@ Deno.test("redacts a secret form-encoded and with lower-case escapes", () => {
   assertEquals(cleanText(text, [secret]), `form ${REDACTED} lower ${REDACTED} url ${REDACTED}`)
 })
 
+Deno.test("redacts a secret whose escapes mix upper and lower case", () => {
+  const secret = "a b~c/d:e"
+  const text = "mixed a%20b~c%2fd%3Ae form a+b%7ec%2Fd%3ae"
+  assertEquals(cleanText(text, [secret]), `mixed ${REDACTED} form ${REDACTED}`)
+})
+
+Deno.test("keeps the case of a secret's letters when it redacts", () => {
+  assertEquals(cleanText("Ab%2Fc ab%2fc", ["ab/c"]), `Ab%2Fc ${REDACTED}`)
+})
+
 Deno.test("refuses a clock that is not a function when the transport is built", () => {
   const options = { clock: 42 } as unknown as Parameters<typeof createJsonTransport>[0]
   assertEquals(createJsonTransport(options), "invalid options: clock must be a function")

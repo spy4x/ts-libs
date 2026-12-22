@@ -144,7 +144,9 @@
  * discard. Pass `classifyByCode({ unauthorized: "rejected" })` to file it as `rejected`.
  *
  * A write answered `rate_limited` or `internal` stays pending as well. The server was busy, or failed
- * in a way that says nothing about the write, so the sync runner sends it again with backoff.
+ * in a way that says little about the write, so the sync runner sends it again with backoff. A
+ * write answered `internal` three times in a row (counted in memory, per idempotency key) becomes a
+ * `rejected` conflict, so the writes behind it are sent.
  *
  * @module
  */
@@ -153,6 +155,7 @@ import type { CallPort } from "./calls.ts"
 import type { SyncFlushResult } from "./sync-runner.ts"
 import { isRetryable } from "./calls.ts"
 import { callListener } from "./listener-guard.ts"
+import { postChanged } from "./channel-post.ts"
 import { RealtimeRequestError } from "./errors.ts"
 import { createIndexedDbOutboxStore } from "./outbox-indexeddb.ts"
 import {
@@ -271,14 +274,16 @@ export interface ErrorCodes {
  *
  * Two answers are exceptions. A write answered `unauthorized` stays pending (`unreachable`) unless
  * `codes.unauthorized` is `"rejected"`, so unsent work is not lost when a session ends. A write
- * answered `internal` stays pending too: an unexpected server error says nothing about the write.
+ * answered `internal` stays pending too, marked `serverError`: an unexpected server error says
+ * little about the write, but the outbox files it as `rejected` after three such answers in a row,
+ * so one write the server always fails cannot block the queue for good.
  */
 export function classifyByCode(codes: ErrorCodes): (error: unknown) => SendFailure {
   return (error) => {
     if (!(error instanceof RealtimeRequestError) || isRetryable(error)) {
       return { kind: "unreachable" }
     }
-    if (error.code === "internal") return { kind: "unreachable" }
+    if (error.code === "internal") return { kind: "unreachable", serverError: true }
     if (error.code === "unauthorized" && codes.unauthorized !== "rejected") {
       return { kind: "unreachable" }
     }
@@ -600,7 +605,7 @@ export function createCollections(options: CollectionsOptions): Collections {
       })
       if (changed.length === 0) continue
       // This write bypasses the outbox, so it tells the other tabs itself.
-      runtime.channel?.postMessage("changed")
+      postChanged(runtime.channel)
       await runtime.outbox.reload()
       options.onReferenceRemoved?.({ parent, reason, children: changed })
     }

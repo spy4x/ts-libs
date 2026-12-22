@@ -34,6 +34,12 @@
  * rounded up, because rounding down advertises a retry that the limiter still rejects. Draft-7's
  * combined `RateLimit` field is not emitted.
  *
+ * A `RateLimit-*` header already on the handler's response wins: the middleware adds only the ones
+ * missing, so a handler can override a value. The one exception is `RateLimit-Remaining` after a
+ * refund under `skipSuccessful`, which always shows the slot given back. The headers go on a copy
+ * of the response, never on the handler's own instance, so a handler may return one shared
+ * module-level `Response` to every request.
+ *
  * ## Counting failures only
  *
  * `skipSuccessful: true` on `createRateLimitMiddleware` spends the budget on failed requests only
@@ -257,7 +263,8 @@ export interface RateLimitMiddlewareOptions<E extends Env = Record<string, never
    * Spend the budget on failed requests only, for a check such as a one-time-code or password
    * step: a correct answer must never lock its owner out, while wrong ones still run out.
    *
-   * `true` counts a response as successful when its status is below 400. A function receives the
+   * `true` counts a response as successful when its status is in 200..399, so a `101` WebSocket
+   * upgrade still spends the budget. A function receives the
    * response and returns true for one that must not spend the budget; it may be async. It must not
    * read the body unless it clones the response first (`response.clone()`): the same response is
    * sent to the client afterwards.
@@ -265,7 +272,10 @@ export interface RateLimitMiddlewareOptions<E extends Env = Record<string, never
    * The slot is **reserved before the handler runs** and given back afterwards when the response
    * is successful. Reserving first, instead of only reading the budget and counting afterwards,
    * keeps the limit honest under concurrency: a burst of parallel wrong guesses that all start
-   * before the first one finishes still stops at `limit`. The cost is that a request in flight
+   * before the first one finishes still stops at `limit` on one instance, with either limiter in
+   * `memory.ts` over any store. Across several instances it stops at `limit` only over a store
+   * with an atomic `consume`, such as the Redis one; the Deno KV store from `kv.ts` has none, so
+   * there the burst can pass up to about `limit × instances`. The cost is that a request in flight
    * holds a slot, so a burst of parallel correct requests can see a 429 until earlier ones finish.
    * A handler that throws keeps its slot spent.
    *
@@ -343,7 +353,7 @@ export function createRateLimitMiddleware<E extends Env = Record<string, never>>
   }
   const isSuccessful: ((response: Response) => boolean | Promise<boolean>) | undefined =
     skip === true
-      ? (response) => response.status < 400
+      ? (response) => response.status >= 200 && response.status < 400
       : typeof skip === "function"
       ? skip as (response: Response) => boolean | Promise<boolean>
       : undefined
@@ -388,21 +398,32 @@ export function createRateLimitMiddleware<E extends Env = Record<string, never>>
 
     if (decision.allowed) {
       await next()
+      const out = decisionHeaders(decision, headers)
+      // Set only where missing: a header the handler set itself wins.
+      const replace = new Set<string>()
       if (isSuccessful !== undefined && await isSuccessful(c.res)) {
         try {
           await refund?.(key, decision.at)
+          out[headers.remaining] = String(Math.min(decision.limit, decision.remaining + 1))
+          replace.add(headers.remaining)
         } catch (error) {
           // The slot stays spent and the response goes out as the handler built it.
           reportRefundError(error, key)
-          return
         }
-        // Rebuilt first: a response from `Response.redirect()` or `fetch()` has immutable headers.
-        c.res = new Response(c.res.body, c.res)
-        c.res.headers.set(
-          headers.remaining,
-          String(Math.min(decision.limit, decision.remaining + 1)),
-        )
       }
+      // A response the handler returned itself (`new Response()`, `Response.redirect()`) drops the
+      // headers set above; put them back on a copy. Never on the handler's own instance: it may be
+      // a shared one, reused by the next request, or carry immutable headers. A 1xx such as a `101`
+      // WebSocket upgrade passes untouched: the constructor refuses its status, and Deno ties the
+      // socket to that exact instance.
+      const res = c.res
+      if (res.status < 200 || res.status > 599) return
+      const missing = Object.entries(out).filter(([name]) =>
+        replace.has(name) || !res.headers.has(name)
+      )
+      if (missing.length === 0) return
+      c.res = new Response(res.body, res)
+      for (const [name, value] of missing) c.res.headers.set(name, value)
       return
     }
     return c.json({ error: message }, status)

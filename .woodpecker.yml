@@ -8,9 +8,21 @@
 # shape: pushes to main, pull requests targeting main, and tag builds. PRs are
 # what the reviewer gate needs. A tag build runs the same checks and then publishes to JSR
 # (#78). Tags get their own entry because a tag build has no branch to match `main` against.
+#
+# Editing the title or body of a pull request is a `pull_request_metadata` event with reason
+# `edited` (Woodpecker does not say which field changed). It runs the whole pipeline, so the
+# background lead can restart CI whose webhook was lost by editing the body (#1368). While the
+# title starts with `[WIP]` (Woodpecker sets `CI_COMMIT_MESSAGE` to the title on pull request
+# events) an edit runs nothing, so a draft's body rewrites cost no run; removing `[WIP]` runs the
+# pipeline once more on the head its last push already ran. Other metadata events (labels, review
+# requests) run nothing.
 when:
   - event: [push, pull_request]
     branch: main
+  # `CI_PIPELINE_EVENT_REASON` joins the reasons with commas; GitHub sends one per event.
+  - event: pull_request_metadata
+    branch: main
+    evaluate: 'CI_PIPELINE_EVENT_REASON contains "edited" && not (CI_COMMIT_MESSAGE startsWith "[WIP]")'
   - event: tag
     ref: refs/tags/v*
 
@@ -23,6 +35,10 @@ when:
 # `postgres-17` is the one service the compose file does not have (#556): the tier runs
 # on Postgres 18, the version the apps move to, and once more on 17 for as long as an
 # app that imports these libraries still runs a server older than 18.
+#
+# A service that needs its own start command sets `entrypoint`, never `commands` (#1239).
+# `commands` runs under a shell that ignores the stop signal, so Docker killed it at the end of
+# every run and the service showed as failed (exit code 137) in green pipelines too.
 services:
   postgres:
     image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
@@ -45,8 +61,17 @@ services:
     environment:
       MINIO_ROOT_USER: integration-test-only
       MINIO_ROOT_PASSWORD: integration-test-only
-    commands:
-      - minio server /data --address :9000 --console-address :9001
+    entrypoint:
+      [
+        /usr/bin/docker-entrypoint.sh,
+        minio,
+        server,
+        /data,
+        --address,
+        ":9000",
+        --console-address,
+        ":9001",
+      ]
 
   # Garage (#738): the pinned `dxflrs/garage` image with its config baked in, since a
   # Woodpecker service takes no config file (`infra/ci/garage.dockerfile`, #937). It starts in
@@ -73,8 +98,7 @@ services:
   # Password-protected twin of `redis`, for the AUTH tests (#360).
   redis-auth:
     image: redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b
-    commands:
-      - redis-server --requirepass integration-test-only
+    entrypoint: [docker-entrypoint.sh, redis-server, --requirepass, integration-test-only]
 
   # CalDAV servers (#417); see `infra/compose.integration.yml` for the Stalwart
   # setup script. Woodpecker services take no pids or memory limit, so only the
@@ -87,8 +111,11 @@ services:
     environment:
       STALWART_RECOVERY_ADMIN: admin:integration-test-only
       HTTPS_PROXY: http://127.0.0.1:9
-    commands:
+    entrypoint:
+      - /bin/sh
+      - -c
       - |
+          set -eu
           if [ ! -f /etc/stalwart/config.json ]; then
             STALWART_RECOVERY_MODE_PORT=8081 stalwart --config /etc/stalwart/config.json &
             pid=$$!
@@ -102,8 +129,11 @@ services:
 # Unit first, integration second, which is the order issue #74 asks for: format, lint, types
 # and the unit suite fail in seconds, the integration tier takes a container start-up to fail.
 # The three integration steps share no state, so they start together once `check` is green
-# (#962). Once one step has `depends_on`, a step without it starts at once, so every step
-# after `check` names what it waits for.
+# (#962). Woodpecker runs the steps in stages: a step with no `depends_on` goes in the first
+# stage, a step goes in the stage after the last of its dependencies, and a stage starts only
+# when the whole stage before it has ended. So every step after `added-lines` names what it
+# waits for, and a slow or failing step in the first stage would hold back or skip `check`
+# (#1238).
 #
 # Every Deno step starts in a fresh container and downloads every dependency itself, and one
 # dropped connection fails it: tag build 2491 (v1.133.0) died in `integration-postgres-17` on
@@ -142,13 +172,15 @@ steps:
       - deno task check:cold install:frozen check publish:dry
 
   # The unit tier on Node and Bun (#1052): `deno task test:runtimes`, which `docs/testing.md`
-  # describes. It starts beside `check`, not after it. The Node image is the one spy4x/seed pins
-  # for its own runtimes step, and Deno and Bun come from their release zips, checked against the
-  # SHA-256 sums their releases publish, at the versions the `check` image and seed use. `unzip`
-  # comes with the pinned image (its `buildpack-deps` base), so nothing is installed unpinned. The
-  # run is cold, as in `check`, so a run that rewrites `deno.lock` fails.
+  # describes. It waits for `added-lines`, as `check` does, so the two share a stage: `check`
+  # starts without waiting for it and still reports when it fails (#1238). The Node image is the
+  # one spy4x/seed pins for its own runtimes step, and Deno and Bun come from their release zips,
+  # checked against the SHA-256 sums their releases publish, at the versions the `check` image and
+  # seed use. `unzip` comes with the pinned image (its `buildpack-deps` base), so nothing is
+  # installed unpinned. The run is cold, as in `check`, so a run that rewrites `deno.lock` fails.
   runtimes:
     image: docker.io/library/node:26.13.0-bookworm@sha256:fa52d1669505e29b58c042875b1d65c229e0787a3610fd52869b22b68e480853
+    depends_on: [added-lines]
     commands:
       - |
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/deno.zip https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-unknown-linux-gnu.zip
@@ -164,8 +196,10 @@ steps:
   # Fails when a workspace member does not exist on JSR yet (#914): `deno publish` then fails only
   # in the tag build, which is how v1.119.0 to v1.122.0 never reached JSR. Its own step so the
   # cause shows in the UI; `on-main` waits for it, so a tag never publishes with a package missing.
+  # It shares `check`'s stage for the same reason as `runtimes`.
   jsr-exists:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
+    depends_on: [added-lines]
     commands:
       - deno task install:retry
       - deno task jsr:exists
@@ -268,9 +302,32 @@ steps:
           done
           exit 1
 
+  # Applies `infra/jsr-metadata.json` (descriptions, runtime flags, linked repository) to every
+  # package page on JSR, then reads the pages back and fails, listing each field, when one still
+  # differs (#1236). The publish token may update package settings, so it is reused here.
+  jsr-metadata:
+    image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
+    depends_on: [publish]
+    when:
+      event: tag
+      ref: refs/tags/v*
+    environment:
+      JSR_API_TOKEN:
+        from_secret: JSR_TOKEN
+    commands:
+      - deno task install:retry
+      - deno task jsr:metadata
+      - deno task jsr:metadata -- --check
+
   # Checks that every package lists the tag's version on JSR, and notifies the owner through ntfy
   # when one does not (#914). It runs on failure too, so a tag build that failed before or in
   # `publish` still sends the message. `$$` keeps Woodpecker from substituting the variable.
+  #
+  # Tag build 2749 (v1.143.0) failed in `clone`, and this step then failed without a message,
+  # because `deno task` needs the checkout (#1239). So with no checkout the step sends the notice
+  # itself through `deno eval`, since the image has no curl; the script avoids `$`, which
+  # Woodpecker would substitute. A failed dependency download does not end the step: the check
+  # imports only `@std/path`, which `deno run` fetches on its own.
   jsr-published:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
     depends_on: [publish]
@@ -286,5 +343,34 @@ steps:
       NTFY_TOKEN:
         from_secret: ntfy_token
     commands:
-      - deno task install:retry
+      - |
+          if [ ! -f deno.jsonc ]; then
+            echo "No checkout, so JSR cannot be checked; sending the notice directly."
+            deno eval '
+              const env = (key) => Deno.env.get(key) ?? ""
+              let url = env("NTFY_URL")
+              if (url.endsWith("/")) url = url.slice(0, -1)
+              if (!url || !env("NTFY_TOPIC") || !env("NTFY_TOKEN")) {
+                console.log("Warning: NTFY_URL, NTFY_TOPIC or NTFY_TOKEN is not set, so no notification was sent.")
+              } else {
+                try {
+                  const response = await fetch(url + "/" + env("NTFY_TOPIC"), {
+                    method: "POST",
+                    headers: {
+                      authorization: "Bearer " + env("NTFY_TOKEN"),
+                      title: "ts-libs " + env("CI_COMMIT_TAG") + ": not on JSR",
+                    },
+                    body: "The tag build failed before the checkout, so nothing was published.\n" +
+                      env("CI_PIPELINE_URL"),
+                  })
+                  await response.body?.cancel()
+                  if (!response.ok) console.log("Warning: the ntfy notification failed with HTTP " + response.status + ".")
+                } catch (error) {
+                  console.log("Warning: the ntfy notification failed: " + error)
+                }
+              }
+            '
+            exit 1
+          fi
+      - deno task install:retry || echo "The dependency download failed; checking JSR anyway."
       - deno task jsr:published "$${CI_COMMIT_TAG#v}"

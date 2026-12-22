@@ -148,8 +148,10 @@
  * - **A server upgrade adapter.** The host app's server owns wrapping its own framework's
  *   upgraded socket (Hono's, `Deno.upgradeWebSocket`'s, or another's) into
  *   `ManagedSocket` for `registry.attach`, because only the host knows its
- *   upgrade path and its cookie handling. The _client_ side is different: a
- *   browser `WebSocket` has exactly one shape, so this package ships that
+ *   upgrade path and its cookie handling. A socket upgrade authenticated by the session cookie
+ *   needs an origin check, because a WebSocket handshake is not subject to CORS: use
+ *   `createSameOriginUpgradeGuard` from `@spy4x/server/http/same-origin`. The _client_ side is
+ *   different: a browser `WebSocket` has exactly one shape, so this package ships that
  *   adapter itself (`web-socket-adapter.ts`).
  * - **Hint coalescing.** Whether a group under rapid writes should emit at most one
  *   hint per client per interval is left open. `AggregateNotifier` sends one

@@ -221,6 +221,13 @@ Deno.test("static: an unknown extension is never served as html", () => {
   assertEquals(contentTypeFor("dir.d/file"), "application/octet-stream")
 })
 
+Deno.test("static: an Object.prototype name as the extension is unknown", () => {
+  // The extension is lowercased first, so only all-lowercase members can reach the lookup.
+  for (const name of [`constructor`, `CONSTRUCTOR`, `__proto__`]) {
+    assertEquals(contentTypeFor(`file.${name}`), `application/octet-stream`)
+  }
+})
+
 Deno.test("static: every text type in the MIME table declares a charset", () => {
   for (const extension of KNOWN_EXTENSIONS) {
     const type = contentTypeFor(`file.${extension}`)
@@ -292,6 +299,40 @@ Deno.test("static: a traversal path cannot read a file outside the root", async 
   const response = await serveStatic("/../etc/passwd", { root: ROOT, fs: spy.fs })
   assertEquals(response, undefined)
   assertEquals(spy.opened, [])
+})
+
+Deno.test("static: a dotfile or a path through a dot folder is not served", async () => {
+  // Scanners try `/.env` and `/.git/config` first; a root holding them must not publish them.
+  const spy = spyFs({
+    [`${ROOT}/.env`]: "SECRET=1",
+    [`${ROOT}/.git/config`]: "[core]",
+    [`${ROOT}/a/.hidden`]: "hidden",
+    [`${ROOT}/.well-known/.env`]: "SECRET=1",
+    [`${ROOT}/a/.well-known/x.txt`]: "nested",
+    [`${ROOT}/index.html`]: "shell",
+  })
+  const paths = [
+    "/.env",
+    "/%2eenv",
+    "/.git/config",
+    "/a/.hidden",
+    "/.git/",
+    "/.well-known/.env",
+    "/a/.well-known/x.txt",
+  ]
+  for (const path of paths) {
+    for (const spaFallback of [false, true]) {
+      const response = await serveStatic(path, { root: ROOT, fs: spy.fs, spaFallback })
+      assertEquals(response, undefined, `${path} was served (spaFallback: ${spaFallback})`)
+    }
+  }
+  assertEquals(spy.opened, [], "a dotfile was read from disk")
+})
+
+Deno.test("static: a file under the root's .well-known folder is served", async () => {
+  const spy = spyFs({ [`${ROOT}/.well-known/security.txt`]: "Contact: mailto:a@example.com" })
+  const response = await serveStatic("/.well-known/security.txt", { root: ROOT, fs: spy.fs })
+  assertEquals(await response?.text(), "Contact: mailto:a@example.com")
 })
 
 Deno.test("static: a symlink escaping the root is refused", async () => {

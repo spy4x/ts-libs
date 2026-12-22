@@ -67,6 +67,16 @@ export function parseLogLines(text: string): {
   return { lines, invalid }
 }
 
+/** Options for {@link JsonlLogger}. */
+export interface JsonlLoggerOptions {
+  /** Filesystem the log is appended to and read from. */
+  fs: FileSystemPort
+  /** Path of the log file. */
+  path: string
+  /** Clock that stamps each line. */
+  clock: Clock
+}
+
 /** Append-only JSONL writer over a {@link FileSystemPort}. */
 export class JsonlLogger {
   readonly #fs: FileSystemPort
@@ -74,11 +84,24 @@ export class JsonlLogger {
   readonly #clock: Clock
   #tail: Promise<void> = Promise.resolve()
 
-  /** Creates a logger that appends to the file at `path`, stamping each line with `clock`. */
-  constructor(fs: FileSystemPort, path: string, clock: Clock) {
-    this.#fs = fs
-    this.#path = path
-    this.#clock = clock
+  /** Creates a logger that appends to `options.path`, stamping lines with `options.clock`. */
+  constructor(options: JsonlLoggerOptions)
+  /**
+   * Creates a logger that appends to the file at `path`, stamping each line with `clock`.
+   *
+   * @deprecated Use `new JsonlLogger({ fs, path, clock })`; 2.0 removes this form.
+   * @param fs Filesystem the log is appended to and read from.
+   * @param path Path of the log file.
+   * @param clock Clock that stamps each line.
+   */
+  constructor(fs: FileSystemPort, path: string, clock: Clock)
+  constructor(fsOrOptions: FileSystemPort | JsonlLoggerOptions, path?: string, clock?: Clock) {
+    const options = typeof path === "string"
+      ? { fs: fsOrOptions as FileSystemPort, path, clock: clock! }
+      : fsOrOptions as JsonlLoggerOptions
+    this.#fs = options.fs
+    this.#path = options.path
+    this.#clock = options.clock
   }
 
   /**

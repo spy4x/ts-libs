@@ -5,6 +5,7 @@
  */
 
 import { decodeTextFile, type SingleByteEncoding, sniffCsv } from "@spy4x/platform/universal/csv"
+import type { DatePattern } from "@spy4x/time/date"
 import { parseCamt053 } from "./camt053.ts"
 import { parseMt940 } from "./mt940.ts"
 import { parseOfx } from "./ofx.ts"
@@ -21,11 +22,17 @@ import {
 /** How many bytes {@link detectFormat} looks at. */
 const HEAD_BYTES = 65_536
 
+/** How many non-empty lines {@link detectFormat} searches for a CSV header below title lines. */
+const HEADER_SEARCH_LINES = 20
+
 /**
  * The format of a statement file, decided by its content, never by its name: `"%PDF-"` is a PDF,
  * `OFXHEADER:` or an `<OFX>` element is OFX or QFX, an XML `Document` in a CAMT.053 namespace is
- * CAMT.053, `!Type:` is QIF, `:20:` with a `:60F:` balance is MT940, and text that splits into
- * the same number of columns on most lines is CSV. Only the first 64 KiB are read.
+ * CAMT.053, `!Type:` is QIF, and `:20:` with a `:60F:` balance is MT940. Otherwise it is CSV when
+ * the first line holds the sniffed delimiter and more lines follow, or when, among the first 20
+ * non-empty lines, the first that holds the delimiter splits into as many columns as the next
+ * non-empty line, so a bank's title lines above the table are allowed. Only the first 64 KiB are
+ * read.
  */
 export function detectFormat(bytes: Uint8Array): StatementFormat {
   const head = bytes.subarray(0, HEAD_BYTES)
@@ -48,10 +55,33 @@ export function detectFormat(bytes: Uint8Array): StatementFormat {
   ) {
     return "qif"
   }
-  if (/^(\{1:|:20:)/.test(text) && /^:6[02][FM]:/m.test(text)) return "mt940"
-  const lines = text.split("\n", 3)
+  if (startsMt940(text) && /^:6[02][FM]:/m.test(text)) return "mt940"
   const { delimiter } = sniffCsv(text)
-  return lines.length > 1 && lines[0].includes(delimiter) ? "csv" : "unknown"
+  const lines = text.split("\n")
+  if (lines.length > 1 && lines[0].includes(delimiter)) return "csv"
+  const filled = lines.filter((line) => line.trim() !== "")
+  const first = filled.slice(0, HEADER_SEARCH_LINES).findIndex((line) => line.includes(delimiter))
+  const next = filled[first + 1]
+  return first >= 0 && next !== undefined &&
+      filled[first].split(delimiter).length === next.split(delimiter).length
+    ? "csv"
+    : "unknown"
+}
+
+/** Whether one of the first five non-blank lines of `text` opens an MT940 message. */
+function startsMt940(text: string): boolean {
+  let start = 0
+  for (let seen = 0; seen < 5 && start < text.length; start++) {
+    let end = text.indexOf("\n", start)
+    if (end === -1) end = text.length
+    const line = text.slice(start, end)
+    if (line.trim() !== "") {
+      if (line.startsWith("{1:") || line.startsWith(":20:")) return true
+      seen++
+    }
+    start = end
+  }
+  return false
 }
 
 /** Settings for {@link readStatement}. */
@@ -60,6 +90,11 @@ export interface ReadStatementOptions extends StatementLimits {
   profile?: StatementProfile
   /** The account's currency, for a QIF file, which names none. */
   currency?: string
+  /**
+   * How a QIF file writes its dates, such as the `datePatterns` entry a person picked. Default:
+   * {@link parseQif} decides. A CSV file's profile names its own.
+   */
+  datePattern?: DatePattern
 }
 
 /**
@@ -95,7 +130,11 @@ export function readStatement(
       if (!options.currency) {
         throw new StatementError("unsupported", "a QIF file needs a currency")
       }
-      return parseQif(text, { ...limits, currency: options.currency })
+      return parseQif(text, {
+        ...limits,
+        currency: options.currency,
+        datePattern: options.datePattern,
+      })
     case "csv":
       if (!options.profile) {
         throw new StatementError("unsupported", "a CSV file needs a profile")

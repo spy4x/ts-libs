@@ -281,6 +281,70 @@ describe("createCheckout", () => {
     expect(sent).toEqual([["true"], [], []])
   })
 
+  it("sends the Stripe Tax fields, and customer_update only with a customer ID", async () => {
+    const { calls, fetcher } = fakeFetch(() =>
+      json({ id: "cs_test_7", url: "https://checkout.stripe.com/c/pay/cs_test_7" })
+    )
+    const provider = billing({ fetch: fetcher })
+    const urls = {
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+    }
+    await provider.createCheckout({ planId: "pro", ...urls, automaticTax: true })
+    await provider.createCheckout({
+      planId: "pro",
+      ...urls,
+      customerId: "cus_1",
+      automaticTax: true,
+    })
+    const base = [
+      ["mode", "subscription"],
+      ["line_items[0][price]", "price_1MowQULkdIwHu7ixraBm864M"],
+      ["line_items[0][quantity]", "1"],
+      ["success_url", "https://app.example.com/ok"],
+      ["cancel_url", "https://app.example.com/no"],
+    ]
+    const tax = [
+      ["automatic_tax[enabled]", "true"],
+      ["billing_address_collection", "required"],
+      ["tax_id_collection[enabled]", "true"],
+    ]
+    expect([...new URLSearchParams(String(calls[0].init.body)).entries()])
+      .toEqual([...base, ...tax])
+    expect([...new URLSearchParams(String(calls[1].init.body)).entries()]).toEqual([
+      ...base,
+      ["customer", "cus_1"],
+      ...tax,
+      ["customer_update[address]", "auto"],
+      ["customer_update[name]", "auto"],
+    ])
+  })
+
+  it("sends the same form body as before when automatic tax is off or left out", async () => {
+    const { calls, fetcher } = fakeFetch(() =>
+      json({ id: "cs_test_8", url: "https://checkout.stripe.com/c/pay/cs_test_8" })
+    )
+    const provider = billing({ fetch: fetcher })
+    const request = {
+      planId: "pro",
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+      customerId: "cus_1",
+    }
+    await provider.createCheckout(request)
+    await provider.createCheckout({ ...request, automaticTax: false })
+    expect(calls[1].init.body).toBe(calls[0].init.body)
+    const form = new URLSearchParams(String(calls[1].init.body))
+    const taxKeys = [
+      "automatic_tax[enabled]",
+      "billing_address_collection",
+      "tax_id_collection[enabled]",
+      "customer_update[address]",
+      "customer_update[name]",
+    ]
+    expect(taxKeys.filter((key) => form.has(key))).toEqual([])
+  })
+
   it("sends a new customer's e-mail as customer_email", async () => {
     const { calls, fetcher } = fakeFetch(() =>
       json({ id: "cs_test_3", url: "https://checkout.stripe.com/c/pay/cs_test_3" })
@@ -319,12 +383,67 @@ describe("createCheckout", () => {
       { planId: "pro", ...urls, trialDays: 1.5 },
       { planId: "pro", ...urls, trialWithoutPaymentMethod: true },
       { planId: "pro", ...urls, allowPromotionCodes: "yes" as unknown as boolean },
+      { planId: "pro", ...urls, automaticTax: "yes" as unknown as boolean },
       { planId: "pro", ...urls, customerId: "cus_1", customerEmail: "jenny@example.com" },
     ]
     for (const request of requests) {
       const result = await provider.createCheckout(request)
       expect({ request, code: result.ok === false && result.error.code })
         .toEqual({ request, code: "invalid_request" })
+    }
+    expect(calls.length).toBe(0)
+  })
+
+  it("treats every optional key set to undefined as absent", async () => {
+    const { calls, fetcher } = fakeFetch(() =>
+      json({ id: "cs_test_1", url: "https://checkout.stripe.com/c/pay/cs_test_1" })
+    )
+    const provider = billing({ fetch: fetcher })
+    const urls = {
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+    }
+    const absent = {
+      period: undefined,
+      customerId: undefined,
+      customerEmail: undefined,
+      reference: undefined,
+      quantity: undefined,
+      trialDays: undefined,
+      trialWithoutPaymentMethod: undefined,
+      allowPromotionCodes: undefined,
+      automaticTax: undefined,
+      idempotencyKey: undefined,
+    }
+    await provider.createCheckout({ planId: "pro", ...urls })
+    const result = await provider.createCheckout({ planId: "pro", ...urls, ...absent })
+    expect(result.ok).toBe(true)
+    expect(calls.length).toBe(2)
+    expect(calls[1].init.body).toBe(calls[0].init.body)
+    expect(calls[1].init.headers).toEqual(calls[0].init.headers)
+
+    await provider.createCheckout({
+      planId: "pro",
+      ...urls,
+      customerId: undefined,
+      customerEmail: "a@example.com",
+    })
+    expect(new URLSearchParams(String(calls[2].init.body)).get("customer_email"))
+      .toBe("a@example.com")
+    expect(new URLSearchParams(String(calls[2].init.body)).has("customer")).toBe(false)
+  })
+
+  it("still refuses an empty or null customer ID, without calling Stripe", async () => {
+    const { calls, fetcher } = fakeFetch(() => json({}))
+    const provider = billing({ fetch: fetcher })
+    const urls = {
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+    }
+    for (const customerId of ["", null as unknown as string]) {
+      const result = await provider.createCheckout({ planId: "pro", ...urls, customerId })
+      expect({ customerId, code: result.ok === false && result.error.code })
+        .toEqual({ customerId, code: "invalid_request" })
     }
     expect(calls.length).toBe(0)
   })
@@ -478,6 +597,18 @@ describe("updateQuantity", () => {
       "Stripe-Version": STRIPE_API_VERSION,
       "Idempotency-Key": "seats-group-1-4",
     })
+  })
+
+  it("treats an idempotency key set to undefined as absent", async () => {
+    const { calls, fetcher } = scriptedFetch([json(await recorded(1)), json(await recorded(4))])
+    const result = await billing({ fetch: fetcher }).updateQuantity({
+      subscriptionId: "sub_1MowQVLkdIwHu7ixeRlqHVzs",
+      quantity: 4,
+      idempotencyKey: undefined,
+    })
+    expect(result.ok).toBe(true)
+    expect(calls.length).toBe(2)
+    expect(calls[1].init.headers).not.toHaveProperty("Idempotency-Key")
   })
 
   it("refuses a zero quantity or an ID that is not a subscription's, without calling Stripe", async () => {
@@ -947,7 +1078,7 @@ describe("parseEvent: mapping edge cases", () => {
           version,
           result: {
             ok: false,
-            reason: "malformed_payload",
+            reason: "unsupported_api_version",
             message: `${name}: API version ${
               JSON.stringify(version ?? null)
             }, expected a ".endive" version: put the webhook endpoint on that release`,
@@ -1024,6 +1155,20 @@ const recordedSubscription = async (edit: (object: Record<string, unknown>) => v
   edit(event.data.object)
   return event.data.object
 }
+
+/** A recorded Stripe API object from `fixtures/stripe/<name>.json`, edited by `edit`. */
+const recorded = async (
+  name: string,
+  edit: (object: Record<string, unknown>) => void = () => {},
+): Promise<Record<string, unknown>> => {
+  const object = JSON.parse(new TextDecoder().decode(await fixture(name)))
+  edit(object)
+  return object
+}
+
+/** Stripe's recorded card charge of 27 EUR, undisputed and unrefunded, edited by `edit`. */
+const cardCharge = (edit?: (object: Record<string, unknown>) => void) =>
+  recorded("charge.card", edit)
 
 /** A `fetch` that answers each call with the next response, and records every call. */
 const scripted = (responses: Response[]) => {
@@ -1159,10 +1304,7 @@ describe("readLastPayment", () => {
           paidInvoice("in_older", 2700, { type: "payment_intent", payment_intent: "pi_older" }),
         ],
       }),
-      json({
-        id: "pi_paid",
-        latest_charge: { id: "ch_1", amount: 2700, amount_refunded: 0, refunded: false },
-      }),
+      json({ id: "pi_paid", latest_charge: await cardCharge() }),
     ])
     const result = await billing({ fetch: fetcher }).readLastPayment({
       subscriptionId: SUBSCRIPTION_ID,
@@ -1178,6 +1320,8 @@ describe("readLastPayment", () => {
         paidAt: new Date(1_799_000_000_000),
         amountRefunded: 0,
         refunded: false,
+        disputed: false,
+        cardFingerprint: "mToisGZ01V71BCos",
       },
     })
     expect(calls.map((call) => [call.init.method, call.url])).toEqual([
@@ -1190,7 +1334,12 @@ describe("readLastPayment", () => {
   it("reads an older charge-paid invoice's refund state from the charge", async () => {
     const { calls, fetcher } = scripted([
       json({ data: [paidInvoice("in_old", 1500, { type: "charge", charge: "ch_old" })] }),
-      json({ id: "ch_old", amount: 1500, amount_refunded: 1500, refunded: true }),
+      json(
+        await cardCharge((charge) => {
+          Object.assign(charge, { id: "ch_old", amount: 1500, amount_refunded: 1500 })
+          charge.refunded = true
+        }),
+      ),
     ])
     const result = await billing({ fetch: fetcher }).readLastPayment({
       subscriptionId: SUBSCRIPTION_ID,
@@ -1269,7 +1418,7 @@ describe("readLastPayment", () => {
       }),
       json({
         id: "pi_older",
-        latest_charge: { id: "ch_1", amount: 1500, amount_refunded: 0, refunded: false },
+        latest_charge: await cardCharge((charge) => (charge.amount = 1500)),
       }),
     ])
     const result = await billing({ fetch: fetcher }).readLastPayment({
@@ -1287,6 +1436,339 @@ describe("readLastPayment", () => {
     })
     expect(result).toEqual({ ok: true, value: null })
     expect(calls.length).toBe(1)
+  })
+
+  /** Reads the last payment whose payment intent's charge is `charge`. */
+  const lastPaymentWith = async (charge: Record<string, unknown>) => {
+    const { fetcher } = scripted([
+      json({
+        data: [paidInvoice("in_1", 2700, { type: "payment_intent", payment_intent: "pi_1" })],
+      }),
+      json({ id: "pi_1", latest_charge: charge }),
+    ])
+    return await billing({ fetch: fetcher }).readLastPayment({ subscriptionId: SUBSCRIPTION_ID })
+  }
+
+  it("reads a disputed charge as disputed, and an undisputed one as not", async () => {
+    const disputed = await lastPaymentWith(await cardCharge((charge) => (charge.disputed = true)))
+    expect(disputed.ok && disputed.value?.disputed).toBe(true)
+    const undisputed = await lastPaymentWith(await cardCharge())
+    expect(undisputed.ok && undisputed.value?.disputed).toBe(false)
+  })
+
+  it("refuses a charge that does not say whether it is disputed", async () => {
+    const result = await lastPaymentWith(await cardCharge((charge) => delete charge.disputed))
+    expect(!result.ok && result.error.code).toBe("malformed_response")
+  })
+
+  it("reads the card's fingerprint, and null for a payment that was not by card", async () => {
+    const card = await lastPaymentWith(await cardCharge())
+    expect(card.ok && card.value?.cardFingerprint).toBe("mToisGZ01V71BCos")
+    const sepa = await lastPaymentWith(await recorded("charge.sepa_debit"))
+    expect(sepa.ok && sepa.value).toMatchObject({ cardFingerprint: null, disputed: false })
+  })
+
+  it("reads null for a card charge that carries no fingerprint or no payment details", async () => {
+    const noFingerprint = await lastPaymentWith(
+      await cardCharge((charge) => {
+        const details = charge.payment_method_details as { card: Record<string, unknown> }
+        details.card.fingerprint = null
+      }),
+    )
+    expect(noFingerprint.ok && noFingerprint.value?.cardFingerprint).toBe(null)
+    const noDetails = await lastPaymentWith(
+      await cardCharge((charge) => (charge.payment_method_details = null)),
+    )
+    expect(noDetails.ok && noDetails.value?.cardFingerprint).toBe(null)
+  })
+
+  it("reads an older payment's dispute and card from the charge itself", async () => {
+    const { fetcher } = scripted([
+      json({ data: [paidInvoice("in_old", 2700, { type: "charge", charge: "ch_old" })] }),
+      json(await cardCharge((charge) => (charge.disputed = true))),
+    ])
+    const result = await billing({ fetch: fetcher }).readLastPayment({
+      subscriptionId: SUBSCRIPTION_ID,
+    })
+    expect(result.ok && result.value).toMatchObject({
+      id: "ch_old",
+      disputed: true,
+      cardFingerprint: "mToisGZ01V71BCos",
+    })
+  })
+})
+
+describe("readFirstPayment", () => {
+  const CUSTOMER_ID = "cus_NffrFeUfNV2Hib"
+  const listUrl = (startingAfter?: string) =>
+    `https://api.stripe.com/v1/invoices?customer=${CUSTOMER_ID}&status=paid&limit=100` +
+    `&expand%5B%5D=data.payments${
+      startingAfter === undefined ? "" : `&starting_after=${startingAfter}`
+    }`
+  const pi = (id: string) => ({ type: "payment_intent", payment_intent: id })
+
+  it("reads the oldest paid invoice that moved money, skipping a trial's", async () => {
+    const { calls, fetcher } = scripted([
+      json({
+        object: "list",
+        has_more: false,
+        data: [
+          paidInvoice("in_3", 2700, pi("pi_3"), 1_799_200_000),
+          paidInvoice("in_2", 2700, pi("pi_2"), 1_799_100_000),
+          paidInvoice("in_trial", 0, {}, 1_799_000_000),
+        ],
+      }),
+      json({ id: "pi_2", latest_charge: await cardCharge((charge) => (charge.disputed = true)) }),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        id: "pi_2",
+        invoiceId: "in_2",
+        amount: 2700,
+        currency: "EUR",
+        decimals: 2,
+        paidAt: new Date(1_799_100_000_000),
+        amountRefunded: 0,
+        refunded: false,
+        disputed: true,
+        cardFingerprint: "mToisGZ01V71BCos",
+      },
+    })
+    expect(calls.map((call) => [call.init.method, call.url])).toEqual([
+      ["GET", listUrl()],
+      ["GET", "https://api.stripe.com/v1/payment_intents/pi_2?expand[]=latest_charge"],
+    ])
+    expect(calls.map((call) => call.init.headers)).toEqual([READ_HEADERS, READ_HEADERS])
+  })
+
+  it("follows Stripe's pages, newest first, to the customer's first payment", async () => {
+    const { calls, fetcher } = scripted([
+      json({
+        has_more: true,
+        data: [
+          paidInvoice("in_3", 2700, pi("pi_3"), 1_799_200_000),
+          paidInvoice("in_2", 2700, pi("pi_2"), 1_799_100_000),
+        ],
+      }),
+      json({ has_more: false, data: [paidInvoice("in_1", 1500, pi("pi_1"), 1_799_000_000)] }),
+      json({ id: "pi_1", latest_charge: await cardCharge((charge) => (charge.amount = 1500)) }),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value).toMatchObject({ id: "pi_1", invoiceId: "in_1", amount: 1500 })
+    expect(calls.map((call) => call.url)).toEqual([
+      listUrl(),
+      listUrl("in_2"),
+      "https://api.stripe.com/v1/payment_intents/pi_1?expand[]=latest_charge",
+    ])
+  })
+
+  it("picks the earliest paid invoice when an older invoice was paid later", async () => {
+    const { calls, fetcher } = scripted([
+      json({
+        has_more: false,
+        data: [
+          paidInvoice("in_new", 2700, pi("pi_new"), 1_799_000_000),
+          paidInvoice("in_late", 2700, pi("pi_late"), 1_799_500_000),
+        ],
+      }),
+      json({ id: "pi_new", latest_charge: await cardCharge() }),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value?.invoiceId).toBe("in_new")
+    expect(calls[1].url).toBe(
+      "https://api.stripe.com/v1/payment_intents/pi_new?expand[]=latest_charge",
+    )
+  })
+
+  it("picks the older invoice, listed later, when two were paid in the same second", async () => {
+    const { calls, fetcher } = scripted([
+      json({
+        has_more: false,
+        data: [
+          paidInvoice("in_newer", 2700, pi("pi_newer"), 1_799_000_000),
+          paidInvoice("in_older", 2700, pi("pi_older"), 1_799_000_000),
+        ],
+      }),
+      json({ id: "pi_older", latest_charge: await cardCharge() }),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value?.invoiceId).toBe("in_older")
+    expect(calls[1].url).toBe(
+      "https://api.stripe.com/v1/payment_intents/pi_older?expand[]=latest_charge",
+    )
+  })
+
+  it("answers null for a customer whose paid invoices moved no money", async () => {
+    const { calls, fetcher } = scripted([
+      json({ has_more: false, data: [paidInvoice("in_trial", 0, {})] }),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result).toEqual({ ok: true, value: null })
+    expect(calls.length).toBe(1)
+  })
+
+  it("refuses an ID that is not a customer's, without calling Stripe", async () => {
+    const { calls, fetcher } = fakeFetch(() => json({}))
+    for (
+      const customerId of ["", "cus_1&status=open", "../charges/ch_1", 42 as unknown as string]
+    ) {
+      const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId })
+      expect(!result.ok && result.error.code).toBe("invalid_request")
+    }
+    expect(calls.length).toBe(0)
+  })
+
+  it("refuses a page that does not say whether more pages follow", async () => {
+    const { calls, fetcher } = scripted([
+      json({ data: [paidInvoice("in_1", 2700, pi("pi_1"))] }),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(!result.ok && result.error.code).toBe("malformed_response")
+    expect(calls.length).toBe(1)
+  })
+
+  it("refuses an empty page that claims more follow, rather than loop", async () => {
+    const { calls, fetcher } = scripted([json({ has_more: true, data: [] })])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(!result.ok && result.error.code).toBe("malformed_response")
+    expect(calls.length).toBe(1)
+  })
+
+  it("stops after 20 pages with an error instead of reading without end", async () => {
+    let page = 0
+    const { calls, fetcher } = fakeFetch(() => {
+      page++
+      return json({ has_more: true, data: [paidInvoice(`in_${page}`, 2700, pi(`pi_${page}`))] })
+    })
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(!result.ok && result.error.code).toBe("provider_error")
+    expect(calls.length).toBe(20)
+  })
+
+  it("reports Stripe's error with its status", async () => {
+    const { fetcher } = scripted([
+      json({ error: { message: "No such customer: 'cus_NffrFeUfNV2Hib'" } }, 404),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(!result.ok && result.error).toEqual({
+      code: "provider_error",
+      message: "Stripe answered 404: No such customer: 'cus_NffrFeUfNV2Hib'",
+      status: 404,
+    })
+  })
+})
+
+describe("creditBalance", () => {
+  const CUSTOMER_ID = "cus_NffrFeUfNV2Hib"
+  const URL_ = `https://api.stripe.com/v1/customers/${CUSTOMER_ID}/balance_transactions`
+  const request = {
+    customerId: CUSTOMER_ID,
+    amount: 2700,
+    currency: "EUR",
+    description: "Referral reward: one free month",
+    idempotencyKey: "referral-0193-a",
+  }
+
+  it("posts a negative balance transaction with the idempotency key", async () => {
+    const { calls, fetcher } = scripted([json(await recorded("customer_balance_transaction"))])
+    const result = await billing({ fetch: fetcher }).creditBalance(request)
+    expect(result).toEqual({
+      ok: true,
+      value: { id: "cbtxn_1MrUb3LkdIwHu7ixo2KNXfWb", amount: 2700, currency: "EUR", decimals: 2 },
+    })
+    expect(calls.length).toBe(1)
+    expect(calls[0].url).toBe(URL_)
+    expect(calls[0].init.method).toBe("POST")
+    expect(calls[0].init.headers).toEqual(writeHeaders("referral-0193-a"))
+    expect(Object.fromEntries(new URLSearchParams(calls[0].init.body as string))).toEqual({
+      amount: "-2700",
+      currency: "eur",
+      description: "Referral reward: one free month",
+    })
+  })
+
+  it("sends no description when none is given", async () => {
+    const { calls, fetcher } = scripted([json(await recorded("customer_balance_transaction"))])
+    const { description: _, ...withoutDescription } = request
+    const result = await billing({ fetch: fetcher }).creditBalance(withoutDescription)
+    expect(result.ok).toBe(true)
+    expect(calls[0].init.body).toBe("amount=-2700&currency=eur")
+  })
+
+  it("treats a description set to undefined as absent", async () => {
+    const { calls, fetcher } = scripted([json(await recorded("customer_balance_transaction"))])
+    const result = await billing({ fetch: fetcher }).creditBalance({
+      ...request,
+      description: undefined,
+    })
+    expect(result.ok).toBe(true)
+    expect(calls[0].init.body).toBe("amount=-2700&currency=eur")
+  })
+
+  it("refuses an amount that is not a positive safe integer, without a call", async () => {
+    const { calls, fetcher } = fakeFetch(() => json({}))
+    const amounts = [0, -2700, 12.5, Number.NaN, Infinity, -Infinity, 2 ** 53, "2700", undefined]
+    for (const amount of amounts) {
+      const result = await billing({ fetch: fetcher }).creditBalance({
+        ...request,
+        amount: amount as number,
+      })
+      expect([String(amount), !result.ok && result.error.code])
+        .toEqual([String(amount), "invalid_request"])
+    }
+    expect(calls.length).toBe(0)
+  })
+
+  it("refuses a bad customer, currency, description or key, without calling Stripe", async () => {
+    const { calls, fetcher } = fakeFetch(() => json({}))
+    const bad = [
+      { customerId: "" },
+      { customerId: "cus_1/../charges" },
+      { customerId: "cus_1?amount=1" },
+      { currency: "" },
+      { currency: "euro" },
+      { currency: "e1r" },
+      { description: "" },
+      { description: "x".repeat(351) },
+      { idempotencyKey: "" },
+      { idempotencyKey: undefined },
+      { idempotencyKey: "k".repeat(256) },
+    ]
+    for (const change of bad) {
+      const result = await billing({ fetch: fetcher }).creditBalance(
+        { ...request, ...change } as typeof request,
+      )
+      expect([change, !result.ok && result.error.code]).toEqual([change, "invalid_request"])
+    }
+    expect(calls.length).toBe(0)
+  })
+
+  it("refuses an answer that is not a credit as malformed", async () => {
+    for (
+      const edit of [
+        (object: Record<string, unknown>) => (object.amount = 2700),
+        (object: Record<string, unknown>) => (object.amount = -1),
+        (object: Record<string, unknown>) => delete object.id,
+      ]
+    ) {
+      const { fetcher } = scripted([json(await recorded("customer_balance_transaction", edit))])
+      const result = await billing({ fetch: fetcher }).creditBalance(request)
+      expect(!result.ok && result.error.code).toBe("malformed_response")
+    }
+  })
+
+  it("reports Stripe's refusal with its status and the secret key cut out", async () => {
+    const { fetcher } = scripted([
+      json({ error: { message: `Invalid API Key provided: ${SECRET_KEY}` } }, 401),
+    ])
+    const result = await billing({ fetch: fetcher }).creditBalance(request)
+    expect(!result.ok && result.error).toEqual({
+      code: "provider_error",
+      message: "Stripe answered 401: Invalid API Key provided: <REDACTED:STRIPE_KEY>",
+      status: 401,
+    })
   })
 })
 
@@ -1894,5 +2376,357 @@ describe("plans sold monthly and yearly", () => {
       quantity: 2,
     })
     expect(result.ok && result.value).toMatchObject({ planId: "pro", period: BillingPeriod.Yearly })
+  })
+})
+
+const PRODUCTS = [
+  { productId: "lifetime", priceId: "price_lifetime_0000" },
+  { productId: "credits", priceId: "price_credits_0000" },
+]
+const PURCHASE_URLS = {
+  successUrl: "https://app.example.com/ok",
+  cancelUrl: "https://app.example.com/no",
+}
+const sessionAnswer = () =>
+  json({ id: "cs_test_p", url: "https://checkout.stripe.com/c/pay/cs_test_p" })
+const formEntries = (call: RecordedCall) => [...new URLSearchParams(String(call.init.body))]
+
+describe("createPurchaseCheckout", () => {
+  it("refuses to start with a product list it cannot sell from", () => {
+    const base = { secretKey: SECRET_KEY, plans: PLANS }
+    expect(() =>
+      createStripeBilling({ ...base, products: [{ productId: "", priceId: "price_1" }] })
+    )
+      .toThrow("every product needs a productId")
+    expect(() =>
+      createStripeBilling({
+        ...base,
+        products: [{ productId: "x".repeat(201), priceId: "price_1" }],
+      })
+    ).toThrow("every product needs a productId")
+    expect(() => createStripeBilling({ ...base, products: [{ productId: "a", priceId: "" }] }))
+      .toThrow("product a needs a priceId")
+    expect(() =>
+      createStripeBilling({
+        ...base,
+        products: [PRODUCTS[0], { ...PRODUCTS[1], productId: "lifetime" }],
+      })
+    ).toThrow("product lifetime is listed twice")
+    expect(() =>
+      createStripeBilling({
+        ...base,
+        products: [PRODUCTS[0], { ...PRODUCTS[1], priceId: PRODUCTS[0].priceId }],
+      })
+    ).toThrow("mapped to two products")
+  })
+
+  it("posts a payment session with product and quantity in metadata", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const result = await billing({ products: PRODUCTS, fetch: fetcher }).createPurchaseCheckout({
+      productId: "credits",
+      quantity: 3,
+      ...PURCHASE_URLS,
+      customerEmail: "jenny@example.com",
+      reference: "acct_42",
+      allowPromotionCodes: true,
+      idempotencyKey: "purchase-acct_42-1",
+    })
+    expect(result).toEqual({
+      ok: true,
+      value: { id: "cs_test_p", url: "https://checkout.stripe.com/c/pay/cs_test_p" },
+    })
+    expect(calls[0].url).toBe("https://api.stripe.com/v1/checkout/sessions")
+    expect(calls[0].init.headers).toEqual({
+      Authorization: `Bearer ${SECRET_KEY}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+      "Idempotency-Key": "purchase-acct_42-1",
+      "Stripe-Version": STRIPE_API_VERSION,
+    })
+    expect(formEntries(calls[0])).toEqual([
+      ["mode", "payment"],
+      ["line_items[0][price]", "price_credits_0000"],
+      ["line_items[0][quantity]", "3"],
+      ["success_url", "https://app.example.com/ok"],
+      ["cancel_url", "https://app.example.com/no"],
+      ["customer_email", "jenny@example.com"],
+      ["customer_creation", "always"],
+      ["client_reference_id", "acct_42"],
+      ["payment_intent_data[metadata][reference]", "acct_42"],
+      ["metadata[spy4x_product_id]", "credits"],
+      ["metadata[spy4x_quantity]", "3"],
+      ["allow_promotion_codes", "true"],
+    ])
+  })
+
+  it("bills an existing customer without creating one, one unit by default", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    await billing({ products: PRODUCTS, fetch: fetcher }).createPurchaseCheckout({
+      productId: "lifetime",
+      ...PURCHASE_URLS,
+      customerId: "cus_1",
+    })
+    expect(formEntries(calls[0])).toEqual([
+      ["mode", "payment"],
+      ["line_items[0][price]", "price_lifetime_0000"],
+      ["line_items[0][quantity]", "1"],
+      ["success_url", "https://app.example.com/ok"],
+      ["cancel_url", "https://app.example.com/no"],
+      ["customer", "cus_1"],
+      ["metadata[spy4x_product_id]", "lifetime"],
+      ["metadata[spy4x_quantity]", "1"],
+    ])
+  })
+
+  it("sends the Stripe Tax fields when asked, as a subscription checkout does", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    await billing({ products: PRODUCTS, fetch: fetcher }).createPurchaseCheckout({
+      productId: "lifetime",
+      ...PURCHASE_URLS,
+      customerId: "cus_1",
+      automaticTax: true,
+    })
+    expect(formEntries(calls[0]).slice(-5)).toEqual([
+      ["automatic_tax[enabled]", "true"],
+      ["billing_address_collection", "required"],
+      ["tax_id_collection[enabled]", "true"],
+      ["customer_update[address]", "auto"],
+      ["customer_update[name]", "auto"],
+    ])
+  })
+
+  it("refuses an unlisted product as unknown_plan without calling Stripe", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const listed = await billing({ products: PRODUCTS, fetch: fetcher }).createPurchaseCheckout({
+      productId: "enterprise",
+      ...PURCHASE_URLS,
+    })
+    const none = await billing({ fetch: fetcher }).createPurchaseCheckout({
+      productId: "lifetime",
+      ...PURCHASE_URLS,
+    })
+    expect(listed.ok === false && listed.error.code).toBe("unknown_plan")
+    expect(none.ok === false && none.error.code).toBe("unknown_plan")
+    expect(calls.length).toBe(0)
+  })
+
+  it("refuses a bad URL, quantity or customer pair without calling Stripe", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const provider = billing({ products: PRODUCTS, fetch: fetcher })
+    const requests = [
+      { productId: "lifetime", ...PURCHASE_URLS, successUrl: "/billing/done" },
+      { productId: "lifetime", ...PURCHASE_URLS, quantity: 0 },
+      { productId: "lifetime", ...PURCHASE_URLS, quantity: 1.5 },
+      {
+        productId: "lifetime",
+        ...PURCHASE_URLS,
+        customerId: "cus_1",
+        customerEmail: "jenny@example.com",
+      },
+    ]
+    for (const request of requests) {
+      const result = await provider.createPurchaseCheckout(request)
+      expect({ request, code: result.ok === false && result.error.code })
+        .toEqual({ request, code: "invalid_request" })
+    }
+    expect(calls.length).toBe(0)
+  })
+})
+
+describe("managedPayments", () => {
+  const TAX_KEYS = [
+    "automatic_tax[enabled]",
+    "billing_address_collection",
+    "tax_id_collection[enabled]",
+    "customer_update[address]",
+    "customer_update[name]",
+  ]
+
+  it("sends Managed Payments and no tax field on both checkouts", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const provider = billing({ products: PRODUCTS, managedPayments: true, fetch: fetcher })
+    const asked = { ...PURCHASE_URLS, customerId: "cus_1", automaticTax: true }
+    await provider.createCheckout({ planId: "pro", ...asked })
+    await provider.createPurchaseCheckout({ productId: "lifetime", ...asked })
+    const sent = calls.map((call) => {
+      const form = new URLSearchParams(String(call.init.body))
+      return {
+        mode: form.get("mode"),
+        managed: form.getAll("managed_payments[enabled]"),
+        tax: TAX_KEYS.filter((key) => form.has(key)),
+      }
+    })
+    expect(sent).toEqual([
+      { mode: "subscription", managed: ["true"], tax: [] },
+      { mode: "payment", managed: ["true"], tax: [] },
+    ])
+  })
+
+  it("sends no managed_payments field when the option is off", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const provider = billing({ products: PRODUCTS, managedPayments: false, fetch: fetcher })
+    await provider.createCheckout({ planId: "pro", ...PURCHASE_URLS })
+    await provider.createPurchaseCheckout({ productId: "lifetime", ...PURCHASE_URLS })
+    expect(
+      calls.map((call) =>
+        new URLSearchParams(String(call.init.body)).has("managed_payments[enabled]")
+      ),
+    )
+      .toEqual([false, false])
+  })
+})
+
+describe("parseEvent: one-time purchases", () => {
+  const parse = async (
+    name: string,
+    edit: (object: Record<string, unknown>) => void = () => {},
+  ) => {
+    const body = await editedFixture(name, edit)
+    return await billing().parseEvent(body, { "Stripe-Signature": await stripeSignature(body) })
+  }
+
+  it("maps a paid checkout.session.completed to PurchaseCompleted", async () => {
+    const { body, headers } = await signedFixture("checkout.session.completed")
+    expect(parsedEvent(await billing().parseEvent(body, headers))).toEqual({
+      id: "evt_1MtHbFLkdIwHu7ixcs000001",
+      type: BillingEventType.PurchaseCompleted,
+      occurredAt: new Date(1680644470 * 1000),
+      purchase: {
+        checkoutId: "cs_test_a1b2c3d4e5f6g7h8i9j0",
+        productId: "lifetime",
+        quantity: 1,
+        customerId: "cus_Na6dX7aXxi11N4",
+        paymentId: "pi_3MtwBwLkdIwHu7ix28a3tqPa",
+        reference: "account_42",
+        amount: 4900,
+        currency: "EUR",
+        decimals: 2,
+      },
+    })
+  })
+
+  it("maps a session that needed no payment to a purchase of 0", async () => {
+    const event = parsedEvent(
+      await parse("checkout.session.completed", (object) => {
+        object.payment_status = "no_payment_required"
+        object.amount_total = 0
+        object.payment_intent = null
+      }),
+    )
+    expect(event?.type === BillingEventType.PurchaseCompleted && event.purchase)
+      .toMatchObject({ amount: 0, paymentId: null, productId: "lifetime" })
+  })
+
+  it("parses a completed session still unpaid, a delayed payment method, to null", async () => {
+    const result = await parse("checkout.session.completed", (object) => {
+      object.payment_status = "unpaid"
+    })
+    expect(result).toEqual({ ok: true, event: null })
+  })
+
+  it("parses a completed subscription-mode session to null", async () => {
+    const result = await parse("checkout.session.completed", (object) => {
+      object.mode = "subscription"
+      object.subscription = "sub_1MowQVLkdIwHu7ixeRlqHVzs"
+    })
+    expect(result).toEqual({ ok: true, event: null })
+  })
+
+  it("maps checkout.session.async_payment_succeeded to PurchaseCompleted", async () => {
+    const { body, headers } = await signedFixture("checkout.session.async_payment_succeeded")
+    const event = parsedEvent(await billing().parseEvent(body, headers))
+    expect(event).toEqual({
+      id: "evt_1MtHbFLkdIwHu7ixcs000002",
+      type: BillingEventType.PurchaseCompleted,
+      occurredAt: new Date(1680817270 * 1000),
+      purchase: {
+        checkoutId: "cs_test_b1c2d3e4f5g6h7i8j9k0",
+        productId: "credits",
+        quantity: 2,
+        customerId: "cus_NffrFeUfNV2Hib",
+        paymentId: "pi_3MtwBwLkdIwHu7ix0sepa001",
+        reference: "account_43",
+        amount: 9800,
+        currency: "EUR",
+        decimals: 2,
+      },
+    })
+  })
+
+  it("parses checkout.session.async_payment_failed to null", async () => {
+    const { body, headers } = await signedFixture("checkout.session.async_payment_failed")
+    expect(await billing().parseEvent(body, headers)).toEqual({ ok: true, event: null })
+  })
+
+  it("ignores paid sessions without spy4x_product_id even with product_id", async () => {
+    const cases = [
+      undefined,
+      null,
+      {},
+      { product_id: "lifetime" },
+      { product_id: "lifetime", quantity: "1" },
+    ]
+    for (const metadata of cases) {
+      const result = await parse("checkout.session.completed", (object) => {
+        object.metadata = metadata
+      })
+      expect({ metadata, result }).toEqual({ metadata, result: { ok: true, event: null } })
+    }
+  })
+
+  it("reports the product ID from metadata even when it is no longer configured", async () => {
+    const event = parsedEvent(
+      await parse("checkout.session.completed", (object) => {
+        object.metadata = { spy4x_product_id: "retired", spy4x_quantity: "1" }
+      }),
+    )
+    expect(event?.type === BillingEventType.PurchaseCompleted && event.purchase.productId)
+      .toBe("retired")
+  })
+
+  it("accepts a 200-character product ID and the largest safe quantity", async () => {
+    const productId = "x".repeat(200)
+    const quantity = Number.MAX_SAFE_INTEGER
+    const event = parsedEvent(
+      await parse("checkout.session.completed", (object) => {
+        object.metadata = { spy4x_product_id: productId, spy4x_quantity: String(quantity) }
+      }),
+    )
+    expect(event?.type === BillingEventType.PurchaseCompleted && event.purchase)
+      .toMatchObject({ productId, quantity })
+  })
+
+  it("refuses a purchase with bad metadata or a missing field as malformed", async () => {
+    const edits: Record<string, (object: Record<string, unknown>) => void> = {
+      "quantity 0": (object) =>
+        object.metadata = { spy4x_product_id: "lifetime", spy4x_quantity: "0", quantity: "1" },
+      "quantity 1.5": (object) =>
+        object.metadata = { spy4x_product_id: "lifetime", spy4x_quantity: "1.5" },
+      "unsafe quantity": (object) =>
+        object.metadata = { spy4x_product_id: "lifetime", spy4x_quantity: "9007199254740992" },
+      "quantity missing": (object) => object.metadata = { spy4x_product_id: "lifetime" },
+      "bare quantity": (object) =>
+        object.metadata = { spy4x_product_id: "lifetime", quantity: "1" },
+      "empty product": (object) => object.metadata = { spy4x_product_id: "", spy4x_quantity: "1" },
+      "product over 200": (object) =>
+        object.metadata = { spy4x_product_id: "x".repeat(201), spy4x_quantity: "1" },
+      "no id": (object) => delete object.id,
+      "no currency": (object) => delete object.currency,
+      "no amount_total": (object) => delete object.amount_total,
+    }
+    for (const [name, edit] of Object.entries(edits)) {
+      const result = await parse("checkout.session.completed", edit)
+      expect({ name, reason: result.ok === false && result.reason })
+        .toEqual({ name, reason: "malformed_payload" })
+    }
+  })
+
+  it("refuses a purchase event from an endpoint on another major release", async () => {
+    const event = JSON.parse(new TextDecoder().decode(await fixture("checkout.session.completed")))
+    event.api_version = "2025-03-31.basil"
+    const body = new TextEncoder().encode(JSON.stringify(event))
+    const result = await billing().parseEvent(body, {
+      "Stripe-Signature": await stripeSignature(body),
+    })
+    expect(result.ok === false && result.reason).toBe("unsupported_api_version")
   })
 })

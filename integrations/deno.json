@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/integrations",
-  "version": "1.142.0",
+  "version": "1.153.1",
   "exports": {
     ".": "./mod.ts",
     "./webhooks": "./webhooks.ts",
@@ -11,6 +11,7 @@
     "./devto": "./devto.ts",
     "./hashnode": "./hashnode.ts",
     "./linkedin": "./linkedin.ts",
+    "./youtube": "./youtube.ts",
     "./mastodon": "./mastodon.ts",
     "./bluesky": "./bluesky.ts",
     "./share-results": "./share-results.ts",
@@ -21,8 +22,11 @@
     "./push-file-store": "./push-file-store.ts",
     "./push-reminders": "./push-reminders.ts",
     "./telegram": "./telegram.ts",
+    "./slack": "./slack.ts",
     "./llm": "./llm.ts",
+    "./transcribe": "./transcribe.ts",
     "./exchange-rates": "./exchange-rates.ts",
+    "./security-prices": "./security-prices.ts",
     "./victorialogs": "./victorialogs.ts",
     "./victoriametrics": "./victoriametrics.ts",
     "./glitchtip": "./glitchtip.ts",

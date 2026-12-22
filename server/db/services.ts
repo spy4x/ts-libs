@@ -489,7 +489,17 @@ export interface RowMethods<
 > {
   /** One row by id. `null` when it is missing, and when it is soft-deleted. */
   findOne(params: FindOneParams): Promise<null | M>
-  /** Every row touched since `updatedAtGt`, deleted ones included; this is the sync read. */
+  /**
+   * Every row touched since `updatedAtGt`, deleted ones included; this is the sync read.
+   *
+   * Do not pass the newest `updated_at` from the last answer as the next cursor as is.
+   * `updated_at = NOW()` is the time the writing transaction began, not when it committed,
+   * so a write that began before your read and commits after it carries a time below that
+   * cursor, and a strict `>` never returns it. Take the cursor some seconds back, longer
+   * than your longest write transaction runs, and merge the answer into local state by
+   * `id`, so the rows the overlap returns again replace their copies instead of
+   * duplicating them.
+   */
   findChanged(updatedAtGt: Date): Promise<M[]>
   /** Inserts a row from `data` and answers it. */
   createOne(params: { data: C }): Promise<M>

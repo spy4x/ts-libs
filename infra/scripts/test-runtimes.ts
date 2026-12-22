@@ -19,35 +19,58 @@ export type Runtime = "node" | "bun"
 
 const RUNTIMES: Runtime[] = ["node", "bun"]
 
-/** The folders whose unit tests run on Node and Bun. */
+/**
+ * The folders, and single test files, whose unit tests run on Node and Bun. A file that is gone
+ * fails the run.
+ */
 export const RUNTIME_TEST_ROOTS = [
   "bank-statements",
   "net",
+  "platform/rate-limit",
   "platform/server",
   "platform/universal",
   "search",
+  "server/db/migrate-reader-runtime.test.ts",
+  "server/db/sqlite-runtime.test.ts",
+  "server/subscribers/file-store-runtime.test.ts",
   "time",
   "validation",
 ]
 
 /**
- * Workspace packages with no folder in {@link RUNTIME_TEST_ROOTS}, each with the reason. A
- * package that is in neither list fails the run, so a new package is run on Node and Bun or named
- * here, never left out unseen.
+ * Workspace packages and `platform/` subfolders with no root in {@link RUNTIME_TEST_ROOTS}, each
+ * with the reason. One that is in neither list fails the run, so a new package or subfolder is
+ * run on Node and Bun or named here, never left out unseen.
  */
 export const RUNTIME_DENO_ONLY: Record<string, string> = {
   billing: "its tests have not been moved onto Node and Bun yet",
   caldav: "its tests have not been moved onto Node and Bun yet",
   email: "its tests have not been moved onto Node and Bun yet",
   integrations: "its tests have not been moved onto Node and Bun yet",
+  "platform/api": "its tests have not been moved onto Node and Bun yet",
+  "platform/browser": "it is browser code, and its embed test uses Deno.*",
+  "platform/cache": "its tests have not been moved onto Node and Bun yet",
+  "platform/cqrs": "its tests have not been moved onto Node and Bun yet",
+  "platform/model": "its tests have not been moved onto Node and Bun yet",
+  "platform/request-info": "its tests have not been moved onto Node and Bun yet",
+  "platform/validation": "its tests have not been moved onto Node and Bun yet",
   realtime: "its tests have not been moved onto Node and Bun yet",
-  server: "its tests have not been moved onto Node and Bun yet",
   tasks: "its tests have not been moved onto Node and Bun yet",
 }
 
+/** The `platform/<name>` path of each folder directly under `root`, sorted. */
+export async function platformParts(root = "platform"): Promise<string[]> {
+  const parts: string[] = []
+  for await (const entry of Deno.readDir(root)) {
+    if (entry.isDirectory) parts.push(`${root}/${entry.name}`)
+  }
+  return parts.sort()
+}
+
 /**
- * Throws on a workspace package that neither has a folder in `roots` nor is named in `denoOnly`,
- * and on a `denoOnly` name that is no package or that a root covers after all.
+ * Throws on a workspace package or `platform/` subfolder that neither has a folder in `roots` nor
+ * is named in `denoOnly`, and on a `denoOnly` name that is not in `packages` or that a root covers
+ * after all.
  */
 export function assertPackagesListed(
   packages: string[],
@@ -78,6 +101,7 @@ export const RUNTIME_TEST_EXCLUDED: Record<string, string> = {
   "bank-statements/infer.test.ts": FIXTURES,
   "bank-statements/pdf.test.ts": FIXTURES,
   "bank-statements/profiles.test.ts": FIXTURES,
+  "platform/rate-limit/kv-deno.test.ts": "opens a Deno KV database with Deno.openKv",
   "platform/server/deno-fs.test.ts": "tests the Deno file system adapter",
   "platform/server/runtime-fs.test.ts": "reads Deno.errors while it registers its tests",
   "platform/universal/core-bundle.test.ts": "runs `deno bundle`; `deno task test:bundle` on Deno",
@@ -330,8 +354,9 @@ export const prepareBundle = (bundle: string, skips: Record<string, RuntimeSkip>
   return `${header}\n${bundle.replaceAll(/\bDeno\.test\b/g, HOST_TEST)}\n${footer}\n`
 }
 
-/** Every file under `root`, as paths relative to the working directory. */
-async function listFiles(root: string): Promise<string[]> {
+/** Every file under `root`, or `root` itself when it is a file, relative to the working folder. */
+export async function listFiles(root: string): Promise<string[]> {
+  if ((await Deno.stat(root)).isFile) return [root]
   const files: string[] = []
   for await (const entry of Deno.readDir(root)) {
     const path = `${root}/${entry.name}`
@@ -358,7 +383,10 @@ async function main(args: string[]): Promise<number> {
   if (unknown.length > 0) throw new Error(`Unknown runtime: ${unknown.join(", ")}`)
   const runtimes = args.length > 0 ? args as Runtime[] : RUNTIMES
 
-  assertPackagesListed(workspaceDirs(await Deno.readTextFile("deno.jsonc")))
+  assertPackagesListed([
+    ...workspaceDirs(await Deno.readTextFile("deno.jsonc")),
+    ...await platformParts(),
+  ])
   const files = (await Promise.all(RUNTIME_TEST_ROOTS.map(listFiles))).flat()
   const tests = selectRuntimeTestFiles(files)
 

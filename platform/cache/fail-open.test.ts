@@ -3,6 +3,7 @@ import { expect } from "@std/expect"
 
 import type { ICacheStorage } from "./cache.ts"
 import { CacheService } from "./cache.ts"
+import type { CacheErrorReporter, FailOpenOptions } from "./fail-open.ts"
 import { DEFAULT_CACHE_RECOVERY_MS, failOpen } from "./fail-open.ts"
 
 class MemoryCacheStorage implements ICacheStorage {
@@ -222,5 +223,110 @@ describe("failOpen", () => {
     await cache.get("user_1")
     expect(storage.calls).toBe(callsAfterFailure + 1)
     expect(DEFAULT_CACHE_RECOVERY_MS).toBe(5_000)
+  })
+})
+
+describe("failOpen with an options object", () => {
+  /** Fails once at time 0, then returns the storage call count and a way to move the clock. */
+  async function failedOnce(options: (now: () => number) => FailOpenOptions) {
+    const storage = new FlakyCacheStorage()
+    let time = 0
+    const cache = failOpen(storage, options(() => time))
+    storage.down = true
+    await cache.get("user_1")
+    return {
+      storage,
+      cache,
+      callsAfterFailure: storage.calls,
+      at: (ms: number) => (time = ms),
+    }
+  }
+
+  it("reports to onError and answers a miss while the storage is down", async () => {
+    const storage = new FlakyCacheStorage()
+    storage.down = true
+    const reports: string[] = []
+    const cache = failOpen(storage, { onError: (operation) => reports.push(operation) })
+
+    expect(await cache.get("user_1")).toBeNull()
+    expect(reports).toEqual(["reset"])
+  })
+
+  it("retries the reset once, at retryMs and not before", async () => {
+    const { storage, cache, callsAfterFailure, at } = await failedOnce((now) => ({
+      onError: () => {},
+      retryMs: 1_000,
+      now,
+    }))
+
+    at(999)
+    await cache.get("user_1")
+    expect(storage.calls).toBe(callsAfterFailure)
+
+    at(1_000)
+    await cache.get("user_1")
+    expect(storage.calls).toBe(callsAfterFailure + 1)
+  })
+
+  it("waits 5 seconds when retryMs is left out", async () => {
+    const { storage, cache, callsAfterFailure, at } = await failedOnce((now) => ({
+      onError: () => {},
+      now,
+    }))
+
+    at(4_999)
+    await cache.get("user_1")
+    expect(storage.calls).toBe(callsAfterFailure)
+
+    at(5_000)
+    await cache.get("user_1")
+    expect(storage.calls).toBe(callsAfterFailure + 1)
+  })
+
+  it("waits 5 seconds when retryMs is undefined", async () => {
+    const { storage, cache, callsAfterFailure, at } = await failedOnce((now) => ({
+      onError: () => {},
+      retryMs: undefined,
+      now,
+    }))
+
+    at(4_999)
+    await cache.get("user_1")
+    expect(storage.calls).toBe(callsAfterFailure)
+
+    at(5_000)
+    await cache.get("user_1")
+    expect(storage.calls).toBe(callsAfterFailure + 1)
+  })
+
+  it("behaves as the positional form does for the same storage script", async () => {
+    async function run(
+      wrap: (
+        storage: ICacheStorage,
+        report: CacheErrorReporter,
+        now: () => number,
+      ) => ICacheStorage,
+    ) {
+      const storage = new FlakyCacheStorage()
+      const reports: string[] = []
+      let time = 0
+      const cache = wrap(storage, (operation) => reports.push(operation), () => time)
+      storage.down = true
+      const results = [await cache.get("a")]
+      time = 5_000
+      results.push(await cache.get("a")) // reset fails again
+      storage.down = false
+      time = 10_000
+      await cache.set("a", "1", 60)
+      results.push(await cache.get("a"))
+      return { results, reports, calls: storage.calls }
+    }
+
+    const positional = await run((s, onError, now) => failOpen(s, onError, 5_000, now))
+    const options = await run((s, onError, now) => failOpen(s, { onError, retryMs: 5_000, now }))
+
+    expect(options).toEqual(positional)
+    expect(options.results).toEqual([null, null, "1"])
+    expect(options.reports).toEqual(["reset", "reset"])
   })
 })

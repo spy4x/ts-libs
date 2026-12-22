@@ -1,8 +1,8 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { workspaceDirs } from "./contract.ts"
-import { header } from "./llms.ts"
-import { bumpLlmsHeader, currentVersion, isGreater, planBumps, setVersion } from "./release-bump.ts"
+import { snapshotText } from "./postgres-schemas.ts"
+import { isGreater, planBumps, planRelease, setVersion } from "./release-bump.ts"
 
 const root = new URL("../../", import.meta.url)
 
@@ -85,28 +85,71 @@ describe("planBumps", () => {
   })
 })
 
-describe("bumpLlmsHeader", () => {
-  const body =
-    "@spy4x/net\tmodule\tjsr:@spy4x/net\tNetwork helpers.\n# export surface: sha256 abc\n"
-  const at = (version: string) => header(version).join("\n") + "\n" + body
+describe("planRelease", () => {
+  const configs = new Map([["net", CONFIG]])
+  const sql = new Map([["A_POSTGRES_SCHEMA", "one"]])
+  const unchanged = { current: sql, snapshot: sql, changelog: "## Unreleased\n\n## 1.130.0\n" }
+  const changed = {
+    current: new Map([["A_POSTGRES_SCHEMA", "two"]]),
+    snapshot: sql,
+    changelog: "## Unreleased\n\n### Upgrade\n\n- `A_POSTGRES_SCHEMA`\n\n## 1.130.0\n",
+  }
+  const render = () => Promise.resolve("llms\n")
 
-  it("swaps the header to the new version and keeps every other byte", () => {
-    expect(bumpLlmsHeader(at("1.130.0"), "1.130.0", "1.131.0")).toBe(at("1.131.0"))
+  it("refuses a missing upgrade note before it renders anything", async () => {
+    let rendered = false
+    const spy = () => {
+      rendered = true
+      return Promise.resolve("")
+    }
+    const noNote = { ...changed, changelog: unchanged.changelog }
+    await expect(planRelease("1.131.0", configs, spy, noNote)).rejects.toThrow("A_POSTGRES_SCHEMA")
+    expect(rendered).toBe(false)
   })
 
-  it("refuses a header at another version than the current one", () => {
-    expect(() => bumpLlmsHeader(at("1.129.0"), "1.130.0", "1.131.0")).toThrow("deno task llms")
+  it("plans the current SQL as the snapshot and renames Unreleased to the version", async () => {
+    const plan = await planRelease("1.131.0", configs, render, changed)
+    expect(plan.snapshot).toBe(snapshotText(changed.current))
+    expect(plan.changelog).toBe(
+      "## Unreleased\n\n## 1.131.0\n\n### Upgrade\n\n- `A_POSTGRES_SCHEMA`\n\n## 1.130.0\n",
+    )
   })
 
-  it("refuses a text with no header", () => {
-    expect(() => bumpLlmsHeader("", "1.130.0", "1.131.0")).toThrow("deno task llms")
-    expect(() => bumpLlmsHeader(body, "1.130.0", "1.131.0")).toThrow("deno task llms")
+  it("keeps the changelog and rewrites an identical snapshot when nothing changed", async () => {
+    const plan = await planRelease("1.131.0", configs, render, unchanged)
+    expect(plan.changelog).toBe(unchanged.changelog)
+    expect(plan.snapshot).toBe(snapshotText(unchanged.snapshot))
   })
 
-  it("bumps the real llms.txt to a header llms.test.ts accepts", async () => {
-    const text = await Deno.readTextFile(new URL("llms.txt", root))
-    const current = currentVersion(await Deno.readTextFile(new URL("net/deno.json", root)))
-    const bumped = bumpLlmsHeader(text, current, "999.0.0")
-    expect(bumped.startsWith(header("999.0.0").join("\n") + "\n")).toBe(true)
+  it("renders llms.txt at the new version and plans that text with the configs", async () => {
+    const versions: string[] = []
+    const render = (version: string) => {
+      versions.push(version)
+      return Promise.resolve(`llms at ${version}\n`)
+    }
+    expect(await planRelease("1.131.0", configs, render, unchanged)).toEqual({
+      configs: new Map([["net", config("net", "1.131.0")]]),
+      llms: "llms at 1.131.0\n",
+      snapshot: snapshotText(unchanged.current),
+      changelog: unchanged.changelog,
+    })
+    expect(versions).toEqual(["1.131.0"])
+  })
+
+  it("refuses a bad version before it renders anything", async () => {
+    let rendered = false
+    const render = () => {
+      rendered = true
+      return Promise.resolve("")
+    }
+    await expect(planRelease("1.130.0", configs, render, unchanged)).rejects.toThrow("not greater")
+    expect(rendered).toBe(false)
+  })
+
+  it("returns no plan when the render fails, so nothing is written", async () => {
+    const render = () => Promise.reject(new Error("blank summary"))
+    await expect(planRelease("1.131.0", configs, render, unchanged)).rejects.toThrow(
+      "blank summary",
+    )
   })
 })

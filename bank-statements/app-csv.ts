@@ -336,8 +336,12 @@ export function readMoney(text: string, currency: string): Result<number, string
   return read.ok ? read : err(`${quote(text)} is not an amount`)
 }
 
-/** A plain machine-written number: an optional minus, digits, and a `.` or `,` and digits. */
-const PLAIN_NUMBER = /^-?\d{1,20}(?:[.,]\d{1,40})?$/
+/**
+ * A plain machine-written number: an optional minus, digits, and a `.` or `,` and digits. A `,`
+ * and exactly three digits is left to {@link readMoney}, since `1,234` is a thousand more often
+ * than a decimal.
+ */
+const PLAIN_NUMBER = /^-?\d{1,20}(?:\.\d{1,40}|,(?!\d{3}$)\d{1,40})?$/
 
 /**
  * An amount an app wrote as a plain number (`-12.34`, `12,34`, `100.0`, `-12.340000000000002`) as

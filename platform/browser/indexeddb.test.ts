@@ -26,7 +26,7 @@ function stubbornConnection(indexedDB: IDBFactory): Promise<IDBDatabase> {
 
 /** Settles as `promise` does, or rejects after `ms`, so a regression that waits fails the test. */
 async function within<T>(promise: Promise<T>, ms = 2000): Promise<T> {
-  let timer: number | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`still waiting after ${ms} ms`)), ms)
   })

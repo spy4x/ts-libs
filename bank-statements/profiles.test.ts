@@ -3,6 +3,7 @@ import { describe, it } from "@std/testing/bdd"
 import {
   builtInProfiles,
   guessProfile,
+  guessProfileAndDates,
   matchProfile,
   parseMt940,
   parseWithProfile,
@@ -247,7 +248,165 @@ describe("guessProfile", () => {
     expect(verifyStatement(parseWithProfile(source, guess))).toEqual({ status: "verified" })
   })
 
+  const rows = (header: string, ...lines: string[]) => [header, ...lines].join("\n") + "\n"
+
+  it("guesses the same number format for 1.200 and 2.300 whether or not they are negative", () => {
+    const format = (...values: string[]) =>
+      guessProfile(rows("Date,Amount", ...values.map((value) => `2026-01-15,${value}`)), "EUR")!
+        .numberFormat
+    expect(format("1.200", "2.300")).toEqual(format("-1.200", "-2.300"))
+  })
+
+  it("takes the amount column, never a numeric reference column left of it", () => {
+    const source = rows(
+      "Date,Reference,Description,Amount",
+      "2026-01-15,100234,Coffee,-4.50",
+      "2026-01-16,100235,Tea,-3.20",
+      "2026-01-17,100236,Salary,1500.00",
+    )
+    const guess = guessProfile(source, "EUR")!
+    expect(guess.amount).toEqual({ column: 3 })
+    expect(guess.reference).toBe(1)
+  })
+
+  it("never takes the reference column as the amount, even with no amount header", () => {
+    const source = rows(
+      "Date,Ref,Description,Value",
+      "2026-01-15,100234,Coffee,-4.50",
+      "2026-01-16,100235,Tea,-3.20",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
+  })
+
+  it("prefers the column named amount over a numeric column left of it", () => {
+    const source = rows(
+      "Date,Cheque No,Description,Amount",
+      "2026-01-15,100234,Coffee,-4.50",
+      "2026-01-16,100235,Tea,-3.20",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
+  })
+
+  it("takes Betrag as the amount, never an Originalbetrag column left of it", () => {
+    const source = rows(
+      "Datum,Originalbetrag,Beschreibung,Betrag",
+      "2026-01-15,-5.00,Kaffee,-4.50",
+      "2026-01-16,-3.00,Tee,-3.20",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
+  })
+
+  it("prefers a header with amount as a whole word over one that only contains it", () => {
+    const source = rows(
+      "Datum,Umsatzsteuer,Text,Umsatz",
+      "2026-01-15,-0.50,Kaffee,-4.50",
+      "2026-01-16,-0.30,Tee,-3.20",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
+  })
+
+  it("never counts an amount word inside a longer word as whole", () => {
+    const source = rows(
+      "Datum,Buchungsbetrag,Text,Betrag",
+      "2026-01-15,-5.00,Kaffee,-4.50",
+      "2026-01-16,-3.00,Tee,-3.20",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
+  })
+
+  it("never takes a column that names an original amount as the amount by its name", () => {
+    const source = rows(
+      "Date,Description,Value,Original Amount",
+      "2026-01-15,Coffee,-4.50,-5.00",
+      "2026-01-16,Tea,-3.20,-3.00",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 2 })
+  })
+
+  it("takes a Refund column as the amount, never as the reference", () => {
+    const source = rows(
+      "Date,Description,Refund",
+      "2026-01-15,Coffee,4.50",
+      "2026-01-16,Tea,3.20",
+    )
+    const guess = guessProfile(source, "EUR")!
+    expect(guess.reference).toBeUndefined()
+    expect(guess.amount).toEqual({ column: 2 })
+  })
+
+  it("names Ref., Ref No, RefNo, Refnr and Referenz columns the reference", () => {
+    for (const name of ["Ref.", "Ref No", "RefNo", "Refnr", "Referenz"]) {
+      const source = rows(
+        `Date,${name},Description,Amount`,
+        "2026-01-15,A-1,Coffee,-4.50",
+        "2026-01-16,A-2,Tea,-3.20",
+      )
+      expect(guessProfile(source, "EUR")!.reference).toBe(1)
+    }
+  })
+
+  it("takes the first numeric column when no column is named amount", () => {
+    const source = rows(
+      "Date,Description,Value,Fee",
+      "2026-01-15,Coffee,-4.50,0.10",
+      "2026-01-16,Tea,-3.20,0.10",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 2 })
+  })
+
+  it("keeps a debit and credit pair over a column named amount", () => {
+    const source = rows(
+      "Date,Debit,Credit,Amount",
+      "2026-01-15,4.50,,-4.50",
+      "2026-01-16,,1500.00,1500.00",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ debit: 1, credit: 2 })
+  })
+
   it("returns null for text with no date column", () => {
     expect(guessProfile("Name,Age\nAnna,30\nBen,41\n", "EUR")).toBeNull()
+  })
+})
+
+describe("guessProfileAndDates", () => {
+  const file = (...dates: string[]) =>
+    ["Date,Description,Amount", ...dates.map((date) => `${date},Shop,-4.50`), ""].join("\n")
+
+  it("lists both orders when every day is 12 or lower, the profile keeping the first", () => {
+    const guess = guessProfileAndDates(file("03/05/2026", "03/07/2026", "03/11/2026"), "USD")
+    expect(guess?.profile.date.pattern).toBe("DD/MM/YYYY")
+    expect(guess?.datePatterns).toEqual(["DD/MM/YYYY", "MM/DD/YYYY"])
+  })
+
+  it("lists none when one date has a day above 12", () => {
+    const guess = guessProfileAndDates(
+      file("03/05/2026", "25/03/2026", "03/11/2026"),
+      "USD",
+    )
+    expect(guess?.profile.date.pattern).toBe("DD/MM/YYYY")
+    expect(guess?.datePatterns).toBeUndefined()
+  })
+
+  it("lists none when every fitting pattern reads the same dates", () => {
+    const guess = guessProfileAndDates(file("05/05/2026", "05/05/2026"), "USD")
+    expect(guess?.datePatterns).toBeUndefined()
+  })
+
+  it("lists none for ISO dates", () => {
+    const guess = guessProfileAndDates(file("2026-03-05", "2026-03-07"), "USD")
+    expect(guess?.profile.date.pattern).toBe("YYYY-MM-DD")
+    expect(guess?.datePatterns).toBeUndefined()
+  })
+
+  it("is null where guessProfile is null", () => {
+    expect(guessProfileAndDates("Name,Age\nAnna,30\n", "USD")).toBeNull()
+  })
+
+  it("leaves guessProfile returning the profile alone for an ambiguous file", () => {
+    const source = file("03/05/2026", "03/07/2026", "03/11/2026")
+    const guess = guessProfile(source, "USD")
+    expect(guess).not.toBeNull()
+    expect(Object.keys(guess!)).not.toContain("datePatterns")
+    expect(guess).toEqual({ ...guessProfileAndDates(source, "USD")!.profile, id: guess!.id })
   })
 })

@@ -55,7 +55,7 @@ import { detectFormat, readStatement } from "./detect.ts"
 import { parsePdfStatement, type PdfLine, type PdfPage } from "./pdf-read.ts"
 import { csvRecords, foldHeader, type StatementProfile, statementProfile } from "./profile.ts"
 import { isHeaderWord } from "./header-words.ts"
-import { builtInProfiles, guessProfile, matchProfile } from "./profiles.ts"
+import { builtInProfiles, guessProfileAndDates, matchProfile } from "./profiles.ts"
 import {
   type ParsedStatement,
   type RowError,
@@ -169,9 +169,13 @@ export type InferFailure =
 
 /**
  * Find a profile that reads a statement and makes its balances add up. In turn: a standard
- * format; each matching profile of `options.profiles`; {@link guessProfile}; and only when none of
- * them verifies, one proposal of `options.propose` from a masked sample. A PDF statement goes in
- * as its extracted pages and tries the profiles with a `pdf` layout, then the model.
+ * format; each matching profile of `options.profiles`; {@link guessProfileAndDates}; and only when
+ * none of them verifies, one proposal of `options.propose` from a masked sample. A PDF statement
+ * goes in as its extracted pages and tries the profiles with a `pdf` layout, then the model.
+ *
+ * A guessed or proposed profile picks the first date pattern that fits. When another pattern also
+ * verifies but reads other dates (a file whose days are all 12 or lower), the statement's
+ * `datePatterns` lists them, the profile's first; a known profile is never second-guessed.
  *
  * A file refused whole throws a {@link StatementError}, as {@link readStatement} does; PDF bytes
  * and a format no reader knows throw one with code `"unsupported"`.
@@ -197,15 +201,25 @@ export async function inferProfile(
   const read = (profile: StatementProfile) => readStatement(input, { ...limits, profile })
   const decoded = decodeTextFile(input)
   const text = decoded.text
-  for (const { profile } of matchProfile(text, profiles)) {
+  for (const { profile, score } of matchProfile(text, profiles)) {
+    // A profile with a different header is refused by `parseWithProfile`.
+    if (score < 1) continue
     const statement = read(profile)
     if (isVerified(statement)) return ok({ source: "known", profile, statement })
   }
-  const guess = guessProfile(text, currency)
+  const guess = guessProfileAndDates(text, currency)
   if (guess) {
-    const profile = { ...guess, encoding: decoded.encoding }
+    const profile = { ...guess.profile, encoding: decoded.encoding }
     const statement = read(profile)
-    if (isVerified(statement)) return ok({ source: "guessed", profile, statement })
+    if (isVerified(statement)) {
+      // The guess saw only the first lines, so each rival is checked on the whole file.
+      const rivals = guess.datePatterns ?? []
+      return ok({
+        source: "guessed",
+        profile,
+        statement: withRivals(profile, statement, rivals, read),
+      })
+    }
   }
 
   const lines = text.slice(0, SAMPLE_CHARACTERS).replace(/\r?\n$/, "").split("\n")
@@ -372,7 +386,7 @@ function tryFormats(
     return err({ code: "invalid-reply", message: `not a profile: ${checked.summary}` })
   }
   let first: InferFailure | undefined
-  for (const pattern of patterns) {
+  for (const [index, pattern] of patterns.entries()) {
     for (const format of formats) {
       const candidate: StatementProfile = {
         ...profile,
@@ -382,7 +396,12 @@ function tryFormats(
       const statement = read(candidate)
       const verification = verifyStatement(statement)
       if (verification.status === "verified") {
-        return ok({ source: "model", profile: candidate, statement })
+        return ok({
+          source: "model",
+          profile: candidate,
+          // Every earlier pattern already failed with this format.
+          statement: withRivals(candidate, statement, patterns.slice(index + 1), read),
+        })
       }
       first ??= statement.rowErrors.length > 0
         ? { code: "parse-errors", profile: candidate, rowErrors: statement.rowErrors }
@@ -392,6 +411,34 @@ function tryFormats(
     }
   }
   return err(first as InferFailure)
+}
+
+/**
+ * `statement` with `datePatterns` set when another of `patterns` also reads the same rows and
+ * verifies but gives different row dates, so the date order is a choice the person must confirm.
+ * A PDF line whose date does not fit a pattern is no row at all rather than a row error, so a
+ * rival that reads fewer rows is no rival.
+ */
+function withRivals(
+  profile: StatementProfile,
+  statement: ParsedStatement,
+  patterns: readonly DatePattern[],
+  read: (profile: StatementProfile) => ParsedStatement,
+): ParsedStatement {
+  const datesOf = (parsed: ParsedStatement) => JSON.stringify(parsed.rows.map((row) => row.date))
+  const linesOf = (parsed: ParsedStatement) => JSON.stringify(parsed.rows.map((row) => row.line))
+  const seen = new Set([datesOf(statement)])
+  const rivals = patterns.filter((pattern) => {
+    if (pattern === profile.date.pattern) return false
+    const other = read({ ...profile, date: { ...profile.date, pattern } })
+    if (!isVerified(other) || linesOf(other) !== linesOf(statement)) return false
+    if (seen.has(datesOf(other))) return false
+    seen.add(datesOf(other))
+    return true
+  })
+  return rivals.length > 0
+    ? { ...statement, datePatterns: [profile.date.pattern, ...rivals] }
+    : statement
 }
 
 /** Ask the port once and check its reply against `schema`. */

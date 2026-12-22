@@ -44,7 +44,9 @@ export const denoFileSystem: FileSystemPort = {
   },
 
   writeText(path, content, options) {
-    return Deno.writeTextFile(path, content, modeOption(options?.mode))
+    const mode = options?.mode
+    if (mode === undefined) return Deno.writeTextFile(path, content)
+    return writeWithMode(path, new TextEncoder().encode(content), mode)
   },
 
   appendText(path, content) {
@@ -115,7 +117,9 @@ export const denoFileSystem: FileSystemPort = {
   },
 
   writeBytes(path, data, options) {
-    return Deno.writeFile(path, data, modeOption(options?.mode))
+    const mode = options?.mode
+    if (mode === undefined) return Deno.writeFile(path, data)
+    return writeWithMode(path, data, mode)
   },
 
   async readStream(path) {
@@ -185,8 +189,17 @@ export const denoFileSystem: FileSystemPort = {
   async sync(path) {
     // Read-only, so a file its owner may only read (`0o444`) syncs too: Linux and macOS flush any
     // descriptor. Windows flushes only a handle opened for writing. Neither creates the file.
+    // Windows cannot open a folder for writing, and NTFS keeps a rename without a folder sync.
+    // Nor a read-only file without changing its attributes, so that one resolves unflushed.
     const windows = Deno.build.os === "windows"
-    const file = await Deno.open(path, windows ? { write: true } : { read: true })
+    if (windows && (await Deno.stat(path)).isDirectory) return
+    let file: Deno.FsFile
+    try {
+      file = await Deno.open(path, windows ? { write: true } : { read: true })
+    } catch (error) {
+      if (windows && error instanceof Deno.errors.PermissionDenied) return
+      throw error
+    }
     try {
       await file.sync()
     } finally {
@@ -220,6 +233,16 @@ export const denoFileSystem: FileSystemPort = {
 /** `{ mode }` when a mode was asked for, otherwise no options. */
 function modeOption(mode: number | undefined): { mode?: number } {
   return mode === undefined ? {} : { mode }
+}
+
+/**
+ * Replace the content of `path`. `mode` applies only when this call creates the file, masked by
+ * the umask, as in `writeStream`: `Deno.writeFile` with a mode would chmod an existing file.
+ */
+async function writeWithMode(path: string, data: Uint8Array, mode: number): Promise<void> {
+  const file = await Deno.open(path, { write: true, create: true, truncate: true, mode })
+  // Piping closes the file, also when the write fails.
+  await ReadableStream.from([data]).pipeTo(file.writable)
 }
 
 /** Stat a file entry for its byte size; an entry that vanished mid-listing keeps no size. */

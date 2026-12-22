@@ -760,8 +760,8 @@ export function createOAuthSignIn(
     } catch (cause) {
       throw new OAuthSignInError(failure, { cause })
     }
-    if (!response.ok) {
-      await response.body?.cancel()
+    if (isRedirect(response) || !response.ok) {
+      await response.body?.cancel().catch(() => undefined)
       throw new OAuthSignInError(failure)
     }
     try {
@@ -787,6 +787,8 @@ export function createOAuthSignIn(
           client_secret: provider.clientSecret,
           code_verifier: verifier,
         }),
+        // Following a redirect would carry the client secret or authorization code elsewhere.
+        redirect: "manual",
         signal: AbortSignal.timeout(timeoutMs),
       }), "token-exchange-failed")
     const { error, data } = validate(tokenResponse, body)
@@ -801,6 +803,8 @@ export function createOAuthSignIn(
     return request(() =>
       new Request(url, {
         headers: { accept: "application/json", authorization: `Bearer ${accessToken}` },
+        // Following a redirect would carry the bearer access token to wherever `Location` points.
+        redirect: "manual",
         signal: AbortSignal.timeout(timeoutMs),
       }), "profile-failed")
   }
@@ -1044,6 +1048,11 @@ function requireText(value: unknown, name: string): void {
   if (typeof value !== "string" || value.trim() === "") {
     throw new TypeError(`${name} must be a non-empty string`)
   }
+}
+
+/** A 3xx to a `redirect: "manual"` request; a browser reports it as `opaqueredirect`. */
+function isRedirect(response: Response): boolean {
+  return response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)
 }
 
 function requireUrl(value: unknown, name: string): string {

@@ -212,8 +212,18 @@ export function memoryFileSystem(initial: Record<string, string> = {}): MemoryFi
       return Promise.resolve()
     },
 
-    remove(path) {
-      calls.push({ op: "remove", path })
+    remove(given) {
+      calls.push({ op: "remove", path: given })
+      // `/x/` is `/x`; `/` stays itself and holds everything.
+      const path = given.replace(/(.)\/+$/, "$1")
+      const root = path === "/"
+      if (root || dirs.has(path)) {
+        const inside = (candidate: string) => root || candidate.startsWith(`${path}/`)
+        if ([...files.keys(), ...dirs].some(inside)) {
+          return Promise.reject(new Error(`directory not empty: ${path}`))
+        }
+        dirs.delete(path)
+      }
       files.delete(path)
       bytes.delete(path)
       modes.delete(path)
@@ -341,7 +351,11 @@ export function memoryFileSystem(initial: Record<string, string> = {}): MemoryFi
 
     sync(path) {
       calls.push({ op: "sync", path })
-      if (files.has(path)) return Promise.resolve()
+      // `/` and `.` hold everything, as in `remove` and `mkdirp`.
+      const folder = path.replace(/(.)\/+$/, "$1")
+      if (files.has(path) || dirs.has(folder) || folder === "/" || folder === ".") {
+        return Promise.resolve()
+      }
       return Promise.reject(fsError("NotFound", `no such file: ${path}`))
     },
 

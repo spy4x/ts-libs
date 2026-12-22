@@ -1,15 +1,16 @@
 /**
  * Stripe adapter for {@link BillingProvider}, over Stripe's REST API with `fetch`. No Stripe SDK:
  * a few calls (Checkout Sessions, Billing Portal Sessions, Subscriptions, Invoices, Payment
- * Intents, Charges, Refunds, webhook events) do not justify a large npm dependency.
+ * Intents, Charges, Refunds, Customer balance transactions, webhook events) do not justify a large
+ * npm dependency.
  *
  * - **API version.** Every request sends {@link STRIPE_API_VERSION}. A webhook payload follows the
  *   version of the webhook endpoint, not of the request, so the endpoint must be on the same major
  *   release (any `….endive` version). A monthly version of that release has no breaking change and
  *   is accepted. Stripe's dashboard offers only the account's default or the latest version; for
  *   an older exact one, create the endpoint through Stripe's API with `api_version` set. A
- *   subscription or payment event on another major release, or with no version, is refused as
- *   `malformed_payload`, naming both.
+ *   subscription, payment or checkout session event on another major release, or with no version,
+ *   is refused as `unsupported_api_version`, naming both.
  * - **Webhooks.** `Stripe-Signature` is checked by `verifyWebhookRequest` from
  *   `@spy4x/integrations/webhooks`, constant-time, with a five-minute window. The body is parsed
  *   only after the signature passes. A delivery that arrives twice inside the window passes twice:
@@ -18,8 +19,11 @@
  *   error message.
  *
  * Events handled, one {@link BillingEventType} each: `customer.subscription.created`,
- * `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid` and
- * `invoice.payment_failed`. Every other verified event parses to `null`.
+ * `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`,
+ * `invoice.payment_failed`, and `checkout.session.completed` and
+ * `checkout.session.async_payment_succeeded` for a paid one-time purchase that
+ * `createPurchaseCheckout` started. Every other verified event, and a checkout session that reports
+ * no such purchase, parses to `null`.
  *
  * @module
  */
@@ -29,6 +33,7 @@ import type { Result } from "@spy4x/platform/universal/result"
 import { readBoundedJson } from "@spy4x/net/bounded-body"
 import { type CombinedSignatureHeader, verifyWebhookRequest } from "@spy4x/integrations/webhooks"
 import {
+  type BalanceCredit,
   type BillingError,
   type BillingEvent,
   BillingEventType,
@@ -41,6 +46,9 @@ import {
   type Payment,
   type PlanRef,
   type PortalSession,
+  type ProductRef,
+  type Purchase,
+  type PurchaseCheckoutRequest,
   type QuantityRequest,
   type Refund,
   RefundStatus,
@@ -73,6 +81,23 @@ export interface StripeBillingOptions {
    * with a different {@link PlanRef.period} on each listing.
    */
   plans: readonly PlanRef[]
+  /**
+   * The app's one-time products and their Stripe prices, for `createPurchaseCheckout`. No product
+   * twice and no price twice. Left out, every purchase checkout is `unknown_plan`.
+   */
+  products?: readonly ProductRef[]
+  /**
+   * Sells through Stripe Managed Payments, with Stripe as the merchant of record that calculates,
+   * collects and files sales tax, VAT and GST. Both checkouts then send
+   * `managed_payments[enabled]=true` and leave out every field `automaticTax` sets
+   * (`automatic_tax`, `billing_address_collection`, `tax_id_collection`, `customer_update`), even
+   * when the request asks for `automaticTax`: Stripe refuses `automatic_tax`, `tax_id_collection`
+   * and `customer_update` with Managed Payments, and Managed Payments collects the billing address
+   * it needs itself. The account must be approved for Managed Payments first. Default `false`.
+   *
+   * @see https://docs.stripe.com/payments/managed-payments/update-checkout
+   */
+  managedPayments?: boolean
   /** Defaults to `globalThis.fetch`. Called with `redirect: "manual"` and a timeout signal. */
   fetch?: typeof fetch
   /** Per-request timeout. Default 10 000 ms. */
@@ -91,6 +116,10 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
 const MAX_RESPONSE_BYTES = 256 * 1024
 /** Metadata key that carries {@link CheckoutRequest.reference} onto the subscription. */
 const REFERENCE_KEY = "reference"
+/** Session metadata key that carries {@link PurchaseCheckoutRequest.productId} to the event. */
+const PRODUCT_KEY = "spy4x_product_id"
+/** Session metadata key that carries the purchase's quantity to the event. */
+const QUANTITY_KEY = "spy4x_quantity"
 
 /**
  * Currencies Stripe writes with no decimals ("Supported currencies", "Zero-decimal currencies").
@@ -139,6 +168,16 @@ const stripeDecimals = (currency: string): number => {
 /** Every {@link BillingPeriod}, the only values a period may take. */
 const billingPeriodSchema = type.enumerated(BillingPeriod.Monthly, BillingPeriod.Yearly)
 
+/**
+ * The request without its keys set to `undefined`. A schema's optional key (`"customerId?"`)
+ * accepts a missing key but refuses one present as `undefined`, which TypeScript allows for
+ * `customerId?: string`. Anything but a plain object passes through for the schema to refuse.
+ */
+const withoutUndefined = (request: unknown): unknown =>
+  typeof request === "object" && request !== null && !Array.isArray(request)
+    ? Object.fromEntries(Object.entries(request).filter(([, value]) => value !== undefined))
+    : request
+
 const checkoutRequestSchema = type({
   planId: "string > 0",
   "period?": billingPeriodSchema,
@@ -151,6 +190,23 @@ const checkoutRequestSchema = type({
   "trialDays?": "number.integer > 0",
   "trialWithoutPaymentMethod?": "boolean",
   "allowPromotionCodes?": "boolean",
+  "automaticTax?": "boolean",
+  "idempotencyKey?": "0 < string <= 255",
+})
+
+/** A product ID: it travels in Stripe metadata and comes back from a webhook, so it is bounded. */
+const productIdSchema = type("0 < string <= 200")
+
+const purchaseCheckoutRequestSchema = type({
+  productId: productIdSchema,
+  "quantity?": "number.integer > 0",
+  successUrl: "string.url",
+  cancelUrl: "string.url",
+  "customerId?": "string > 0",
+  "customerEmail?": "string.email",
+  "reference?": "0 < string <= 200",
+  "allowPromotionCodes?": "boolean",
+  "automaticTax?": "boolean",
   "idempotencyKey?": "0 < string <= 255",
 })
 
@@ -171,6 +227,9 @@ const PAYMENT_ID = /^(pi|ch)_[A-Za-z0-9_]+$/
 
 /** A request that names one subscription: `readSubscription`'s and `readLastPayment`'s. */
 const subscriptionIdSchema = type({ subscriptionId: STRIPE_ID })
+
+/** A request that names one customer: `readFirstPayment`'s. */
+const customerIdSchema = type({ customerId: STRIPE_ID })
 
 const refundRequestSchema = type({
   paymentId: PAYMENT_ID,
@@ -241,14 +300,35 @@ const stripeInvoiceSchema = type({
   }).or("null"),
 })
 
+/** What decides whether a checkout session reports a purchase, read before anything else. */
+const stripeSessionKindSchema = type({
+  mode: "string",
+  payment_status: "string",
+  "metadata?": "Record<string, string> | null",
+})
+
+/** A checkout session that reports a purchase. */
+const stripePurchaseSessionSchema = type({
+  id: "string > 0",
+  amount_total: "number.integer >= 0",
+  currency: "string == 3",
+  customer: "string | null",
+  payment_intent: "string | null",
+  client_reference_id: "string | null",
+})
+
+/** A quantity as session metadata carries it: a positive integer in decimal. */
+const METADATA_QUANTITY = /^[1-9][0-9]*$/
+
 /**
  * How many paid invoices {@link BillingProvider.readLastPayment} reads, newest first, to find one
  * that moved money: a trial or a fully discounted period is paid with 0 and moved none.
  */
 const PAID_INVOICES_READ = 10
 
-/** A page of a subscription's paid invoices, each with its payments (`expand[]=data.payments`). */
+/** A page of paid invoices, each with its payments (`expand[]=data.payments`). */
 const stripePaidInvoicesSchema = type({
+  "has_more?": "boolean",
   data: type({
     id: "string > 0",
     amount_paid: "number.integer >= 0",
@@ -268,11 +348,60 @@ const stripePaidInvoicesSchema = type({
   }).array(),
 })
 
+/** One paid invoice of {@link stripePaidInvoicesSchema}. */
+type PaidInvoice = typeof stripePaidInvoicesSchema.infer["data"][number]
+
+/** What a paid invoice says about the payment that paid it, before its charge is read. */
+interface InvoicePayment {
+  paymentId: string
+  invoiceId: string
+  amount: number
+  currency: string
+  paidAt: Date
+}
+
 /** The refund state of a charge: what a payment intent's `latest_charge` or a charge holds. */
 const stripeChargeSchema = type({
   amount: "number.integer >= 0",
   amount_refunded: "number.integer >= 0",
   refunded: "boolean",
+})
+
+/**
+ * A charge as a {@link PaidPayment} reads it: its refund state, whether it was disputed (required,
+ * so a charge that does not say is refused rather than read as undisputed) and how it was paid.
+ */
+const stripePaidChargeSchema = stripeChargeSchema.and({
+  disputed: "boolean",
+  "payment_method_details?": type({
+    type: "string",
+    "card?": type({ "fingerprint?": "string | null" }).or("null"),
+  }).or("null"),
+})
+
+/**
+ * How many paid invoices each page of {@link BillingProvider.readFirstPayment} reads (Stripe's
+ * max).
+ */
+const FIRST_PAYMENT_PAGE_SIZE = 100
+
+/** How many pages of paid invoices {@link BillingProvider.readFirstPayment} reads at most. */
+const FIRST_PAYMENT_PAGES = 20
+
+const creditBalanceRequestSchema = type({
+  customerId: STRIPE_ID,
+  // A positive safe integer: 9007199254740991 is Number.MAX_SAFE_INTEGER.
+  amount: "0 < number.integer <= 9007199254740991",
+  currency: /^[A-Za-z]{3}$/,
+  "description?": "0 < string <= 350",
+  idempotencyKey: IDEMPOTENCY_KEY,
+})
+
+/** Stripe's customer balance transaction; a credit has a negative amount. */
+const stripeBalanceTransactionSchema = type({
+  id: "string > 0",
+  amount: "number.integer",
+  currency: "string == 3",
 })
 
 const stripeRefundSchema = type({
@@ -333,6 +462,15 @@ const PAYMENT_EVENTS = new Map<string, BillingEventType>(Object.entries({
   "invoice.payment_failed": BillingEventType.PaymentFailed,
 }))
 
+/** The checkout session events that may report a paid purchase; the session says whether. */
+const PURCHASE_EVENTS = new Set([
+  "checkout.session.completed",
+  "checkout.session.async_payment_succeeded",
+])
+
+/** A session's `payment_status` once nothing more is owed: paid, or nothing to pay. */
+const PAID_SESSION = new Set(["paid", "no_payment_required"])
+
 /**
  * The major release name of a Stripe API version, the part after the dot (`endive` in
  * `2026-09-30.endive`), or `""` for a version from before release names (`2024-06-20`).
@@ -381,6 +519,32 @@ const checkedPlans = (plans: readonly PlanRef[]): readonly PlanRef[] => {
   }))
 }
 
+/**
+ * Rejects the product list a provider cannot work with, at construction rather than at checkout.
+ * Answers each product's price by its product ID.
+ */
+const checkedProducts = (products: readonly ProductRef[]): Map<string, string> => {
+  const priceForProduct = new Map<string, string>()
+  const priceIds = new Set<string>()
+  for (const product of products) {
+    if (productIdSchema(product?.productId) instanceof type.errors) {
+      throw new Error("createStripeBilling: every product needs a productId of 1 to 200 characters")
+    }
+    if (typeof product.priceId !== "string" || product.priceId === "") {
+      throw new Error(`createStripeBilling: product ${product.productId} needs a priceId`)
+    }
+    if (priceForProduct.has(product.productId)) {
+      throw new Error(`createStripeBilling: product ${product.productId} is listed twice`)
+    }
+    if (priceIds.has(product.priceId)) {
+      throw new Error(`createStripeBilling: price ${product.priceId} is mapped to two products`)
+    }
+    priceForProduct.set(product.productId, product.priceId)
+    priceIds.add(product.priceId)
+  }
+  return priceForProduct
+}
+
 const requireSecret = (value: unknown, name: string): string => {
   if (typeof value !== "string" || value.trim() === "") {
     throw new Error(`createStripeBilling: ${name} is required`)
@@ -389,7 +553,11 @@ const requireSecret = (value: unknown, name: string): string => {
 }
 
 /** Builds the Checkout Session form body, in a fixed order so a test can compare it exactly. */
-const checkoutForm = (request: CheckoutRequest, priceId: string): URLSearchParams => {
+const checkoutForm = (
+  request: CheckoutRequest,
+  priceId: string,
+  managedPayments: boolean,
+): URLSearchParams => {
   const form = new URLSearchParams()
   form.set("mode", "subscription")
   form.set("line_items[0][price]", priceId)
@@ -410,6 +578,60 @@ const checkoutForm = (request: CheckoutRequest, priceId: string): URLSearchParam
     form.set("subscription_data[trial_settings][end_behavior][missing_payment_method]", "cancel")
   }
   if (request.allowPromotionCodes === true) form.set("allow_promotion_codes", "true")
+  setTax(form, request, managedPayments)
+  return form
+}
+
+/**
+ * Adds the Stripe Tax fields when the request asks for them, or turns on Managed Payments, which
+ * calculates tax itself and refuses those fields.
+ */
+const setTax = (
+  form: URLSearchParams,
+  request: { customerId?: string; automaticTax?: boolean },
+  managedPayments: boolean,
+): void => {
+  if (managedPayments) {
+    form.set("managed_payments[enabled]", "true")
+    return
+  }
+  if (request.automaticTax === true) {
+    form.set("automatic_tax[enabled]", "true")
+    form.set("billing_address_collection", "required")
+    form.set("tax_id_collection[enabled]", "true")
+    if (request.customerId !== undefined) {
+      form.set("customer_update[address]", "auto")
+      form.set("customer_update[name]", "auto")
+    }
+  }
+}
+
+/** Builds the one-time purchase Checkout Session form body, in a fixed order like the other. */
+const purchaseForm = (
+  request: PurchaseCheckoutRequest,
+  priceId: string,
+  managedPayments: boolean,
+): URLSearchParams => {
+  const quantity = String(request.quantity ?? 1)
+  const form = new URLSearchParams()
+  form.set("mode", "payment")
+  form.set("line_items[0][price]", priceId)
+  form.set("line_items[0][quantity]", quantity)
+  form.set("success_url", request.successUrl)
+  form.set("cancel_url", request.cancelUrl)
+  if (request.customerId !== undefined) form.set("customer", request.customerId)
+  if (request.customerEmail !== undefined) form.set("customer_email", request.customerEmail)
+  // Payment mode creates no customer unless asked, and a refund or a later purchase needs one.
+  if (request.customerId === undefined) form.set("customer_creation", "always")
+  if (request.reference !== undefined) {
+    form.set("client_reference_id", request.reference)
+    form.set(`payment_intent_data[metadata][${REFERENCE_KEY}]`, request.reference)
+  }
+  // Webhook payloads carry no line items, so the event reads what was bought from here.
+  form.set(`metadata[${PRODUCT_KEY}]`, request.productId)
+  form.set(`metadata[${QUANTITY_KEY}]`, quantity)
+  if (request.allowPromotionCodes === true) form.set("allow_promotion_codes", "true")
+  setTax(form, request, managedPayments)
   return form
 }
 
@@ -419,9 +641,10 @@ const checkoutForm = (request: CheckoutRequest, priceId: string): URLSearchParam
  * Throws when `secretKey` is missing or blank, when `webhookSecret` is given but blank or not a
  * string (left out is allowed), or when `plans` is empty, lacks
  * an ID, has an unknown period, maps a price twice, or lists a plan twice without a different period
- * on each listing: each is a configuration error to catch at start-up, not on a customer's checkout.
- * Every other failure is a returned result. It has every optional member of {@link BillingProvider},
- * so a caller needs no check before the operator actions.
+ * on each listing, or when `products` lacks an ID, has one longer than 200 characters, or lists a
+ * product or a price twice: each is a configuration error to catch at start-up, not on a
+ * customer's checkout. Every other failure is a returned result. It has every optional member of
+ * {@link BillingProvider}, so a caller needs no check before the operator actions.
  */
 export function createStripeBilling(options: StripeBillingOptions): Required<BillingProvider> {
   const secretKey = requireSecret(options?.secretKey, "secretKey")
@@ -429,6 +652,8 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     ? undefined
     : requireSecret(options.webhookSecret, "webhookSecret")
   const plans = checkedPlans(options.plans)
+  const priceForProduct = checkedProducts(options.products ?? [])
+  const managedPayments = options.managedPayments === true
   const doFetch = options.fetch ?? globalThis.fetch
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
   if (!Number.isFinite(requestTimeoutMs) || requestTimeoutMs <= 0) {
@@ -582,6 +807,46 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
   }
 
   /**
+   * Maps a verified checkout session to a paid purchase, or `null` when it reports none: a
+   * subscription checkout, a payment still on its way (a delayed method; its
+   * `async_payment_succeeded` follows), or a session without `spy4x_product_id` in metadata.
+   * With that key present, a paid payment session must carry valid purchase data.
+   */
+  const toPurchase = (object: unknown): Result<Purchase | null, string> => {
+    const kind = stripeSessionKindSchema(object)
+    if (kind instanceof type.errors) return { ok: false, error: kind.summary }
+    if (kind.mode !== "payment" || !PAID_SESSION.has(kind.payment_status)) {
+      return { ok: true, value: null }
+    }
+    const productId = kind.metadata?.[PRODUCT_KEY]
+    if (productId === undefined) return { ok: true, value: null }
+    if (productIdSchema(productId) instanceof type.errors) {
+      return { ok: false, error: "metadata product ID is empty or longer than 200 characters" }
+    }
+    const quantity = kind.metadata?.[QUANTITY_KEY] ?? ""
+    if (!METADATA_QUANTITY.test(quantity) || !Number.isSafeInteger(Number(quantity))) {
+      return { ok: false, error: "metadata quantity is not a positive integer" }
+    }
+    const session = stripePurchaseSessionSchema(object)
+    if (session instanceof type.errors) return { ok: false, error: session.summary }
+    const currency = session.currency.toUpperCase()
+    return {
+      ok: true,
+      value: {
+        checkoutId: session.id,
+        productId,
+        quantity: Number(quantity),
+        customerId: session.customer,
+        paymentId: session.payment_intent,
+        reference: session.client_reference_id,
+        amount: session.amount_total,
+        currency,
+        decimals: stripeDecimals(currency),
+      },
+    }
+  }
+
+  /**
    * POSTs a change to a subscription and returns the subscription after it. The path is built from
    * an ID that already passed {@link STRIPE_ID}.
    */
@@ -597,10 +862,8 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     return after
   }
 
-  /** Reads how much of a payment intent's or a charge's money has gone back already. */
-  const readRefundState = async (
-    paymentId: string,
-  ): Promise<Result<{ amountRefunded: number; refunded: boolean }, BillingError>> => {
+  /** Reads a payment intent's latest charge, or a charge, as Stripe holds it, still unchecked. */
+  const readCharge = async (paymentId: string): Promise<Result<unknown, BillingError>> => {
     const isIntent = paymentId.startsWith("pi_")
     const answer = await send(
       "GET",
@@ -609,16 +872,77 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       undefined,
     )
     if (!answer.ok) return answer
-    const object = isIntent
-      ? (answer.value as { latest_charge?: unknown } | null)?.latest_charge
-      : answer.value
-    const charge = stripeChargeSchema(object)
-    if (charge instanceof type.errors) {
-      return failure("malformed_response", `Stripe's charge of ${paymentId}: ${charge.summary}`)
+    return {
+      ok: true,
+      value: isIntent
+        ? (answer.value as { latest_charge?: unknown } | null)?.latest_charge
+        : answer.value,
+    }
+  }
+
+  /**
+   * The payment of a paid invoice that moved money through a payment intent or a charge, `null`
+   * for an invoice paid with 0 (a trial's) or outside Stripe, or the failure when Stripe's invoice
+   * cannot be trusted.
+   */
+  const invoicePayment = (invoice: PaidInvoice): Result<InvoicePayment | null, BillingError> => {
+    if (invoice.amount_paid === 0) return { ok: true, value: null }
+    const paid = (invoice.payments?.data ?? []).find((candidate) =>
+      candidate.status === "paid" && (candidate.amount_paid ?? 0) > 0 &&
+      (candidate.payment.payment_intent ?? candidate.payment.charge ?? null) !== null
+    )
+    if (paid === undefined) return { ok: true, value: null }
+    const paymentId = (paid.payment.payment_intent ?? paid.payment.charge) as string
+    // The ID goes into the path of the next request.
+    if (!PAYMENT_ID.test(paymentId)) {
+      return failure("malformed_response", `Stripe's invoice payment has an unknown ID`)
+    }
+    const paidAt = fromSeconds(invoice.status_transitions.paid_at)
+    if (paidAt === null) {
+      return failure("malformed_response", `Stripe's paid invoice ${invoice.id} has no paid_at`)
     }
     return {
       ok: true,
-      value: { amountRefunded: charge.amount_refunded, refunded: charge.refunded },
+      value: {
+        paymentId,
+        invoiceId: invoice.id,
+        amount: paid.amount_paid as number,
+        currency: paid.currency.toUpperCase(),
+        paidAt,
+      },
+    }
+  }
+
+  /** Reads the charge of an invoice's payment: its refund state, dispute and card. */
+  const toPaidPayment = async (
+    found: InvoicePayment,
+  ): Promise<Result<PaidPayment, BillingError>> => {
+    const object = await readCharge(found.paymentId)
+    if (!object.ok) return object
+    const charge = stripePaidChargeSchema(object.value)
+    if (charge instanceof type.errors) {
+      return failure(
+        "malformed_response",
+        `Stripe's charge of ${found.paymentId}: ${charge.summary}`,
+      )
+    }
+    const details = charge.payment_method_details
+    return {
+      ok: true,
+      value: {
+        id: found.paymentId,
+        invoiceId: found.invoiceId,
+        amount: found.amount,
+        currency: found.currency,
+        decimals: stripeDecimals(found.currency),
+        paidAt: found.paidAt,
+        amountRefunded: charge.amount_refunded,
+        refunded: charge.refunded,
+        disputed: charge.disputed,
+        // Wallet payments (Apple Pay, Google Pay) are card payments too, though Stripe may report
+        // the tokenized number's fingerprint instead of the physical card's.
+        cardFingerprint: details?.type === "card" ? details.card?.fingerprint ?? null : null,
+      },
     }
   }
 
@@ -628,8 +952,9 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
    * payment is what a refund that went through leaves behind.
    */
   const readDoneRefund = async (paymentId: string): Promise<Refund | null> => {
-    const state = await readRefundState(paymentId)
-    if (!state.ok || !state.value.refunded) return null
+    const object = await readCharge(paymentId)
+    const charge = object.ok ? stripeChargeSchema(object.value) : undefined
+    if (charge === undefined || charge instanceof type.errors || !charge.refunded) return null
     const query = new URLSearchParams()
     query.set(paymentId.startsWith("pi_") ? "payment_intent" : "charge", paymentId)
     query.set("limit", "1")
@@ -642,7 +967,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
 
   return {
     async createCheckout(request) {
-      const checked = checkoutRequestSchema(request)
+      const checked = checkoutRequestSchema(withoutUndefined(request))
       if (checked instanceof type.errors) {
         return failure("invalid_request", `checkout request: ${checked.summary}`)
       }
@@ -675,14 +1000,40 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       }
       const result = await postSession(
         "/checkout/sessions",
-        checkoutForm(checked, listing.priceId),
+        checkoutForm(checked, listing.priceId, managedPayments),
+        checked.idempotencyKey,
+      )
+      return result.ok ? { ok: true, value: result.value satisfies CheckoutSession } : result
+    },
+
+    async createPurchaseCheckout(request) {
+      const checked = purchaseCheckoutRequestSchema(withoutUndefined(request))
+      if (checked instanceof type.errors) {
+        return failure("invalid_request", `purchase checkout request: ${checked.summary}`)
+      }
+      if (checked.customerId !== undefined && checked.customerEmail !== undefined) {
+        return failure(
+          "invalid_request",
+          "purchase checkout request: pass customerId or customerEmail",
+        )
+      }
+      const priceId = priceForProduct.get(checked.productId)
+      if (priceId === undefined) {
+        return failure(
+          "unknown_plan",
+          `product ${JSON.stringify(checked.productId)} is not configured`,
+        )
+      }
+      const result = await postSession(
+        "/checkout/sessions",
+        purchaseForm(checked, priceId, managedPayments),
         checked.idempotencyKey,
       )
       return result.ok ? { ok: true, value: result.value satisfies CheckoutSession } : result
     },
 
     async updateQuantity(request: QuantityRequest) {
-      const checked = quantityRequestSchema(request)
+      const checked = quantityRequestSchema(withoutUndefined(request))
       if (checked instanceof type.errors) {
         return failure("invalid_request", `quantity request: ${checked.summary}`)
       }
@@ -753,37 +1104,106 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       // Stripe lists invoices newest first. The first one that moved money through a payment
       // intent or a charge is the last payment; one paid with 0 or outside Stripe is skipped.
       for (const invoice of invoices.data) {
-        if (invoice.amount_paid === 0) continue
-        const paid = (invoice.payments?.data ?? []).find((candidate) =>
-          candidate.status === "paid" && (candidate.amount_paid ?? 0) > 0 &&
-          (candidate.payment.payment_intent ?? candidate.payment.charge ?? null) !== null
-        )
-        if (paid === undefined) continue
-        const paymentId = (paid.payment.payment_intent ?? paid.payment.charge) as string
-        // The ID goes into the path of the next request.
-        if (!PAYMENT_ID.test(paymentId)) {
-          return failure("malformed_response", `Stripe's invoice payment has an unknown ID`)
-        }
-        const paidAt = fromSeconds(invoice.status_transitions.paid_at)
-        if (paidAt === null) {
-          return failure("malformed_response", `Stripe's paid invoice ${invoice.id} has no paid_at`)
-        }
-        const state = await readRefundState(paymentId)
-        if (!state.ok) return state
-        const currency = paid.currency.toUpperCase()
-        const payment: PaidPayment = {
-          id: paymentId,
-          invoiceId: invoice.id,
-          amount: paid.amount_paid as number,
-          currency,
-          decimals: stripeDecimals(currency),
-          paidAt,
-          amountRefunded: state.value.amountRefunded,
-          refunded: state.value.refunded,
-        }
-        return { ok: true, value: payment }
+        const found = invoicePayment(invoice)
+        if (!found.ok) return found
+        if (found.value !== null) return await toPaidPayment(found.value)
       }
       return { ok: true, value: null }
+    },
+
+    async readFirstPayment(request) {
+      const checked = customerIdSchema(request)
+      if (checked instanceof type.errors) {
+        return failure("invalid_request", `first payment request: ${checked.summary}`)
+      }
+      // Stripe lists only newest first, so read every page of the customer's paid invoices and
+      // keep the one paid earliest.
+      let first: InvoicePayment | null = null
+      let startingAfter: string | undefined
+      for (let page = 0; page < FIRST_PAYMENT_PAGES; page++) {
+        const query = new URLSearchParams()
+        query.set("customer", checked.customerId)
+        query.set("status", "paid")
+        query.set("limit", String(FIRST_PAYMENT_PAGE_SIZE))
+        query.append("expand[]", "data.payments")
+        if (startingAfter !== undefined) query.set("starting_after", startingAfter)
+        const answer = await send("GET", `/invoices?${query}`, undefined, undefined)
+        if (!answer.ok) return answer
+        const invoices = stripePaidInvoicesSchema(answer.value)
+        if (invoices instanceof type.errors) {
+          return failure("malformed_response", `Stripe's invoices: ${invoices.summary}`)
+        }
+        if (invoices.has_more === undefined) {
+          return failure("malformed_response", `Stripe's invoices do not say whether more follow`)
+        }
+        for (const invoice of invoices.data) {
+          const found = invoicePayment(invoice)
+          if (!found.ok) return found
+          // On a tie the invoice listed later, the older one, wins.
+          if (
+            found.value !== null &&
+            (first === null || found.value.paidAt.getTime() <= first.paidAt.getTime())
+          ) first = found.value
+        }
+        if (!invoices.has_more) {
+          return first === null ? { ok: true, value: null } : await toPaidPayment(first)
+        }
+        const last = invoices.data.at(-1)
+        if (last === undefined) {
+          return failure(
+            "malformed_response",
+            `Stripe's invoices: an empty page with more after it`,
+          )
+        }
+        startingAfter = last.id
+      }
+      // An answer from part of the list could name a later payment as the first one.
+      return failure(
+        "provider_error",
+        `the customer has more than ${FIRST_PAYMENT_PAGES * FIRST_PAYMENT_PAGE_SIZE} paid invoices`,
+      )
+    },
+
+    async creditBalance(request) {
+      const checked = creditBalanceRequestSchema(withoutUndefined(request))
+      if (checked instanceof type.errors) {
+        return failure("invalid_request", `credit request: ${checked.summary}`)
+      }
+      const currency = checked.currency.toUpperCase()
+      const form = new URLSearchParams()
+      // Stripe writes a credit as a negative amount: it lowers what the customer owes.
+      form.set("amount", String(-checked.amount))
+      form.set("currency", currency.toLowerCase())
+      if (checked.description !== undefined) form.set("description", checked.description)
+      const answer = await send(
+        "POST",
+        `/customers/${checked.customerId}/balance_transactions`,
+        form,
+        checked.idempotencyKey,
+      )
+      if (!answer.ok) return answer
+      const transaction = stripeBalanceTransactionSchema(answer.value)
+      if (transaction instanceof type.errors) {
+        return failure("malformed_response", `Stripe's balance transaction: ${transaction.summary}`)
+      }
+      if (
+        transaction.amount !== -checked.amount || transaction.currency.toUpperCase() !== currency
+      ) {
+        return failure(
+          "malformed_response",
+          `Stripe's balance transaction is ${transaction.amount} ${transaction.currency}, ` +
+            `not the credit of ${-checked.amount} ${currency.toLowerCase()} asked for`,
+        )
+      }
+      return {
+        ok: true,
+        value: {
+          id: transaction.id,
+          amount: checked.amount,
+          currency,
+          decimals: stripeDecimals(currency),
+        } satisfies BalanceCredit,
+      }
     },
 
     async refundPayment(request) {
@@ -910,20 +1330,23 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
 
       const subscriptionType = SUBSCRIPTION_EVENTS.get(event.type)
       const paymentType = PAYMENT_EVENTS.get(event.type)
+      const purchaseEvent = PURCHASE_EVENTS.has(event.type)
       // Another major release moves fields this adapter reads as optional, so the event would
       // pass with them silently null. A monthly version of the same release has no breaking
       // change. Only handled events are checked: the rest parse to `null`.
       const version = event.api_version ?? null
       if (
-        (subscriptionType !== undefined || paymentType !== undefined) &&
+        (subscriptionType !== undefined || paymentType !== undefined || purchaseEvent) &&
         (version === null || majorRelease(version) !== majorRelease(STRIPE_API_VERSION))
       ) {
-        return malformed(
-          `${event.type}: API version ${JSON.stringify(version)}, expected a ` +
+        return {
+          ok: false,
+          reason: "unsupported_api_version",
+          message: `${event.type}: API version ${JSON.stringify(version)}, expected a ` +
             `".${
               majorRelease(STRIPE_API_VERSION)
             }" version: put the webhook endpoint on that release`,
-        )
+        }
       }
 
       if (subscriptionType !== undefined) {
@@ -949,6 +1372,19 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
           type: paymentType as BillingEventType.PaymentSucceeded | BillingEventType.PaymentFailed,
           occurredAt,
           payment: payment.value,
+        }
+        return { ok: true, event: parsed }
+      }
+
+      if (purchaseEvent) {
+        const purchase = toPurchase(event.data.object)
+        if (!purchase.ok) return malformed(`${event.type}: ${purchase.error}`)
+        if (purchase.value === null) return { ok: true, event: null }
+        const parsed: BillingEvent = {
+          id: event.id,
+          type: BillingEventType.PurchaseCompleted,
+          occurredAt,
+          purchase: purchase.value,
         }
         return { ok: true, event: parsed }
       }

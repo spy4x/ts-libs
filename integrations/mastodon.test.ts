@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert"
+import { withProperties } from "@integration-testing"
 import { postMastodonStatus, readMastodonStatusResults } from "./mastodon.ts"
 
 const TOKEN = "s3cr3t-MASTODON-token"
@@ -258,15 +259,8 @@ Deno.test("refuses a status id that could change the path", async () => {
 })
 
 /** Runs `body` with `globalThis.fetch` replaced by `fetcher`, then puts the original back. */
-const withGlobalFetch = async (fetcher: typeof fetch, body: () => Promise<void>) => {
-  const original = globalThis.fetch
-  globalThis.fetch = fetcher
-  try {
-    await body()
-  } finally {
-    globalThis.fetch = original
-  }
-}
+const withGlobalFetch = (fetcher: typeof fetch, body: () => Promise<void>) =>
+  withProperties(globalThis, { fetch: fetcher }, body)
 
 Deno.test("refuses a private instance host without a caller's fetch, and sends nothing", async () => {
   const { calls, fetcher } = stub(created)

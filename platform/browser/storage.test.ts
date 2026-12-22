@@ -161,6 +161,68 @@ describe("makeStorage with a schema", () => {
     expect(storage.getItem("profile")).toBeNull()
   })
 
+  it("saves a value through a schema that transforms it, and reads the same value back", () => {
+    const schema = type({ savedAt: "string.date.iso.parse" })
+    const storage = memoryStorage()
+    const store = makeStorage(storage, "draft", { schema })
+    const savedAt = new Date("2026-12-15T10:00:00.000Z")
+    const written = store.set({ savedAt })
+    expect(written).toEqual({ status: "ok", value: { savedAt } })
+    expect(storage.getItem("draft")).toBe(`{"savedAt":"2026-12-15T10:00:00.000Z"}`)
+    expect(store.get()).toEqual({ status: "ok", value: { savedAt } })
+  })
+
+  it("stores the serialised value, not the parsed one, so a parsing schema reads it again", () => {
+    // `string.json.parse` turns stored text into an object; storing the object would fail every
+    // later read with "must be a string".
+    const schema = type({ settings: "string.json.parse" })
+    const storage = memoryStorage()
+    const store = makeStorage(storage, "prefs", { schema })
+    const value = { settings: `{"a":1}` } as unknown as typeof schema.infer
+    expect(store.set(value)).toEqual({ status: "ok", value: { settings: { a: 1 } } })
+    expect(storage.getItem("prefs")).toBe(`{"settings":"{\\"a\\":1}"}`)
+    expect(store.get()).toEqual({ status: "ok", value: { settings: { a: 1 } } })
+  })
+
+  it("keeps a key the schema deletes out of storage", () => {
+    const schema = type({ name: "string", savedAt: "string.date.iso.parse" })
+      .onUndeclaredKey("delete")
+    const storage = memoryStorage()
+    const store = makeStorage(storage, "user", { schema })
+    const savedAt = new Date("2026-12-15T10:00:00.000Z")
+    const user = { name: "Ada", savedAt, token: "secret" }
+    expect(store.set(user)).toEqual({ status: "ok", value: { name: "Ada", savedAt } })
+    expect(storage.getItem("user")).toBe(`{"name":"Ada","savedAt":"2026-12-15T10:00:00.000Z"}`)
+  })
+
+  it("refuses a value a transforming schema refuses, and keeps the old one", () => {
+    const rejections: string[] = []
+    const schema = type({ savedAt: "string.date.iso.parse" })
+    const storage = memoryStorage({ draft: `{"savedAt":"2026-12-15T10:00:00.000Z"}` })
+    const store = makeStorage(storage, "draft", {
+      schema,
+      onReject: (_key, reason) => rejections.push(reason),
+    })
+    const result = store.set({ savedAt: "yesterday" } as unknown as typeof schema.infer)
+    expect(result.status).toBe("invalid")
+    expect(rejections.length).toBe(1)
+    expect(storage.getItem("draft")).toBe(`{"savedAt":"2026-12-15T10:00:00.000Z"}`)
+  })
+
+  it("refuses a value JSON cannot hold, instead of throwing", () => {
+    const rejections: string[] = []
+    const schema = type("unknown")
+    const storage = memoryStorage()
+    const store = makeStorage(storage, "n", {
+      schema,
+      onReject: (_key, reason) => rejections.push(reason),
+    })
+    expect(store.set(1n).status).toBe("invalid")
+    expect(store.set(undefined).status).toBe("invalid")
+    expect(rejections.length).toBe(2)
+    expect(storage.getItem("n")).toBeNull()
+  })
+
   it("leaves the stored value alone on a valid write", () => {
     const storage = memoryStorage()
     const store = makeStorage(storage, "theme", { schema: themeSchema })

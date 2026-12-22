@@ -19,12 +19,13 @@
  * is written and the failure is `version`: the queue fetches the server's copy and the person
  * chooses, with both texts kept.
  *
- * Deleting an entity whose create was never confirmed has no etag to go by. The outbox names the
- * texts that create was sent with (`ownCreates`), so the object is read first: gone means the
- * create never arrived and the delete is done; the same content lines as one of those texts (so
- * the same UID too) means the object is this device's own create, and it is deleted with the etag
- * just read; anything else may be another device's write, or a copy the server stored with other
- * lines, so nothing is deleted and the failure is `version`.
+ * Deleting or editing an entity whose create was never confirmed has no etag to go by. The outbox
+ * names the texts that create was sent with (`ownCreates`), so the object is read first: gone means
+ * the create never arrived (a delete is done; an update is `not-found`, so the outbox sends the
+ * latest text as the create); the same content lines as one of those texts (so the same UID too)
+ * means the object is this device's own create, and it is deleted or updated with the etag just
+ * read; anything else may be another device's write, or a copy the server stored with other lines,
+ * so nothing is written and the failure is `version`.
  *
  * A 401 is not a refusal of the write: the session may need signing in again, so the write stays
  * queued (`unreachable`). A 403 that names a condition (`need-privileges`,
@@ -59,22 +60,32 @@
  * the queue sees `version`: the outbox fetches the server's copy, keeps the local text in the entry,
  * and the person chooses.
  *
+ * A repeat of an update after a lost answer meets the etag its own first try gave the object, so
+ * the server answers 412. The object is read then: when it holds the same content lines as the
+ * text being sent, the update is done and nothing is written again. Other text (another device's
+ * edit), a copy that cannot be read, no object at all, or a refused read is `version`, as before;
+ * a read that does not get through (a lost connection, a timeout, a 5xx) leaves it `unreachable`.
+ *
  * An update or delete whose `etagOf` gives no etag sends nothing and answers `version`: the queue then
  * fetches the server's copy and the person chooses, so a change made on another device is never
  * overwritten unseen.
  *
- * One delete finishes without an etag: the delete of a task this device created and never saw
- * confirmed (the create's answer was lost, then the person deleted the task). The outbox hands such
- * a delete the texts the create was sent with, as `ownCreates` on the command, and the transport
- * reads the object first:
+ * A delete or an update finishes without an etag when the task was created on this device and never
+ * seen confirmed (the create's answer was lost or never came, then the person deleted or edited the
+ * task). The outbox hands such a write the texts the create was sent with, as `ownCreates` on the
+ * command, and the transport reads the object first:
  *
- * - The address answers "not found": the create never reached the server. The delete is done, and
- *   no request that changes the server is sent.
+ * - The address answers "not found": the create never reached the server. A delete is done, and
+ *   no request that changes the server is sent. An update is `not-found`, and the outbox then sends
+ *   the latest text as the create.
+ * - The update's own text is already there (a repeat after the update's answer was lost): the
+ *   update is done and nothing is written again.
  * - The object has the content lines of one of those texts, in any order, and so its UID too: it is
- *   this device's own create. It is deleted with the etag just read, so a change another device makes
- *   between the read and the delete is refused by the server and becomes `version`.
+ *   this device's own create. It is deleted or updated with the etag just read, so a change another
+ *   device makes between the read and the write is refused by the server and becomes `version`
+ *   (an update first reads again, as after any 412).
  * - Anything else (another device edited the task, or another object sits at the address): nothing
- *   is deleted and the queue sees `version`, as for any delete without an etag.
+ *   is written and the queue sees `version`, as for any write without an etag.
  *
  * The outbox lists the texts of the sends it still remembers: a task edited more than 20 times
  * while its create waited has lost the oldest ones. A text that is missing from the list can only
@@ -110,6 +121,14 @@
  * | a delete with `ownCreates` and no etag: the read answers 404 or 410                 | success, nothing sent that changes the server  |
  * | a delete with `ownCreates` and no etag: the object is one of the texts sent         | deleted with the etag just read                |
  * | a delete with `ownCreates` and no etag: the object is anything else                 | `version`, nothing deleted                     |
+ *
+ * An update with `ownCreates` and no etag is read the same way. A read that answers 404 or 410 is
+ * `not-found`, so the outbox sends the text as a create; an object that is one of the texts sent
+ * is updated with the etag just read; an object that already holds this update's text is success,
+ * nothing written; anything else is `version`, nothing written.
+ *
+ * A 412 on an update is `version` only after the read described above: an object with the same
+ * content lines settles the update, and a read that does not get through is `unreachable`.
  *
  * A 403 that names no condition does not say who refused. Stalwart 0.16 answers one, with no body
  * and no header but `Date`, to a write into a calendar shared read-only; a proxy or a single sign-on
@@ -180,11 +199,11 @@ export interface CalDavWriteCommand<P> {
   /** The version the write is based on; `0` for a create. */
   baseVersion: number
   /**
-   * Only on a delete of an entity that was created on this device and never confirmed by the
-   * server: the payloads that create was sent with, as far as the outbox remembers them (it
-   * forgets sends older than its last 20 steps). The outbox fills it. With it, a delete that has
-   * no etag can still finish when the server holds this device's own create; a text missing from
-   * it only leads to the conflict such a delete raised before.
+   * Only on a delete or an update of an entity that was created on this device and never
+   * confirmed by the server: the payloads that create was sent with, as far as the outbox
+   * remembers them (it forgets sends older than its last 20 steps). The outbox fills it. With it,
+   * a write that has no etag can still finish when the server holds this device's own create; a
+   * text missing from it only leads to the conflict such a write raised before.
    */
   ownCreates?: P[]
 }
@@ -229,8 +248,8 @@ export interface CalDavWriteOptions<P, S> {
    * The etag the write is based on, from the app's copy of the server's state at
    * `command.baseVersion`. Without one nothing is sent: the write is a `version` conflict, so the
    * queue fetches the server's copy and the person chooses, and nothing is overwritten unseen.
-   * The one exception is a delete that carries `ownCreates`: answer no etag for it, and the
-   * object is deleted when it is still this device's own create.
+   * The one exception is a delete or an update that carries `ownCreates`: answer no etag for it,
+   * and the object is deleted or updated when it is still this device's own create.
    */
   etagOf(command: CalDavWriteCommand<P>): string | null | undefined
   /** The iCalendar text of a create or an update. */
@@ -357,129 +376,148 @@ function isBareForbidden(error: CalDavError): boolean {
     (error.code === CalDavErrorCode.Server && error.status === 403)
 }
 
+/** The entity for a write that succeeded; the etag is read back when the server sent none. */
+async function settled<P, S>(
+  options: CalDavWriteOptions<P, S>,
+  url: string,
+  etag: string | null,
+  ics: string,
+  entityId: string,
+): Promise<S> {
+  let object: CalDavObject = { url, etag, data: ics }
+  if (etag === null) {
+    // The write is done: a failed read-back must not make the queue repeat it.
+    const read = await options.writer.getObject(url)
+    if (read.success) object = read.output
+  }
+  return options.toEntity(object, entityId)
+}
+
+/**
+ * The error for a write the server refused. A 403 without a condition does not say who refused:
+ * the server for good, or a proxy whose session ended. So the server is asked what this user may
+ * do at `url`. Only an answer that lists no write privilege makes the refusal final; a failed
+ * question, a server that does not say, or a user who may write leaves the write queued.
+ */
+async function refused(
+  writer: CalDavWriter,
+  error: CalDavError,
+  url: string,
+): Promise<CalDavWriteError> {
+  if (isBareForbidden(error) && writer.getPrivileges) {
+    const asked = await writer.getPrivileges(url)
+    const held = asked.success ? asked.output : null
+    if (held !== null && !held.some((privilege) => WRITE_PRIVILEGES.has(privilege))) {
+      return new CalDavWriteError({
+        kind: "rejected",
+        message: "This account may read this calendar but not change it.",
+      }, error)
+    }
+  }
+  return new CalDavWriteError(classifyCalDavError(error), error)
+}
+
+/** Sends a create; see {@link CalDavWriteTransport.send}. */
+async function sendCreate<P, S>(
+  options: CalDavWriteOptions<P, S>,
+  command: CalDavWriteCommand<P>,
+): Promise<S> {
+  const { writer } = options
+  // Only a create turns the id into a file name; an update or delete goes to `urlOf`.
+  if (!isSafeEntityId(command.entityId)) {
+    const error: CalDavError = {
+      code: CalDavErrorCode.InvalidArgument,
+      message: "the entity id is not a plain file name",
+    }
+    throw new CalDavWriteError(classifyCalDavError(error), error)
+  }
+  const ics = options.toIcs(command)
+  const calendar = options.calendarUrl(command)
+  const name = `${command.entityId}.ics`
+  // Checked before any request: an address that is not a plain path (or not a URL) is a
+  // refusal for good, never `unreachable`, which would keep the queue retrying in silence.
+  let objectAddress: string
+  try {
+    objectAddress = objectUrl(calendar, command.entityId)
+  } catch {
+    const error: CalDavError = {
+      code: CalDavErrorCode.InvalidArgument,
+      message: "The calendar address is not valid, so this item cannot be saved.",
+    }
+    throw new CalDavWriteError(classifyCalDavError(error), error)
+  }
+  const created = await writer.createObject(calendar, ics, { name })
+  if (created.success) {
+    return await settled(options, created.output.url, created.output.etag, ics, command.entityId)
+  }
+  if (created.error.code === CalDavErrorCode.AlreadyExists) {
+    // A repeat of a create whose answer was lost finds its own object, known by its UID.
+    const existing = await writer.getObject(objectAddress)
+    if (existing.success) {
+      const uid = uidOf(ics)
+      const theirUid = uidOf(existing.output.data)
+      if (uid !== null && uid === theirUid) {
+        // Only the same content means the create arrived as it is now.
+        if (sameLines(existing.output.data, ics)) {
+          return options.toEntity(existing.output, command.entityId)
+        }
+        // The texts differ: an edit made here since the first try, one made on another
+        // device since the create arrived, or both. No etag says which, so nothing is
+        // written: the queue fetches the server's copy and the person chooses.
+        const error: CalDavError = {
+          code: CalDavErrorCode.Conflict,
+          message: "This item is already on the server with other text.",
+        }
+        throw new CalDavWriteError(classifyCalDavError(error), error)
+      }
+      // Another task holds the name. `already-exists` would let the outbox offer "Keep
+      // mine" as an update with the etag of that task, overwriting it; a refusal cannot be
+      // turned into one. A fresh file name is not used: a repeat after a lost answer
+      // would take the name again and leave a duplicate. A copy that cannot be parsed is
+      // refused the same way, but its message says the copy could not be read; one that
+      // parses without a UID is another object, like one with another UID.
+      const error: CalDavError = {
+        code: CalDavErrorCode.InvalidArgument,
+        message: !parseIcal(existing.output.data).success
+          ? "This task cannot be saved: the server's copy at its file name cannot be read."
+          : "This task cannot be saved: its file name is already used by a different task.",
+      }
+      throw new CalDavWriteError(classifyCalDavError(error), error)
+    } else if (existing.error.code !== CalDavErrorCode.NotFound) {
+      // The answer is unknown, not a taken address: try again later.
+      throw new CalDavWriteError(classifyCalDavError(existing.error), existing.error)
+    }
+  }
+  throw await refused(writer, created.error, calendar)
+}
+
 /** Builds the `send`, `fetchServer` and `classify` ports of an outbox over CalDAV. */
 export function createCalDavWriteTransport<P, S>(
   options: CalDavWriteOptions<P, S>,
 ): CalDavWriteTransport<P, S> {
   const { writer } = options
 
-  /** The entity for a write that succeeded; the etag is read back when the server sent none. */
-  async function settled(
-    url: string,
-    etag: string | null,
-    ics: string,
-    entityId: string,
-  ): Promise<S> {
-    let object: CalDavObject = { url, etag, data: ics }
-    if (etag === null) {
-      // The write is done: a failed read-back must not make the queue repeat it.
-      const read = await writer.getObject(url)
-      if (read.success) object = read.output
-    }
-    return options.toEntity(object, entityId)
-  }
-
-  /**
-   * The error for a write the server refused. A 403 without a condition does not say who refused:
-   * the server for good, or a proxy whose session ended. So the server is asked what this user may
-   * do at `url`. Only an answer that lists no write privilege makes the refusal final; a failed
-   * question, a server that does not say, or a user who may write leaves the write queued.
-   */
-  async function refused(error: CalDavError, url: string): Promise<CalDavWriteError> {
-    if (isBareForbidden(error) && writer.getPrivileges) {
-      const asked = await writer.getPrivileges(url)
-      const held = asked.success ? asked.output : null
-      if (held !== null && !held.some((privilege) => WRITE_PRIVILEGES.has(privilege))) {
-        return new CalDavWriteError({
-          kind: "rejected",
-          message: "This account may read this calendar but not change it.",
-        }, error)
-      }
-    }
-    return new CalDavWriteError(classifyCalDavError(error), error)
-  }
-
   return {
     async send(command) {
-      if (command.kind === "create") {
-        // Only a create turns the id into a file name; an update or delete goes to `urlOf`.
-        if (!isSafeEntityId(command.entityId)) {
-          const error: CalDavError = {
-            code: CalDavErrorCode.InvalidArgument,
-            message: "the entity id is not a plain file name",
-          }
-          throw new CalDavWriteError(classifyCalDavError(error), error)
-        }
-        const ics = options.toIcs(command)
-        const calendar = options.calendarUrl(command)
-        const name = `${command.entityId}.ics`
-        // Checked before any request: an address that is not a plain path (or not a URL) is a
-        // refusal for good, never `unreachable`, which would keep the queue retrying in silence.
-        let objectAddress: string
-        try {
-          objectAddress = objectUrl(calendar, command.entityId)
-        } catch {
-          const error: CalDavError = {
-            code: CalDavErrorCode.InvalidArgument,
-            message: "The calendar address is not valid, so this item cannot be saved.",
-          }
-          throw new CalDavWriteError(classifyCalDavError(error), error)
-        }
-        const created = await writer.createObject(calendar, ics, { name })
-        if (created.success) {
-          return await settled(created.output.url, created.output.etag, ics, command.entityId)
-        }
-        if (created.error.code === CalDavErrorCode.AlreadyExists) {
-          // A repeat of a create whose answer was lost finds its own object, known by its UID.
-          const existing = await writer.getObject(objectAddress)
-          if (existing.success) {
-            const uid = uidOf(ics)
-            const theirUid = uidOf(existing.output.data)
-            if (uid !== null && uid === theirUid) {
-              // Only the same content means the create arrived as it is now.
-              if (sameLines(existing.output.data, ics)) {
-                return options.toEntity(existing.output, command.entityId)
-              }
-              // The texts differ: an edit made here since the first try, one made on another
-              // device since the create arrived, or both. No etag says which, so nothing is
-              // written: the queue fetches the server's copy and the person chooses.
-              const error: CalDavError = {
-                code: CalDavErrorCode.Conflict,
-                message: "This item is already on the server with other text.",
-              }
-              throw new CalDavWriteError(classifyCalDavError(error), error)
-            }
-            // Another task holds the name. `already-exists` would let the outbox offer "Keep
-            // mine" as an update with the etag of that task, overwriting it; a refusal cannot be
-            // turned into one. A fresh file name is not used: a repeat after a lost answer
-            // would take the name again and leave a duplicate. A copy that cannot be parsed is
-            // refused the same way, but its message says the copy could not be read; one that
-            // parses without a UID is another object, like one with another UID.
-            const error: CalDavError = {
-              code: CalDavErrorCode.InvalidArgument,
-              message: !parseIcal(existing.output.data).success
-                ? "This task cannot be saved: the server's copy at its file name cannot be read."
-                : "This task cannot be saved: its file name is already used by a different task.",
-            }
-            throw new CalDavWriteError(classifyCalDavError(error), error)
-          } else if (existing.error.code !== CalDavErrorCode.NotFound) {
-            // The answer is unknown, not a taken address: try again later.
-            throw new CalDavWriteError(classifyCalDavError(existing.error), existing.error)
-          }
-        }
-        throw await refused(created.error, calendar)
-      }
+      if (command.kind === "create") return await sendCreate(options, command)
       const url = options.urlOf(command.entityId)
       let etag = options.etagOf(command)
-      if (!etag && command.kind === "delete" && command.ownCreates?.length) {
+      if (!etag && command.ownCreates?.length) {
         // The create was never confirmed, so no etag is known; the server's copy says what to do.
         const existing = await writer.getObject(url)
         if (!existing.success) {
-          // The create never arrived: nothing to delete, and nothing was changed on the server.
-          if (existing.error.code === CalDavErrorCode.NotFound) return undefined
+          // The create never arrived: a delete is done, and nothing was changed on the server. An
+          // update fails as `not-found`, so the outbox sends its latest text as the create.
+          if (command.kind === "delete" && existing.error.code === CalDavErrorCode.NotFound) {
+            return undefined
+          }
           throw new CalDavWriteError(classifyCalDavError(existing.error), existing.error)
         }
         const theirs = existing.output
+        // A repeat of an update whose answer was lost: the server already holds this text.
+        if (command.kind === "update" && sameLines(theirs.data, options.toIcs(command))) {
+          return options.toEntity(theirs, command.entityId)
+        }
         // The same content lines include the same UID line.
         const own = command.ownCreates.some((payload) =>
           sameLines(
@@ -506,16 +544,31 @@ export function createCalDavWriteTransport<P, S>(
         const deleted = await writer.deleteObject(url, etag)
         // Already gone is the state the person asked for.
         if (!deleted.success && deleted.error.code !== CalDavErrorCode.NotFound) {
-          throw await refused(deleted.error, url)
+          throw await refused(writer, deleted.error, url)
         }
         return undefined
       }
       const ics = options.toIcs(command)
       const updated = await writer.updateObject(url, ics, etag)
       if (!updated.success) {
-        throw await refused(updated.error, url)
+        if (updated.error.code === CalDavErrorCode.Conflict) {
+          // A repeat of an update whose answer was lost meets its own write's new etag. Only the
+          // same content means the server holds this edit; other text is another device's edit.
+          const existing = await writer.getObject(url)
+          if (existing.success) {
+            if (sameLines(existing.output.data, ics)) {
+              return options.toEntity(existing.output, command.entityId)
+            }
+          } else {
+            // A read that did not get through says nothing: try again later. A refused read, or
+            // no object, leaves the 412 as it is.
+            const failure = classifyCalDavError(existing.error)
+            if (failure.kind === "unreachable") throw new CalDavWriteError(failure, existing.error)
+          }
+        }
+        throw await refused(writer, updated.error, url)
       }
-      return await settled(updated.output.url, updated.output.etag, ics, command.entityId)
+      return await settled(options, updated.output.url, updated.output.etag, ics, command.entityId)
     },
 
     async fetchServer(entityId) {

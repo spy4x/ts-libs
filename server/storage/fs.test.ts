@@ -200,13 +200,24 @@ describe("ensureFileDirectory", () => {
 
 /**
  * A `FileSystemPort` over a map of files. Records every call; `failRename` makes
- * `rename` reject. Directories are not modelled: `mkdirp` only records.
+ * `rename` reject. `withSync` adds a `sync` that records its call, and `failSync`
+ * makes it reject. Directories are not modelled: `mkdirp` only records.
  */
-function memoryPort(options: { failRename?: boolean } = {}) {
+function memoryPort(
+  options: { failRename?: boolean; withSync?: boolean; failSync?: boolean } = {},
+) {
   const files = new Map<string, Uint8Array>()
   const calls: string[] = []
   const unused = () => Promise.reject(new Error("not used"))
   const port: FileSystemPort = {
+    ...(options.withSync || options.failSync
+      ? {
+        sync: (path: string) => {
+          calls.push(`sync ${path}`)
+          return options.failSync ? Promise.reject(new Error("sync failed")) : Promise.resolve()
+        },
+      }
+      : {}),
     exists: (path) => Promise.resolve(files.has(path)),
     readText: unused,
     writeText: unused,
@@ -276,6 +287,75 @@ describe("createObjectFs over a FileSystemPort", () => {
     assertEquals(calls.slice(2), [`rename ${temporary} /srv/a/x.bin`])
     assertEquals([...files.keys()], ["/srv/a/x.bin"])
     assertEquals(await fs.readObject("/srv/a/x.bin"), PAYLOAD)
+  })
+
+  it("flushes a byte write and then its folder to disk when the port has sync", async () => {
+    const { port, calls } = memoryPort({ withSync: true })
+
+    await createObjectFs(port).writeObject("/srv/a/x.bin", PAYLOAD)
+
+    const temporary = calls[1].slice("writeBytes ".length)
+    assertEquals(calls, [
+      "mkdirp /srv/a",
+      `writeBytes ${temporary}`,
+      `sync ${temporary}`,
+      `rename ${temporary} /srv/a/x.bin`,
+      "sync /srv/a",
+    ])
+  })
+
+  it("flushes a streamed write and then its folder to disk when the port has sync", async () => {
+    const { port, calls } = memoryPort({ withSync: true })
+
+    await createObjectFs(port).writeObject("/srv/a/x.bin", streamOf(PAYLOAD))
+
+    const temporary = calls[1].slice("writeStream ".length)
+    assertEquals(calls, [
+      "mkdirp /srv/a",
+      `writeStream ${temporary}`,
+      `sync ${temporary}`,
+      `rename ${temporary} /srv/a/x.bin`,
+      "sync /srv/a",
+    ])
+  })
+
+  it("flushes the current folder after renaming an object named without a folder", async () => {
+    const { port, calls } = memoryPort({ withSync: true })
+
+    await createObjectFs(port).writeObject("x.bin", PAYLOAD)
+
+    assertEquals(calls.at(-2)?.startsWith("rename "), true)
+    assertEquals(calls.at(-1), "sync .")
+  })
+
+  it("LocalStorage.upload flushes the file, renames it, then flushes the folder", async () => {
+    const { port, calls } = memoryPort({ withSync: true })
+    const storage = new LocalStorage({ basePath: "/srv", fs: createObjectFs(port) })
+
+    await storage.upload("bucket", "x.bin", PAYLOAD)
+
+    const temporary = calls[1].slice("writeBytes ".length)
+    assertEquals(calls.slice(2), [
+      `sync ${temporary}`,
+      `rename ${temporary} /srv/bucket/x.bin`,
+      "sync /srv/bucket",
+    ])
+  })
+
+  it("removes the temporary file and keeps the old object when sync fails", async () => {
+    const { port, files, calls } = memoryPort({ failSync: true })
+    files.set("/srv/x.bin", PAYLOAD)
+
+    await assertRejects(
+      () => createObjectFs(port).writeObject("/srv/x.bin", Uint8Array.of(1, 2)),
+      Error,
+      "sync failed",
+    )
+
+    assertEquals(calls.some((call) => call.startsWith("rename ")), false)
+    assertEquals(calls.some((call) => call.startsWith("remove ")), true)
+    assertEquals([...files.keys()], ["/srv/x.bin"])
+    assertEquals(files.get("/srv/x.bin"), PAYLOAD)
   })
 
   it("keeps the old object and removes the temporary file when a download is cut off", async () => {

@@ -1,18 +1,19 @@
 /**
- * Single-user OAuth 2.1 for remote MCP connectors: the authorization server, the resource-server
- * guard, and the pieces they are built from.
+ * OAuth 2.1 for remote MCP connectors, single-user by default: the authorization server, the
+ * resource-server guard, and the pieces they are built from.
  *
- * A single-user OAuth 2.1 authorization server, so one person can connect their own remote MCP
- * server to claude.ai, the Claude apps and Claude Code, plus the Hono guard the MCP server puts in
- * front of its endpoint. It follows Claude's connector requirements
+ * An OAuth 2.1 authorization server, so one person can connect their own remote MCP server to
+ * claude.ai, the Claude apps and Claude Code, plus the Hono guard the MCP server puts in front of
+ * its endpoint. An app with many people binds each grant to a subject of its own instead; see
+ * "Many people, one host" below. It follows Claude's connector requirements
  * (<https://claude.com/docs/connectors/building/authentication>) and the MCP authorization spec
  * (2025-11-25).
  *
- * The authorization server and the MCP server run on two hosts. Every route to the issuer's host
- * passes Authelia's forward-auth, and `/authorize` requires a signed-in owner there. Clients call
- * `/token` and the metadata documents without a browser session, so Authelia bypasses those paths
- * for the issuer's host. The MCP host cannot sit behind forward-auth, because Claude calls it with a
- * bearer token and no browser session.
+ * In the single-user setup below, the authorization server and the MCP server run on two hosts.
+ * Every route to the issuer's host passes Authelia's forward-auth, and `/authorize` requires a
+ * signed-in owner there. Clients call `/token` and the metadata documents without a browser
+ * session, so Authelia bypasses those paths for the issuer's host. The MCP host cannot sit behind
+ * forward-auth, because Claude calls it with a bearer token and no browser session.
  *
  * ```ts
  * import { Hono } from "hono"
@@ -59,8 +60,9 @@
  * }
  * ```
  *
- * Forward-auth on the MCP host would break Claude, so `as.app` must not be reachable there. If it
- * were, anyone could send `Remote-User: owner` and approve themselves. As a second line,
+ * Forward-auth on the MCP host would break Claude, so with a `confirmOwner` that trusts a header,
+ * `as.app` must not be reachable there. If it were, anyone could send `Remote-User: owner` and
+ * approve themselves. As a second line,
  * `/authorize` answers `403` to any request whose host is not the issuer's. In a real deployment the
  * two hosts share one store: one process serving both, or a shared `OAuthStore`.
  *
@@ -127,8 +129,8 @@
  *   verifier is compared in constant time. `offline_access` is accepted but not advertised, since
  *   refresh tokens are always issued.
  * - **Revocation.** `POST /revoke` (RFC 7009) lets a client sign itself out. It takes `token` and
- *   an optional `token_type_hint`, which is ignored: both kinds are looked up. A refresh token
- *   revokes its whole grant, as a reused one does, and an access token only itself. The answer is
+ *   an optional `token_type_hint`, which is ignored: both kinds are looked up. Either kind revokes
+ *   its whole grant, as a reused refresh token does, so the client is signed out. The answer is
  *   `200` with an empty body whether the token was live, unknown, expired or already revoked, so the
  *   endpoint cannot be used to find out which tokens exist. Like `/token`, it takes public clients
  *   only: client authentication answers `401 invalid_client`. The metadata advertises it as
@@ -198,7 +200,13 @@
  *     hasher,
  *     // One IPv6 /64 counts as one address, as it does for the rate limiter.
  *     clientAddress: (c) =>
- *       clientIpBucket(clientIp(c.req.raw, peerAddress, "x-forwarded-for", { trustedProxies })),
+ *       clientIpBucket(
+ *         clientIp(c.req.raw, {
+ *           remoteAddr: peerAddress,
+ *           trustedProxy: "x-forwarded-for",
+ *           trustedProxies,
+ *         }),
+ *       ),
  *   },
  * })
  * ```
@@ -274,6 +282,80 @@
  * ```
  *
  * The sender's next wrong passwords count again, so block them first.
+ *
+ * ## Many people, one host
+ *
+ * An app with its own accounts confirms the person by its session cookie, not by a header a proxy
+ * sets. Then one host may serve `/authorize`, `/token`, both metadata documents and the MCP
+ * endpoint, such as issuer `https://app.example.com` and resource
+ * `https://app.example.com/api/v1/mcp`. That is safe because the app checks the cookie's value, a
+ * secret session id nobody else knows, where `Remote-User` is a name anyone can send. The approval
+ * post must be same-origin, so another site cannot submit it with the person's cookie. Keep the
+ * session cookie `HttpOnly`, `Secure` and `SameSite=Lax` or stricter.
+ *
+ * `confirmOwner` may return a `Response`, sent as it is: a redirect to the app's sign-in page,
+ * returning to the full `/authorize` URL on `GET` and to the app's own page on the approval `POST`
+ * (whose URL has no query). `approveSubject` runs on an approval, after every other check, and
+ * returns the grant's subject, an opaque string such as the id of a row the app just wrote, or a
+ * `Response` that refuses the approval and keeps the consent usable. It reads the app's own fields,
+ * which `renderConsent` adds to the page, from `form`. A `Response` returned from either hook is
+ * sent without the consent page's headers, so any page it renders must set
+ * `Content-Security-Policy` with `frame-ancestors 'none'` itself. The guard returns the subject as
+ * `token.subject`, with `token.grantId`.
+ *
+ * ```ts
+ * import { type Context, Hono } from "hono"
+ * import { MemoryOAuthStore } from "@spy4x/server/mcp-oauth/memory-store"
+ *
+ * // The app's own: the signed-in person from the session cookie, their groups, a grant row it
+ * // writes, and an HTML escape.
+ * declare function sessionPerson(c: Context): Promise<string | undefined>
+ * declare function groupsOf(person: string): Promise<string[]>
+ * declare function saveGrantRow(person: string, group: string): Promise<string>
+ * declare function escapeHtml(text: string): string
+ *
+ * const origin = "https://app.example.com"
+ * const resource = `${origin}/api/v1/mcp`
+ * const as = createAuthorizationServer({
+ *   issuer: origin,
+ *   resources: [resource],
+ *   store: new MemoryOAuthStore(),
+ *   clients: createClientMetadataFetcher({ trustedHosts: ["claude.ai"] }),
+ *   confirmOwner: async (c) => {
+ *     if ((await sessionPerson(c)) !== undefined) return true
+ *     // Only GET carries the OAuth query; on POST, sign in to the app's own page instead.
+ *     const to = c.req.method === "GET"
+ *       ? `/sign-in?next=${encodeURIComponent(c.req.url)}`
+ *       : "/sign-in"
+ *     return c.redirect(to, 303)
+ *   },
+ *   // Adds a picker of the signed-in person's own groups to the built-in page.
+ *   renderConsent: async (details, c) => {
+ *     const person = await sessionPerson(c) // confirmOwner just saw it
+ *     const groups = person === undefined ? [] : await groupsOf(person)
+ *     const options = groups.map((group) => `<option>${escapeHtml(group)}</option>`).join("")
+ *     return defaultConsentPage(details)
+ *       .replace("<button", `<select name="group">${options}</select><button`)
+ *   },
+ *   approveSubject: async (c, _consent, form) => {
+ *     const person = await sessionPerson(c) // confirmOwner just saw it
+ *     const group = form.get("group")
+ *     if (person === undefined || group === null) return c.text("Pick a group.", 400)
+ *     return await saveGrantRow(person, group)
+ *   },
+ * })
+ * const rs = createResourceServer({ resource, issuer: origin, verifier: as.verifier })
+ *
+ * const app = new Hono<ResourceGuardEnv>() // served on app.example.com
+ * app.route("/", as.app)
+ * app.get(rs.metadataPath, rs.metadataHandler)
+ * app.use("/api/v1/mcp", rs.guard)
+ * app.post("/api/v1/mcp", (c) => c.json({ grantRow: c.var.oauth.subject }))
+ * ```
+ *
+ * The app checks in `approveSubject` that the person may use the group they picked; the library
+ * checks nothing about the subject. `confirmOwner` is still required, as `approveSubject` alone
+ * does not confirm anyone.
  *
  * ## Listing and revoking grants
  *

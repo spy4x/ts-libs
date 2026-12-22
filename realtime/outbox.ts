@@ -96,10 +96,10 @@
  *   create the server refused (its id is taken, or the server refused it for another reason) drops
  *   the create, as `useTheirs` does, and sends nothing: the entity that holds the id is never deleted.
  *
- * A created entity starts at version one: after an attempted create, a delete is sent against that
- * version. The server never confirmed that create, so the delete's command also carries
+ * A created entity starts at version one: after an attempted create, an edit or a delete is sent
+ * against that version. The server never confirmed that create, so the command also carries
  * `ownCreates`: the payload of every send of the create that was started, oldest first. A transport
- * that has no version to delete against (CalDAV has only the etag the server never gave) compares
+ * that has no version to write against (CalDAV has only the etag the server never gave) compares
  * the server's copy with them, and so tells this device's own create from a write made elsewhere. No
  * other command has the field. `send` runs under the lock, so it must settle or time out.
  *
@@ -133,6 +133,7 @@
  */
 
 import { callListener } from "./listener-guard.ts"
+import { postChanged } from "./channel-post.ts"
 import { uuidV7 } from "@spy4x/platform/universal/uuid"
 
 /** What an outgoing write does to an entity. */
@@ -161,6 +162,8 @@ export interface OutboxEntrySnapshot<P> {
   baseVersion: number
   /** Whether a send had been started before the edit was merged. */
   attempted: boolean
+  /** Whether the entry was an update of the person's own create before the edit was merged. */
+  ownCreate?: boolean
   /** The snapshot's own step back, so `withdraw` walks back one merged edit at a time. */
   before?: OutboxEntrySnapshot<P>
   /** Older steps were forgotten (beyond `UNDO_STEPS`), so `withdraw` stops here. */
@@ -172,6 +175,9 @@ export interface OutboxEntrySnapshot<P> {
  * offline thousands of times keeps a bounded entry; whether a forgotten step was sent is kept.
  */
 const UNDO_STEPS = 20
+
+/** How many `serverError` answers in a row a write may get before it is refused for good. */
+const SERVER_ERROR_LIMIT = 3
 
 /** The chain cut to {@link UNDO_STEPS} steps; the last kept step remembers a forgotten send. */
 function capped<P>(snapshot: OutboxEntrySnapshot<P>): OutboxEntrySnapshot<P> {
@@ -199,7 +205,10 @@ function mayHaveReachedServer<P>(entry: OutboxEntrySnapshot<P>): boolean {
   return false
 }
 
-/** The payloads of the create sends started before `entry` became a delete, oldest first. */
+/**
+ * The payloads of the create sends started before `entry` became an update or a delete, oldest
+ * first.
+ */
 function startedCreates<P>(entry: OutboxEntrySnapshot<P>): P[] {
   const payloads: P[] = []
   for (let step = entry.before; step; step = step.before) {
@@ -273,14 +282,16 @@ export interface LockManagerLike {
 
 /**
  * How the outbox reads a failed send:
- * - `unreachable`: the outcome is unknown or the server was busy; keep the entry and stop;
+ * - `unreachable`: the outcome is unknown or the server was busy; keep the entry and stop. With
+ *   `serverError` the server answered with an unexpected error (`internal`): the write is kept,
+ *   but after `SERVER_ERROR_LIMIT` such answers in a row it is refused for good, as `rejected`;
  * - `version`: the write was based on a version the server has moved past;
  * - `not-found`: the entity does not exist on the server;
  * - `already-exists`: a create hit an id that is taken;
  * - `rejected`: the server refused it for good; `message` says why.
  */
 export type SendFailure =
-  | { kind: "unreachable" }
+  | { kind: "unreachable"; serverError?: true }
   | { kind: "version" }
   | { kind: "not-found" }
   | { kind: "already-exists" }
@@ -305,11 +316,11 @@ export interface OutboxCommand<P> {
   /** The version the write is based on; `0` for a create. */
   baseVersion: number
   /**
-   * Only on a delete of an entity that was created on this device and never confirmed by the
-   * server: the payload of every send of that create that was started, oldest first. The entity is
-   * on the server only if one of those sends arrived, so a transport that has no version to delete
-   * against can tell this device's own create from a write made elsewhere. A payload whose send
-   * fell out of the last 20 steps is not listed.
+   * Only on an update or a delete of an entity that was created on this device and never confirmed
+   * by the server: the payload of every send of that create that was started, oldest first. The
+   * entity is on the server only if one of those sends arrived, so a transport that has no version
+   * to write against can tell this device's own create from a write made elsewhere. A payload whose
+   * send fell out of the last 20 steps is not listed.
    */
   ownCreates?: P[]
 }
@@ -422,7 +433,9 @@ export interface OutboxPorts<P, S extends { version: number }> {
  * the store and nothing else. A reload that fails is logged with `console.error`.
  *
  * The app owns the channel: it opens one per queue (per user and collection) and closes it on
- * sign-out. Without it, each tab's subscribers hear only that tab's writes.
+ * sign-out. Without it, each tab's subscribers hear only that tab's writes. A post to a closed
+ * channel (the `InvalidStateError` a `BroadcastChannel` throws) is ignored, so the app may close it
+ * while a send is still in flight; any other error from `postMessage` fails the write.
  */
 export interface OutboxChannel {
   /** Called with no meaningful content after every write to the store. */
@@ -551,6 +564,8 @@ export function createOutbox<P, S extends { version: number }>(
    * earlier write when the submit queued it, so a refusal may drop it with nothing else lost.
    */
   const interactive = new Map<number, boolean>()
+  /** `internal` answers in a row, by idempotency key; in memory, so a reload restarts them. */
+  const serverErrors = new Map<string, number>()
   /** The `submit` calls waiting on each entry; a send settles all of them with its outcome. */
   const waiters = new Map<number, Set<{ outcome?: Outcome<S> }>>()
   /** Creates that left the queue unsent during the current step; announced after the lock. */
@@ -611,14 +626,14 @@ export function createOutbox<P, S extends { version: number }>(
 
   async function save(entry: Entry): Promise<Entry> {
     const saved = await store.putEntry(entry)
-    ports.channel?.postMessage("changed")
+    postChanged(ports.channel)
     await reload()
     return saved
   }
 
   async function drop(seq: number): Promise<void> {
     await store.removeEntry(seq)
-    ports.channel?.postMessage("changed")
+    postChanged(ports.channel)
     await reload()
   }
 
@@ -645,6 +660,7 @@ export function createOutbox<P, S extends { version: number }>(
       payload: existing.payload,
       baseVersion: existing.baseVersion,
       attempted: existing.attempted,
+      ownCreate: existing.ownCreate,
       before: existing.before,
       truncated: existing.truncated,
     })
@@ -737,7 +753,7 @@ export function createOutbox<P, S extends { version: number }>(
     const alone = watched === true && !entry.before
     // Saved before the send: a page closed mid-send must not repeat it under a new key.
     const sending = await save({ ...entry, attempted: true })
-    const ownCreates = sending.kind === "delete" ? startedCreates(sending) : []
+    const ownCreates = sending.kind === "delete" || sending.ownCreate ? startedCreates(sending) : []
     try {
       const server = await ports.send({
         kind: sending.kind,
@@ -748,6 +764,7 @@ export function createOutbox<P, S extends { version: number }>(
       }, sending.key) ?? undefined
       if (sending.kind === "delete") await cache?.remove(sending.entityId)
       else if (server) await cache?.put(server)
+      serverErrors.delete(sending.key)
       // Another tab may have replaced the entry with a newer edit while this send ran: that edit
       // has its own key and must stay queued.
       if (await unchanged(sending)) await drop(seq)
@@ -757,7 +774,19 @@ export function createOutbox<P, S extends { version: number }>(
       return true
     } catch (error) {
       const failure = ports.classify(error)
-      if (failure.kind === "unreachable") return false
+      if (failure.kind === "unreachable") {
+        if (!failure.serverError) return false
+        const count = (serverErrors.get(sending.key) ?? 0) + 1
+        if (count < SERVER_ERROR_LIMIT) {
+          serverErrors.set(sending.key, count)
+          return false
+        }
+        // A write the server always answers `internal` would block every later write for good.
+        serverErrors.delete(sending.key)
+        const message = error instanceof Error ? error.message : String(error)
+        return await refuse(sending, error, { kind: "rejected", message }, wants, alone)
+      }
+      serverErrors.delete(sending.key)
       return await refuse(sending, error, failure, wants, alone)
     }
   }
