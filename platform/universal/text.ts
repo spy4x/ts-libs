@@ -1095,6 +1095,117 @@ export function matchEntry(query: string, entry: SearchEntry): EntryMatch | null
   return bestMatch(queries, entry)
 }
 
+interface IndexedTerm {
+  text: string
+  words: number[]
+  compacts: number[]
+}
+
+// A single edit leaves at least two of the first three code units in order, even when it
+// moves one across the boundary. Only index this fixed window, even for book-length names.
+function pairs(text: string): string[] {
+  return [text[0] + text[1], text[0] + text[2], text[1] + text[2]]
+}
+
+/** Postings refer to individual names so two aliases cannot satisfy one query together. */
+class NameIndex {
+  terms = new Map<string, IndexedTerm>()
+  buckets = new Map<string, IndexedTerm[]>()
+
+  add(name: Prepared, id: number) {
+    for (const text of new Set([...name.words, name.compact])) {
+      if (!text) continue
+      let term = this.terms.get(text)
+      if (!term) {
+        term = { text, words: [], compacts: [] }
+        this.terms.set(text, term)
+        const keys = new Set([text[0]])
+        if (text.length === 2) keys.add(text)
+        if (text.length >= 3) {
+          for (const key of pairs(text)) keys.add(key)
+        }
+        for (const key of keys) {
+          const bucket = this.buckets.get(key)
+          if (bucket) bucket.push(term)
+          else this.buckets.set(key, [term])
+        }
+      }
+      if (text === name.compact) term.compacts.push(id)
+      if (text !== name.compact || name.words.includes(text)) term.words.push(id)
+    }
+  }
+
+  find(query: Prepared): Set<number> {
+    const hits = new Set<number>()
+    if (!query.words.length) return hits
+    // As in shapeOf, a compact prefix is sufficient even across word boundaries.
+    for (const term of this.buckets.get(query.compact.slice(0, 2)) ?? []) {
+      if (!term.text.startsWith(query.compact)) continue
+      for (const id of term.compacts) hits.add(id)
+    }
+    let names: Set<number> | undefined
+    for (const word of query.words) {
+      const matching = new Set<number>()
+      const typo = word.length >= 4
+      for (const key of typo ? new Set(pairs(word)) : [word.slice(0, 2)]) {
+        for (const term of this.buckets.get(key) ?? []) {
+          if (typo ? !nearPrefix(word, term.text) : !term.text.startsWith(word)) continue
+          for (const id of term.words) {
+            if (!names || names.has(id)) matching.add(id)
+          }
+        }
+      }
+      if (!matching.size) return hits
+      names = matching
+    }
+    for (const id of names ?? []) hits.add(id)
+    return hits
+  }
+}
+
+/**
+ * Index labels and aliases once for repeated filters with the same matches as {@link matchEntry}.
+ * The returned function keeps input order and duplicates. Rebuild after changing entries or names.
+ *
+ * @example
+ * ```ts
+ * const filter = indexEntryMatches([{ label: "Toast" }, { label: "Toad" }])
+ * filter("toad").length // 2
+ * ```
+ */
+export function indexEntryMatches<E extends SearchEntry>(
+  entries: readonly E[],
+): (query: string) => E[] {
+  const items = [...entries]
+  const owners: number[] = []
+  const cyrillic = new NameIndex()
+  const latin = new NameIndex()
+  const transliterated = new NameIndex()
+  items.forEach((entry, position) => {
+    for (const text of [entry.label, ...entry.aliases ?? []]) {
+      const name = spell(prepareName(text))
+      const id = owners.push(position) - 1
+      if (name.latin) {
+        cyrillic.add(name.plain, id)
+        transliterated.add(name.latin, id)
+      } else latin.add(name.plain, id)
+    }
+  })
+  return (query) => {
+    const readings = querySpellings(query)
+    if (!readings.length) return items.slice()
+    const hits = new Set<number>()
+    for (const reading of readings) {
+      for (const id of cyrillic.find(reading.plain)) hits.add(owners[id])
+      for (const id of latin.find(reading.plain)) hits.add(owners[id])
+      // As in bestMatch, transliterate only when exactly one spelling has Cyrillic.
+      const across = reading.latin ? latin.find(reading.latin) : transliterated.find(reading.plain)
+      for (const id of across) hits.add(owners[id])
+    }
+    return [...hits].sort((a, b) => a - b).map((position) => items[position])
+  }
+}
+
 /**
  * The entries that `query` matches, the best first (see {@link matchEntry} for what matches).
  *
