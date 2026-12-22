@@ -19,6 +19,7 @@
 
 import { type Type, type } from "arktype"
 import { createPostTransport, type PostClientOptions, type PostTransport } from "./_post.ts"
+import { isRedirect } from "./_redirect.ts"
 import {
   describeTransportError,
   isRequestTimeout,
@@ -463,7 +464,7 @@ export class TelegramClient {
         redirect: `manual`,
         signal: callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout,
       })
-      if (response.type === `opaqueredirect` || (response.status >= 300 && response.status < 400)) {
+      if (isRedirect(response)) {
         await releaseResponseBody(response).catch(() => undefined)
         return {
           ok: false,

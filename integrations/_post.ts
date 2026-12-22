@@ -23,6 +23,7 @@ import {
 } from "./retry.ts"
 import type { RandomSource } from "@spy4x/platform/universal/async"
 import type { NowFn } from "@spy4x/platform/universal/time"
+import { isRedirect } from "./_redirect.ts"
 
 /** Failure codes every client can produce. */
 export type SharedPostCode = "http_error" | "network_error" | "timeout" | "redirected"
@@ -135,13 +136,6 @@ export const postWithRetry = async <Code extends string>(
   })
   return { settled: run.result, attempts: run.attempts, waitedMs: run.waitedMs }
 }
-
-/**
- * A 3xx answer to a `redirect: "manual"` request. Deno hands back the real status; a browser
- * hands back an `opaqueredirect` response with status 0.
- */
-const isRedirect = (response: Response): boolean =>
-  response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)
 
 /** Issues one HTTP attempt, bounded by whichever is smaller of the request timeout or budget. */
 const postOnce = async <Code extends string>(

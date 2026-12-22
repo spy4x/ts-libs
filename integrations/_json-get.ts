@@ -9,6 +9,7 @@
  */
 
 import { BodyReadTimeoutError, readBoundedJson } from "@spy4x/net/bounded-body"
+import { isRedirect } from "./_redirect.ts"
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   describeTransportError,
@@ -129,7 +130,7 @@ export const getJson = async (
   } finally {
     clearTimeout(timer)
   }
-  if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+  if (isRedirect(response)) {
     await releaseResponseBody(response).catch(() => {})
     return failure(
       source,

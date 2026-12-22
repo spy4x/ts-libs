@@ -14,6 +14,7 @@
 
 import { readBoundedJson, readBoundedText } from "@spy4x/net/bounded-body"
 import { createPostTransport, type PostTransport } from "./_post.ts"
+import { isRedirect } from "./_redirect.ts"
 import {
   type Clock,
   describeTransportError,
@@ -202,10 +203,6 @@ export const createJsonTransport = (
     retryAfterMs === undefined ? jittered(attempt) : Math.min(retryAfterMs, POLICY.maxDelayMs)
   return transport
 }
-
-/** A 3xx to a `redirect: "manual"` request; a browser reports it as `opaqueredirect`. */
-const isRedirect = (response: Response): boolean =>
-  response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)
 
 const describeHttpFailure = async (response: Response, request: JsonRequest) => {
   let detail = ""
