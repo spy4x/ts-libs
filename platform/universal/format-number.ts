@@ -9,6 +9,8 @@
  * @module
  */
 
+import { canonicalLocaleTag } from "./locale-tag.ts"
+
 /**
  * Round to the nearest 10^-`decimals`. A negative `decimals` rounds to tens, hundreds and so on:
  * `round(1234, -2)` is `1200`, whole numbers included.
@@ -91,8 +93,10 @@ const BYTE_UNITS = ["KB", "MB", "GB", "TB"] as const
  * `de_DE` reads as `de-DE`. Omitted, English or a tag `Intl` refuses (such as `!!`) → English.
  */
 export function formatBytes(bytes: number, locale?: string): string {
-  const tag = canonicalTag(locale)
-  if (tag && !/^en\b/i.test(tag)) return formatBytesIntl(bytes, tag)
+  if (typeof locale === "string" && locale) {
+    const tag = canonicalLocaleTag(locale.replaceAll("_", "-"))
+    if (tag && !/^en\b/i.test(tag)) return formatBytesIntl(bytes, tag)
+  }
   if (bytes < 1024) return `${bytes} B`
   let value = bytes / 1024
   let unitIndex = 0
@@ -104,16 +108,6 @@ export function formatBytes(bytes: number, locale?: string): string {
   return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)} ${
     BYTE_UNITS[unitIndex]
   }`
-}
-
-/** `locale` in the form `Intl` writes it (`_` read as `-`), or `undefined` when it is no tag. */
-function canonicalTag(locale?: string): string | undefined {
-  if (!locale) return undefined
-  try {
-    return Intl.getCanonicalLocales(locale.replaceAll(`_`, `-`))[0]
-  } catch {
-    return undefined
-  }
 }
 
 const INTL_BYTE_UNITS = [`kilobyte`, `megabyte`, `gigabyte`, `terabyte`] as const

@@ -4,6 +4,7 @@
  * @module
  */
 
+import { canonicalLocaleTag } from "./locale-tag.ts"
 import { webUrl } from "./seo-canonical.ts"
 import { escapeXml } from "./xml.ts"
 
@@ -211,12 +212,8 @@ function hreflangTag(lang: string): string {
         `are not supported), received: ${lang}`,
     )
   }
-  try {
-    const [tag] = Intl.getCanonicalLocales(lang)
-    if (tag !== undefined) return tag
-  } catch {
-    // RangeError: not a BCP 47 tag; refused below with the value named.
-  }
+  const tag = canonicalLocaleTag(lang)
+  if (tag !== undefined) return tag
   throw new Error(
     `sitemap alternate lang must be a BCP 47 language tag or x-default, received: ${lang}`,
   )
