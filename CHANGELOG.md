@@ -6,6 +6,11 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+### Upgrade
+
+- To use `PostgresOAuthStore`, run `MCP_OAUTH_POSTGRES_SCHEMA` from
+  `@spy4x/server/mcp-oauth/postgres-store` once in the application's schema.
+
 ## 1.151.0
 
 ### Upgrade

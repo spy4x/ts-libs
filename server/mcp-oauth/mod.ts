@@ -401,6 +401,10 @@
  * `[...prefix, "approval", key]`. Another process can open the same
  * file to list or revoke grants while the app runs. The store does not close the handle.
  *
+ * For Postgres, run `MCP_OAUTH_POSTGRES_SCHEMA` once, then pass a postgres.js pool to
+ * `new PostgresOAuthStore({ sql })`. Import both from `@spy4x/server/mcp-oauth/postgres-store`.
+ * As with Deno KV, rate-limit `/authorize` to bound pending consents.
+ *
  * ## What it does not do
  *
  * - No dynamic client registration. Claude, the Claude apps and Claude Code all use a Client ID
@@ -409,10 +413,6 @@
  * - No confidential clients, no `client_credentials` grant, no OpenID Connect.
  * - No rate limiting beyond the cap on wrong owner passwords: mount
  *   `@spy4x/platform/rate-limit/hono` in front of `/authorize` and `/token`.
- * - No store over another database. `MemoryOAuthStore` loses every grant on restart, after which
- *   Claude asks the owner to connect again; `KvOAuthStore` keeps them. For anything else, implement
- *   `OAuthStore` and run it through the same rules; `consumeCode`, `consumeRefreshToken`,
- *   `takePending`, `takeApprovalCode` and `takeAttempt` must be atomic.
  * - No issuer with a path: the issuer is a bare origin, and the endpoints sit at its root.
  *
  * @module
