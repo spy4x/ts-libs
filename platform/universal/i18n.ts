@@ -86,6 +86,7 @@ export type {
   PluralCategory,
   PluralMessage,
 } from "./i18n-message.ts"
+import { canonicalLocaleTag } from "./locale-tag.ts"
 import {
   type Catalog,
   type CatalogPair,
@@ -134,12 +135,7 @@ const numberFormatCache = new Map<string, Intl.NumberFormat>()
  * and `en-US` share one entry; a tag `Intl` rejects keys on itself and `make` throws as before.
  */
 function cached<T>(cache: Map<string, T>, locale: string, make: (locale: string) => T): T {
-  let key = locale
-  try {
-    key = Intl.getCanonicalLocales(locale)[0] ?? locale
-  } catch {
-    // An invalid tag: `make` reports it.
-  }
+  const key = canonicalLocaleTag(locale) ?? locale
   let value = cache.get(key)
   if (value === undefined) {
     value = make(key)
