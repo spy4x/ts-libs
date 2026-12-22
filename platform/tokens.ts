@@ -16,6 +16,8 @@ import { assertUsableSecret } from "./token-secret.ts"
 
 import { monotonicUlid as stdMonotonicUlid } from "@std/ulid"
 
+export { assertUsableSecret }
+
 /**
  * Monotonic ULID generator, the one from `@std/ulid`.
  *
