@@ -338,13 +338,23 @@ const DID = /^did:[a-z]+:[A-Za-z0-9._:%-]+$/
 const HANDLE = /^[A-Za-z0-9.-]{1,253}$/
 const LANG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/
 
-/** Drops every other field: a blob goes into a public post, and a server chose its fields. */
 const Blob = type({
-  "+": "delete",
   $type: "'blob'",
-  ref: { "+": "delete", $link: "string > 0" },
+  ref: { $link: "string > 0" },
   mimeType: "string > 0",
   size: "number.integer >= 0",
+})
+
+/**
+ * `blob` with its documented fields only: it goes into a public post, and a server chose what else
+ * it holds. Not arktype's `"+": "delete"`, which keeps a `constructor` field and overflows the
+ * stack on a deeply nested one.
+ */
+const bareBlob = ({ $type, ref, mimeType, size }: BlueskyBlob): BlueskyBlob => ({
+  $type,
+  ref: { $link: ref.$link },
+  mimeType,
+  size,
 })
 
 const Session = type({
@@ -592,7 +602,7 @@ export const uploadBlueskyBlob = async (
   if (!outcome.ok) return failure(outcome.message)
   const parsed = type({ blob: Blob })(outcome.body)
   if (parsed instanceof type.errors) return failure("bluesky upload answer has no blob")
-  return { success: true, output: parsed.blob, error: "" }
+  return { success: true, output: bareBlob(parsed.blob), error: "" }
 }
 
 /** `transport` with `totalBudgetMs` for one call and all its retries. */
@@ -601,11 +611,21 @@ const withBudget = (transport: PostTransport, totalBudgetMs: number): PostTransp
   policy: { ...transport.policy, totalBudgetMs },
 })
 
-/** A job status, which the video service answers flat or under `jobStatus`. */
-const readJob = (body: unknown): typeof VideoJob.infer | undefined => {
+/**
+ * A job status, which the video service answers flat or under `jobStatus`. One that holds a secret
+ * where it would reach a URL or a post reads as none.
+ */
+const readJob = (
+  body: unknown,
+  secrets: readonly string[],
+): typeof VideoJob.infer | undefined => {
   const nested = (body as { jobStatus?: unknown } | null)?.jobStatus
   const parsed = VideoJob(nested ?? body)
-  return parsed instanceof type.errors ? undefined : parsed
+  if (parsed instanceof type.errors) return undefined
+  const used = [parsed.jobId, parsed.blob?.ref.$link, parsed.blob?.mimeType]
+  return secrets.some((secret) => used.some((value) => value?.includes(secret)))
+    ? undefined
+    : parsed
 }
 
 const jobReason = (job: typeof VideoJob.infer | undefined): string | undefined =>
@@ -616,7 +636,7 @@ const settleJob = (
   job: typeof VideoJob.infer,
   secrets: readonly string[],
 ): BlueskyBlobResult | undefined => {
-  if (job.blob !== undefined) return { success: true, output: job.blob, error: "" }
+  if (job.blob !== undefined) return { success: true, output: bareBlob(job.blob), error: "" }
   if (job.state === "JOB_STATE_FAILED") {
     const reason = cleanText(jobReason(job) ?? "no reason given", secrets)
     return failure(`bluesky could not process the video: ${reason}`)
@@ -725,7 +745,7 @@ export const uploadBlueskyVideo = async (
   /** The job in an error answer that still leads to a blob: an already processed video has one. */
   let known: typeof VideoJob.infer | undefined
   const detail = (body: unknown) => {
-    const job = readJob(body)
+    const job = readJob(body, secrets)
     if (job !== undefined && (job.blob !== undefined || alreadyExists(job))) known = job
     return jobReason(job)
   }
@@ -747,7 +767,7 @@ export const uploadBlueskyVideo = async (
       detail,
     },
   )
-  const job = sent.ok ? readJob(sent.body) : known
+  const job = sent.ok ? readJob(sent.body, secrets) : known
   if (job === undefined && !sent.ok) return failure(sent.message)
   if (job !== undefined && (job.blob !== undefined || !alreadyExists(job))) {
     const settled = settleJob(job, secrets)
@@ -772,7 +792,7 @@ export const uploadBlueskyVideo = async (
       secrets,
       detail,
     })
-    const status = answer.ok ? readJob(answer.body) : known
+    const status = answer.ok ? readJob(answer.body, secrets) : known
     if (answer.ok && status === undefined) return failure("bluesky answer has no video job")
     const done = status && settleJob(status, secrets)
     if (done !== undefined) return done
@@ -873,7 +893,7 @@ export const postBlueskyLink = (options: PostBlueskyLinkOptions): Promise<Bluesk
           uri: link.uri,
           title: link.title,
           description: link.description,
-          ...(link.thumbBlob === undefined ? {} : { thumb: link.thumbBlob }),
+          ...(link.thumbBlob === undefined ? {} : { thumb: bareBlob(link.thumbBlob) }),
         },
       },
     }
@@ -908,7 +928,7 @@ export const postBlueskyVideo = (options: PostBlueskyVideoOptions): Promise<Blue
       link: options.link,
       embed: {
         $type: "app.bsky.embed.video",
-        video: video.blob,
+        video: bareBlob(video.blob),
         // Left out of the JSON when `undefined`.
         alt: video.alt,
         aspectRatio: video.aspectRatio,

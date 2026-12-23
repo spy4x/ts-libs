@@ -32,12 +32,13 @@ const BLOB: BlueskyBlob = {
   mimeType: "video/mp4",
   size: 3,
 }
-/** The same blob with fields Bluesky does not document, which could carry a token. */
-const PADDED_BLOB = {
-  ...BLOB,
-  debug: "eyJ.s3cr3t-UPLOAD.jwt",
-  ref: { ...BLOB.ref, debug: "eyJ.s3cr3t-UPLOAD.jwt" },
-}
+/** Fields Bluesky does not document: one could carry a token, and the deep one breaks a clone. */
+const EXTRA = JSON.parse(
+  `{"debug":"${UPLOAD_TOKEN}","constructor":"${UPLOAD_TOKEN}","__proto__":"${UPLOAD_TOKEN}",` +
+    `"deep":${"[".repeat(10_000)}${"]".repeat(10_000)}}`,
+)
+/** `BLOB` with those fields as own properties, which a plain spread keeps. */
+const PADDED_BLOB: BlueskyBlob = { ...EXTRA, ...BLOB, ref: { ...EXTRA, ...BLOB.ref } }
 const DATA = new Uint8Array([1, 2, 3])
 
 interface Call {
@@ -373,6 +374,21 @@ Deno.test("upload answers only the documented fields of a blob", async () => {
   })
   assertEquals(result, uploaded)
 })
+
+const TOKEN_ANSWERS: Record<string, object> = {
+  "job id": { jobId: `job-${UPLOAD_TOKEN}` },
+  "blob's link": { blob: { ...BLOB, ref: { $link: UPLOAD_TOKEN } } },
+  "blob's type": { blob: { ...BLOB, mimeType: `video/mp4;x=${UPLOAD_TOKEN}` } },
+}
+for (const [name, more] of Object.entries(TOKEN_ANSWERS)) {
+  Deno.test(`upload takes no ${name} that holds a token`, async () => {
+    const { result, named } = await upload({
+      uploadVideo: () => json(job("JOB_STATE_CREATED", more)),
+    })
+    assertEquals(result.error, "bluesky answer has no video job")
+    assertEquals(named("getJobStatus").length, 0)
+  })
+}
 
 Deno.test("upload polls the job of a nested answer", async () => {
   const { result, named } = await upload({

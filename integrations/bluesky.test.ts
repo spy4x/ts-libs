@@ -300,7 +300,8 @@ Deno.test("an uploaded file and a link picture keep only a blob's documented fie
     mimeType: "image/png",
     size: 1,
   } as const
-  const padded = { ...blob, debug: JWT, ref: { ...blob.ref, debug: JWT } }
+  const extra = JSON.parse(`{"debug":"${JWT}","constructor":"${JWT}","__proto__":"${JWT}"}`)
+  const padded: BlueskyBlob = { ...extra, ...blob, ref: { ...extra, ...blob.ref } }
   const uploaded = await uploadBlueskyBlob({
     session: SESSION,
     data: new Uint8Array([1]),
