@@ -10,7 +10,6 @@ import {
   type TelegramConversationStore,
   type TelegramUpdate,
 } from "./telegram.ts"
-import { abortableSleep } from "./telegram-client.ts"
 
 const TOKEN = `123456:TEST-token_not-real`
 const SECRET = `webhook-secret_1`
@@ -184,21 +183,6 @@ describe(`TelegramClient`, () => {
     expect(calls.length).toBe(0)
   })
 
-  it(`ends a wait whose injected sleep throws at once, and leaves no abort listener behind`, async () => {
-    const signal = new AbortController().signal
-    let listeners = 0
-    const add = signal.addEventListener.bind(signal)
-    const remove = signal.removeEventListener.bind(signal)
-    signal.addEventListener = (...args: Parameters<typeof add>) => (listeners++, add(...args))
-    signal.removeEventListener = (
-      ...args: Parameters<typeof remove>
-    ) => (listeners--, remove(...args))
-    await abortableSleep(30_000, signal, () => {
-      throw new Error(`sleep failed`)
-    })
-    expect(listeners).toBe(0)
-  })
-
   /** A 429 asking for a 30s wait, so a call that is not cut short would take that long. */
   const tooManyRequests = () =>
     Promise.resolve(Response.json(
@@ -210,6 +194,55 @@ describe(`TelegramClient`, () => {
       },
       { status: 429 },
     ))
+
+  for (const outcome of ["throws", "rejects", "completes", "is aborted"]) {
+    it(`with a signal, retries a 429 only on success when sleep ${outcome}`, async () => {
+      const controller = new AbortController()
+      const { signal } = controller
+      let listeners = 0
+      const add = signal.addEventListener.bind(signal)
+      const remove = signal.removeEventListener.bind(signal)
+      signal.addEventListener = (...args: Parameters<typeof add>) => (listeners++, add(...args))
+      signal.removeEventListener = (
+        ...args: Parameters<typeof remove>
+      ) => (listeners--, remove(...args))
+      let requests = 0
+      const waits: number[] = []
+      const pending = Promise.withResolvers<void>()
+      const client = new TelegramClient({ token: TOKEN }, {
+        fetcher: () =>
+          ++requests === 1
+            ? tooManyRequests()
+            : Promise.resolve(Response.json({ ok: true, result: true })),
+        sleep: (ms) => {
+          waits.push(ms)
+          if (outcome === "throws") throw new Error("sleep failed")
+          if (outcome === "rejects") return Promise.reject(new Error("sleep failed"))
+          if (outcome === "completes") return Promise.resolve()
+          queueMicrotask(() => controller.abort())
+          return pending.promise
+        },
+      })
+      const result = await client.call("getMe", {}, { signal })
+      expect(listeners).toBe(0)
+      expect(waits).toEqual([30_000])
+      expect(requests).toBe(outcome === "completes" ? 2 : 1)
+      if (outcome === "completes") {
+        expect(result).toEqual({ ok: true, result: true, attempts: 2 })
+      } else if (outcome === "is aborted") {
+        pending.reject(new Error("late failure"))
+        expect(result).toMatchObject({ ok: false, code: "aborted", attempts: 1 })
+      } else {
+        expect(result).toEqual({
+          ok: false,
+          code: "http_error",
+          message: "Too Many Requests",
+          status: 429,
+          attempts: 1,
+        })
+      }
+    })
+  }
 
   it(`ends at once when aborted while it waits to retry, leaving no timer behind`, async () => {
     const controller = new AbortController()
@@ -245,15 +278,20 @@ describe(`TelegramClient`, () => {
     })
   })
 
-  it(`ends when aborted during an injected retry wait that never finishes`, async () => {
+  it("skips the retry wait if already aborted", async () => {
     const controller = new AbortController()
+    let waits = 0
     const client = new TelegramClient({ token: TOKEN }, {
       fetcher: tooManyRequests,
-      sleep: () => new Promise(() => {}),
-      onDelay: () => queueMicrotask(() => controller.abort()),
+      sleep: () => {
+        waits++
+        return Promise.resolve()
+      },
+      onDelay: () => controller.abort(),
     })
     const result = await client.call(`getMe`, {}, { signal: controller.signal })
-    expect(result).toMatchObject({ ok: false, code: `aborted` })
+    expect(result).toMatchObject({ ok: false, code: "aborted", attempts: 1 })
+    expect(waits).toBe(0)
   })
 
   it(`throws on a malformed token without quoting it`, () => {
