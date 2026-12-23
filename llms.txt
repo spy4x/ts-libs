@@ -1,9 +1,9 @@
-# ts-libs 1.155.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.156.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.155.0 after the package>, e.g. jsr:@spy4x/net@1.155.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.156.0 after the package>, e.g. jsr:@spy4x/net@1.156.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -311,30 +311,35 @@ parseRetryAfterMs	function	@spy4x/integrations	Parses a `Retry-After` header.
 releaseResponseBody	function	@spy4x/integrations	Releases a response's body without reading it.
 runWithRetry	function	@spy4x/integrations	Runs `attempt` under `policy`.
 settle	function	@spy4x/integrations	Consumes whatever a `Sleeper` returned.
-@spy4x/integrations/bluesky	module	@spy4x/integrations/bluesky	Bluesky (AT Protocol): sign in with an app password, post a link with its card, find that post again, and read back how it did.
+@spy4x/integrations/bluesky	module	@spy4x/integrations/bluesky	Bluesky (AT Protocol): sign in with an app password, post a link with its card or a video, find that post again, and read back how it did.
 BLUESKY_DEFAULT_SERVICE	constant	@spy4x/integrations/bluesky	Where an account signs in when no `service` is given.
 BLUESKY_FEED_PAGES	constant	@spy4x/integrations/bluesky	Feed pages findBlueskyPostByLink reads by default: the latest 1,000 posts.
 BLUESKY_MAX_GRAPHEMES	constant	@spy4x/integrations/bluesky	The post lexicon's limit on `text`, in graphemes.
 BLUESKY_MAX_TEXT_BYTES	constant	@spy4x/integrations/bluesky	The post lexicon's limit on `text`, in UTF-8 bytes.
 BLUESKY_MAX_THUMB_BYTES	constant	@spy4x/integrations/bluesky	The largest image an external card's `thumb` takes.
+BLUESKY_MAX_VIDEO_BYTES	constant	@spy4x/integrations/bluesky	The largest video a post takes.
 BLUESKY_PUBLIC_APPVIEW	constant	@spy4x/integrations/bluesky	The public AppView, which answers reads without a token.
+BLUESKY_VIDEO_SERVICE	constant	@spy4x/integrations/bluesky	The host that takes and processes every account's videos.
 BlueskyBlob	interface	@spy4x/integrations/bluesky	An uploaded blob, as the protocol references it from a record.
-BlueskyBlobResult	type	@spy4x/integrations/bluesky	Outcome of uploadBlueskyBlob.
+BlueskyBlobResult	type	@spy4x/integrations/bluesky	Outcome of uploadBlueskyBlob and uploadBlueskyVideo.
 BlueskyFindResult	type	@spy4x/integrations/bluesky	Outcome of findBlueskyPostByLink: `null` when none of the pages read has the link.
 BlueskyHandleResult	type	@spy4x/integrations/bluesky	Outcome of resolveBlueskyHandle: the account's DID.
 BlueskyLinkCard	interface	@spy4x/integrations/bluesky	The link card.
 BlueskyPostRef	interface	@spy4x/integrations/bluesky	A post: its `at://` address, content id and public page.
-BlueskyPostResult	type	@spy4x/integrations/bluesky	Outcome of postBlueskyLink.
+BlueskyPostResult	type	@spy4x/integrations/bluesky	Outcome of postBlueskyLink and postBlueskyVideo.
 BlueskyPostResults	interface	@spy4x/integrations/bluesky	ShareResults with Bluesky's own counts: likes are `reactions`, replies `comments`.
 BlueskyResultsResult	type	@spy4x/integrations/bluesky	Outcome of readBlueskyPostResults.
 BlueskySession	interface	@spy4x/integrations/bluesky	A signed-in account.
 BlueskySessionResult	type	@spy4x/integrations/bluesky	Outcome of createBlueskySession.
+BlueskyVideo	interface	@spy4x/integrations/bluesky	The video of a post.
 createBlueskySession	function	@spy4x/integrations/bluesky	Signs in with an app password.
 findBlueskyPostByLink	function	@spy4x/integrations/bluesky	Finds the author's own post that links to `uri`, among the latest `maxPages` pages of their feed.
 postBlueskyLink	function	@spy4x/integrations/bluesky	Posts `text` with a link card.
+postBlueskyVideo	function	@spy4x/integrations/bluesky	Posts `text` with a video from uploadBlueskyVideo.
 readBlueskyPostResults	function	@spy4x/integrations/bluesky	Reads a post's likes, replies, reposts and quotes from the public AppView.
 resolveBlueskyHandle	function	@spy4x/integrations/bluesky	Resolves a handle, such as `name.bsky.social`, to the account's DID.
 uploadBlueskyBlob	function	@spy4x/integrations/bluesky	Uploads an image for a link card.
+uploadBlueskyVideo	function	@spy4x/integrations/bluesky	Uploads an MP4 for postBlueskyVideo and waits until Bluesky has processed it.
 @spy4x/integrations/cloudflare	module	@spy4x/integrations/cloudflare	Cloudflare cache purge by URL.
 CloudflarePurgeOptions	interface	@spy4x/integrations/cloudflare	Options for purgeUrls.
 CloudflarePurgeResult	interface	@spy4x/integrations/cloudflare	Outcome of a purge: `output` describes what happened on success, `error` on failure.
@@ -1077,6 +1082,7 @@ MIN_SECRET_LENGTH	constant	@spy4x/platform/tokens	Smallest accepted secret lengt
 TokenError	class	@spy4x/platform/tokens	Typed error for token primitives.
 TokenErrorCode	enum	@spy4x/platform/tokens	Failure kind of a `TokenError`.
 ULID_LENGTH	constant	@spy4x/platform/tokens	Length of a ULID string: 26 Crockford base32 characters.
+assertUsableSecret	function	@spy4x/platform/tokens	Rejects any secret that would make the digest meaningless or brute-forceable.
 constantTimeEquals	function	@spy4x/platform/tokens	Compares two hex digests in constant time.
 constantTimeEqualsText	function	@spy4x/platform/tokens	Compares two arbitrary strings in constant time.
 deriveSecret	function	@spy4x/platform/tokens	A subordinate secret derived from a master secret: HKDF-SHA-256 (RFC 5869) with `secret` as the input key material, the fixed salt `spy4x.derive-secret.v1` and `label` as `info`, 32 bytes as lower-case hex, 64 characters.
