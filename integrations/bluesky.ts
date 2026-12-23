@@ -1,11 +1,12 @@
 /**
- * Bluesky (AT Protocol): sign in with an app password, post a link with its card, find that post
- * again, and read back how it did.
+ * Bluesky (AT Protocol): sign in with an app password, post a link with its card or a video, find
+ * that post again, and read back how it did.
  *
  * - **`createBlueskySession({ service?, identifier, appPassword, … })`** calls
  *   `com.atproto.server.createSession` on `service` (`https://bsky.social` by default) and answers
- *   `{ service, did, handle, accessJwt }`. The access token lasts about two hours and is not
- *   refreshed here: sign in once per run.
+ *   `{ service, did, handle, accessJwt, pds? }`. The access token lasts about two hours and is not
+ *   refreshed here: sign in once per run. `pds` is the account's own server, when the answer names
+ *   it: a `bsky.social` account lives on another host, and a video upload must name that host.
  * - **`uploadBlueskyBlob({ session, data, mimeType, … })`** uploads a card image
  *   (`com.atproto.repo.uploadBlob`, an image of at most 1,000,000 bytes) and answers the blob to
  *   pass as `link.thumbBlob`.
@@ -16,6 +17,15 @@
  *   protocol counts in. Text over 300 graphemes or 3,000 UTF-8 bytes is refused, as the post
  *   lexicon limits it. Answers `{ uri, cid, url }`: the `at://` address, the record's content id
  *   and the `https://bsky.app/profile/<did>/post/<rkey>` page.
+ * - **`uploadBlueskyVideo({ session, data, uploadTimeoutMs?, processingTimeoutMs?, … })`** asks for
+ *   the account's daily limits, uploads an MP4 of at most {@link BLUESKY_MAX_VIDEO_BYTES} bytes to
+ *   Bluesky's video service ({@link BLUESKY_VIDEO_SERVICE}), waits for the processing job and
+ *   answers the blob to pass as `video.blob`. Uploading the same file again is safe: the service
+ *   answers the video it already has.
+ * - **`postBlueskyVideo({ session, text, video: { blob, alt?, aspectRatio? }, link?, langs?,
+ *   createdAt?, … })`** posts `text` with that video (`app.bsky.embed.video`). `link` gets the same
+ *   facet as in `postBlueskyLink`. A video post has no card, so `findBlueskyPostByLink` finds it
+ *   only when `link` stands in `text`.
  * - **`findBlueskyPostByLink({ actor, uri, maxPages?, … })`** reads the author's feed
  *   (`app.bsky.feed.getAuthorFeed`, 100 posts a page, {@link BLUESKY_FEED_PAGES} pages by default)
  *   and answers the author's own post whose card or link facet points at `uri`, or `null`.
@@ -33,9 +43,10 @@
  * - **Reading needs no token.** The lookup, the handle and the results go to the public AppView
  *   (`https://public.api.bsky.app` by default), with no `Authorization` header.
  * - **Secrets stay secret.** The app password goes only into the sign-in body and the access
- *   token only into its header; a redirect is refused rather than followed, transport errors carry
- *   only the error class, and the server's error text is cleaned, capped at 200 characters and has
- *   both replaced by `<REDACTED:TOKEN>`.
+ *   token only into its header, on the account's host: the video service gets short-lived service
+ *   tokens instead, each for one method. A redirect is refused rather than followed, transport
+ *   errors carry only the error class, and the server's error text is cleaned, capped at 200
+ *   characters and has every one of them replaced by `<REDACTED:TOKEN>`.
  * - **Answers are checked.** Bodies are read under a byte cap and validated with arktype; every
  *   host setting must be a bare `https` origin.
  * - **Hosts must be public.** Without a caller's `fetch`, every function first checks that its
@@ -72,8 +83,10 @@
  * @module
  */
 
+import { uuidV7 } from "@spy4x/platform/universal/uuid"
 import { type } from "arktype"
 import {
+  cleanText,
   createJsonTransport,
   failure,
   httpsOrigin,
@@ -104,6 +117,12 @@ export const BLUESKY_MAX_TEXT_BYTES = 3000
 /** The largest image an external card's `thumb` takes. */
 export const BLUESKY_MAX_THUMB_BYTES = 1_000_000
 
+/** The largest video a post takes. */
+export const BLUESKY_MAX_VIDEO_BYTES = 300_000_000
+
+/** The host that takes and processes every account's videos. */
+export const BLUESKY_VIDEO_SERVICE = "https://video.bsky.app"
+
 /** Feed pages {@link findBlueskyPostByLink} reads by default: the latest 1,000 posts. */
 export const BLUESKY_FEED_PAGES = 10
 
@@ -111,6 +130,9 @@ const FEED_PAGE_SIZE = 100
 const MAX_PAGES_LIMIT = 100
 const MAX_SMALL_BYTES = 256 * 1024
 const MAX_PAGE_BYTES = 8 * 1024 * 1024
+const VIDEO_TIMEOUT_MS = 300_000
+const VIDEO_POLL_MS = 2_000
+const UPLOAD_TOKEN_SECONDS = 30 * 60
 
 /** A signed-in account. `accessJwt` is a credential: never log or store it. */
 export interface BlueskySession {
@@ -122,6 +144,8 @@ export interface BlueskySession {
   handle: string
   /** The bearer token for this session's writes. */
   accessJwt: string
+  /** The `https` origin of the account's own server, when the sign-in answer names it. */
+  pds?: string
 }
 
 /** An uploaded blob, as the protocol references it from a record. */
@@ -146,6 +170,16 @@ export interface BlueskyLinkCard {
   description: string
   /** The card image, from {@link uploadBlueskyBlob}. */
   thumbBlob?: BlueskyBlob
+}
+
+/** The video of a post. */
+export interface BlueskyVideo {
+  /** The uploaded video, from {@link uploadBlueskyVideo}. */
+  blob: BlueskyBlob
+  /** What the video shows, for people who cannot see it. */
+  alt?: string
+  /** The video's shape, such as `{ width: 9, height: 16 }`; whole numbers from 1. */
+  aspectRatio?: { width: number; height: number }
 }
 
 /** A post: its `at://` address, content id and public page. */
@@ -204,6 +238,34 @@ export interface PostBlueskyLinkOptions extends JsonClientOptions {
   createdAt?: string
 }
 
+/** Options for {@link uploadBlueskyVideo}. */
+export interface UploadBlueskyVideoOptions extends JsonClientOptions {
+  /** The signed-in account, from {@link createBlueskySession}. */
+  session: BlueskySession
+  /** The MP4 file's bytes. */
+  data: Uint8Array<ArrayBuffer>
+  /** Limit for sending the video, retries included; 5 minutes by default. */
+  uploadTimeoutMs?: number
+  /** Limit for waiting until the video is processed; 5 minutes by default. */
+  processingTimeoutMs?: number
+}
+
+/** Options for {@link postBlueskyVideo}. */
+export interface PostBlueskyVideoOptions extends JsonClientOptions {
+  /** The signed-in account, from {@link createBlueskySession}. */
+  session: BlueskySession
+  /** The post's text. */
+  text: string
+  /** The video the post shows. */
+  video: BlueskyVideo
+  /** An `http` or `https` address that becomes a link where it stands in `text`. */
+  link?: string
+  /** Up to three language tags, such as `en` or `pt-BR`. */
+  langs?: readonly string[]
+  /** An ISO 8601 timestamp; now when left out. */
+  createdAt?: string
+}
+
 /** Options for {@link findBlueskyPostByLink}. */
 export interface FindBlueskyPostByLinkOptions extends JsonClientOptions {
   /** The author: a DID or a handle. */
@@ -241,12 +303,12 @@ export type BlueskySessionResult =
   | { success: true; output: BlueskySession; error: "" }
   | { success: false; output: null; error: string }
 
-/** Outcome of {@link uploadBlueskyBlob}. */
+/** Outcome of {@link uploadBlueskyBlob} and {@link uploadBlueskyVideo}. */
 export type BlueskyBlobResult =
   | { success: true; output: BlueskyBlob; error: "" }
   | { success: false; output: null; error: string }
 
-/** Outcome of {@link postBlueskyLink}. */
+/** Outcome of {@link postBlueskyLink} and {@link postBlueskyVideo}. */
 export type BlueskyPostResult =
   | { success: true; output: BlueskyPostRef; error: "" }
   | { success: false; output: null; error: string }
@@ -283,7 +345,25 @@ const Blob = type({
   size: "number.integer >= 0",
 })
 
-const Session = type({ did: DID, handle: "string > 0", accessJwt: TOKEN_SHAPE })
+/**
+ * `blob` with its documented fields only: it goes into a public post, and a server chose what else
+ * it holds. Not arktype's `"+": "delete"`, which keeps a `constructor` field and overflows the
+ * stack on a deeply nested one.
+ */
+const bareBlob = ({ $type, ref, mimeType, size }: BlueskyBlob): BlueskyBlob => ({
+  $type,
+  ref: { $link: ref.$link },
+  mimeType,
+  size,
+})
+
+const Session = type({
+  did: DID,
+  handle: "string > 0",
+  accessJwt: TOKEN_SHAPE,
+  "didDoc?": "unknown",
+})
+const DidDoc = type({ service: type({ id: "string", serviceEndpoint: "unknown" }).array() })
 const SessionInput = type({
   service: "string",
   did: DID,
@@ -296,6 +376,30 @@ const LinkInput = type({
   title: "string",
   description: "string",
   "thumbBlob?": Blob,
+})
+
+const Side = "number.integer >= 1"
+const VideoInput = type({
+  blob: Blob,
+  "alt?": "string | undefined",
+  "aspectRatio?": type({ width: Side, height: Side }).or("undefined"),
+})
+
+const ServiceToken = type({ token: TOKEN_SHAPE })
+const VideoLimits = type({
+  canUpload: "boolean",
+  "remainingDailyVideos?": "number",
+  "remainingDailyBytes?": "number",
+  "message?": "string",
+  "error?": "string",
+})
+const VideoJob = type({
+  "jobId?": "string",
+  "state?": "string",
+  "blob?": Blob,
+  "message?": "string",
+  "error?": "string",
+  "failureCode?": "string",
 })
 
 const Created = type({ uri: POST_URI, cid: "string > 0" })
@@ -409,6 +513,16 @@ const checkPublicHost = (
 const authorized = (accessJwt: string): Headers =>
   new Headers({ Accept: "application/json", Authorization: `Bearer ${accessJwt}` })
 
+/** The `https` origin of the account's own server in its DID document, or `undefined`. */
+const pdsOf = (didDoc: unknown, did: string): string | undefined => {
+  const parsed = DidDoc(didDoc)
+  if (parsed instanceof type.errors) return undefined
+  const entry = parsed.service.find(({ id }) =>
+    id === "#atproto_pds" || id === `${did}#atproto_pds`
+  )
+  return httpsOrigin(entry?.serviceEndpoint)
+}
+
 /** Signs in with an app password. Never throws. */
 export const createBlueskySession = async (
   options: CreateBlueskySessionOptions,
@@ -439,9 +553,16 @@ export const createBlueskySession = async (
   if (!outcome.ok) return failure(outcome.message)
   const parsed = Session(outcome.body)
   if (parsed instanceof type.errors) return failure("bluesky sign-in answer has no did and token")
+  const pds = pdsOf(parsed.didDoc, parsed.did)
   return {
     success: true,
-    output: { service, did: parsed.did, handle: parsed.handle, accessJwt: parsed.accessJwt },
+    output: {
+      service,
+      did: parsed.did,
+      handle: parsed.handle,
+      accessJwt: parsed.accessJwt,
+      ...(pds === undefined ? {} : { pds }),
+    },
     error: "",
   }
 }
@@ -481,12 +602,219 @@ export const uploadBlueskyBlob = async (
   if (!outcome.ok) return failure(outcome.message)
   const parsed = type({ blob: Blob })(outcome.body)
   if (parsed instanceof type.errors) return failure("bluesky upload answer has no blob")
-  return { success: true, output: parsed.blob, error: "" }
+  return { success: true, output: bareBlob(parsed.blob), error: "" }
 }
 
-/** Posts `text` with a link card. Not idempotent: look the link up first. Never throws. */
-export const postBlueskyLink = async (
-  options: PostBlueskyLinkOptions,
+/** `transport` with `totalBudgetMs` for one call and all its retries. */
+const withBudget = (transport: PostTransport, totalBudgetMs: number): PostTransport => ({
+  ...transport,
+  policy: { ...transport.policy, totalBudgetMs },
+})
+
+/**
+ * A job status, which the video service answers flat or under `jobStatus`. One that holds a secret
+ * where it would reach a URL or a post reads as none.
+ */
+const readJob = (
+  body: unknown,
+  secrets: readonly string[],
+): typeof VideoJob.infer | undefined => {
+  const nested = (body as { jobStatus?: unknown } | null)?.jobStatus
+  const parsed = VideoJob(nested ?? body)
+  if (parsed instanceof type.errors) return undefined
+  const used = [parsed.jobId, parsed.blob?.ref.$link, parsed.blob?.mimeType]
+  return secrets.some((secret) => used.some((value) => value?.includes(secret)))
+    ? undefined
+    : parsed
+}
+
+const jobReason = (job: typeof VideoJob.infer | undefined): string | undefined =>
+  job?.message || job?.error || job?.failureCode || undefined
+
+/** What a job status settles: the blob, a failure, or `undefined` while the job runs. */
+const settleJob = (
+  job: typeof VideoJob.infer,
+  secrets: readonly string[],
+): BlueskyBlobResult | undefined => {
+  if (job.blob !== undefined) return { success: true, output: bareBlob(job.blob), error: "" }
+  if (job.state === "JOB_STATE_FAILED") {
+    const reason = cleanText(jobReason(job) ?? "no reason given", secrets)
+    return failure(`bluesky could not process the video: ${reason}`)
+  }
+  if (job.state === "JOB_STATE_COMPLETED") {
+    return failure("bluesky processed the video but answered no blob")
+  }
+  return undefined
+}
+
+/** Whether an upload answer says the service already has this video, under a job to ask for it. */
+const alreadyExists = (job: typeof VideoJob.infer): boolean =>
+  (job.error === "already_exists" || job.message === "already_exists") && !!job.jobId
+
+/**
+ * Uploads an MP4 for {@link postBlueskyVideo} and waits until Bluesky has processed it. Uploading
+ * the same file again is safe. Never throws.
+ */
+export const uploadBlueskyVideo = async (
+  options: UploadBlueskyVideoOptions,
+): Promise<BlueskyBlobResult> => {
+  const transport = transportOf(options)
+  if (typeof transport === "string") return failure(transport)
+  const session = checkSession(options.session)
+  if (typeof session === "string") return failure(session)
+  const pds = httpsOrigin(options.session.pds ?? session.service)
+  if (pds === undefined) return failure("invalid options: session.pds must be an https origin")
+  if (!(options.data instanceof Uint8Array) || options.data.byteLength === 0) {
+    return failure("invalid options: data must be a non-empty Uint8Array")
+  }
+  const size = options.data.byteLength
+  if (size > BLUESKY_MAX_VIDEO_BYTES) {
+    return failure(`invalid options: data is over ${BLUESKY_MAX_VIDEO_BYTES} bytes`)
+  }
+  const { uploadTimeoutMs = VIDEO_TIMEOUT_MS, processingTimeoutMs = VIDEO_TIMEOUT_MS } = options
+  for (const [name, ms] of Object.entries({ uploadTimeoutMs, processingTimeoutMs })) {
+    if (!Number.isFinite(ms) || ms <= 0) {
+      return failure(`invalid options: ${name} must be a positive number`)
+    }
+  }
+  const notPublic = await checkPublicHost(session.service, "session.service", options)
+  if (notPublic !== undefined) return failure(notPublic)
+
+  const secrets = [session.accessJwt]
+  const read = {
+    service: SERVICE,
+    method: "GET",
+    maxBytes: MAX_SMALL_BYTES,
+    idempotent: true,
+  } as const
+
+  /** Asks the account's host for a token that allows `lxm` on `aud`. */
+  const serviceToken = async (query: Record<string, string>) => {
+    const outcome = await sendJson(transport, {
+      ...read,
+      url: `${session.service}/xrpc/com.atproto.server.getServiceAuth?${new URLSearchParams(
+        query,
+      )}`,
+      headers: authorized(session.accessJwt),
+      secrets,
+    })
+    if (!outcome.ok) return failure(outcome.message)
+    const parsed = ServiceToken(outcome.body)
+    if (parsed instanceof type.errors) return failure("bluesky answer has no service token")
+    secrets.push(parsed.token)
+    return { success: true as const, output: parsed.token }
+  }
+
+  const limitsToken = await serviceToken({
+    aud: `did:web:${new URL(BLUESKY_VIDEO_SERVICE).hostname}`,
+    lxm: "app.bsky.video.getUploadLimits",
+  })
+  if (!limitsToken.success) return limitsToken
+  const limitsAnswer = await sendJson(transport, {
+    ...read,
+    url: `${BLUESKY_VIDEO_SERVICE}/xrpc/app.bsky.video.getUploadLimits`,
+    headers: authorized(limitsToken.output),
+    secrets,
+  })
+  if (!limitsAnswer.ok) return failure(limitsAnswer.message)
+  const limits = VideoLimits(limitsAnswer.body)
+  if (limits instanceof type.errors) return failure("bluesky answer has no upload limits")
+  const { remainingDailyVideos: videosLeft, remainingDailyBytes: bytesLeft } = limits
+  if (!limits.canUpload) {
+    const reason = cleanText(limits.message || limits.error || "", secrets)
+    return failure(
+      `bluesky refuses video uploads for this account${reason === "" ? "" : `: ${reason}`}`,
+    )
+  }
+  if (videosLeft !== undefined && videosLeft < 1) {
+    return failure(`bluesky daily video limit reached: ${videosLeft} videos left`)
+  }
+  if (bytesLeft !== undefined && bytesLeft < size) {
+    return failure(
+      `bluesky daily video limit reached: ${bytesLeft} bytes left, the file has ${size}`,
+    )
+  }
+
+  const uploadToken = await serviceToken({
+    aud: `did:web:${new URL(pds).hostname}`,
+    lxm: "com.atproto.repo.uploadBlob",
+    exp: String(Math.floor(Date.now() / 1000) + UPLOAD_TOKEN_SECONDS),
+  })
+  if (!uploadToken.success) return uploadToken
+
+  /** The job in an error answer that still leads to a blob: an already processed video has one. */
+  let known: typeof VideoJob.infer | undefined
+  const detail = (body: unknown) => {
+    const job = readJob(body, secrets)
+    if (job !== undefined && (job.blob !== undefined || alreadyExists(job))) known = job
+    return jobReason(job)
+  }
+  const headers = authorized(uploadToken.output)
+  headers.set("Content-Type", "video/mp4")
+  const query = new URLSearchParams({ did: session.did, name: `${uuidV7()}.mp4` })
+  const sent = await sendJson(
+    { ...withBudget(transport, uploadTimeoutMs), requestTimeoutMs: uploadTimeoutMs },
+    {
+      service: SERVICE,
+      method: "POST",
+      url: `${BLUESKY_VIDEO_SERVICE}/xrpc/app.bsky.video.uploadVideo?${query}`,
+      headers,
+      body: options.data,
+      maxBytes: MAX_SMALL_BYTES,
+      // The service answers the video it already has when the same bytes come twice.
+      idempotent: true,
+      secrets,
+      detail,
+    },
+  )
+  const job = sent.ok ? readJob(sent.body, secrets) : known
+  if (job === undefined && !sent.ok) return failure(sent.message)
+  if (job !== undefined && (job.blob !== undefined || !alreadyExists(job))) {
+    const settled = settleJob(job, secrets)
+    if (settled !== undefined) return settled
+  }
+  if (!job?.jobId) {
+    const reason = cleanText(jobReason(job) ?? "", secrets)
+    return failure(`bluesky answer has no video job${reason === "" ? "" : `: ${reason}`}`)
+  }
+
+  const deadline = Date.now() + processingTimeoutMs
+  const polls = Math.ceil(processingTimeoutMs / VIDEO_POLL_MS)
+  for (let poll = 1; poll <= polls && Date.now() < deadline; poll++) {
+    known = undefined
+    const left = Math.min(deadline - Date.now(), transport.policy.totalBudgetMs)
+    const answer = await sendJson(withBudget(transport, left), {
+      ...read,
+      url: `${BLUESKY_VIDEO_SERVICE}/xrpc/app.bsky.video.getJobStatus?${new URLSearchParams({
+        jobId: job.jobId,
+      })}`,
+      headers: new Headers({ Accept: "application/json" }),
+      secrets,
+      detail,
+    })
+    const status = answer.ok ? readJob(answer.body, secrets) : known
+    if (answer.ok && status === undefined) return failure("bluesky answer has no video job")
+    const done = status && settleJob(status, secrets)
+    if (done !== undefined) return done
+    if (!answer.ok) {
+      // No answer because the time ran out is the same as no blob by then.
+      if (answer.status === undefined && Date.now() >= deadline) break
+      return failure(answer.message)
+    }
+    if (poll < polls) await transport.sleep(VIDEO_POLL_MS)
+  }
+  return failure(`bluesky was still processing the video after ${processingTimeoutMs} ms`)
+}
+
+/**
+ * Checks and creates a post. `readEmbed` checks what the post shows and answers its embed, with the
+ * link that gets a facet, or why it is invalid; it runs after the text check.
+ */
+const createPost = async (
+  options:
+    & JsonClientOptions
+    & Pick<PostBlueskyLinkOptions, "session" | "text" | "langs" | "createdAt">,
+  readEmbed: () => { embed: object; link?: string } | string,
 ): Promise<BlueskyPostResult> => {
   const transport = transportOf(options)
   if (typeof transport === "string") return failure(transport)
@@ -501,11 +829,8 @@ export const postBlueskyLink = async (
       `invalid post: text is over ${BLUESKY_MAX_GRAPHEMES} graphemes or ${BLUESKY_MAX_TEXT_BYTES} bytes`,
     )
   }
-  const link = LinkInput(options.link)
-  if (link instanceof type.errors) return failure(`invalid link: ${link.summary}`)
-  if (webUrl(link.uri) === undefined) {
-    return failure("invalid link: uri must be an http or https URL")
-  }
+  const shown = readEmbed()
+  if (typeof shown === "string") return failure(shown)
   const langs = options.langs ?? []
   if (!Array.isArray(langs) || langs.length > 3 || !langs.every((l) => LANG.test(l))) {
     return failure("invalid post: langs must be at most three language tags")
@@ -518,22 +843,14 @@ export const postBlueskyLink = async (
   const notPublic = await checkPublicHost(session.service, "session.service", options)
   if (notPublic !== undefined) return failure(notPublic)
 
-  const facet = linkFacet(text, link.uri)
+  const facet = shown.link === undefined ? undefined : linkFacet(text, shown.link)
   const record = {
     $type: "app.bsky.feed.post",
     text,
     createdAt,
     ...(langs.length === 0 ? {} : { langs }),
     ...(facet === undefined ? {} : { facets: [facet] }),
-    embed: {
-      $type: "app.bsky.embed.external",
-      external: {
-        uri: link.uri,
-        title: link.title,
-        description: link.description,
-        ...(link.thumbBlob === undefined ? {} : { thumb: link.thumbBlob }),
-      },
-    },
+    embed: shown.embed,
   }
   const headers = authorized(session.accessJwt)
   headers.set("Content-Type", "application/json")
@@ -561,6 +878,63 @@ export const postBlueskyLink = async (
   }
   return { success: true, output: ref, error: "" }
 }
+
+/** Posts `text` with a link card. Not idempotent: look the link up first. Never throws. */
+export const postBlueskyLink = (options: PostBlueskyLinkOptions): Promise<BlueskyPostResult> =>
+  createPost(options, () => {
+    const link = LinkInput(options.link)
+    if (link instanceof type.errors) return `invalid link: ${link.summary}`
+    if (webUrl(link.uri) === undefined) return "invalid link: uri must be an http or https URL"
+    return {
+      link: link.uri,
+      embed: {
+        $type: "app.bsky.embed.external",
+        external: {
+          uri: link.uri,
+          title: link.title,
+          description: link.description,
+          ...(link.thumbBlob === undefined ? {} : { thumb: bareBlob(link.thumbBlob) }),
+        },
+      },
+    }
+  })
+
+/**
+ * Posts `text` with a video from {@link uploadBlueskyVideo}. Not idempotent: look the link up
+ * first. Never throws.
+ *
+ * @example
+ * ```ts
+ * declare const session: BlueskySession, mp4: Uint8Array<ArrayBuffer>, postUrl: string
+ *
+ * const uploaded = await uploadBlueskyVideo({ session, data: mp4 })
+ * if (!uploaded.success) throw new Error(uploaded.error)
+ * await postBlueskyVideo({
+ *   session,
+ *   text: `Watch the demo: ${postUrl}`,
+ *   link: postUrl,
+ *   video: { blob: uploaded.output, alt: "The demo", aspectRatio: { width: 9, height: 16 } },
+ * })
+ * ```
+ */
+export const postBlueskyVideo = (options: PostBlueskyVideoOptions): Promise<BlueskyPostResult> =>
+  createPost(options, () => {
+    const video = VideoInput(options.video)
+    if (video instanceof type.errors) return `invalid video: ${video.summary}`
+    if (options.link !== undefined && webUrl(options.link) === undefined) {
+      return "invalid post: link must be an http or https URL"
+    }
+    return {
+      link: options.link,
+      embed: {
+        $type: "app.bsky.embed.video",
+        video: bareBlob(video.blob),
+        // Left out of the JSON when `undefined`.
+        alt: video.alt,
+        aspectRatio: video.aspectRatio,
+      },
+    }
+  })
 
 /** Whether a feed record's card or one of its link facets points at `wanted`. */
 const linksTo = (record: unknown, wanted: string): boolean => {
