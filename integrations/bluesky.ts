@@ -379,8 +379,9 @@ const LinkInput = type({
 })
 
 const Side = "number.integer >= 1"
+const VideoBlob = Blob.and({ mimeType: "'video/mp4'" })
 const VideoInput = type({
-  blob: Blob,
+  blob: VideoBlob,
   "alt?": "string | undefined",
   "aspectRatio?": type({ width: Side, height: Side }).or("undefined"),
 })
@@ -396,7 +397,7 @@ const VideoLimits = type({
 const VideoJob = type({
   "jobId?": "string",
   "state?": "string",
-  "blob?": Blob,
+  "blob?": VideoBlob,
   "message?": "string",
   "error?": "string",
   "failureCode?": "string",
@@ -719,19 +720,11 @@ export const uploadBlueskyVideo = async (
   if (!limitsAnswer.ok) return failure(limitsAnswer.message)
   const limits = VideoLimits(limitsAnswer.body)
   if (limits instanceof type.errors) return failure("bluesky answer has no upload limits")
-  const { remainingDailyVideos: videosLeft, remainingDailyBytes: bytesLeft } = limits
+  // Only the upload can tell whether this file already exists and needs no daily allowance.
   if (!limits.canUpload) {
     const reason = cleanText(limits.message || limits.error || "", secrets)
     return failure(
       `bluesky refuses video uploads for this account${reason === "" ? "" : `: ${reason}`}`,
-    )
-  }
-  if (videosLeft !== undefined && videosLeft < 1) {
-    return failure(`bluesky daily video limit reached: ${videosLeft} videos left`)
-  }
-  if (bytesLeft !== undefined && bytesLeft < size) {
-    return failure(
-      `bluesky daily video limit reached: ${bytesLeft} bytes left, the file has ${size}`,
     )
   }
 
@@ -801,7 +794,17 @@ export const uploadBlueskyVideo = async (
       if (answer.status === undefined && Date.now() >= deadline) break
       return failure(answer.message)
     }
-    if (poll < polls) await transport.sleep(VIDEO_POLL_MS)
+    if (status?.error && !status.state) {
+      const reason = cleanText(status.message || status.error, secrets)
+      return failure(`bluesky could not process the video: ${reason}`)
+    }
+    if (poll < polls) {
+      try {
+        await transport.sleep(VIDEO_POLL_MS)
+      } catch {
+        return failure("bluesky video wait failed")
+      }
+    }
   }
   return failure(`bluesky was still processing the video after ${processingTimeoutMs} ms`)
 }
