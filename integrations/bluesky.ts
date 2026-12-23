@@ -795,7 +795,7 @@ export const uploadBlueskyVideo = async (
       return failure(answer.message)
     }
     if (status?.error && !status.state) {
-      const reason = cleanText(status.message || status.error, secrets)
+      const reason = cleanText(status.message ?? "", secrets) || cleanText(status.error, secrets)
       return failure(`bluesky could not process the video: ${reason}`)
     }
     if (poll < polls) {
