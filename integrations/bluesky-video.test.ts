@@ -515,6 +515,16 @@ Deno.test("upload polls every 2 seconds while the job runs, in any unknown state
   assertEquals(waits, [2_000, 2_000, 2_000])
 })
 
+Deno.test("upload keeps polling when an encoding job reports an error", async () => {
+  const { result, named, waits } = await upload({
+    getJobStatus: (n) =>
+      json(n === 1 ? job("JOB_STATE_ENCODING", { error: "busy" }) : { blob: BLOB }),
+  })
+  assertEquals(result, uploaded)
+  assertEquals(named("getJobStatus").length, 2)
+  assertEquals(waits, [2_000])
+})
+
 Deno.test("upload returns a safe failure when the poll sleep rejects", async () => {
   const { result, named } = await upload(
     { getJobStatus: () => json(job("JOB_STATE_ENCODING")) },
@@ -538,9 +548,13 @@ const FAILED_JOBS: Record<string, [Answer, string]> = {
     () => json({ error: `invalid jobId ${UPLOAD_TOKEN}` }),
     "bluesky could not process the video: invalid jobId <REDACTED:TOKEN>",
   ],
+  "has a blank message and an error without a state": [
+    () => json({ error: `invalid jobId ${UPLOAD_TOKEN}`, message: "   " }),
+    "bluesky could not process the video: invalid jobId <REDACTED:TOKEN>",
+  ],
   "has an error and an empty state": [
-    () => json({ jobStatus: job("", { error: "bad_id", message: "invalid jobId" }) }),
-    "bluesky could not process the video: invalid jobId",
+    () => json({ jobStatus: job("", { error: "bad_id", message: `invalid jobId ${JWT}` }) }),
+    "bluesky could not process the video: invalid jobId <REDACTED:TOKEN>",
   ],
   "has a non-MP4 blob": [
     () => json(job("JOB_STATE_COMPLETED", { blob: WEBM })),
