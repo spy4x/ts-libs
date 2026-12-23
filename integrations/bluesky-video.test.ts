@@ -40,6 +40,7 @@ const EXTRA = JSON.parse(
 /** `BLOB` with those fields as own properties, which a plain spread keeps. */
 const PADDED_BLOB: BlueskyBlob = { ...EXTRA, ...BLOB, ref: { ...EXTRA, ...BLOB.ref } }
 const DATA = new Uint8Array([1, 2, 3])
+const WEBM = { ...BLOB, mimeType: "video/webm" }
 
 interface Call {
   url: URL
@@ -261,14 +262,6 @@ const REFUSED_LIMITS: Record<string, [Answer, string]> = {
     () => json({ canUpload: false, error: "missing_token" }, 401),
     "bluesky answered HTTP 401: missing_token",
   ],
-  "no videos left today": [
-    () => json({ canUpload: true, remainingDailyVideos: 0, remainingDailyBytes: 100 }),
-    "bluesky daily video limit reached: 0 videos left",
-  ],
-  "too few bytes left today": [
-    () => json({ canUpload: true, remainingDailyVideos: 1, remainingDailyBytes: 2 }),
-    "bluesky daily video limit reached: 2 bytes left, the file has 3",
-  ],
   "a malformed limits answer": [
     () => json({ canUpload: "yes" }),
     "bluesky answer has no upload limits",
@@ -279,6 +272,26 @@ for (const [name, [getUploadLimits, error]] of Object.entries(REFUSED_LIMITS)) {
     const { result, named } = await upload({ getUploadLimits })
     assertEquals(result, { success: false, output: null, error })
     assertEquals(named("uploadVideo").length, 0)
+  })
+}
+
+for (const counts of [{ remainingDailyVideos: 0 }, { remainingDailyBytes: 2 }]) {
+  Deno.test(`upload recovers a duplicate despite ${JSON.stringify(counts)}`, async () => {
+    const { result } = await upload({
+      getUploadLimits: () => json({ canUpload: true, ...counts }),
+      uploadVideo: () => json(job("", { error: "already_exists" }), 409),
+    })
+    assertEquals(result, uploaded)
+  })
+}
+
+for (const reason of ["daily video limit reached", "invalid file"]) {
+  Deno.test(`upload reports the service refusal despite zero videos left: ${reason}`, async () => {
+    const { result } = await upload({
+      getUploadLimits: () => json({ canUpload: true, remainingDailyVideos: 0 }),
+      uploadVideo: () => json({ error: reason }, 400),
+    })
+    assertEquals(result.error, `bluesky answered HTTP 400: ${reason}`)
   })
 }
 
@@ -411,6 +424,14 @@ for (const status of [200, 409]) {
 }
 
 const REFUSED_UPLOADS: Record<string, [Answer, string]> = {
+  "a non-MP4 blob": [
+    () => json({ blob: WEBM }),
+    "bluesky answer has no video job",
+  ],
+  "a duplicate with a non-MP4 blob": [
+    () => json(job("", { error: "already_exists", blob: WEBM }), 409),
+    "bluesky answered HTTP 409",
+  ],
   "a plain refusal": [
     () => json({ did: "", error: "missing token", jobId: "", state: "" }, 400),
     "bluesky answered HTTP 400: missing token",
@@ -494,6 +515,17 @@ Deno.test("upload polls every 2 seconds while the job runs, in any unknown state
   assertEquals(waits, [2_000, 2_000, 2_000])
 })
 
+Deno.test("upload returns a safe failure when the poll sleep rejects", async () => {
+  const { result, named } = await upload(
+    { getJobStatus: () => json(job("JOB_STATE_ENCODING")) },
+    { sleep: () => Promise.reject(new Error(UPLOAD_TOKEN)) },
+  ).catch(() => {
+    throw new Error("upload rejected instead of returning a failure")
+  })
+  assertEquals(result, { success: false, output: null, error: "bluesky video wait failed" })
+  assertEquals(named("getJobStatus").length, 1)
+})
+
 Deno.test("upload takes a blob from a job status with an error status", async () => {
   const { result } = await upload({
     getJobStatus: () => json(job("", { error: "already_exists", blob: BLOB }), 400),
@@ -502,6 +534,18 @@ Deno.test("upload takes a blob from a job status with an error status", async ()
 })
 
 const FAILED_JOBS: Record<string, [Answer, string]> = {
+  "has an error without a state": [
+    () => json({ error: `invalid jobId ${UPLOAD_TOKEN}` }),
+    "bluesky could not process the video: invalid jobId <REDACTED:TOKEN>",
+  ],
+  "has an error and an empty state": [
+    () => json({ jobStatus: job("", { error: "bad_id", message: "invalid jobId" }) }),
+    "bluesky could not process the video: invalid jobId",
+  ],
+  "has a non-MP4 blob": [
+    () => json(job("JOB_STATE_COMPLETED", { blob: WEBM })),
+    "bluesky answer has no video job",
+  ],
   "failed with a message": [
     () =>
       json(job("JOB_STATE_FAILED", {
@@ -719,6 +763,7 @@ Deno.test("finds a video post by the link in its text", async () => {
 })
 
 const BAD_POSTS: Record<string, [Partial<PostBlueskyVideoOptions>, string]> = {
+  "a non-MP4 blob": [{ video: { blob: WEBM } }, "invalid video: blob.mimeType"],
   "an aspect ratio with a zero": [
     { video: { blob: BLOB, aspectRatio: { width: 0, height: 16 } } },
     "invalid video: aspectRatio.width",
