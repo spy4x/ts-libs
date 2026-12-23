@@ -384,7 +384,7 @@ Deno.test("upload polls the job of a nested answer", async () => {
 
 for (const status of [200, 409]) {
   for (const field of ["error", "message"]) {
-    Deno.test(`upload polls an already processed video named in ${field} of a ${status}`, async () => {
+    Deno.test(`upload polls an already processed video, ${field} in a ${status}`, async () => {
       const { result, named } = await upload({
         uploadVideo: () => json(job("JOB_STATE_FAILED", { [field]: "already_exists" }), status),
       })
