@@ -145,13 +145,17 @@ export {
   BLUESKY_MAX_GRAPHEMES,
   BLUESKY_MAX_TEXT_BYTES,
   BLUESKY_MAX_THUMB_BYTES,
+  BLUESKY_MAX_VIDEO_BYTES,
   BLUESKY_PUBLIC_APPVIEW,
+  BLUESKY_VIDEO_SERVICE,
   createBlueskySession,
   findBlueskyPostByLink,
   postBlueskyLink,
+  postBlueskyVideo,
   readBlueskyPostResults,
   resolveBlueskyHandle,
   uploadBlueskyBlob,
+  uploadBlueskyVideo,
 } from "./bluesky.ts"
 export type {
   BlueskyBlob,
@@ -165,12 +169,15 @@ export type {
   BlueskyResultsResult,
   BlueskySession,
   BlueskySessionResult,
+  BlueskyVideo,
   CreateBlueskySessionOptions,
   FindBlueskyPostByLinkOptions,
   PostBlueskyLinkOptions,
+  PostBlueskyVideoOptions,
   ReadBlueskyPostResultsOptions,
   ResolveBlueskyHandleOptions,
   UploadBlueskyBlobOptions,
+  UploadBlueskyVideoOptions,
 } from "./bluesky.ts"
 export type { ShareResults } from "./share-results.ts"
 

@@ -28,7 +28,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/integrations/linkedin`](linkedin.ts): LinkedIn sign-in and shares on a member's profile.
 - [`@spy4x/integrations/youtube`](youtube.ts): YouTube sign-in, token refresh, signed-in channel.
 - [`@spy4x/integrations/mastodon`](mastodon.ts): Mastodon: post a status and read back how it did.
-- [`@spy4x/integrations/bluesky`](bluesky.ts): Bluesky (AT Protocol): sign in with an app password, post a link with its card, find that post again, and read back how it did.
+- [`@spy4x/integrations/bluesky`](bluesky.ts): Bluesky (AT Protocol): sign in with an app
+  password, post a link with its card or a video, find that post again, and read back how it did.
 - [`@spy4x/integrations/share-results`](share-results.ts): The numbers a channel reports for one shared copy of a post, in one shape for every channel.
 - [`@spy4x/integrations/reddit`](reddit.ts): Reddit: read how a submitted post did, and find the posts that link to an address.
 - [`@spy4x/integrations/hackernews`](hackernews.ts): Hacker News: read how a story did, and find the stories that link to an address.
