@@ -338,9 +338,11 @@ const DID = /^did:[a-z]+:[A-Za-z0-9._:%-]+$/
 const HANDLE = /^[A-Za-z0-9.-]{1,253}$/
 const LANG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/
 
+/** Drops every other field: a blob goes into a public post, and a server chose its fields. */
 const Blob = type({
+  "+": "delete",
   $type: "'blob'",
-  ref: { $link: "string > 0" },
+  ref: { "+": "delete", $link: "string > 0" },
   mimeType: "string > 0",
   size: "number.integer >= 0",
 })
@@ -627,7 +629,7 @@ const settleJob = (
 
 /** Whether an upload answer says the service already has this video, under a job to ask for it. */
 const alreadyExists = (job: typeof VideoJob.infer): boolean =>
-  job.error === "already_exists" && !!job.jobId
+  (job.error === "already_exists" || job.message === "already_exists") && !!job.jobId
 
 /**
  * Uploads an MP4 for {@link postBlueskyVideo} and waits until Bluesky has processed it. Uploading

@@ -32,6 +32,12 @@ const BLOB: BlueskyBlob = {
   mimeType: "video/mp4",
   size: 3,
 }
+/** The same blob with fields Bluesky does not document, which could carry a token. */
+const PADDED_BLOB = {
+  ...BLOB,
+  debug: "eyJ.s3cr3t-UPLOAD.jwt",
+  ref: { ...BLOB.ref, debug: "eyJ.s3cr3t-UPLOAD.jwt" },
+}
 const DATA = new Uint8Array([1, 2, 3])
 
 interface Call {
@@ -325,6 +331,23 @@ for (const bad of [1, 2]) {
   })
 }
 
+Deno.test("upload refuses a service token too long to redact", async () => {
+  const { result, named } = await upload({
+    getServiceAuth: (n) => json({ token: n === 2 ? "%".repeat(8_193) : LIMITS_TOKEN }),
+  })
+  assertEquals(result.error, "bluesky answer has no service token")
+  assertEquals(named("uploadVideo").length, 0)
+})
+
+Deno.test("upload redacts the longest service token it takes", async () => {
+  const token = "%".repeat(8_192)
+  const { result } = await upload({
+    getServiceAuth: () => json({ token }),
+    getJobStatus: () => json(job("JOB_STATE_FAILED", { error: `echo ${token}` })),
+  })
+  assertEquals(result.error, "bluesky could not process the video: echo <REDACTED:TOKEN>")
+})
+
 // Upload: the upload answer
 
 const BLOB_AT_ONCE: Record<string, Answer> = {
@@ -344,6 +367,13 @@ for (const [name, uploadVideo] of Object.entries(BLOB_AT_ONCE)) {
   })
 }
 
+Deno.test("upload answers only the documented fields of a blob", async () => {
+  const { result } = await upload({
+    uploadVideo: () => json(job("JOB_STATE_COMPLETED", { blob: PADDED_BLOB })),
+  })
+  assertEquals(result, uploaded)
+})
+
 Deno.test("upload polls the job of a nested answer", async () => {
   const { result, named } = await upload({
     uploadVideo: () => json({ jobStatus: { ...job("JOB_STATE_CREATED"), jobId: "job-2" } }),
@@ -353,13 +383,15 @@ Deno.test("upload polls the job of a nested answer", async () => {
 })
 
 for (const status of [200, 409]) {
-  Deno.test(`upload polls the job of an already processed video after a ${status}`, async () => {
-    const { result, named } = await upload({
-      uploadVideo: () => json(job("JOB_STATE_FAILED", { error: "already_exists" }), status),
+  for (const field of ["error", "message"]) {
+    Deno.test(`upload polls an already processed video named in ${field} of a ${status}`, async () => {
+      const { result, named } = await upload({
+        uploadVideo: () => json(job("JOB_STATE_FAILED", { [field]: "already_exists" }), status),
+      })
+      assertEquals(result, uploaded)
+      assertEquals(named("getJobStatus").length, 1)
     })
-    assertEquals(result, uploaded)
-    assertEquals(named("getJobStatus").length, 1)
-  })
+  }
 }
 
 const REFUSED_UPLOADS: Record<string, [Answer, string]> = {
@@ -618,6 +650,12 @@ Deno.test("posts a video alone, with nothing the caller left out", async () => {
       embed: { $type: "app.bsky.embed.video", video: BLOB },
     },
   })
+})
+
+Deno.test("posts only the documented fields of a video's blob", async () => {
+  const { calls } = await post({ video: { blob: PADDED_BLOB } })
+  const { record } = calls[0].body as { record: { embed: unknown } }
+  assertEquals(record.embed, { $type: "app.bsky.embed.video", video: BLOB })
 })
 
 Deno.test("posts a video with alt, aspect ratio, langs and a facet in non-ASCII text", async () => {

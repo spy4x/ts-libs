@@ -293,6 +293,27 @@ Deno.test("does not post again after an unreadable 2xx answer, and says the post
   assertStringIncludes(result.error, "the post may exist")
 })
 
+Deno.test("an uploaded file and a link picture keep only a blob's documented fields", async () => {
+  const blob = {
+    $type: "blob",
+    ref: { $link: "bafkrei-x" },
+    mimeType: "image/png",
+    size: 1,
+  } as const
+  const padded = { ...blob, debug: JWT, ref: { ...blob.ref, debug: JWT } }
+  const uploaded = await uploadBlueskyBlob({
+    session: SESSION,
+    data: new Uint8Array([1]),
+    mimeType: "image/png",
+    fetch: stub(() => json({ blob: padded })).fetcher,
+  })
+  const { calls, fetcher } = stub(created)
+  const link = { ...CARD, thumbBlob: padded }
+  await postBlueskyLink({ session: SESSION, text: "Hi", link, fetch: fetcher })
+  const { record } = calls[0].body as { record: { embed: { external: { thumb: unknown } } } }
+  assertEquals([uploaded.output, record.embed.external.thumb], [blob, blob])
+})
+
 Deno.test("keeps the access token out of an upload error", async () => {
   const { fetcher } = stub(() => json({ error: "ExpiredToken", message: `bad ${JWT}` }, 400))
   const result = await uploadBlueskyBlob({
