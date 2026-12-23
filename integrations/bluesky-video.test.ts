@@ -609,6 +609,62 @@ for (const [name, [getJobStatus, error]] of Object.entries(FAILED_JOBS)) {
   })
 }
 
+// A blank message must not hide the service's reason (#1508).
+for (
+  const [name, method, answer, prefix, requests] of [
+    [
+      "failed job",
+      "getJobStatus",
+      (fields: object) => json({ jobStatus: job("JOB_STATE_FAILED", fields) }),
+      "bluesky could not process the video",
+      5,
+    ],
+    [
+      "poll refusal",
+      "getJobStatus",
+      (fields: object) => json(fields, 400),
+      "bluesky answered HTTP 400",
+      5,
+    ],
+    [
+      "limits refusal",
+      "getUploadLimits",
+      (fields: object) => json({ canUpload: false, ...fields }),
+      "bluesky refuses video uploads for this account",
+      2,
+    ],
+    [
+      "missing job ID",
+      "uploadVideo",
+      (fields: object) => json(fields),
+      "bluesky answer has no video job",
+      4,
+    ],
+  ] as const
+) {
+  Deno.test(`upload reports the first clean reason for a ${name}`, async () => {
+    const error = ` bad\nvideo ${JWT} `
+    const failureCode = `code ${JWT}`
+    const fallback = name === "failed job" ? ": no reason given" : ""
+    for (
+      const [fields, suffix] of [
+        [{ message: "   ", error, failureCode }, ": bad video <REDACTED:TOKEN>"],
+        [{ message: ` retry ${JWT} `, error, failureCode }, ": retry <REDACTED:TOKEN>"],
+        [
+          { message: "\0", error: " \r", failureCode },
+          method === "getUploadLimits" ? "" : ": code <REDACTED:TOKEN>",
+        ],
+        [{ message: " ", error: "\0", failureCode: "\t" }, fallback],
+        [{}, fallback],
+      ] as const
+    ) {
+      const { result, calls } = await upload({ [method]: () => answer(fields) })
+      assertEquals(result, { success: false, output: null, error: prefix + suffix })
+      assertEquals(calls.length, requests)
+    }
+  })
+}
+
 const STILL_PROCESSING = "bluesky was still processing the video after 60000 ms"
 
 Deno.test("upload ends the wait by number of polls when sleeping takes no time", async () => {

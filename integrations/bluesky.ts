@@ -629,8 +629,9 @@ const readJob = (
     : parsed
 }
 
-const jobReason = (job: typeof VideoJob.infer | undefined): string | undefined =>
-  job?.message || job?.error || job?.failureCode || undefined
+const jobReason = (job: typeof VideoJob.infer | undefined, secrets: readonly string[]): string =>
+  cleanText(job?.message ?? "", secrets) || cleanText(job?.error ?? "", secrets) ||
+  cleanText(job?.failureCode ?? "", secrets)
 
 /** What a job status settles: the blob, a failure, or `undefined` while the job runs. */
 const settleJob = (
@@ -639,7 +640,7 @@ const settleJob = (
 ): BlueskyBlobResult | undefined => {
   if (job.blob !== undefined) return { success: true, output: bareBlob(job.blob), error: "" }
   if (job.state === "JOB_STATE_FAILED") {
-    const reason = cleanText(jobReason(job) ?? "no reason given", secrets)
+    const reason = jobReason(job, secrets) || "no reason given"
     return failure(`bluesky could not process the video: ${reason}`)
   }
   if (job.state === "JOB_STATE_COMPLETED") {
@@ -722,7 +723,8 @@ export const uploadBlueskyVideo = async (
   if (limits instanceof type.errors) return failure("bluesky answer has no upload limits")
   // Only the upload can tell whether this file already exists and needs no daily allowance.
   if (!limits.canUpload) {
-    const reason = cleanText(limits.message || limits.error || "", secrets)
+    const reason = cleanText(limits.message ?? "", secrets) ||
+      cleanText(limits.error ?? "", secrets)
     return failure(
       `bluesky refuses video uploads for this account${reason === "" ? "" : `: ${reason}`}`,
     )
@@ -740,7 +742,7 @@ export const uploadBlueskyVideo = async (
   const detail = (body: unknown) => {
     const job = readJob(body, secrets)
     if (job !== undefined && (job.blob !== undefined || alreadyExists(job))) known = job
-    return jobReason(job)
+    return jobReason(job, secrets)
   }
   const headers = authorized(uploadToken.output)
   headers.set("Content-Type", "video/mp4")
@@ -767,7 +769,7 @@ export const uploadBlueskyVideo = async (
     if (settled !== undefined) return settled
   }
   if (!job?.jobId) {
-    const reason = cleanText(jobReason(job) ?? "", secrets)
+    const reason = jobReason(job, secrets)
     return failure(`bluesky answer has no video job${reason === "" ? "" : `: ${reason}`}`)
   }
 
