@@ -517,6 +517,17 @@ Deno.test("upload ends the wait by the clock when the service is slow", async ()
   assertEquals(named("getJobStatus").length, 3)
 })
 
+Deno.test("upload reads a lost last poll as still processing", async () => {
+  using time = new FakeTime()
+  const { result } = await upload({
+    getJobStatus: () => {
+      time.tick(60_000)
+      return Promise.reject(new TypeError("connection reset"))
+    },
+  }, { processingTimeoutMs: 60_000 })
+  assertEquals(result.error, STILL_PROCESSING)
+})
+
 Deno.test("upload does not retry a failed poll past the processing time", async () => {
   const { result, named } = await upload(
     { getJobStatus: () => json({ error: "oops" }, 502) },
