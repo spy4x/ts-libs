@@ -466,6 +466,17 @@ for (const [name, [uploadVideo, error]] of Object.entries(REFUSED_UPLOADS)) {
   })
 }
 
+Deno.test("upload keeps the 503 failure when the retry sleep rejects", async () => {
+  const { result, named } = await upload(
+    { uploadVideo: () => json({ error: "busy" }, 503) },
+    { sleep: () => Promise.reject(new Error(UPLOAD_TOKEN)) },
+  ).catch(() => {
+    throw new Error("upload rejected instead of returning a failure")
+  })
+  assertEquals(result, { success: false, output: null, error: "bluesky answered HTTP 503: busy" })
+  assertEquals(named("uploadVideo").length, 1)
+})
+
 Deno.test("upload sends the same video again after a 5xx", async () => {
   const { result, named } = await upload({
     uploadVideo: (n) => n === 1 ? json({ error: "oops" }, 502) : json(job("JOB_STATE_CREATED")),
