@@ -1,8 +1,9 @@
 /**
  * An OAuth 2.1 authorization server for remote MCP connectors (claude.ai, the Claude apps and
- * Claude Code), single-user unless the app sets `approveSubject`. Public clients only, identified
- * by Client ID Metadata Documents; S256 PKCE only; tokens bound to one resource; codes single-use;
- * refresh tokens rotated, and a reused one revokes its whole grant. The app decides who the owner
+ * Claude Code), single-user unless the app sets `approveSubject`. Public clients, identified by
+ * Client ID Metadata Documents, and with `confidentialClients` also clients the app made with a
+ * secret; S256 PKCE only; tokens bound to one resource; codes single-use; a public client's refresh
+ * tokens rotated, and a reused one revokes its whole grant. The app decides who the owner
  * is through `confirmOwner`, an owner password asked on the consent page (`ownerPassword`), or
  * both, and with `approveSubject` whose grant an approval is.
  * @module
@@ -30,6 +31,7 @@ import {
   assertRedirectAllowlist,
   DEFAULT_REDIRECT_URIS,
   isLoopbackRedirect,
+  isSafeRedirectUri,
   redirectUriMatches,
 } from "./redirect-uri.ts"
 import {
@@ -58,6 +60,12 @@ export const OWNER_PASSWORD_FIELD = "owner_password"
 export const OFFLINE_ACCESS_SCOPE = "offline_access"
 
 const SECRET_BYTES = 32
+/**
+ * Starts every consent id, code and token of a client with a secret. Base64url has no `.`, so a
+ * public client's never start with it. The holder cannot strip it to pass for a public client: the
+ * store knows only the digest of the whole string, so an altered one is unknown.
+ */
+const CONFIDENTIAL_MARK = "cs."
 const MAX_PARAM_LENGTH = 4096
 const MAX_TOKEN_BODY_BYTES = 16 * 1024
 const MAX_CONSENT_BODY_BYTES = 4 * 1024
@@ -75,9 +83,12 @@ export interface ConsentDetails {
   consentId: string
   /** The form's `action`: {@link AUTHORIZE_PATH}. Submit `decision=approve` or `decision=deny`. */
   action: string
-  /** The client's `client_id` URL. */
+  /** The client's `client_id`: a URL, or any text for a client with a secret. */
   clientId: string
-  /** The host of `clientId`: show this as who is asking, not `clientName`. */
+  /**
+   * Show this as who is asking, not `clientName`: the host of `clientId`, or, for a client with a
+   * secret, whose id proves no host, `redirectHost`.
+   */
   clientHost: string
   /** The client's self-asserted name. */
   clientName: string
@@ -203,14 +214,22 @@ export interface AuthorizationServerOptions {
    */
   ownerPassword?: OwnerPassword
   /**
-   * Redirect URIs any client may use; the client's own document must list the URI too. Loopback
-   * entries match on any port. Defaults to {@link DEFAULT_REDIRECT_URIS}.
+   * Redirect URIs any public client may use; the client's own document must list the URI too. A
+   * client with a secret needs only its own list. Loopback entries match on any port. Defaults to
+   * {@link DEFAULT_REDIRECT_URIS}.
    */
   redirectUris?: readonly string[]
   /** Scopes the server knows, for `scopes_supported`. Defaults to none. */
   scopes?: readonly string[]
-  /** Resolves `client_id` URLs. Defaults to {@link createClientMetadataFetcher} with defaults. */
+  /** Resolves a `client_id`. Defaults to {@link createClientMetadataFetcher} with defaults. */
   clients?: ClientMetadataSource
+  /**
+   * Accept clients that `clients` returns with a `secretHash`, and advertise `client_secret_post`.
+   * Such a client sends its secret to `/token` and `/revoke`, and keeps one refresh token until its
+   * grant ends. The module doc (`mod.ts`), "Clients with a secret", has the details. Defaults to
+   * `false`: a client with a secret is refused.
+   */
+  confidentialClients?: boolean
   /**
    * Renders the consent page as HTML. Defaults to a plain built-in page. It gets the request, for
    * example to read the app's session and offer the person their own choices, and may be async. A
@@ -221,7 +240,7 @@ export interface AuthorizationServerOptions {
   accessTokenTtlMs?: number
   /**
    * Refresh token lifetime in milliseconds, renewed on every rotation up to the grant's end.
-   * Defaults to 30 days.
+   * Defaults to 30 days. A client with a secret keeps one refresh token until the grant's end.
    */
   refreshTokenTtlMs?: number
   /**
@@ -248,7 +267,7 @@ export interface AuthorizationServerMetadata {
   token_endpoint: string
   /** The RFC 7009 revocation endpoint, {@link REVOKE_PATH}. */
   revocation_endpoint: string
-  /** `["none"]`: only public clients revoke, with no client authentication. */
+  /** `["none"]` for public clients, and `client_secret_post` with `confidentialClients`. */
   revocation_endpoint_auth_methods_supported: string[]
   /** `["code"]`. */
   response_types_supported: string[]
@@ -256,7 +275,7 @@ export interface AuthorizationServerMetadata {
   grant_types_supported: string[]
   /** `["S256"]`: PKCE with SHA-256 only. */
   code_challenge_methods_supported: string[]
-  /** `["none"]`: public clients, with no client authentication. */
+  /** `["none"]` for public clients, and `client_secret_post` with `confidentialClients`. */
   token_endpoint_auth_methods_supported: string[]
   /** `true`: a client id may be the URL of its metadata document. */
   client_id_metadata_document_supported: boolean
@@ -298,6 +317,16 @@ function readParams(entries: Iterable<[string, FormDataEntryValue]>): Params | u
 
 function hostOf(url: string): string {
   return new URL(url).host
+}
+
+/** A new random credential, marked when it is for a client with a secret. */
+function newCredential(confidential: boolean): string {
+  return (confidential ? CONFIDENTIAL_MARK : "") + randomBase64Url(SECRET_BYTES)
+}
+
+/** Was this credential made for a client with a secret? */
+function isConfidential(credential: string): boolean {
+  return credential.startsWith(CONFIDENTIAL_MARK)
 }
 
 /** The built-in consent page: what asks, where the code goes, and two buttons. */
@@ -363,10 +392,11 @@ function positive(value: number | undefined, fallback: number, name: string): nu
  * and the metadata document public: the client calls them without a browser.
  *
  * The flow: `GET /authorize` checks the owner, the client's metadata document, the redirect URI
- * (allowlist and document both), S256 PKCE, the resource and the scopes, then shows the consent
- * page. Until the redirect URI is known to be good, a refusal is a plain `400` page; after that it
- * is a redirect with an `error`. `POST /authorize` takes the owner's decision and redirects with a
- * single-use code. `POST /token` redeems a code or rotates a refresh token.
+ * (allowlist and document both, or a client with a secret's own list), S256 PKCE, the resource and
+ * the scopes, then shows the consent page. Until the redirect URI is known to be good, a refusal is
+ * a plain `400` page; after that it is a redirect with an `error`. `POST /authorize` takes the
+ * owner's decision and redirects with a single-use code. `POST /token` redeems a code or a refresh
+ * token, which it rotates for a public client.
  *
  * @throws {TypeError} When `issuer`, a resource, a redirect URI, a scope or a lifetime is invalid,
  *     when neither `confirmOwner` nor `ownerPassword` is set, or when `ownerPassword.hash` is empty.
@@ -423,10 +453,12 @@ export function createAuthorizationServer(
   const consentTtl = positive(options.consentTtlMs, 10 * 60_000, "consentTtlMs")
   const clock = options.clock ?? systemClock
   /** How long a revoked grant refuses new tokens: past the life of any token it could still get. */
-  const revokeTtl = Math.max(accessTtl, refreshTtl)
+  const revokeTtl = Math.max(accessTtl, refreshTtl, grantTtl)
   const issuerHost = new URL(issuer).host
   const store = options.store
   const clients = options.clients ?? createClientMetadataFetcher({ clock })
+  const confidentialClients = options.confidentialClients ?? false
+  const authMethods = confidentialClients ? ["none", "client_secret_post"] : ["none"]
   const renderConsent = options.renderConsent ?? defaultConsentPage
   const sameOrigin = createSameOriginCheck({ expectedOrigin: issuer, requireSessionCookie: false })
 
@@ -435,11 +467,11 @@ export function createAuthorizationServer(
     authorization_endpoint: issuer + AUTHORIZE_PATH,
     token_endpoint: issuer + TOKEN_PATH,
     revocation_endpoint: issuer + REVOKE_PATH,
-    revocation_endpoint_auth_methods_supported: ["none"],
+    revocation_endpoint_auth_methods_supported: authMethods,
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],
-    token_endpoint_auth_methods_supported: ["none"],
+    token_endpoint_auth_methods_supported: [...authMethods],
     client_id_metadata_document_supported: true,
     authorization_response_iss_parameter_supported: true,
     ...(scopes.length > 0 ? { scopes_supported: [...scopes] } : {}),
@@ -478,13 +510,20 @@ export function createAuthorizationServer(
    * Mint an access and a refresh token for a grant, neither outliving the grant's end. A redeemed
    * code (`newGrant`) saves the grant record first, and so does the first refresh of a grant issued
    * before grants had an end, which gets one `grantTtl` from now.
+   *
+   * `redeemed` is the code or refresh token that was sent. A refresh for a client with a secret
+   * answers with that same refresh token, which lasts until the grant ends, and saves nothing for
+   * it: `saveAccessToken` refuses a grant revoked meanwhile.
    */
   async function issueTokens(
     c: Context,
     grant: CodeRecord | RefreshTokenRecord,
     scope: string,
     newGrant: boolean,
+    redeemed: string,
   ): Promise<Response> {
+    const confidential = isConfidential(redeemed)
+    const keepsRefresh = confidential && !newGrant
     const now = clock.now()
     const grantExpiresAt = grant.grantExpiresAt ?? now + grantTtl
     const fields = {
@@ -497,15 +536,15 @@ export function createAuthorizationServer(
     const hasRecord = !newGrant && grant.grantExpiresAt !== undefined
     const savedGrant = hasRecord ||
       await store.saveGrant({ ...fields, createdAt: now, expiresAt: grantExpiresAt })
-    const accessToken = randomBase64Url(SECRET_BYTES)
-    const refreshToken = randomBase64Url(SECRET_BYTES)
+    const accessToken = newCredential(confidential)
+    const refreshToken = keepsRefresh ? redeemed : newCredential(confidential)
     const accessExpiresAt = Math.min(now + accessTtl, grantExpiresAt)
-    const savedRefresh = savedGrant &&
+    const savedRefresh = savedGrant && (keepsRefresh ||
       await store.saveRefreshToken(await sha256Hex(refreshToken), {
         ...fields,
-        expiresAt: Math.min(now + refreshTtl, grantExpiresAt),
+        expiresAt: confidential ? grantExpiresAt : Math.min(now + refreshTtl, grantExpiresAt),
         grantExpiresAt,
-      })
+      }))
     const savedAccess = savedRefresh && await store.saveAccessToken(await sha256Hex(accessToken), {
       ...fields,
       expiresAt: accessExpiresAt,
@@ -532,7 +571,7 @@ export function createAuthorizationServer(
       consentId,
       action: AUTHORIZE_PATH,
       clientId: pending.clientId,
-      clientHost: hostOf(pending.clientId),
+      clientHost: hostOf(isConfidential(consentId) ? pending.redirectUri : pending.clientId),
       clientName: pending.clientName,
       redirectUri: pending.redirectUri,
       redirectHost: hostOf(pending.redirectUri),
@@ -669,10 +708,16 @@ export function createAuthorizationServer(
     const clientId = params.get("client_id")
     const client = clientId === undefined ? undefined : await clients.load(clientId)
     if (clientId === undefined || client === undefined) return page(c, 400, "Unknown client.")
+    const confidential = client.secretHash !== undefined
+    if (confidential && !confidentialClients) return page(c, 400, "Unknown client.")
 
     const redirectUri = params.get("redirect_uri")
+    // The server's list guards clients that describe themselves. The app made a client with a
+    // secret, so that client's own list is enough, but nothing checked its entries before now.
     const redirectAllowed = redirectUri !== undefined &&
-      redirectUris.some((known) => redirectUriMatches(redirectUri, known)) &&
+      (confidential
+        ? isSafeRedirectUri(redirectUri)
+        : redirectUris.some((known) => redirectUriMatches(redirectUri, known))) &&
       client.redirectUris.some((known) => redirectUriMatches(redirectUri, known))
     if (!redirectAllowed) return page(c, 400, "This redirect URI is not allowed.")
 
@@ -690,7 +735,8 @@ export function createAuthorizationServer(
     if (codeChallenge === undefined || !CODE_CHALLENGE.test(codeChallenge)) {
       return fail("invalid_request", "code_challenge must be an S256 challenge")
     }
-    const rawResource = params.get("resource")
+    const rawResource = params.get("resource") ??
+      (resources.size === 1 ? [...resources][0] : undefined)
     if (rawResource === undefined) return fail("invalid_target", "resource is required")
     const resource = canonicalResource(rawResource)
     if (resource === undefined || !resources.has(resource)) {
@@ -699,7 +745,7 @@ export function createAuthorizationServer(
     const scope = grantedScope(params.get("scope"), knownScopes)
     if (scope === undefined) return fail("invalid_scope", "unknown scope")
 
-    const consentId = randomBase64Url(SECRET_BYTES)
+    const consentId = newCredential(confidential)
     const pending: PendingAuthorization = {
       clientId,
       clientName: client.clientName,
@@ -774,7 +820,7 @@ export function createAuthorizationServer(
         state: pending.state,
       })
     }
-    const code = randomBase64Url(SECRET_BYTES)
+    const code = newCredential(isConfidential(consentId))
     const now = clock.now()
     await store.saveCode(await sha256Hex(code), {
       grantId: randomBase64Url(SECRET_BYTES),
@@ -792,7 +838,8 @@ export function createAuthorizationServer(
 
   /**
    * The form parameters of a `/token` or `/revoke` request, or the error response that refuses it:
-   * any client authentication (public clients only), another content type, or a malformed body.
+   * an `Authorization` header (a client's secret goes in the body), another content type, or a
+   * malformed body.
    */
   async function clientRequestParams(c: Context): Promise<Params | Response> {
     const authorization = c.req.header("authorization")
@@ -801,7 +848,7 @@ export function createAuthorizationServer(
       // plain token, so the header cannot carry anything the client chose beyond that.
       const scheme = authorization.split(" ")[0]
       c.header("WWW-Authenticate", `${AUTH_SCHEME.test(scheme) ? scheme : "Basic"} realm="token"`)
-      return tokenError(c, "invalid_client", "only public clients are supported", 401)
+      return tokenError(c, "invalid_client", "HTTP authentication is not supported", 401)
     }
     const contentType = c.req.header("content-type")?.split(";")[0].trim().toLowerCase()
     if (contentType !== FORM_CONTENT_TYPE) {
@@ -814,6 +861,30 @@ export function createAuthorizationServer(
       params = undefined
     }
     return params ?? tokenError(c, "invalid_request", "malformed request")
+  }
+
+  /**
+   * The `401` for a request that sends a code or token made for a client with a secret without that
+   * client's `client_id` and `client_secret`, or `undefined` when it may go on. Call it before the
+   * store sees the credential. What decides is the credential, not the client the request names, so
+   * naming a public client does not avoid the secret. A public client's credential needs none: a
+   * `client_secret` beside it is ignored, and the client is not looked up.
+   */
+  async function clientRefusal(
+    c: Context,
+    params: Params,
+    credential: string,
+  ): Promise<Response | undefined> {
+    if (!isConfidential(credential)) return undefined
+    const clientId = params.get("client_id")
+    const secret = params.get("client_secret")
+    if (confidentialClients && clientId !== undefined && secret !== undefined) {
+      const known = (await clients.load(clientId))?.secretHash
+      if (known !== undefined && await constantTimeEqualsText(await sha256Hex(secret), known)) {
+        return undefined
+      }
+    }
+    return tokenError(c, "invalid_client", "client authentication failed", 401)
   }
 
   app.post(TOKEN_PATH, async (c) => {
@@ -838,6 +909,8 @@ export function createAuthorizationServer(
       if (verifier === undefined || !CODE_VERIFIER.test(verifier)) {
         return tokenError(c, "invalid_request", "a valid code_verifier is required")
       }
+      const refused = await clientRefusal(c, params, code)
+      if (refused !== undefined) return refused
       const record = await store.consumeCode(await sha256Hex(code))
       if (record === undefined) return tokenError(c, "invalid_grant", "unknown code")
       if (record.usedAt !== undefined) {
@@ -854,7 +927,7 @@ export function createAuthorizationServer(
       if (!(await constantTimeEqualsText(await pkceChallenge(verifier), record.codeChallenge))) {
         return tokenError(c, "invalid_grant", "code_verifier does not match")
       }
-      return await issueTokens(c, record, record.scope, true)
+      return await issueTokens(c, record, record.scope, true, code)
     }
 
     if (grantType === "refresh_token") {
@@ -867,6 +940,8 @@ export function createAuthorizationServer(
       if (refreshToken === undefined) {
         return tokenError(c, "invalid_request", "refresh_token is required")
       }
+      const refused = await clientRefusal(c, params, refreshToken)
+      if (refused !== undefined) return refused
       const key = await sha256Hex(refreshToken)
       // A wrong resource or scope is a client mistake, not a theft signal: refuse it before the
       // token is spent, so the next correct request is not taken for reuse.
@@ -880,7 +955,8 @@ export function createAuthorizationServer(
           return tokenError(c, "invalid_scope", "scope exceeds the grant")
         }
       }
-      const record = await store.consumeRefreshToken(key)
+      // A client with a secret keeps its refresh token: the token is useless without the secret.
+      const record = isConfidential(refreshToken) ? current : await store.consumeRefreshToken(key)
       if (record === undefined) return tokenError(c, "invalid_grant", "unknown refresh token")
       if (record.usedAt !== undefined) {
         await store.revokeGrant(record.grantId, clock.now() + revokeTtl)
@@ -897,27 +973,33 @@ export function createAuthorizationServer(
       }
       const scope = scopeFor(record)
       if (scope === undefined) return tokenError(c, "invalid_scope", "scope exceeds the grant")
-      return await issueTokens(c, record, scope, false)
+      return await issueTokens(c, record, scope, false, refreshToken)
     }
 
     return tokenError(c, "unsupported_grant_type", "grant_type is not supported")
   })
 
-  // RFC 7009. The token itself is the credential: whoever holds it could use it, so whoever holds
-  // it may end it. `token_type_hint` is ignored, as section 2.1 allows: both kinds are looked up.
-  // An unknown, expired or already revoked token answers 200 like a live one, so the endpoint
-  // cannot tell a caller whether a token exists.
+  // RFC 7009. A public client's token is itself the credential: whoever holds it could use it, so
+  // whoever holds it may end it. A token of a client with a secret needs that client's secret, and
+  // one of another client's is answered like an unknown one. `token_type_hint` is ignored, as
+  // section 2.1 allows: both kinds are looked up. An unknown, expired or already revoked token
+  // answers 200 like a live one, so the endpoint cannot tell a caller whether a token exists.
   app.post(REVOKE_PATH, async (c) => {
     const params = await clientRequestParams(c)
     if (params instanceof Response) return params
     const token = params.get("token")
     if (token === undefined) return tokenError(c, "invalid_request", "token is required")
+    const refused = await clientRefusal(c, params, token)
+    if (refused !== undefined) return refused
     const key = await sha256Hex(token)
     // Either kind of token ends the whole grant, as a reused refresh token does (RFC 7009 section
     // 2.1 allows it): ending only the token sent would leave the grant's other token working, and
     // a client that revokes the token it holds means to sign out.
     const record = (await store.findRefreshToken(key)) ?? (await store.findAccessToken(key))
-    if (record !== undefined) await store.revokeGrant(record.grantId, clock.now() + revokeTtl)
+    const mayEnd = !isConfidential(token) || record?.clientId === params.get("client_id")
+    if (record !== undefined && mayEnd) {
+      await store.revokeGrant(record.grantId, clock.now() + revokeTtl)
+    }
     c.header("Cache-Control", "no-store")
     c.header("Pragma", "no-cache")
     return c.body(null, 200)

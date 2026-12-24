@@ -18,7 +18,7 @@ import {
   MIN_PASSWORD_ITERATIONS,
   type PasswordHasher,
 } from "../sign-in/password.ts"
-import type { ClientMetadataSource } from "./client-metadata.ts"
+import type { ClientMetadata, ClientMetadataSource } from "./client-metadata.ts"
 import { KvOAuthStore } from "./kv-store.ts"
 import { MemoryOAuthStore } from "./memory-store.ts"
 import { type CodeRecord, type OAuthStore, OAuthStoreContentionError } from "./model.ts"
@@ -410,7 +410,7 @@ describe("createAuthorizationServer", () => {
       expect(params.get("error")).toBe("invalid_request")
     })
 
-    it("without a resource", async () => {
+    it("without a resource when the server has several", async () => {
       const params = await redirectError({ resource: undefined })
       expect(params.get("error")).toBe("invalid_target")
     })
@@ -1106,7 +1106,7 @@ describe("createAuthorizationServer", () => {
       expect((await response.json()).error).toBe("invalid_target")
     })
 
-    it("with client authentication, since only public clients exist", async () => {
+    it("with HTTP client authentication", async () => {
       const t = setup()
       const code = (await t.approve()).searchParams.get("code")!
       const response = await t.token(
@@ -1957,6 +1957,363 @@ describe("an async renderConsent that reads the request", () => {
     ])
     expect(failed.status).toBe(500)
     expect((await t.postConsent({ consent_id: id, decision: "approve" })).status).toBe(302)
+  })
+})
+
+describe("clients with a secret", () => {
+  const DAY = 24 * 60 * 60_000
+  const APP = "app-made-client"
+  const SECRET = "an invented client secret"
+  const APP_REDIRECT = "https://connector.example/oauth/callback"
+  const CREDENTIALS = { client_id: APP, client_secret: SECRET }
+  const REQUEST = { client_id: APP, redirect_uri: APP_REDIRECT }
+
+  /** A server with one client the app made, beside the public clients. */
+  async function setupApp(overrides: Partial<AuthorizationServerOptions> = {}) {
+    const registered = new Map<string, ClientMetadata>([[APP, {
+      clientId: APP,
+      clientName: "Connector",
+      redirectUris: [APP_REDIRECT],
+      secretHash: await sha256Hex(SECRET),
+    }]])
+    const loaded: string[] = []
+    const t = setup({
+      confidentialClients: true,
+      clients: {
+        load(clientId) {
+          loaded.push(clientId)
+          const client = registered.get(clientId)
+          return client === undefined ? clients.load(clientId) : Promise.resolve(client)
+        },
+      },
+      ...overrides,
+    })
+    const code = async () => (await t.approve(REQUEST)).searchParams.get("code")!
+    /** Redeems a code; an empty `client_secret` counts as a missing one. */
+    const redeem = (code: string, extra: Record<string, string> = {}) =>
+      t.redeem(code, { ...REQUEST, client_secret: SECRET, ...extra })
+    const refresh = (refreshToken: string, extra: Record<string, string> = {}) =>
+      t.token({
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+        ...CREDENTIALS,
+        ...extra,
+      })
+    const revoke = (token: string, credentials: Record<string, string> = CREDENTIALS) =>
+      t.app.request(`${ISSUER}/revoke`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token, ...credentials }).toString(),
+      })
+    const signedIn = async () => await (await redeem(await code())).json()
+    return { ...t, registered, loaded, code, redeem, refresh, revoke, signedIn }
+  }
+
+  async function expectInvalidClient(response: Response) {
+    expect(response.status).toBe(401)
+    expect((await response.json()).error).toBe("invalid_client")
+  }
+
+  async function expectInvalidGrant(response: Response) {
+    expect(response.status).toBe(400)
+    expect((await response.json()).error).toBe("invalid_grant")
+  }
+
+  it("redeems a code and refreshes twice with the same refresh token", async () => {
+    const t = await setupApp()
+    const tokens = await t.signedIn()
+    expect((await t.callMcp(tokens.access_token)).status).toBe(200)
+    for (let use = 0; use < 2; use++) {
+      const refreshed = await t.refresh(tokens.refresh_token)
+      expect(refreshed.status).toBe(200)
+      const next = await refreshed.json()
+      expect(next.refresh_token).toBe(tokens.refresh_token)
+      expect(next.access_token).not.toBe(tokens.access_token)
+      expect((await t.callMcp(next.access_token)).status).toBe(200)
+    }
+  })
+
+  it("lists client_secret_post in the metadata only when they are turned on", async () => {
+    const on = (await setupApp()).server.metadata
+    expect(on.token_endpoint_auth_methods_supported).toEqual(["none", "client_secret_post"])
+    expect(on.revocation_endpoint_auth_methods_supported).toEqual(["none", "client_secret_post"])
+  })
+
+  it("are refused at /authorize when they are not turned on", async () => {
+    const t = await setupApp({ confidentialClients: undefined })
+    const response = await t.getAuthorize(await t.authorizeParams(REQUEST))
+    expect(response.status).toBe(400)
+    expect(response.headers.get("location")).toBeNull()
+  })
+
+  it("are refused at /token and /revoke once they are turned off again", async () => {
+    const t = await setupApp()
+    const tokens = await t.signedIn()
+    const off = await setupApp({ store: t.store, confidentialClients: false })
+    await expectInvalidClient(await off.refresh(tokens.refresh_token))
+    await expectInvalidClient(await off.revoke(tokens.refresh_token))
+  })
+
+  describe("consent page", () => {
+    it("names the redirect host as who is asking, since the id proves no host", async () => {
+      for (const id of [APP, "https://claude.ai/spoofed"]) {
+        const t = await setupApp()
+        t.registered.set(id, { ...t.registered.get(APP)!, clientId: id })
+        const page = await t.getAuthorize(await t.authorizeParams({ ...REQUEST, client_id: id }))
+        expect(page.status).toBe(200)
+        expect(await page.text()).toContain("<h1>Allow connector.example to use")
+      }
+    })
+  })
+
+  describe("redirect URIs", () => {
+    it("must match one of the client's own exactly", async () => {
+      const t = await setupApp()
+      for (const uri of [`${APP_REDIRECT}/x`, `${APP_REDIRECT}?x=1`, CLAUDE_REDIRECT_URI]) {
+        const query = await t.authorizeParams({ ...REQUEST, redirect_uri: uri })
+        const response = await t.getAuthorize(query)
+        expect(response.status).toBe(400)
+        expect(response.headers.get("location")).toBeNull()
+      }
+    })
+
+    it("on loopback match on any port", async () => {
+      const t = await setupApp()
+      const client = t.registered.get(APP)!
+      t.registered.set(APP, { ...client, redirectUris: ["http://127.0.0.1/cb"] })
+      const callback = await t.approve({ ...REQUEST, redirect_uri: "http://127.0.0.1:4000/cb" })
+      expect(callback.host).toBe("127.0.0.1:4000")
+    })
+
+    it("are refused when the record holds one that is neither https nor loopback", async () => {
+      const t = await setupApp()
+      const bad = ["http://connector.example/cb", "javascript:alert(1)", "myapp://cb", "not a url"]
+      t.registered.set(APP, { ...t.registered.get(APP)!, redirectUris: bad })
+      for (const uri of bad) {
+        const query = await t.authorizeParams({ ...REQUEST, redirect_uri: uri })
+        const response = await t.getAuthorize(query)
+        expect(response.status).toBe(400)
+        expect(response.headers.get("location")).toBeNull()
+      }
+    })
+
+    it("still need the server's list for a public client", async () => {
+      const t = await setupApp()
+      const query = await t.authorizeParams({ redirect_uri: "https://evil.example/cb" })
+      expect((await t.getAuthorize(query)).status).toBe(400)
+    })
+  })
+
+  describe("wrong or missing secret", () => {
+    // The digest itself is tried too: a leaked database must not work as the secret.
+    const wrong = async () => ["", "wrong", await sha256Hex(SECRET)]
+
+    it("is refused at /token without spending the code", async () => {
+      const t = await setupApp()
+      const code = await t.code()
+      for (const client_secret of await wrong()) {
+        await expectInvalidClient(await t.redeem(code, { client_secret }))
+      }
+      expect((await t.redeem(code)).status).toBe(200)
+    })
+
+    it("is refused on a used code without revoking the grant", async () => {
+      const t = await setupApp()
+      const code = await t.code()
+      const tokens = await (await t.redeem(code)).json()
+      await expectInvalidClient(await t.redeem(code, { client_secret: "" }))
+      expect((await t.callMcp(tokens.access_token)).status).toBe(200)
+    })
+
+    it("is refused on a refresh, which then still works", async () => {
+      const t = await setupApp()
+      const tokens = await t.signedIn()
+      for (const client_secret of await wrong()) {
+        await expectInvalidClient(await t.refresh(tokens.refresh_token, { client_secret }))
+      }
+      expect((await t.refresh(tokens.refresh_token)).status).toBe(200)
+    })
+
+    it("is refused at /revoke for either token, without revoking", async () => {
+      const t = await setupApp()
+      const tokens = await t.signedIn()
+      for (const token of [tokens.refresh_token, tokens.access_token]) {
+        await expectInvalidClient(await t.revoke(token, {}))
+        for (const client_secret of await wrong()) {
+          await expectInvalidClient(await t.revoke(token, { client_id: APP, client_secret }))
+        }
+      }
+      expect((await t.callMcp(tokens.access_token)).status).toBe(200)
+      expect((await t.refresh(tokens.refresh_token)).status).toBe(200)
+    })
+  })
+
+  describe("cannot be passed off as public", () => {
+    it("by naming a public client, for a code, a refresh token or a revocation", async () => {
+      const t = await setupApp()
+      const code = await t.code()
+      const asPublic = { client_id: CLAUDE, client_secret: "" }
+      await expectInvalidClient(await t.redeem(code, asPublic))
+      const tokens = await (await t.redeem(code)).json()
+      await expectInvalidClient(await t.refresh(tokens.refresh_token, asPublic))
+      await expectInvalidClient(await t.revoke(tokens.refresh_token, asPublic))
+      expect((await t.refresh(tokens.refresh_token)).status).toBe(200)
+    })
+
+    it("by the source no longer holding a secret for the client", async () => {
+      const t = await setupApp()
+      const tokens = await t.signedIn()
+      t.registered.set(APP, { ...t.registered.get(APP)!, secretHash: undefined })
+      await expectInvalidClient(await t.refresh(tokens.refresh_token))
+      await expectInvalidClient(await t.refresh(tokens.refresh_token, { client_secret: "" }))
+    })
+
+    it("by altering the token, which then is an unknown one", async () => {
+      const t = await setupApp()
+      const tokens = await t.signedIn()
+      const altered = tokens.refresh_token.split(".").at(-1)!
+      expect(altered).not.toBe(tokens.refresh_token)
+      await expectInvalidGrant(await t.refresh(altered, { client_secret: "" }))
+    })
+  })
+
+  it("cannot use or revoke another such client's tokens", async () => {
+    const t = await setupApp()
+    const other = { client_id: "other-client", client_secret: "another invented secret" }
+    t.registered.set(other.client_id, {
+      clientId: other.client_id,
+      clientName: "Other",
+      redirectUris: [APP_REDIRECT],
+      secretHash: await sha256Hex(other.client_secret),
+    })
+    const tokens = await t.signedIn()
+    await expectInvalidGrant(await t.refresh(tokens.refresh_token, other))
+    expect((await t.revoke(tokens.refresh_token, other)).status).toBe(200)
+    expect((await t.refresh(tokens.refresh_token)).status).toBe(200)
+    await expectInvalidGrant(await t.redeem(await t.code(), other))
+  })
+
+  it("cannot refresh once the app has deleted them", async () => {
+    const t = await setupApp()
+    const tokens = await t.signedIn()
+    t.registered.delete(APP)
+    await expectInvalidClient(await t.refresh(tokens.refresh_token))
+  })
+
+  it("are refused over HTTP Basic", async () => {
+    const t = await setupApp()
+    const tokens = await t.signedIn()
+    const response = await t.token(
+      { grant_type: "refresh_token", refresh_token: tokens.refresh_token },
+      { authorization: `Basic ${btoa(`${APP}:${SECRET}`)}` },
+    )
+    await expectInvalidClient(response)
+  })
+
+  describe("grant", () => {
+    it("lasts to its end from the start, with one refresh token", async () => {
+      const t = await setupApp({ grantTtlMs: 60 * DAY })
+      const tokens = await t.signedIn()
+      t.advance(60 * DAY - 1)
+      expect((await t.refresh(tokens.refresh_token)).status).toBe(200)
+      t.advance(1)
+      await expectInvalidGrant(await t.refresh(tokens.refresh_token))
+    })
+
+    it("ends when it is revoked, by the client or by the app", async () => {
+      const t = await setupApp()
+      const byClient = await t.signedIn()
+      expect((await t.revoke(byClient.refresh_token)).status).toBe(200)
+      await expectInvalidGrant(await t.refresh(byClient.refresh_token))
+      expect((await t.callMcp(byClient.access_token)).status).toBe(401)
+      const byApp = await t.signedIn()
+      const [grant] = await t.store.listGrants()
+      await t.store.revokeGrant(grant.grantId, grant.expiresAt)
+      await expectInvalidGrant(await t.refresh(byApp.refresh_token))
+    })
+
+    it("ends when its code is replayed", async () => {
+      const t = await setupApp()
+      const code = await t.code()
+      const tokens = await (await t.redeem(code)).json()
+      await expectInvalidGrant(await t.redeem(code))
+      await expectInvalidGrant(await t.refresh(tokens.refresh_token))
+      expect((await t.callMcp(tokens.access_token)).status).toBe(401)
+    })
+
+    it("is revoked until its end at least, as its refresh token lasts that long", async () => {
+      const t = await setupApp()
+      const tokens = await t.signedIn()
+      const revoked: number[] = []
+      const revokeGrant = t.store.revokeGrant.bind(t.store)
+      t.store.revokeGrant = (grantId, until) => {
+        revoked.push(until)
+        return revokeGrant(grantId, until)
+      }
+      const [grant] = await t.store.listGrants()
+      await t.revoke(tokens.refresh_token)
+      expect(revoked).toHaveLength(1)
+      expect(revoked[0]).toBeGreaterThanOrEqual(grant.expiresAt)
+    })
+
+    it("gives no token to a refresh that a revocation overtakes", async () => {
+      const t = await setupApp()
+      const tokens = await t.signedIn()
+      const [grant] = await t.store.listGrants()
+      const find = t.store.findRefreshToken.bind(t.store)
+      t.store.findRefreshToken = async (key) => {
+        const record = await find(key)
+        await t.store.revokeGrant(grant.grantId, grant.expiresAt)
+        return record
+      }
+      await expectInvalidGrant(await t.refresh(tokens.refresh_token))
+    })
+
+    it("survives parallel refreshes", async () => {
+      const t = await setupApp()
+      const tokens = await t.signedIn()
+      const responses = await Promise.all([1, 2, 3].map(() => t.refresh(tokens.refresh_token)))
+      for (const response of responses) {
+        expect(response.status).toBe(200)
+        expect((await t.callMcp((await response.json()).access_token)).status).toBe(200)
+      }
+    })
+
+    it("keeps its full scope after a refresh that asked for less", async () => {
+      const t = await setupApp({ scopes: ["tasks", "notes"] })
+      const code = (await t.approve({ ...REQUEST, scope: "tasks notes" })).searchParams.get("code")!
+      const tokens = await (await t.redeem(code)).json()
+      const narrow = await (await t.refresh(tokens.refresh_token, { scope: "tasks" })).json()
+      expect(narrow.scope).toBe("tasks")
+      const full = await (await t.refresh(tokens.refresh_token)).json()
+      expect(full.scope).toBe("tasks notes")
+    })
+  })
+
+  it("leave public clients rotating, ignoring a secret, with no lookup at /token", async () => {
+    const t = await setupApp()
+    const callback = await t.approve()
+    t.loaded.length = 0
+    const secret = { client_id: CLAUDE, client_secret: SECRET }
+    const code = callback.searchParams.get("code")!
+    const first = await (await t.redeem(code, {
+      ...secret,
+      redirect_uri: CLAUDE_REDIRECT_URI,
+    })).json()
+    const second = await (await t.refresh(first.refresh_token, secret)).json()
+    expect(second.refresh_token).not.toBe(first.refresh_token)
+    await expectInvalidGrant(await t.refresh(first.refresh_token, secret))
+    await expectInvalidGrant(await t.refresh(second.refresh_token, secret))
+    expect(t.loaded).toEqual([])
+  })
+})
+
+describe("an authorization request without a resource", () => {
+  it("gets the server's only one, for a public client too", async () => {
+    const t = setup({ resources: [RESOURCE] })
+    const callback = await t.approve({ resource: undefined })
+    const issued = await t.redeem(callback.searchParams.get("code")!)
+    expect((await t.callMcp((await issued.json()).access_token)).status).toBe(200)
   })
 })
 
