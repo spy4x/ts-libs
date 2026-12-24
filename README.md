@@ -101,7 +101,7 @@ more than one product, extracted from my own apps, with their bugs fixed on the 
   ones (arktype, Hono, Postgres) are pinned to exact versions.
 - **Tested against the real thing.** Unit tests use fakes; an integration tier runs against a real
   Postgres, S3-compatible stores, mail servers, Redis and CalDAV servers, and fails instead of skipping. CI runs it
-  on Postgres 18 and 17; the local containers run 18.
+  on Postgres 19 and 18; the local containers run 19.
 
 **Use it if** you build on Deno or ship a browser bundle and want small, typed primitives without a
 framework. **Skip it if** you need tested Node.js support or UI components (those live in
