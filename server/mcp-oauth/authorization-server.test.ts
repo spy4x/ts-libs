@@ -2197,6 +2197,9 @@ describe("clients with a secret", () => {
     const on = (await setupApp()).server.metadata
     expect(on.token_endpoint_auth_methods_supported).toEqual(["none", "client_secret_post"])
     expect(on.revocation_endpoint_auth_methods_supported).toEqual(["none", "client_secret_post"])
+    const off = (await setupApp({ confidentialClients: undefined })).server.metadata
+    expect(off.token_endpoint_auth_methods_supported).toEqual(["none"])
+    expect(off.revocation_endpoint_auth_methods_supported).toEqual(["none"])
   })
 
   it("are refused at /authorize when they are not turned on", async () => {
@@ -2317,13 +2320,15 @@ describe("clients with a secret", () => {
   describe("cannot be passed off as public", () => {
     it("by naming a public client, for a code, a refresh token or a revocation", async () => {
       const t = await setupApp()
-      const code = await t.code()
-      const asPublic = { client_id: CLAUDE, client_secret: "" }
-      await expectInvalidClient(await t.redeem(code, asPublic))
-      const tokens = await (await t.redeem(code)).json()
-      await expectInvalidClient(await t.refresh(tokens.refresh_token, asPublic))
-      await expectInvalidClient(await t.revoke(tokens.refresh_token, asPublic))
-      expect((await t.refresh(tokens.refresh_token)).status).toBe(200)
+      for (const client_secret of ["", "anything"]) {
+        const asPublic = { client_id: CLAUDE, client_secret }
+        const code = await t.code()
+        await expectInvalidClient(await t.redeem(code, asPublic))
+        const tokens = await (await t.redeem(code)).json()
+        await expectInvalidClient(await t.refresh(tokens.refresh_token, asPublic))
+        await expectInvalidClient(await t.revoke(tokens.refresh_token, asPublic))
+        expect((await t.refresh(tokens.refresh_token)).status).toBe(200)
+      }
     })
 
     it("by the source no longer holding a secret for the client", async () => {
