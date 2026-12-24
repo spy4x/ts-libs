@@ -9,9 +9,9 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 ### Upgrade
 
 - `@spy4x/server/mcp-oauth` accepts clients with a secret: return them from your
-  `ClientMetadataSource` with `secretHash` and set `confidentialClients: true`. Without the
-  option such clients are refused. Stores need no migration. With it, a `clientId` need not be a URL, so
-  code that calls `new URL(grant.clientId)` must stop.
+  `ClientMetadataSource` with `secretHash` and set `confidentialClients: true`. Without the option
+  such clients are refused. Stores need no migration. With the option on, a `clientId` need not be
+  a URL, so code that calls `new URL(grant.clientId)` must stop.
 - A server with one resource now uses it when an authorization request has no `resource`, where it
   answered `invalid_target` before.
 - A revoked grant's marker now stays in the store for `grantTtlMs` (90 days by default) when that is
