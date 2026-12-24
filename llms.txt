@@ -1,9 +1,9 @@
-# ts-libs 1.156.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.157.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.156.0 after the package>, e.g. jsr:@spy4x/net@1.156.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.157.0 after the package>, e.g. jsr:@spy4x/net@1.157.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -2146,8 +2146,10 @@ ApprovalCode	interface	@spy4x/server/mcp-oauth	A code createApprovalCode made.
 ApprovalCodeRecord	interface	@spy4x/server/mcp-oauth	A one-time approval code the owner made from a shell with `createApprovalCode`.
 AuthorizationServer	interface	@spy4x/server/mcp-oauth	What createAuthorizationServer returns.
 AuthorizationServerMetadata	interface	@spy4x/server/mcp-oauth	The authorization server metadata document (RFC 8414).
+AuthorizeError	interface	@spy4x/server/mcp-oauth	What AuthorizationServerOptions.renderError draws.
+AuthorizeErrorCode	type	@spy4x/server/mcp-oauth	Why `/authorize` shows an error page.
 CLAUDE_REDIRECT_URI	constant	@spy4x/server/mcp-oauth	The callback of the hosted Claude apps (claude.ai, Desktop, mobile, Cowork).
-ClientMetadata	interface	@spy4x/server/mcp-oauth	What the server keeps from a client's metadata document.
+ClientMetadata	interface	@spy4x/server/mcp-oauth	What the server knows of a client: from its metadata document, or from the app's own record.
 ClientMetadataSource	interface	@spy4x/server/mcp-oauth	Resolves a `client_id` to its metadata.
 CodeRecord	interface	@spy4x/server/mcp-oauth	An issued authorization code.
 ConsentDetails	interface	@spy4x/server/mcp-oauth	What the consent page shows and submits.
@@ -2175,7 +2177,7 @@ canonicalResource	function	@spy4x/server/mcp-oauth	The canonical form of a resou
 createAccessTokenVerifier	function	@spy4x/server/mcp-oauth	Build an AccessTokenVerifier over the authorization server's store.
 createApprovalCode	function	@spy4x/server/mcp-oauth	Make a one-time approval code for an authorization server that asks for the owner password.
 createAuthorizationServer	function	@spy4x/server/mcp-oauth	Build the authorization server.
-createClientMetadataFetcher	function	@spy4x/server/mcp-oauth	Build a ClientMetadataSource that fetches each document over HTTPS through the SSRF guard, follows no redirect, reads at most `maxBytes`, and accepts the document only when it is valid JSON whose `client_id` equals its URL, lists at least one redirect URI, and declares no token endpoint authentication other than `none` (this server has public clients only).
+createClientMetadataFetcher	function	@spy4x/server/mcp-oauth	Build a ClientMetadataSource that fetches each document over HTTPS through the SSRF guard, follows no redirect, reads at most `maxBytes`, and accepts the document only when it is valid JSON whose `client_id` equals its URL, lists at least one redirect URI, and declares no token endpoint authentication other than `none` (a client with a secret comes from the app's own source, never from a document).
 createResourceServer	function	@spy4x/server/mcp-oauth	Build the metadata document and the guard for one MCP server.
 defaultConsentPage	function	@spy4x/server/mcp-oauth	The built-in consent page: what asks, where the code goes, and two buttons.
 isClientIdUrl	function	@spy4x/server/mcp-oauth	Is this a well-formed `client_id` URL?
