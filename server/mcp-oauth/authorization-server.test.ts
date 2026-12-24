@@ -2088,6 +2088,21 @@ describe("renderError", () => {
   }
 })
 
+describe("ownOriginAssets", () => {
+  it("lets both pages load only fonts and images from the server's own origin", async () => {
+    const t = setup({ ownOriginAssets: true, renderError: (error) => error.message })
+    const consent = await t.getAuthorize(await t.authorizeParams())
+    const error = await t.getAuthorize(await t.authorizeParams({ client_id: "unknown" }))
+    expect([consent.status, error.status]).toEqual([200, 400])
+    for (const page of [consent, error]) {
+      expect(page.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; " +
+          "base-uri 'none'; font-src 'self'; img-src 'self'",
+      )
+    }
+  })
+})
+
 describe("clients with a secret", () => {
   const DAY = 24 * 60 * 60_000
   const APP = "app-made-client"

@@ -118,6 +118,7 @@
  *   reach the issuer's host, be same-origin, pass `confirmOwner` again and, with `ownerPassword`
  *   set, carry the owner password. `renderConsent` replaces the built-in page. `renderError`
  *   replaces the plain text shown when a request cannot go on, and gets a stable `code` for it.
+ *   Both pages load nothing, or with `ownOriginAssets` fonts and images from the server's origin.
  * - **Codes.** Single-use, 60 seconds, bound to the client, redirect URI, PKCE challenge and
  *   resource. A replayed code is refused and revokes every token the first exchange issued.
  * - **Tokens.** Opaque 256-bit random strings; the store keeps only their SHA-256 digest. Access

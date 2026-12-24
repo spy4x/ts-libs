@@ -15,7 +15,7 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 - A server with one resource now uses it when an authorization request has no `resource`, where it
   answered `invalid_target` before.
 - To draw the error pages of `/authorize` yourself, pass `renderError`. Without it they stay plain
-  text.
+  text. For your own font or logo on these pages and the consent page, set `ownOriginAssets: true`.
 
 ## 1.154.0
 

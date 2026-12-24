@@ -278,6 +278,12 @@ export interface AuthorizationServerOptions {
    * pages, so do not assume the owner is signed in, and escape whatever you take from the request.
    */
   renderError?: (error: AuthorizeError, c: Context) => string | Promise<string>
+  /**
+   * Let the pages `renderConsent` and `renderError` draw load fonts and images from the server's
+   * own origin (`font-src 'self'; img-src 'self'`). Scripts, stylesheet files and other origins
+   * stay blocked. Defaults to `false`: the pages load nothing.
+   */
+  ownOriginAssets?: boolean
   /** Access token lifetime in milliseconds. Defaults to 15 minutes. */
   accessTokenTtlMs?: number
   /**
@@ -549,7 +555,8 @@ export function createAuthorizationServer(
     c.header("X-Frame-Options", "DENY")
     c.header(
       "Content-Security-Policy",
-      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" +
+        (options.ownOriginAssets ? "; font-src 'self'; img-src 'self'" : ""),
     )
   }
 
