@@ -73,7 +73,9 @@
  * Claude's documents are `https://claude.ai/oauth/mcp-oauth-client-metadata` (claude.ai and the
  * Claude apps) and `https://claude.ai/oauth/claude-code-client-metadata` (Claude Code), so that one
  * host covers all of them. The default stays open because narrowing it would break every app that
- * serves another client today.
+ * serves another client today. A `confirmOwner` that refuses the caller stops the fetch at
+ * `/authorize`. With `confidentialClients` on, an anonymous call to `/token` or `/revoke` can cause
+ * the same fetch, and `confirmOwner` does not run there: set `trustedHosts` and rate-limit both.
  *
  * **The metadata cache is capped.** A fetched document is reused for `cacheMs` (10 minutes). The cache
  * keeps at most `maxEntries` documents (default 1 000, about 5 MB): storing one first drops expired
@@ -182,12 +184,14 @@
  *   (`client_secret_post`). HTTP Basic is refused. A missing or wrong secret answers
  *   `401 invalid_client` and spends and revokes nothing. Make the secret with `randomBase64Url()`:
  *   a fast digest does not protect one a person chose. Changing `secretHash` stops the old secret
- *   at once and keeps the client's grants.
+ *   at once and keeps the client's grants. Grants made before a client had a secret keep working
+ *   without one until the app revokes them.
  * - **Which credentials need it.** Every code and token issued to such a client starts with `cs.`,
  *   so a request that names another client, or a client that no longer has a secret, is still
  *   refused. For a public client's code or token a `client_secret` is ignored.
  * - **Redirects.** Only the client's own `redirectUris` count, not the server's list. Each must be
- *   `https:`, or `http:` on a loopback host, and match exactly.
+ *   `https:`, or `http:` on a loopback host, and match exactly, except that a loopback address
+ *   matches on any port.
  * - **Consent.** The id proves no host, so the page names the redirect URI's host as who asks.
  * - **Refresh tokens** do not rotate: every refresh returns the same one, and it works until the
  *   grant ends. Revoking the grant ends it at once.
@@ -469,7 +473,8 @@
  *   attack surface.
  * - No HTTP Basic client authentication, no `client_credentials` grant, no OpenID Connect.
  * - No rate limiting beyond the cap on wrong owner passwords: mount
- *   `@spy4x/platform/rate-limit/hono` in front of `/authorize` and `/token`.
+ *   `@spy4x/platform/rate-limit/hono` in front of `/authorize`, `/token` and
+ *   `/revoke`.
  * - No issuer with a path: the issuer is a bare origin, and the endpoints sit at its root.
  *
  * @module
