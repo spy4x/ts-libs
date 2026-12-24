@@ -1735,6 +1735,23 @@ describe("createAuthorizationServer", () => {
         .toThrow(TypeError)
     })
 
+    it("approves on a plain-http issuer and resource under .localhost", async () => {
+      const issuer = "http://app.localhost:8080"
+      const resource = `${issuer}/mcp`
+      const t = setup({ issuer, resources: [resource] })
+      const query = await t.authorizeParams({ resource })
+      const headers = { "remote-user": "owner", origin: issuer, "sec-fetch-site": "same-origin" }
+      const page = await t.app.request(`${issuer}/authorize?${query}`, { headers })
+      const approved = await t.app.request(`${issuer}/authorize`, {
+        method: "POST",
+        headers,
+        body: new URLSearchParams({ consent_id: await t.consentId(page), decision: "approve" }),
+      })
+      const callback = new URL(approved.headers.get("location")!)
+      expect(callback.searchParams.get("iss")).toBe(issuer)
+      expect(callback.searchParams.get("code")).not.toBeNull()
+    })
+
     it("refuses a plain-http redirect URI off loopback", () => {
       expect(() =>
         createAuthorizationServer({
@@ -2230,7 +2247,13 @@ describe("clients with a secret", () => {
 
     it("are refused when the record holds one that is neither https nor loopback", async () => {
       const t = await setupApp()
-      const bad = ["http://connector.example/cb", "javascript:alert(1)", "myapp://cb", "not a url"]
+      const bad = [
+        "http://connector.example/cb",
+        "http://app.localhost/cb",
+        "javascript:alert(1)",
+        "myapp://cb",
+        "not a url",
+      ]
       t.registered.set(APP, { ...t.registered.get(APP)!, redirectUris: bad })
       for (const uri of bad) {
         const query = await t.authorizeParams({ ...REQUEST, redirect_uri: uri })

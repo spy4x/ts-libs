@@ -235,4 +235,12 @@ describe("canonicalResource", () => {
     expect(canonicalResource("https://u@mcp.example.com/mcp")).toBeUndefined()
     expect(canonicalResource("http://localhost:3000/mcp")).toBe("http://localhost:3000/mcp")
   })
+
+  it("accepts http on a name under .localhost, and on no name that only looks like one", () => {
+    expect(canonicalResource("http://App.localhost:8080/mcp")).toBe("http://app.localhost:8080/mcp")
+    for (const host of ["localhost.evil.example", "app.localhost.evil.example", "evillocalhost"]) {
+      expect(canonicalResource(`http://${host}/mcp`)).toBeUndefined()
+    }
+    expect(canonicalResource("ftp://app.localhost/mcp")).toBeUndefined()
+  })
 })

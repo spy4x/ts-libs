@@ -16,6 +16,8 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
   answered `invalid_target` before.
 - To draw the error pages of `/authorize` yourself, pass `renderError`. Without it they stay plain
   text. For your own font or logo on these pages and the consent page, set `ownOriginAssets: true`.
+- The issuer and a resource may now be plain `http:` on a name under `.localhost`, for local
+  tests. Redirect URIs may not.
 
 ## 1.154.0
 
