@@ -26,6 +26,11 @@ when:
   - event: tag
     ref: refs/tags/v*
 
+# Route `now/<slug>` pull requests to the reserved `!lane=now/` CI lanes; other PRs match
+# general `lane=*` agents, and push/tag events leave CI_COMMIT_SOURCE_BRANCH empty.
+labels:
+  lane: "${CI_COMMIT_SOURCE_BRANCH:0:4}"
+
 # The integration tier's dependencies (#74). Same eight services as
 # `infra/compose.integration.yml`, same exact version pins; only the addresses
 # differ, because Woodpecker publishes a service under its own name as hostname on
