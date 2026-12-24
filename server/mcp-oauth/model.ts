@@ -2,14 +2,15 @@
  * Records and the storage port of the OAuth authorization server.
  *
  * Every secret the server hands out (pending consent id, authorization code, access token, refresh
- * token) is a 256-bit random string. Only its SHA-256 hex digest is ever passed to the store, so a
- * leaked database does not leak a usable credential.
+ * token) is a 256-bit random string, after a fixed mark when it belongs to a client with a secret.
+ * Only its SHA-256 hex digest is ever passed to the store, so a leaked database does not leak a
+ * usable credential.
  * @module
  */
 
 /** An authorization request that passed every check and waits for the owner's click. */
 export interface PendingAuthorization {
-  /** The `client_id`, an HTTPS URL to the client's metadata document. */
+  /** The `client_id`: its metadata document's HTTPS URL, or any text for a client with a secret. */
   clientId: string
   /** The client's display name from its metadata document. Self-asserted: never trust it. */
   clientName: string
@@ -70,7 +71,7 @@ export interface AccessTokenRecord {
   expiresAt: number
 }
 
-/** An issued refresh token. Rotated on every use. */
+/** An issued refresh token. Rotated on every use, unless the client has a secret. */
 export interface RefreshTokenRecord {
   /** The grant the token was minted from. */
   grantId: string
@@ -100,7 +101,10 @@ export interface RefreshTokenRecord {
 export interface GrantRecord {
   /** Pass it to {@link OAuthStore.revokeGrant} to sign this client out. */
   grantId: string
-  /** The client's `client_id` URL. Its host is who the owner approved. */
+  /**
+   * The client's `client_id`. When it is a metadata document's URL, its host is who the owner
+   * approved; a client with a secret may have any text here.
+   */
   clientId: string
   /** The canonical resource the grant's tokens work for. */
   resource: string

@@ -73,7 +73,9 @@
  * Claude's documents are `https://claude.ai/oauth/mcp-oauth-client-metadata` (claude.ai and the
  * Claude apps) and `https://claude.ai/oauth/claude-code-client-metadata` (Claude Code), so that one
  * host covers all of them. The default stays open because narrowing it would break every app that
- * serves another client today.
+ * serves another client today. A `confirmOwner` that refuses the caller stops the fetch at
+ * `/authorize`. With `confidentialClients` on, an anonymous call to `/token` or `/revoke` can cause
+ * the same fetch, and `confirmOwner` does not run there: set `trustedHosts` and rate-limit both.
  *
  * **The metadata cache is capped.** A fetched document is reused for `cacheMs` (10 minutes). The cache
  * keeps at most `maxEntries` documents (default 1 000, about 5 MB): storing one first drops expired
@@ -98,15 +100,16 @@
  *   fetch including the body, cached 10 minutes) and accepts it only when it is served as JSON, its
  *   `client_id` equals the URL, and it asks for no client secret. The self-asserted `client_name` is
  *   shown without control or format characters and cut to 100 characters. `trustedHosts` narrows
- *   which hosts may serve one.
+ *   which hosts may serve one. A client that needs a secret comes from the app instead; see
+ *   "Clients with a secret" below.
  * - **Run with `--deny-net`.** The SSRF guard checks the address a host resolves to, but `fetch`
  *   resolves it again, so a DNS-rebinding host can pass the check and then point at a private
  *   address. Deno's `--deny-net` is checked at connect time and closes that gap: start the server
  *   with the flag `denyNetFlag()` from `@spy4x/net/url-policy` returns. It denies loopback and the
  *   private ranges, so the process cannot reach a database or service on those addresses either;
  *   see `@spy4x/net/url-policy` for what it covers and what it cannot.
- * - **Redirects.** The redirect URI must be on the server's allowlist and in the client's own
- *   document. The default allowlist is `https://claude.ai/api/mcp/auth_callback` plus
+ * - **Redirects.** A public client's redirect URI must be on the server's allowlist and in the
+ *   client's own document. The default allowlist is `https://claude.ai/api/mcp/auth_callback` plus
  *   `http://localhost/callback` and `http://127.0.0.1/callback`, which match on any port for Claude
  *   Code. Until the redirect URI has passed, a refusal is a `400` page, never a redirect.
  * - **Consent.** `GET /authorize` answers `403` unless the request's host is the issuer's, then
@@ -115,7 +118,9 @@
  *   started, with an extra warning when the code goes to a loopback address. The page cannot be
  *   framed. Approving posts a single-use, 10-minute consent id back to `/authorize`; that post must
  *   reach the issuer's host, be same-origin, pass `confirmOwner` again and, with `ownerPassword`
- *   set, carry the owner password. `renderConsent` replaces the built-in page.
+ *   set, carry the owner password. `renderConsent` replaces the built-in page. `renderError`
+ *   replaces the plain text shown when a request cannot go on, and gets a stable `code` for it.
+ *   Both pages load nothing, or with `ownOriginAssets` fonts and images from the server's origin.
  * - **Codes.** Single-use, 60 seconds, bound to the client, redirect URI, PKCE challenge and
  *   resource. A replayed code is refused and revokes every token the first exchange issued.
  * - **Tokens.** Opaque 256-bit random strings; the store keeps only their SHA-256 digest. Access
@@ -127,16 +132,72 @@
  *   races the first redemption leaves no working token. A refresh that names another resource or a
  *   wider scope is refused without spending the token; one from another client spends it. The PKCE
  *   verifier is compared in constant time. `offline_access` is accepted but not advertised, since
- *   refresh tokens are always issued.
+ *   refresh tokens are always issued. An authorization request without `resource` gets the server's
+ *   resource when it has only one, and `invalid_target` when it has several.
  * - **Revocation.** `POST /revoke` (RFC 7009) lets a client sign itself out. It takes `token` and
  *   an optional `token_type_hint`, which is ignored: both kinds are looked up. Either kind revokes
  *   its whole grant, as a reused refresh token does, so the client is signed out. The answer is
  *   `200` with an empty body whether the token was live, unknown, expired or already revoked, so the
- *   endpoint cannot be used to find out which tokens exist. Like `/token`, it takes public clients
- *   only: client authentication answers `401 invalid_client`. The metadata advertises it as
+ *   endpoint cannot be used to find out which tokens exist. Like `/token`, it answers
+ *   `401 invalid_client` to an `Authorization` header. The metadata advertises it as
  *   `revocation_endpoint`.
  * - **Errors.** RFC 6749 codes: `invalid_grant` for every bad code or refresh token, `invalid_target`
- *   for a foreign resource, `invalid_client` for any client authentication.
+ *   for a foreign resource, `invalid_client` for an `Authorization` header and for a missing or
+ *   wrong client secret.
+ *
+ * ## Clients with a secret
+ *
+ * Some connectors, such as Google Gemini, ask the person for a client ID and a client secret
+ * instead of publishing a metadata document. The app makes such a client itself, stores it, and
+ * returns it from its own `ClientMetadataSource` with the secret's digest as `secretHash`. Turn
+ * them on with `confidentialClients: true`; without it, a client with a `secretHash` is refused.
+ *
+ * ```ts
+ * import { randomBase64Url, sha256Hex } from "@spy4x/platform/tokens"
+ *
+ * declare const issuer: string, resource: string, store: OAuthStore // as in the first example
+ * // The app's own: the clients a person made on its settings page.
+ * declare function saveClient(client: ClientMetadata): Promise<void>
+ * declare function findClient(clientId: string): Promise<ClientMetadata | undefined>
+ *
+ * // Show the secret once, and store only its digest.
+ * const secret = randomBase64Url()
+ * await saveClient({
+ *   clientId: "my-connector",
+ *   clientName: "My connector",
+ *   redirectUris: ["https://connector.example.com/oauth/callback"],
+ *   secretHash: await sha256Hex(secret),
+ * })
+ *
+ * const documents = createClientMetadataFetcher({ trustedHosts: ["claude.ai"] })
+ * const as = createAuthorizationServer({
+ *   issuer,
+ *   resources: [resource],
+ *   store,
+ *   confirmOwner: (c) => c.req.header("remote-user") === "owner",
+ *   confidentialClients: true,
+ *   clients: { load: async (id) => (await findClient(id)) ?? (await documents.load(id)) },
+ * })
+ * ```
+ *
+ * - **The secret** goes in the body of `/token` and `/revoke`, beside `client_id`
+ *   (`client_secret_post`). HTTP Basic is refused. A missing or wrong secret answers
+ *   `401 invalid_client` and spends and revokes nothing. Make the secret with `randomBase64Url()`:
+ *   a fast digest does not protect one a person chose. Changing `secretHash` stops the old secret
+ *   at once and keeps the client's grants. Grants made before a client had a secret keep working
+ *   without one until the app revokes them.
+ * - **Which credentials need it.** Every code and token issued to such a client starts with `cs.`,
+ *   so a request that names another client, or a client that no longer has a secret, is still
+ *   refused. For a public client's code or token a `client_secret` is ignored.
+ * - **Redirects.** Only the client's own `redirectUris` count, not the server's list. Each must be
+ *   `https:`, or `http:` on a loopback host, and match exactly, except that a loopback address
+ *   matches on any port.
+ * - **Consent.** The id proves no host, so the page names the redirect URI's host as who asks.
+ * - **Refresh tokens** do not rotate: every refresh returns the same one, and it works until the
+ *   grant ends. Revoking the grant ends it at once.
+ * - **PKCE** is required, as for every client.
+ * - **Deleting a client** from the source stops its next refresh. Its access tokens work until they
+ *   expire (15 minutes by default) unless the app also revokes its grants.
  *
  * ## Without forward-auth: `ownerPassword`
  *
@@ -370,7 +431,7 @@
  *
  * const grants = await store.listGrants()
  * for (const grant of grants) {
- *   console.log(grant.grantId, new URL(grant.clientId).host, new Date(grant.createdAt))
+ *   console.log(grant.grantId, grant.clientId, new Date(grant.createdAt))
  * }
  * const grant = grants[0] // the one to sign out
  * await store.revokeGrant(grant.grantId, grant.expiresAt)
@@ -410,9 +471,10 @@
  * - No dynamic client registration. Claude, the Claude apps and Claude Code all use a Client ID
  *   Metadata Document when the metadata advertises it, so the registration endpoint would only add
  *   attack surface.
- * - No confidential clients, no `client_credentials` grant, no OpenID Connect.
+ * - No HTTP Basic client authentication, no `client_credentials` grant, no OpenID Connect.
  * - No rate limiting beyond the cap on wrong owner passwords: mount
- *   `@spy4x/platform/rate-limit/hono` in front of `/authorize` and `/token`.
+ *   `@spy4x/platform/rate-limit/hono` in front of `/authorize`, `/token` and
+ *   `/revoke`.
  * - No issuer with a path: the issuer is a bare origin, and the endpoints sit at its root.
  *
  * @module
@@ -433,6 +495,8 @@ export {
   type AuthorizationServerMetadata,
   type AuthorizationServerOptions,
   AUTHORIZE_PATH,
+  type AuthorizeError,
+  type AuthorizeErrorCode,
   type ConsentDetails,
   createAuthorizationServer,
   defaultConsentPage,
