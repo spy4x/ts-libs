@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/tasks",
-  "version": "1.156.0",
+  "version": "1.157.0",
   "exports": {
     "./model": "./model.ts",
     "./edit": "./edit.ts",

@@ -6,6 +6,8 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+## 1.157.0
+
 ### Upgrade
 
 - `@spy4x/server/mcp-oauth` accepts clients with a secret: return them from your
