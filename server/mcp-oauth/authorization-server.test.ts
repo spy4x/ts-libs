@@ -1960,6 +1960,134 @@ describe("an async renderConsent that reads the request", () => {
   })
 })
 
+describe("renderError", () => {
+  type Setup = ReturnType<typeof setup>
+  const approval = { consent_id: "nope", decision: "approve" }
+  const authorize = async (t: Setup, extra: Record<string, string> = {}, owner = true) =>
+    t.getAuthorize(await t.authorizeParams(extra), owner)
+
+  /** Each page a person can get instead of the consent page, with today's plain text. */
+  const cases: {
+    code: string
+    status: number
+    message: string
+    send: (t: Setup) => Response | Promise<Response>
+  }[] = [
+    {
+      code: "wrong_host",
+      status: 403,
+      message: "Approve access on the authorization server's host.",
+      send: (t) => t.app.request("https://mcp.example.com/authorize"),
+    },
+    {
+      code: "wrong_host",
+      status: 403,
+      message: "Approve access on the authorization server's host.",
+      send: (t) => t.app.request("https://mcp.example.com/authorize", { method: "POST" }),
+    },
+    {
+      code: "not_owner",
+      status: 403,
+      message: "Only the owner can approve access.",
+      send: (t) => authorize(t, {}, false),
+    },
+    {
+      code: "malformed_request",
+      status: 400,
+      message: "Malformed authorization request.",
+      send: async (t) => {
+        const query = await t.authorizeParams()
+        query.append("state", "second")
+        return t.getAuthorize(query)
+      },
+    },
+    {
+      code: "unknown_client",
+      status: 400,
+      message: "Unknown client.",
+      send: (t) => authorize(t, { client_id: "https://unknown.example/client" }),
+    },
+    {
+      code: "redirect_not_allowed",
+      status: 400,
+      message: "This redirect URI is not allowed.",
+      send: (t) => authorize(t, { redirect_uri: "https://evil.example/cb" }),
+    },
+    {
+      code: "cross_site",
+      status: 403,
+      message: "Cross-site request refused.",
+      send: (t) =>
+        t.postConsent(approval, {
+          origin: "https://evil.example",
+          "sec-fetch-site": "cross-site",
+        }),
+    },
+    {
+      code: "malformed_consent",
+      status: 400,
+      message: "Malformed consent.",
+      send: (t) => t.postConsent({ consent_id: "nope", decision: "maybe" }),
+    },
+    {
+      code: "expired_request",
+      status: 400,
+      message: "This request has expired. Start again from the app.",
+      send: (t) => t.postConsent(approval),
+    },
+    {
+      code: "locked_out",
+      status: 429,
+      message: "Too many wrong passwords. Try again later.",
+      send: async (t) => {
+        const id = await t.consentId(await authorize(t))
+        const wrong = {
+          consent_id: id,
+          decision: "approve",
+          [OWNER_PASSWORD_FIELD]: "an invented wrong password",
+        }
+        await t.postConsent(wrong)
+        const locked = await t.postConsent(wrong)
+        expect(locked.headers.get("retry-after")).toBe("900")
+        return locked
+      },
+    },
+  ]
+  const lockout = { ownerPassword: { ...ownerPassword, maxFailures: 1 } }
+
+  for (const { code, status, message, send } of cases) {
+    it(`draws the ${code} page (${message}) with the consent page's headers`, async () => {
+      const response = await send(setup({
+        ...lockout,
+        renderError: async (error, c) => {
+          await Promise.resolve()
+          return `<h1>${error.code}</h1><p>${error.message}</p><i>${c.req.method}</i>`
+        },
+      }))
+      expect(response.status).toBe(status)
+      expect(await response.text()).toMatch(
+        new RegExp(`^<h1>${code}</h1><p>${message}</p><i>(GET|POST)</i>$`),
+      )
+      expect(response.headers.get("content-type")).toBe("text/html; charset=UTF-8")
+      expect(response.headers.get("cache-control")).toBe("no-store")
+      expect(response.headers.get("referrer-policy")).toBe("no-referrer")
+      expect(response.headers.get("x-frame-options")).toBe("DENY")
+      expect(response.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+      )
+      expect(response.headers.get("location")).toBeNull()
+    })
+
+    it(`answers the ${code} page (${message}) as plain text without the option`, async () => {
+      const response = await send(setup(lockout))
+      expect(response.status).toBe(status)
+      expect(await response.text()).toBe(message)
+      expect(response.headers.get("content-type")).toContain("text/plain")
+      expect(response.headers.get("cache-control")).toBe("no-store")
+    })
+  }
+})
+
 describe("clients with a secret", () => {
   const DAY = 24 * 60 * 60_000
   const APP = "app-made-client"

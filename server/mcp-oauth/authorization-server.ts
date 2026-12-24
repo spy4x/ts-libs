@@ -112,6 +112,41 @@ export interface ConsentDetails {
   passwordError?: string
 }
 
+/**
+ * Why `/authorize` shows an error page. The codes are stable, so an app can translate them; a later
+ * release may add one, so keep {@link AuthorizeError.message} as the fallback.
+ *
+ * - `wrong_host`: the request reached a host other than the issuer's.
+ * - `not_owner`: `confirmOwner` returned `false`.
+ * - `malformed_request`: a parameter is repeated or too long.
+ * - `unknown_client`: `client_id` is missing or unknown.
+ * - `redirect_not_allowed`: `redirect_uri` is missing or not one this client may use.
+ * - `cross_site`: another site submitted the consent form.
+ * - `malformed_consent`: the submitted form has no consent id or no decision.
+ * - `expired_request`: the consent was already used or waited too long.
+ * - `locked_out`: too many wrong owner passwords; `Retry-After` says how long to wait.
+ */
+export type AuthorizeErrorCode =
+  | "wrong_host"
+  | "not_owner"
+  | "malformed_request"
+  | "unknown_client"
+  | "redirect_not_allowed"
+  | "cross_site"
+  | "malformed_consent"
+  | "expired_request"
+  | "locked_out"
+
+/** What {@link AuthorizationServerOptions.renderError} draws. Holds nothing from the request. */
+export interface AuthorizeError {
+  /** The reason, for the app's own text. */
+  code: AuthorizeErrorCode
+  /** The default text, in English. */
+  message: string
+  /** The HTTP status the page is sent with. */
+  status: 400 | 403 | 429
+}
+
 /** The owner password the consent page asks for. */
 export interface OwnerPassword {
   /** The password's hash, as `hasher.hash` made it (for example with the `password-hash` CLI). */
@@ -236,6 +271,13 @@ export interface AuthorizationServerOptions {
    * throw answers 500; the pending consent, saved before the render, stays saved.
    */
   renderConsent?: (details: ConsentDetails, c: Context) => string | Promise<string>
+  /**
+   * Renders, as HTML, the page a person gets when `/authorize` cannot go on and cannot send them
+   * back to the client. Defaults to `message` as plain text. The page is sent with the consent
+   * page's headers and the status in `error`; it never redirects. Anyone can reach some of these
+   * pages, so do not assume the owner is signed in, and escape whatever you take from the request.
+   */
+  renderError?: (error: AuthorizeError, c: Context) => string | Promise<string>
   /** Access token lifetime in milliseconds. Defaults to 15 minutes. */
   accessTokenTtlMs?: number
   /**
@@ -327,6 +369,22 @@ function newCredential(confidential: boolean): string {
 /** Was this credential made for a client with a secret? */
 function isConfidential(credential: string): boolean {
   return credential.startsWith(CONFIDENTIAL_MARK)
+}
+
+/** Each error page of `/authorize`: its status and its default text. */
+const AUTHORIZE_ERRORS: Record<
+  AuthorizeErrorCode,
+  readonly [status: AuthorizeError["status"], message: string]
+> = {
+  wrong_host: [403, "Approve access on the authorization server's host."],
+  not_owner: [403, "Only the owner can approve access."],
+  malformed_request: [400, "Malformed authorization request."],
+  unknown_client: [400, "Unknown client."],
+  redirect_not_allowed: [400, "This redirect URI is not allowed."],
+  cross_site: [403, "Cross-site request refused."],
+  malformed_consent: [400, "Malformed consent."],
+  expired_request: [400, "This request has expired. Start again from the app."],
+  locked_out: [429, "Too many wrong passwords. Try again later."],
 }
 
 /** The built-in consent page: what asks, where the code goes, and two buttons. */
@@ -484,9 +542,25 @@ export function createAuthorizationServer(
     return asked.every((s) => allowed.has(s)) ? asked.join(" ") : undefined
   }
 
-  function page(c: Context, status: 400 | 403, message: string): Response {
+  /** The headers of every HTML page `/authorize` draws: not cached, not framed, no scripts. */
+  function setPageHeaders(c: Context): void {
     c.header("Cache-Control", "no-store")
-    return c.text(message, status)
+    c.header("Referrer-Policy", "no-referrer")
+    c.header("X-Frame-Options", "DENY")
+    c.header(
+      "Content-Security-Policy",
+      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    )
+  }
+
+  async function errorPage(c: Context, code: AuthorizeErrorCode): Promise<Response> {
+    const [status, message] = AUTHORIZE_ERRORS[code]
+    if (options.renderError === undefined) {
+      c.header("Cache-Control", "no-store")
+      return c.text(message, status)
+    }
+    setPageHeaders(c)
+    return c.html(await options.renderError({ code, message, status }, c), status)
   }
 
   function redirect(c: Context, redirectUri: string, values: Record<string, string | undefined>) {
@@ -590,13 +664,7 @@ export function createAuthorizationServer(
     pending: PendingAuthorization,
     passwordError?: { status: 400 | 403; message: string },
   ): Promise<Response> {
-    c.header("Cache-Control", "no-store")
-    c.header("Referrer-Policy", "no-referrer")
-    c.header("X-Frame-Options", "DENY")
-    c.header(
-      "Content-Security-Policy",
-      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
-    )
+    setPageHeaders(c)
     const html = await renderConsent(consentDetails(consentId, pending, passwordError?.message), c)
     return c.html(html, passwordError?.status ?? 200)
   }
@@ -605,7 +673,7 @@ export function createAuthorizationServer(
   async function ownerRefusal(c: Context): Promise<Response | undefined> {
     const confirmed = await confirmOwner(c)
     if (confirmed instanceof Response) return confirmed
-    return confirmed ? undefined : page(c, 403, "Only the owner can approve access.")
+    return confirmed ? undefined : errorPage(c, "not_owner")
   }
 
   /** Store key for the server-wide count of password attempts. */
@@ -614,10 +682,9 @@ export function createAuthorizationServer(
   const STORE_BUSY_MS = 1_000
 
   /** Answers an approval while passwords are locked out. */
-  function lockedOut(c: Context, ms: number): Response {
+  function lockedOut(c: Context, ms: number): Promise<Response> {
     c.header("Retry-After", String(Math.ceil(ms / 1000)))
-    c.header("Cache-Control", "no-store")
-    return c.text("Too many wrong passwords. Try again later.", 429)
+    return errorPage(c, "locked_out")
   }
 
   /**
@@ -699,17 +766,17 @@ export function createAuthorizationServer(
   const onIssuerHost = (c: Context) => new URL(c.req.url).host === issuerHost
 
   app.get(AUTHORIZE_PATH, async (c) => {
-    if (!onIssuerHost(c)) return page(c, 403, "Approve access on the authorization server's host.")
+    if (!onIssuerHost(c)) return errorPage(c, "wrong_host")
     const refused = await ownerRefusal(c)
     if (refused !== undefined) return refused
     const params = readParams(new URL(c.req.url).searchParams)
-    if (params === undefined) return page(c, 400, "Malformed authorization request.")
+    if (params === undefined) return errorPage(c, "malformed_request")
 
     const clientId = params.get("client_id")
     const client = clientId === undefined ? undefined : await clients.load(clientId)
-    if (clientId === undefined || client === undefined) return page(c, 400, "Unknown client.")
+    if (clientId === undefined || client === undefined) return errorPage(c, "unknown_client")
     const confidential = client.secretHash !== undefined
-    if (confidential && !confidentialClients) return page(c, 400, "Unknown client.")
+    if (confidential && !confidentialClients) return errorPage(c, "unknown_client")
 
     const redirectUri = params.get("redirect_uri")
     // The server's list guards clients that describe themselves. The app made a client with a
@@ -719,7 +786,7 @@ export function createAuthorizationServer(
         ? isSafeRedirectUri(redirectUri)
         : redirectUris.some((known) => redirectUriMatches(redirectUri, known))) &&
       client.redirectUris.some((known) => redirectUriMatches(redirectUri, known))
-    if (!redirectAllowed) return page(c, 400, "This redirect URI is not allowed.")
+    if (!redirectAllowed) return errorPage(c, "redirect_not_allowed")
 
     const state = params.get("state")
     const fail = (error: string, description: string) =>
@@ -761,8 +828,8 @@ export function createAuthorizationServer(
   })
 
   app.post(AUTHORIZE_PATH, async (c) => {
-    if (!onIssuerHost(c)) return page(c, 403, "Approve access on the authorization server's host.")
-    if (sameOrigin(c.req.raw) !== undefined) return page(c, 403, "Cross-site request refused.")
+    if (!onIssuerHost(c)) return errorPage(c, "wrong_host")
+    if (sameOrigin(c.req.raw) !== undefined) return errorPage(c, "cross_site")
     const refused = await ownerRefusal(c)
     if (refused !== undefined) return refused
     let params: Params | undefined
@@ -779,12 +846,12 @@ export function createAuthorizationServer(
       params === undefined || consentId === undefined ||
       (decision !== "approve" && decision !== "deny")
     ) {
-      return page(c, 400, "Malformed consent.")
+      return errorPage(c, "malformed_consent")
     }
     const pendingKey = await sha256Hex(consentId)
     const pending = await store.takePending(pendingKey)
     if (pending === undefined || pending.expiresAt <= clock.now()) {
-      return page(c, 400, "This request has expired. Start again from the app.")
+      return errorPage(c, "expired_request")
     }
     if (decision === "approve") {
       // Taking the consent first keeps it single-use while the password is checked, and gives the
