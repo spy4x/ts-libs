@@ -30,6 +30,7 @@ async function openSchema(
   column: ClaimTokenColumn = "uuid",
   connections = 4,
   userIdText = false,
+  transform?: typeof postgres.camel,
 ): Promise<StoreFixture & { sql: Sql }> {
   const settings = postgresSettings()
   await requireReachable(settings.address)
@@ -41,7 +42,7 @@ async function openSchema(
   }) as unknown as Sql
   await admin`CREATE SCHEMA ${admin(schema)}`
   const sql = postgres({
-    ...buildPostgresOptions({ connection: settings.connection, max: connections }),
+    ...buildPostgresOptions({ connection: settings.connection, max: connections, transform }),
     connection: { application_name: schema, search_path: schema },
     onnotice: () => {},
   }) as unknown as Sql
@@ -325,6 +326,42 @@ describe("PostgresIdempotencyStore options", () => {
           RangeError,
         )
       }
+    } finally {
+      await fixture.close()
+    }
+  })
+})
+
+describe("PostgresIdempotencyStore with transform: postgres.camel", () => {
+  it("replays stored snake_case keys unchanged at top level, nested, and in arrays", async () => {
+    const fixture = await openSchema(undefined, "uuid", 4, false, postgres.camel)
+    try {
+      const payload = {
+        note_id: 42,
+        nested_obj: { created_by: "u1", deep_list: [{ item_key: "x" }] },
+      }
+      const outcome = await fixture.store.begin(claim("camel-keys"))
+      if (outcome.status !== "claimed") throw new Error(`expected a claim, got ${outcome.status}`)
+      await fixture.store.complete(1, "camel-keys", outcome.token, payload)
+      expect(await fixture.store.begin(claim("camel-keys"))).toEqual({
+        status: "replay",
+        result: payload,
+      })
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it("replays a stored null result as null", async () => {
+    const fixture = await openSchema(undefined, "uuid", 4, false, postgres.camel)
+    try {
+      const outcome = await fixture.store.begin(claim("camel-null"))
+      if (outcome.status !== "claimed") throw new Error(`expected a claim, got ${outcome.status}`)
+      await fixture.store.complete(1, "camel-null", outcome.token, null)
+      expect(await fixture.store.begin(claim("camel-null"))).toEqual({
+        status: "replay",
+        result: null,
+      })
     } finally {
       await fixture.close()
     }
