@@ -477,6 +477,50 @@ describe("runWithRetry", () => {
     expect(timer.delays).toEqual([2000, 5000, 0])
   })
 
+  it("default backoff applies symmetric jitter around the exponential delay", async () => {
+    const original = Math.random
+    try {
+      Math.random = () => 0
+      const lowTimer = recordingTimer()
+      await runWithRetry<number>({
+        policy: { ...policy, maxAttempts: 3, baseDelayMs: 1000, jitterRatio: 0.5 },
+        sleep: lowTimer.sleep,
+        clock: lowTimer.clock,
+        attempt: (attempt) => Promise.resolve({ failed: true, value: attempt }),
+      })
+      expect(lowTimer.delays).toEqual([500, 1000])
+
+      Math.random = () => 1
+      const highTimer = recordingTimer()
+      await runWithRetry<number>({
+        policy: { ...policy, maxAttempts: 3, baseDelayMs: 1000, jitterRatio: 0.5 },
+        sleep: highTimer.sleep,
+        clock: highTimer.clock,
+        attempt: (attempt) => Promise.resolve({ failed: true, value: attempt }),
+      })
+      expect(highTimer.delays).toEqual([1500, 3000])
+    } finally {
+      Math.random = original
+    }
+  })
+
+  it("default backoff floors jittered delay at 1 ms when baseDelayMs is positive", async () => {
+    const timer = recordingTimer()
+    const original = Math.random
+    try {
+      Math.random = () => 0
+      await runWithRetry<number>({
+        policy: { ...policy, maxAttempts: 2, baseDelayMs: 100, jitterRatio: 1 },
+        sleep: timer.sleep,
+        clock: timer.clock,
+        attempt: (attempt) => Promise.resolve({ failed: true, value: attempt }),
+      })
+    } finally {
+      Math.random = original
+    }
+    expect(timer.delays).toEqual([1])
+  })
+
   it("default backoff returns 0 when baseDelayMs is 0 even with jitter", async () => {
     const timer = recordingTimer()
     await runWithRetry<number>({
@@ -495,11 +539,31 @@ describe("runWithRetry", () => {
     })
     expect(ok).toEqual({ attempts: 1, waitedMs: 0, result: 42 })
 
+    const start = performance.now()
     const retried = await runWithRetry<number>({
-      policy: { ...policy, maxAttempts: 2, baseDelayMs: 0 },
+      policy: {
+        maxAttempts: 2,
+        baseDelayMs: 5,
+        maxDelayMs: 100,
+        totalBudgetMs: 1000,
+        jitterRatio: 0,
+      },
       attempt: (attempt) => Promise.resolve({ failed: attempt < 2, value: attempt }),
     })
-    expect(retried).toEqual({ attempts: 2, waitedMs: 0, result: 2 })
+    expect(performance.now() - start).toBeGreaterThanOrEqual(4)
+    expect(retried).toEqual({ attempts: 2, waitedMs: 5, result: 2 })
+
+    const budgetRun = await runWithRetry<number>({
+      policy: {
+        maxAttempts: 5,
+        baseDelayMs: 15,
+        maxDelayMs: 15,
+        totalBudgetMs: 25,
+        jitterRatio: 0,
+      },
+      attempt: (attempt) => Promise.resolve({ failed: true, value: attempt }),
+    })
+    expect(budgetRun.attempts).toBeLessThanOrEqual(2)
   })
 
   it("propagates errors thrown or rejected by attempt", async () => {
