@@ -14,6 +14,7 @@ import { type CalDavObject, createCalDavClient } from "./client.ts"
 import {
   type CalDavSendFailure,
   type CalDavWriteCommand,
+  CalDavWriteError,
   type CalDavWriter,
   classifyCalDavError,
   createCalDavWriteTransport,
@@ -1534,6 +1535,65 @@ describe("sign-in redirects in the outbox", () => {
       expect(outcome.kind).toBe("queued")
       expect(outbox.entries().map((entry) => entry.kind)).toEqual(["update"])
       expect(seen.length).toBe(1)
+    })
+  }
+
+  for (const status of [301, 302, 307]) {
+    for (
+      const command of [
+        { kind: "create", entityId: "e2", payload: "eggs" },
+        { kind: "update", entityId: "e1", payload: "oat milk", version: 1 },
+        { kind: "delete", entityId: "e1", payload: "milk", version: 1 },
+      ] as const
+    ) {
+      it(`keeps a queued ${command.kind} waiting on a ${status} HTML login redirect`, async () => {
+        const { outbox, seen } = redirectedQueue((_method, url) =>
+          url.pathname === "/login"
+            ? new Response("<html>Sign in</html>", {
+              status: 200,
+              headers: { "Content-Type": "text/html; charset=utf-8", ETag: `"login"` },
+            })
+            : new Response(null, { status, headers: { Location: "/login" } })
+        )
+        const outcome = await outbox.submit(command)
+        expect(outcome.kind).toBe("queued")
+        expect(outbox.entries().map((entry) => entry.kind)).toEqual([command.kind])
+        expect(seen.length).toBe(2)
+      })
+    }
+  }
+
+  for (const status of [301, 302, 303, 307]) {
+    it(`makes fetchServer unreachable on a ${status} HTML login redirect`, async () => {
+      let calledToEntity = false
+      const client = createCalDavClient({
+        serverUrl: SERVER,
+        auth: { username: "me", password: "pw" },
+        fetch: (input) =>
+          Promise.resolve(
+            new URL(String(input)).pathname === "/login"
+              ? new Response("<html>Sign in</html>", {
+                status: 200,
+                headers: { "Content-Type": "text/html; charset=utf-8" },
+              })
+              : new Response(null, { status, headers: { Location: "/login" } }),
+          ),
+      })
+      const transport = createCalDavWriteTransport<string, Task>({
+        writer: client,
+        calendarUrl: () => CALENDAR,
+        urlOf: (id) => objectUrl(CALENDAR, id),
+        etagOf: () => `"1"`,
+        toIcs: (command) => ics(command.payload, command.entityId),
+        toEntity: (object) => {
+          calledToEntity = true
+          return { version: 1, url: object.url, etag: object.etag, ics: object.data }
+        },
+      })
+      const error = await transport.fetchServer("e1").catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(CalDavWriteError)
+      expect((error as CalDavWriteError).failure).toEqual({ kind: "unreachable" })
+      expect(calledToEntity).toBe(false)
     })
   }
 })
