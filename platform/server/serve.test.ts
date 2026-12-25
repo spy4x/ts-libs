@@ -80,13 +80,13 @@ describe("serve on Deno", () => {
   })
 
   it("does not pass signal to Deno.serve and shuts down once on abort and shutdown", async () => {
-    let givenOptions: Record<string, unknown> | undefined
+    let givenOptions: object | undefined
     let shutdowns = 0
     const denoFinished = Promise.resolve()
     const host: ServeHost = {
       Deno: {
         serve: (options) => {
-          givenOptions = options as unknown as Record<string, unknown>
+          givenOptions = options
           return {
             finished: denoFinished,
             shutdown: () => {
