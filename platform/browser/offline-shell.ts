@@ -174,7 +174,7 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
       if (!response.ok || response.redirected) return
       await cache.put(url, response.clone())
       if (new URL(url, scope.location.origin).href === navigationHref) storedNavigation = true
-      if (linked && (response.headers.get("content-type") ?? "").includes("text/html")) {
+      if (linked && isHtml(response)) {
         for (const path of linkedPaths(await response.text())) {
           // A link may resolve to another host (`/\host/x`) or into an API path.
           const target = new URL(path, scope.location.origin)
@@ -210,9 +210,11 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
     event.respondWith((async () => {
       const cache = await scope.caches.open(cacheName)
       // A partial (`Range`) request, such as a video seek, is never answered with a whole file.
+      // A cached HTML page under the prefix is a poisoned entry (stored before a file-type check
+      // existed): it is a miss, so the network answer below replaces it.
       if (url.pathname.startsWith(assetsPrefix) && !request.headers.has("range")) {
         const cached = await cache.match(request)
-        if (cached) return cached
+        if (cached && !isHtml(cached)) return cached
       }
       const navigate = request.mode === "navigate"
       const key = navigate ? navigationKey : request
