@@ -404,8 +404,10 @@ Deno.test("applying a schema to a legacy table runs the upgrade inside a transac
     },
   })
 
-  assertEquals(issued[0], "BEGIN IMMEDIATE")
-  assertEquals(issued[issued.length - 1], "COMMIT")
+  assertEquals(issued[0], "PRAGMA foreign_keys = OFF")
+  assertEquals(issued[1], "BEGIN IMMEDIATE")
+  assertEquals(issued[issued.length - 2], "COMMIT")
+  assertEquals(issued[issued.length - 1], "PRAGMA foreign_keys = ON")
   assertEquals(await logging.queryAll<{ label: string }>("SELECT label FROM entries"), [
     { label: "legacy" },
   ])
@@ -1048,13 +1050,16 @@ Deno.test("a legitimate history table name is quoted in every statement", async 
     "0002_two",
   ])
 
-  // The `exec` path: the history table, then the `BEGIN`/`COMMIT` around the first
-  // migration. The second migration runs bare, which is the `.no_transaction` contract.
+  // The `exec` path: the history table, then foreign keys off, `BEGIN`/`COMMIT`, and
+  // foreign keys back on around the first migration. The second migration runs bare,
+  // which is the `.no_transaction` contract.
   assertMatch(issued[0], /^\s*CREATE TABLE IF NOT EXISTS "migrations_v2"/)
   assertEquals(issued.slice(1), [
+    "PRAGMA foreign_keys = OFF",
     "BEGIN IMMEDIATE",
     "CREATE TABLE one (id INTEGER)",
     "COMMIT",
+    "PRAGMA foreign_keys = ON",
     "SELECT 1",
   ])
   // The `prepare` path: the two history inserts and the two history reads, every one of
@@ -1304,4 +1309,205 @@ Deno.test("sqlite.ts calls no Deno API directly, so it runs on Node and Bun", as
   assertEquals(strip(`const u = "https://x"; Deno.exit(1)`).match(/\bDeno\.\w+/g), ["Deno.exit"])
   const source = await Deno.readTextFile(new URL("./sqlite.ts", import.meta.url))
   assertEquals(strip(source).match(/\bDeno\.\w+/g), null)
+})
+
+Deno.test("applySqliteSchema upgrade rebuilding a parent keeps child rows", async () => {
+  const db = await openMemory()
+  await db.exec("PRAGMA foreign_keys = ON")
+  await db.exec(`
+    CREATE TABLE entries (id INTEGER PRIMARY KEY, label TEXT NOT NULL, amount INTEGER NOT NULL);
+    CREATE TABLE entry_tags (
+      id INTEGER PRIMARY KEY,
+      entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE
+    );
+    CREATE TABLE entry_logs (
+      id INTEGER PRIMARY KEY,
+      entry_id INTEGER REFERENCES entries(id) ON DELETE SET NULL
+    );
+    INSERT INTO entries (id, label, amount) VALUES (7, 'legacy', 3);
+    INSERT INTO entry_tags (id, entry_id) VALUES (1, 7);
+    INSERT INTO entry_logs (id, entry_id) VALUES (2, 7);
+  `)
+
+  await applySqliteSchema(db, {
+    table: "entries",
+    sql: SCHEMA,
+    upgrade: async (transaction) => {
+      await transaction.exec(`
+        CREATE TABLE entries_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          label TEXT NOT NULL UNIQUE,
+          amount INTEGER NOT NULL
+        ) STRICT
+      `)
+      await transaction.exec(
+        "INSERT INTO entries_new (id, label, amount) SELECT id, label, amount FROM entries",
+      )
+      await transaction.exec("DROP TABLE entries")
+      await transaction.exec("ALTER TABLE entries_new RENAME TO entries")
+    },
+  })
+
+  assertEquals(await db.queryAll("SELECT id, entry_id FROM entry_tags"), [{ id: 1, entry_id: 7 }])
+  assertEquals(await db.queryAll("SELECT id, entry_id FROM entry_logs"), [{ id: 2, entry_id: 7 }])
+  assertEquals(await db.foreignKeysEnabled(), true)
+  await db.close()
+})
+
+Deno.test("applySqliteSchema upgrade leaving a dangling foreign key rolls back", async () => {
+  const db = await openMemory()
+  await db.exec("PRAGMA foreign_keys = ON")
+  await db.exec(`
+    CREATE TABLE entries (id INTEGER PRIMARY KEY, label TEXT NOT NULL, amount INTEGER NOT NULL);
+    CREATE TABLE entry_tags (
+      id INTEGER PRIMARY KEY,
+      entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE
+    );
+    INSERT INTO entries (id, label, amount) VALUES (7, 'keep', 1), (8, 'drop', 2);
+    INSERT INTO entry_tags (id, entry_id) VALUES (1, 7), (2, 8);
+  `)
+
+  await assertRejects(
+    () =>
+      applySqliteSchema(db, {
+        table: "entries",
+        sql: SCHEMA,
+        upgrade: async (transaction) => {
+          await transaction.exec(`
+            CREATE TABLE entries_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              label TEXT NOT NULL UNIQUE,
+              amount INTEGER NOT NULL
+            ) STRICT
+          `)
+          await transaction.exec(`
+            INSERT INTO entries_new (id, label, amount)
+            SELECT id, label, amount FROM entries WHERE id = 7
+          `)
+          await transaction.exec("DROP TABLE entries")
+          await transaction.exec("ALTER TABLE entries_new RENAME TO entries")
+        },
+      }),
+    Error,
+    "foreign key check failed",
+  )
+
+  assertEquals(
+    await db.queryOne<{ strict: number }>(
+      "SELECT strict FROM pragma_table_list WHERE name = ?",
+      "entries",
+    ),
+    { strict: 0 },
+  )
+  assertEquals(await db.queryAll("SELECT id FROM entries ORDER BY id"), [{ id: 7 }, { id: 8 }])
+  assertEquals(await db.foreignKeysEnabled(), true)
+  await db.close()
+})
+
+Deno.test("applySqliteSchema upgrade error restores foreign key enforcement", async () => {
+  const db = await openMemory()
+  await db.exec("PRAGMA foreign_keys = ON")
+  await db.exec(
+    "CREATE TABLE entries (id INTEGER PRIMARY KEY, label TEXT NOT NULL, amount INTEGER NOT NULL)",
+  )
+
+  await assertRejects(
+    () =>
+      applySqliteSchema(db, {
+        table: "entries",
+        sql: SCHEMA,
+        upgrade: () => Promise.reject(new Error("upgrade failed")),
+      }),
+    Error,
+    "upgrade failed",
+  )
+
+  assertEquals(await db.foreignKeysEnabled(), true)
+  await db.close()
+})
+
+Deno.test("applySqliteSchema leaves foreign keys off when they were already off", async () => {
+  const db = await openMemory()
+  await db.exec("PRAGMA foreign_keys = OFF")
+  await db.exec(
+    "CREATE TABLE entries (id INTEGER PRIMARY KEY, label TEXT NOT NULL, amount INTEGER NOT NULL)",
+  )
+  const issued: string[] = []
+  const logging = new SqliteDb(
+    {
+      exec: (sql: string) => {
+        issued.push(sql)
+        return db.exec(sql)
+      },
+      prepare: (sql: string) => db.prepare(sql),
+      close: () => Promise.resolve(),
+    },
+    ":memory:",
+  )
+
+  await applySqliteSchema(logging, {
+    table: "entries",
+    sql: SCHEMA,
+    upgrade: async (transaction) => {
+      await transaction.exec(`
+        CREATE TABLE entries_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          label TEXT NOT NULL UNIQUE,
+          amount INTEGER NOT NULL
+        ) STRICT
+      `)
+      await transaction.exec("DROP TABLE entries")
+      await transaction.exec("ALTER TABLE entries_new RENAME TO entries")
+    },
+  })
+
+  assertEquals(issued[0], "BEGIN IMMEDIATE")
+  assertEquals(issued[issued.length - 1], "COMMIT")
+  assertEquals(await logging.foreignKeysEnabled(), false)
+  await db.close()
+})
+
+Deno.test("concurrent query during applySqliteSchema waits for foreign keys on", async () => {
+  const db = await openMemory()
+  await db.exec("PRAGMA foreign_keys = ON")
+  await db.exec(
+    "CREATE TABLE entries (id INTEGER PRIMARY KEY, label TEXT NOT NULL, amount INTEGER NOT NULL)",
+  )
+  let entered = (): void => {}
+  const enteredPromise = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  let proceed = (): void => {}
+  const proceedPromise = new Promise<void>((resolve) => {
+    proceed = resolve
+  })
+  let sawOffInsideUpgrade = false
+
+  const upgradePromise = applySqliteSchema(db, {
+    table: "entries",
+    sql: SCHEMA,
+    upgrade: async (transaction) => {
+      sawOffInsideUpgrade = !(await transaction.foreignKeysEnabled())
+      entered()
+      await proceedPromise
+      await transaction.exec(`
+        CREATE TABLE entries_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          label TEXT NOT NULL UNIQUE,
+          amount INTEGER NOT NULL
+        ) STRICT
+      `)
+      await transaction.exec("DROP TABLE entries")
+      await transaction.exec("ALTER TABLE entries_new RENAME TO entries")
+    },
+  })
+
+  await enteredPromise
+  const concurrentCheck = db.foreignKeysEnabled()
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  proceed()
+  const [, sawForeignKeysOn] = await Promise.all([upgradePromise, concurrentCheck])
+  assertEquals(sawOffInsideUpgrade, true)
+  assertEquals(sawForeignKeysOn, true)
+  await db.close()
 })
