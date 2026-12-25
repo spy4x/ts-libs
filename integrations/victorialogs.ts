@@ -168,7 +168,8 @@ export const queryVictoriaLogs = async (
 /**
  * Prepends `_time:[from, to)` to a LogsQL query, keeping a leading `options(...)` clause ahead of
  * it, wrapping the filter part in parens, and keeping any top-level pipe stages outside so `OR`
- * precedence and pipes stay valid. Returns `undefined` when parentheses are unbalanced.
+ * precedence and pipes stay valid. Returns `undefined` when parentheses or brackets are
+ * unbalanced.
  */
 const scopeQueryTime = (query: string, from: string, to: string): string | undefined => {
   let pos = 0
@@ -201,8 +202,8 @@ const scopeQueryTime = (query: string, from: string, to: string): string | undef
           continue
         }
         if (ch === '"' || ch === "'" || ch === "`") quote = ch
-        else if (ch === "(") depth++
-        else if (ch === ")") depth--
+        else if (ch === "(" || ch === "[") depth++
+        else if (ch === ")" || ch === "]") depth--
       }
       if (depth !== 0) return undefined
       prefix = `${query.slice(pos, i)} `
@@ -234,8 +235,8 @@ const scopeQueryTime = (query: string, from: string, to: string): string | undef
       inComment = true
       commentAtLastNonWs = true
     } else {
-      if (ch === "(") depth++
-      else if (ch === ")") {
+      if (ch === "(" || ch === "[") depth++
+      else if (ch === ")" || ch === "]") {
         if (depth === 0) return undefined
         depth--
       } else if (ch === "|" && depth === 0) {
@@ -285,7 +286,9 @@ export const countVictoriaLogsHits = async (
     return failure("invalid options: field is empty")
   }
   const scoped = scopeQueryTime(params.query, params.start, params.end)
-  if (scoped === undefined) return failure("invalid options: query has unbalanced parentheses")
+  if (scoped === undefined) {
+    return failure("invalid options: query has unbalanced parentheses or brackets")
+  }
   // Keep one bucket as wide as the range and scope the query to `[start, end)` so counts stay
   // exact even when VictoriaLogs rounds bucket boundaries outward to multiples of `step`.
   const step = `${Math.max(Math.ceil((options.end - options.start) / 1000), 1)}s`
