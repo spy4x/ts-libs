@@ -321,6 +321,7 @@ export {
   ConnectTimeoutError,
   type CursorPort,
   type GateResult,
+  GateTimeoutError,
   type HandshakeAcknowledgedEvent,
   PongTimeoutError,
   PullTimeoutError,
