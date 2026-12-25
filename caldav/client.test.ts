@@ -265,6 +265,141 @@ describe("credentials", () => {
     assertEquals(seen.length, 1)
   })
 
+  it("rejects a 200 HTML page after same-origin 301/302/307/308 on writes", async () => {
+    const calls: [string, (client: CalDavClient) => Promise<CalDavResult<unknown>>][] = [
+      ["PUT create", (c) => c.createObject(INBOX, ICS)],
+      ["PUT update", (c) => c.updateObject(TASK, ICS, `"1"`)],
+      ["DELETE", (c) => c.deleteObject(TASK, `"1"`)],
+    ]
+    const htmlVariants: [string, string, string | null][] = [
+      ["text/html", "<form>Sign in</form>", "text/html; charset=utf-8"],
+      ["uppercase Text/HTML", "<form>Sign in</form>", "Text/HTML; charset=utf-8"],
+      ["xhtml", "<html xmlns='http://www.w3.org/1999/xhtml'/>", "application/xhtml+xml"],
+      ["doctype no type", "  <!DOCTYPE html><title>Sign in</title>", null],
+      ["html text/plain", "<html>Sign in</html>", "text/plain; charset=utf-8"],
+    ]
+    for (const status of [301, 302, 307, 308]) {
+      for (const [label, run] of calls) {
+        for (const [variant, body, contentType] of htmlVariants) {
+          let cancelled = false
+          let pulled = false
+          const isHeaderHtml = contentType !== null && /html/i.test(contentType)
+          const headers: Record<string, string> = { ETag: `"login"` }
+          if (contentType !== null) headers["Content-Type"] = contentType
+          const { client, seen } = setup((request) => {
+            if (new URL(request.url).pathname !== "/login") return redirect(status, "/login")
+            const stream = new ReadableStream<Uint8Array>(
+              {
+                pull(controller) {
+                  pulled = true
+                  controller.enqueue(new TextEncoder().encode(body))
+                  controller.close()
+                },
+                cancel() {
+                  cancelled = true
+                },
+              },
+              { highWaterMark: 0 },
+            )
+            return new Response(stream, { status: 200, headers })
+          })
+          const error = failure(await run(client))
+          const ctx = `${label} ${status} ${variant}`
+          assertEquals(error.code, CalDavErrorCode.Server, ctx)
+          assertEquals(error.status, 200, ctx)
+          assertEquals(seen.length, 2, ctx)
+          if (isHeaderHtml) {
+            assertEquals(cancelled, true, `${ctx} should cancel body`)
+            assertEquals(pulled, false, `${ctx} should not read body`)
+          }
+        }
+      }
+    }
+  })
+
+  it("rejects a 200 HTML page after same-origin 301/302/303/307/308 on GET", async () => {
+    for (const status of [301, 302, 303, 307, 308]) {
+      for (
+        const [variant, body, contentType] of [
+          ["text/html", "<form>Sign in</form>", "text/html; charset=utf-8"],
+          ["doctype no type", "<!DOCTYPE html><html>Sign in</html>", null],
+        ] as const
+      ) {
+        const headers: Record<string, string> = { ETag: `"login"` }
+        if (contentType !== null) headers["Content-Type"] = contentType
+        const { client, seen } = setup((request) =>
+          new URL(request.url).pathname === "/login"
+            ? new Response(body, { status: 200, headers })
+            : redirect(status, "/login")
+        )
+        const error = failure(await client.getObject(TASK))
+        assertEquals(error.code, CalDavErrorCode.Server, `GET ${status} ${variant}`)
+        assertEquals(error.status, 200, `GET ${status} ${variant}`)
+        assertEquals(seen.length, 2, `GET ${status} ${variant}`)
+      }
+    }
+  })
+
+  it("preserves non-2xx HTML error statuses after a same-origin redirect", async () => {
+    for (
+      const [status, expected] of [
+        [401, CalDavErrorCode.Unauthorized],
+        [404, CalDavErrorCode.NotFound],
+      ] as const
+    ) {
+      const { client } = setup((request) =>
+        new URL(request.url).pathname === "/err"
+          ? new Response("<html>error</html>", {
+            status,
+            headers: { "Content-Type": "text/html" },
+          })
+          : redirect(301, "/err")
+      )
+      const error = failure(await client.getObject(TASK))
+      assertEquals(error.code, expected, `301 -> ${status}`)
+      assertEquals(error.status, status, `301 -> ${status}`)
+    }
+  })
+
+  it("follows same-origin 301, 302, 307 and 308 redirects on GET", async () => {
+    const moved = `${SERVER}/dav/cal/moved.ics`
+    for (const status of [301, 302, 307, 308]) {
+      const { client, seen } = setup((request) =>
+        request.url === moved
+          ? new Response(ICS, {
+            status: 200,
+            headers: { "Content-Type": "text/calendar; charset=utf-8", ETag: `"2"` },
+          })
+          : redirect(status, "/dav/cal/moved.ics")
+      )
+      const obj = output(await client.getObject(TASK))
+      assertEquals(obj.data, ICS, `GET ${status}`)
+      assertEquals(obj.etag, `"2"`, `GET ${status}`)
+      assertEquals(seen.length, 2, `GET ${status}`)
+    }
+  })
+
+  it("accepts a redirected 201 with an empty body and text/html header", async () => {
+    const moved = `${SERVER}/dav/cal/moved`
+    const calls: [string, (client: CalDavClient) => Promise<CalDavResult<unknown>>][] = [
+      ["PUT create", (c) => c.createObject(INBOX, ICS)],
+      ["PUT update", (c) => c.updateObject(TASK, ICS, `"1"`)],
+      ["MKCALENDAR", (c) => c.makeCalendar(HOME, { displayName: "Work", components: ["VTODO"] })],
+    ]
+    for (const [label, run] of calls) {
+      const { client, seen } = setup((request) =>
+        request.url === moved
+          ? new Response("", {
+            status: 201,
+            headers: { "Content-Type": "text/html; charset=UTF-8", ETag: `"2"` },
+          })
+          : redirect(307, "/dav/cal/moved")
+      )
+      output(await run(client))
+      assertEquals(seen.length, 2, label)
+    }
+  })
+
   it("refuses a principal href on another origin without requesting it", async () => {
     const { client, seen } = setup(() =>
       multistatus(

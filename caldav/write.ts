@@ -121,6 +121,7 @@
  * | a delete with `ownCreates` and no etag: the read answers 404 or 410                 | success, nothing sent that changes the server  |
  * | a delete with `ownCreates` and no etag: the object is one of the texts sent         | deleted with the etag just read                |
  * | a delete with `ownCreates` and no etag: the object is anything else                 | `version`, nothing deleted                     |
+ * | cross-origin redirect, 303 on a write, or redirect to HTML | `unreachable` |
  *
  * An update with `ownCreates` and no etag is read the same way. A read that answers 404 or 410 is
  * `not-found`, so the outbox sends the text as a create; an object that is one of the texts sent
@@ -152,10 +153,11 @@
  * space) stays `unreachable` like every 5xx: no question tells a full account from a proxy that is
  * out of space, and the write succeeds once room is made.
  *
- * A redirect to another origin (`CrossOriginRedirect`) also stays `unreachable`, so a single
- * sign-on proxy that redirects writes to its sign-in host does not drop queued edits or deletes.
- * Trade-off: if the CalDAV server itself moved permanently to another origin, the queue stays
- * blocked until the app shows the error.
+ * A redirect to another origin (`CrossOriginRedirect`), a same-origin `303` on a write, or a
+ * same-origin redirect to an HTML sign-in page also stays `unreachable`, so a single sign-on
+ * proxy that redirects writes to its login page does not drop queued edits or deletes. Trade-off:
+ * if the CalDAV server itself moved permanently to another origin, the queue stays blocked until
+ * the app shows the error.
  *
  * ```ts
  * import { createCalDavClient } from "@spy4x/caldav"

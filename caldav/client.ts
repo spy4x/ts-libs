@@ -60,7 +60,8 @@
  *   any request. Redirects are followed by hand: on the same origin up to `maxRedirects` (default 5),
  *   to another origin never, failing with `CrossOriginRedirect` and the target in `error.target`.
  *   A same-origin `303` is followed only for `GET`; other methods fail with `Server` and
- *   `status: 303` so a sign-in page is never taken for a saved write.
+ *   `status: 303`. After any same-origin redirect, a `200` HTML response also fails with `Server`
+ *   so a sign-in page is never taken for a saved write or returned as iCalendar data.
  * - **No blind writes.** `createObject` sends `If-None-Match: *` and names the object with a UUID,
  *   never the UID. `updateObject` and `deleteObject` need the etag, and without one are refused
  *   with `InvalidArgument` before any request. The etag must be one quoted entity tag: `*` or a
