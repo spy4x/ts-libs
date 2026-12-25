@@ -26,6 +26,11 @@ export interface PendingAuthorization {
   state: string | undefined
   /** Epoch milliseconds after which the consent page can no longer be approved. */
   expiresAt: number
+  /**
+   * The account `confirmOwner` named when the consent page was opened; `undefined` when it
+   * returned `true` instead of an account id. Only that account may answer the consent.
+   */
+  owner?: string
 }
 
 /** An issued authorization code. */
@@ -148,6 +153,11 @@ export interface OAuthStore {
   takePending(key: string): Promise<PendingAuthorization | undefined>
   /** Save a new authorization code. */
   saveCode(key: string, record: CodeRecord): Promise<void>
+  /**
+   * Read a code without marking it used, or `undefined` when there is none. Lets the server refuse
+   * a request from another client without spending the code or revoking its grant.
+   */
+  findCode?(key: string): Promise<CodeRecord | undefined>
   /**
    * Mark a code used and return the record as it was before: `usedAt` is unset on the first call
    * and set on every later one. `undefined` when there is no such code.

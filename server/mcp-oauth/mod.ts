@@ -122,7 +122,9 @@
  *   replaces the plain text shown when a request cannot go on, and gets a stable `code` for it.
  *   Both pages load nothing, or with `ownOriginAssets` fonts and images from the server's origin.
  * - **Codes.** Single-use, 60 seconds, bound to the client, redirect URI, PKCE challenge and
- *   resource. A replayed code is refused and revokes every token the first exchange issued.
+ *   resource. A code sent by another client is refused without spending it or revoking its grant;
+ *   a replayed code from its own client is refused and revokes every token the first exchange
+ *   issued.
  * - **Tokens.** Opaque 256-bit random strings; the store keeps only their SHA-256 digest. Access
  *   tokens last 15 minutes and are bound to one resource: the guard refuses a token issued for
  *   another MCP server. Refresh tokens last 30 days and rotate on every use; a reused one revokes the
@@ -354,7 +356,9 @@
  * post must be same-origin, so another site cannot submit it with the person's cookie. Keep the
  * session cookie `HttpOnly`, `Secure` and `SameSite=Lax` or stricter.
  *
- * `confirmOwner` may return a `Response`, sent as it is: a redirect to the app's sign-in page,
+ * `confirmOwner` may return the signed-in person's non-empty account id string instead of `true`,
+ * which ties the consent opened on `GET` to that person so another account cannot approve or deny
+ * it. It may also return a `Response`, sent as it is: a redirect to the app's sign-in page,
  * returning to the full `/authorize` URL on `GET` and to the app's own page on the approval `POST`
  * (whose URL has no query). `approveSubject` runs on an approval, after every other check, and
  * returns the grant's subject, an opaque string such as the id of a row the app just wrote, or a
@@ -383,7 +387,8 @@
  *   store: new MemoryOAuthStore(),
  *   clients: createClientMetadataFetcher({ trustedHosts: ["claude.ai"] }),
  *   confirmOwner: async (c) => {
- *     if ((await sessionPerson(c)) !== undefined) return true
+ *     const person = await sessionPerson(c)
+ *     if (person !== undefined) return person
  *     // Only GET carries the OAuth query; on POST, sign in to the app's own page instead.
  *     const to = c.req.method === "GET"
  *       ? `/sign-in?next=${encodeURIComponent(c.req.url)}`

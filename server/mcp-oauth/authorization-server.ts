@@ -117,7 +117,8 @@ export interface ConsentDetails {
  * release may add one, so keep {@link AuthorizeError.message} as the fallback.
  *
  * - `wrong_host`: the request reached a host other than the issuer's.
- * - `not_owner`: `confirmOwner` returned `false`.
+ * - `not_owner`: `confirmOwner` returned `false` or an empty string, or a different account than
+ *   the one that opened the consent.
  * - `malformed_request`: a parameter is repeated or too long.
  * - `unknown_client`: `client_id` is missing or unknown.
  * - `redirect_not_allowed`: `redirect_uri` is missing or not one this client may use.
@@ -193,14 +194,16 @@ export interface AuthorizationServerOptions {
   store: OAuthStore
   /**
    * True only when the request comes from the owner, e.g. when the `Remote-User` header that
-   * Authelia's forward-auth sets names the owner, or, in a multi-user app, when the request carries
-   * a signed-in session. Called on both the consent page and its submission; `false` answers `403`
-   * and does nothing. A `Response` is sent as it is, without the consent page's headers, and does
-   * nothing else — for instance, a redirect to the app's sign-in page (back to the full
-   * `/authorize` URL on `GET`, and to the app's own page on `POST`, whose URL has no query). Any
-   * page returned here must set `Content-Security-Policy` with `frame-ancestors 'none'` itself.
-   * Optional when `ownerPassword` is set; with both set, a request must pass this check and an
-   * approval must also carry the password.
+   * Authelia's forward-auth sets names the owner, or, in a multi-user app, the signed-in account's
+   * non-empty id string. Called on both the consent page and its submission; `false` or an empty
+   * string answers `403` and does nothing. A non-empty string ties the consent opened on `GET` to
+   * that account id, so a `POST` answered by any other account (or by `true`) answers `403` and
+   * keeps the opener's consent usable. A `Response` is sent as it is, without the consent page's
+   * headers, and does nothing else — for instance, a redirect to the app's sign-in page (back to
+   * the full `/authorize` URL on `GET`, and to the app's own page on `POST`, whose URL has no
+   * query). Any page returned here must set `Content-Security-Policy` with `frame-ancestors 'none'`
+   * itself. Optional when `ownerPassword` is set; with both set, a request must pass this check
+   * and an approval must also carry the password.
    *
    * A header such as `Remote-User` proves nothing by itself: anyone can send it. Trust it only when
    * every route into this app passes forward-auth, which strips a forged one. So serve `app` on its
@@ -209,7 +212,7 @@ export interface AuthorizationServerOptions {
    * app's own session cookie has no such limit: the module doc (`mod.ts`), "Many people, one
    * host", says when one host may serve both.
    */
-  confirmOwner?(c: Context): boolean | Response | Promise<boolean | Response>
+  confirmOwner?(c: Context): boolean | string | Response | Promise<boolean | string | Response>
   /**
    * Names whose grant an approval is, for an app with many people. Called on an approval only,
    * after every other check passed (host, same origin, `confirmOwner`, an unused and unexpired
@@ -676,11 +679,17 @@ export function createAuthorizationServer(
     return c.html(html, passwordError?.status ?? 200)
   }
 
-  /** The answer that stops a request `confirmOwner` refuses, or `undefined` when it passes. */
-  async function ownerRefusal(c: Context): Promise<Response | undefined> {
+  /**
+   * The response that stops a request `confirmOwner` refuses, or the account id it named
+   * (`undefined` when it returned `true`). An empty string is refused like `false`.
+   */
+  async function checkOwner(
+    c: Context,
+  ): Promise<{ refusal: Response } | { owner: string | undefined }> {
     const confirmed = await confirmOwner(c)
-    if (confirmed instanceof Response) return confirmed
-    return confirmed ? undefined : errorPage(c, "not_owner")
+    if (confirmed instanceof Response) return { refusal: confirmed }
+    if (!confirmed) return { refusal: await errorPage(c, "not_owner") }
+    return { owner: typeof confirmed === "string" ? confirmed : undefined }
   }
 
   /** Store key for the server-wide count of password attempts. */
@@ -774,8 +783,8 @@ export function createAuthorizationServer(
 
   app.get(AUTHORIZE_PATH, async (c) => {
     if (!onIssuerHost(c)) return errorPage(c, "wrong_host")
-    const refused = await ownerRefusal(c)
-    if (refused !== undefined) return refused
+    const ownerCheck = await checkOwner(c)
+    if ("refusal" in ownerCheck) return ownerCheck.refusal
     const params = readParams(new URL(c.req.url).searchParams)
     if (params === undefined) return errorPage(c, "malformed_request")
 
@@ -829,6 +838,7 @@ export function createAuthorizationServer(
       scope,
       state,
       expiresAt: clock.now() + consentTtl,
+      ...(ownerCheck.owner === undefined ? {} : { owner: ownerCheck.owner }),
     }
     await store.savePending(await sha256Hex(consentId), pending)
     return consentPage(c, consentId, pending)
@@ -837,8 +847,8 @@ export function createAuthorizationServer(
   app.post(AUTHORIZE_PATH, async (c) => {
     if (!onIssuerHost(c)) return errorPage(c, "wrong_host")
     if (sameOrigin(c.req.raw) !== undefined) return errorPage(c, "cross_site")
-    const refused = await ownerRefusal(c)
-    if (refused !== undefined) return refused
+    const ownerCheck = await checkOwner(c)
+    if ("refusal" in ownerCheck) return ownerCheck.refusal
     let params: Params | undefined
     try {
       params = readParams(
@@ -859,6 +869,11 @@ export function createAuthorizationServer(
     const pending = await store.takePending(pendingKey)
     if (pending === undefined || pending.expiresAt <= clock.now()) {
       return errorPage(c, "expired_request")
+    }
+    if (pending.owner !== undefined && pending.owner !== ownerCheck.owner) {
+      // Another account presenting a leaked consent id must not burn the opener's consent.
+      await store.savePending(pendingKey, pending)
+      return errorPage(c, "not_owner")
     }
     if (decision === "approve") {
       // Taking the consent first keeps it single-use while the password is checked, and gives the
@@ -985,7 +1000,13 @@ export function createAuthorizationServer(
       }
       const refused = await clientRefusal(c, params, code)
       if (refused !== undefined) return refused
-      const record = await store.consumeCode(await sha256Hex(code))
+      const key = await sha256Hex(code)
+      // Another client presenting the code must neither spend it nor revoke its grant.
+      const current = await store.findCode?.(key)
+      if (current !== undefined && current.clientId !== clientId) {
+        return tokenError(c, "invalid_grant", "code was issued to another client or redirect")
+      }
+      const record = await store.consumeCode(key)
       if (record === undefined) return tokenError(c, "invalid_grant", "unknown code")
       if (record.usedAt !== undefined) {
         await store.revokeGrant(record.grantId, clock.now() + revokeTtl)
