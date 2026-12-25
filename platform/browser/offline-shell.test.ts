@@ -194,6 +194,71 @@ describe("install", () => {
     expect([...s.cache().keys()].sort()).toEqual(["/", "/assets/a.js"])
   })
 
+  it("skips a linked file that answers HTML", async () => {
+    const s = setup()
+    s.net.responses.set(
+      "/",
+      () =>
+        new Response(
+          `<script src="/assets/ok.js"></script>` +
+            `<script src="/assets/html.js"></script>` +
+            `<script src="/assets/upper.js"></script>`,
+          { headers: { "content-type": "text/html" } },
+        ),
+    )
+    s.net.responses.set(
+      "/assets/ok.js",
+      () => new Response("ok", { headers: { "content-type": "text/javascript" } }),
+    )
+    s.net.responses.set(
+      "/assets/html.js",
+      () => new Response("<html>", { headers: { "content-type": "text/html; charset=utf-8" } }),
+    )
+    s.net.responses.set(
+      "/assets/upper.js",
+      () => new Response("<html>", { headers: { "content-type": "TEXT/HTML" } }),
+    )
+    await s.lifecycle("install")
+    expect([...s.cache().keys()].sort()).toEqual(["/", "/assets/ok.js"])
+  })
+
+  it("skips a linked file that was redirected", async () => {
+    const s = setup()
+    s.net.responses.set(
+      "/",
+      () =>
+        new Response(
+          `<script src="/assets/ok.js"></script><script src="/assets/redir.js"></script>`,
+          { headers: { "content-type": "text/html" } },
+        ),
+    )
+    s.net.responses.set("/assets/redir.js", () => {
+      const response = new Response("login")
+      Object.defineProperty(response, "redirected", { value: true })
+      return response
+    })
+    await s.lifecycle("install")
+    expect([...s.cache().keys()].sort()).toEqual(["/", "/assets/ok.js"])
+  })
+
+  it("skips a linked file with a non-200 status without failing install", async () => {
+    const s = setup()
+    s.net.responses.set(
+      "/",
+      () =>
+        new Response(
+          `<script src="/assets/ok.js"></script>` +
+            `<script src="/assets/partial.js"></script>` +
+            `<script src="/assets/missing.js"></script>`,
+          { headers: { "content-type": "text/html" } },
+        ),
+    )
+    s.net.responses.set("/assets/partial.js", () => new Response("slice", { status: 206 }))
+    s.net.responses.set("/assets/missing.js", () => new Response("nope", { status: 404 }))
+    await s.lifecycle("install")
+    expect([...s.cache().keys()].sort()).toEqual(["/", "/assets/ok.js"])
+  })
+
   it("installs with no network at all", async () => {
     const s = setup()
     s.net.online = false
@@ -423,6 +488,96 @@ describe("fetch", () => {
     const { response } = await s.request("/assets/new.js")
     expect(await response!.text()).toBe("net:/assets/new.js")
     expect([...s.cache().keys()]).toEqual(["/assets/new.js"])
+  })
+
+  it(
+    "passes through a 200 text/html answer for an /assets/ file and fetches the script next time",
+    async () => {
+      const s = setup()
+      s.net.responses.set(
+        "/assets/app.js",
+        () =>
+          new Response("<html>fallback</html>", {
+            headers: { "content-type": "text/html; charset=utf-8" },
+          }),
+      )
+      const first = await s.request("/assets/app.js")
+      expect(await first.response!.text()).toBe("<html>fallback</html>")
+      expect(s.cache().size).toBe(0)
+
+      s.net.responses.set(
+        "/assets/app.js",
+        () => new Response("console.log('ok')", { headers: { "content-type": "text/javascript" } }),
+      )
+      const second = await s.request("/assets/app.js")
+      expect(await second.response!.text()).toBe("console.log('ok')")
+      expect(s.net.calls).toEqual(["/assets/app.js", "/assets/app.js"])
+      expect([...s.cache().keys()]).toEqual(["/assets/app.js"])
+    },
+  )
+
+  it("passes through uppercase TEXT/HTML for a shell URL without storing it", async () => {
+    const s = setup({ shellUrls: ["/", "/manifest.json"] })
+    s.net.responses.set(
+      "/manifest.json",
+      () => new Response("<html>fallback</html>", { headers: { "content-type": "TEXT/HTML" } }),
+    )
+    const { response } = await s.request("/manifest.json")
+    expect(await response!.text()).toBe("<html>fallback</html>")
+    expect(s.cache().size).toBe(0)
+  })
+
+  it(
+    "passes through a redirected /assets/ answer and fetches the real script next time",
+    async () => {
+      const s = setup()
+      s.net.responses.set("/assets/app.js", () => {
+        const response = new Response("login page", {
+          headers: { "content-type": "text/javascript" },
+        })
+        Object.defineProperty(response, "redirected", { value: true })
+        return response
+      })
+      const first = await s.request("/assets/app.js")
+      expect(await first.response!.text()).toBe("login page")
+      expect(s.cache().size).toBe(0)
+
+      s.net.responses.set(
+        "/assets/app.js",
+        () => new Response("console.log('ok')", { headers: { "content-type": "text/javascript" } }),
+      )
+      const second = await s.request("/assets/app.js")
+      expect(await second.response!.text()).toBe("console.log('ok')")
+      expect(s.net.calls).toEqual(["/assets/app.js", "/assets/app.js"])
+      expect([...s.cache().keys()]).toEqual(["/assets/app.js"])
+    },
+  )
+
+  it("does not store a redirected shell URL fetch", async () => {
+    const s = setup({ shellUrls: ["/", "/manifest.json"] })
+    s.net.responses.set("/manifest.json", () => {
+      const response = new Response("login page")
+      Object.defineProperty(response, "redirected", { value: true })
+      return response
+    })
+    const { response } = await s.request("/manifest.json")
+    expect(await response!.text()).toBe("login page")
+    expect(s.cache().size).toBe(0)
+  })
+
+  it("does not store a redirected page load", async () => {
+    const s = setup()
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put("/", new Response("shell"))
+    s.net.responses.set("/tasks/42", () => {
+      const response = new Response("login", { headers: { "content-type": "text/html" } })
+      Object.defineProperty(response, "redirected", { value: true })
+      return response
+    })
+    await s.request("/tasks/42", { mode: "navigate" })
+    s.net.online = false
+    const { response } = await s.request("/lists", { mode: "navigate" })
+    expect(await response!.text()).toBe("shell")
   })
 
   it("prefers the network for a shell URL, so a deploy shows at once, and stores it", async () => {

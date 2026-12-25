@@ -11,10 +11,11 @@
  *   network fails, from a copy stored earlier.
  * - Only shell files are stored, and only complete (status 200), unredirected responses: a page
  *   load (`navigate`) that answers `text/html`, under one key (default `/`) because every route
- *   of a single-page app is the same document; a file under `/assets/`; and a URL of
- *   `shellUrls`, query included. Install also stores the same-origin files the shell pages link
- *   to. Any other response passes through unstored, so the cache stays bounded and keeps no
- *   private data the app forgot to list in `neverCache`.
+ *   of a single-page app is the same document; a non-`text/html` file under `/assets/`; and a
+ *   non-`text/html` response for a URL of `shellUrls`, query included (install still stores HTML
+ *   pages named in `shellUrls`). Install also stores the same-origin, non-`text/html` files the
+ *   shell pages link to. Any other response passes through unstored, so the cache stays bounded
+ *   and keeps no private data the app forgot to list in `neverCache`.
  * - When an update installs alongside an older `shell-*` cache and cannot store the `navigationKey`
  *   page (network error, non-OK status, redirect, or cache write failure), install rejects so the
  *   previous worker keeps its cache; a first install (no older `shell-*` cache), a same-`cacheName`
@@ -186,7 +187,12 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
       if (!hadOwnCache) await scope.caches.delete(cacheName).catch(() => {})
       throw new Error(`Offline shell install failed: could not cache ${navigationKey}`)
     }
-    await Promise.allSettled([...linkedUrls.values()].map((href) => cache.add(href)))
+    await Promise.allSettled([...linkedUrls.values()].map(async (href) => {
+      const response = await scope.fetch(href)
+      if (response.status === 200 && !response.redirected && !isHtml(response)) {
+        await cache.put(href, response)
+      }
+    }))
   }
 
   scope.addEventListener("install", (event: ShellEvent) => {
@@ -221,12 +227,13 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
         // A failed cache write must not fail a response that arrived.
         // Only a whole answer (200) is kept: a 206 slice would later answer a request for the file.
         // Only HTML may become the offline page: opening an icon's URL must not replace the app.
+        // Non-page responses must not be HTML either: an SPA fallback must not replace a script.
         // Only shell files are kept: anything else would grow the cache without bound and could
         // keep a person's data on the device after sign-out.
         const isShellFile = navigate
           ? isHtml(response)
-          : url.pathname.startsWith(assetsPrefix) || shellHrefs.has(url.href)
-        if (response.status === 200 && isShellFile) {
+          : !isHtml(response) && (url.pathname.startsWith(assetsPrefix) || shellHrefs.has(url.href))
+        if (response.status === 200 && !response.redirected && isShellFile) {
           event.waitUntil(cache.put(key, response.clone()).catch(() => {}))
         }
         return response
