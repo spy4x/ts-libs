@@ -89,6 +89,16 @@ export function describeOAuthStoreContract(
       expect(await store.consumeCode("missing")).toBeUndefined()
     })
 
+    it("reads a code without marking it used", async () => {
+      const store = open(manualClock())
+      expect(store.findCode).toBeDefined()
+      await store.saveCode("k", code)
+      expect((await store.findCode!("k"))?.usedAt).toBeUndefined()
+      expect((await store.consumeCode("k"))?.usedAt).toBeUndefined()
+      expect((await store.findCode!("k"))?.usedAt).toBe(1_000)
+      expect(await store.findCode!("missing")).toBeUndefined()
+    })
+
     it("accepts a code redeemed twice in parallel exactly once", async () => {
       const store = open(manualClock())
       await store.saveCode("k", code)
@@ -121,6 +131,13 @@ export function describeOAuthStoreContract(
       await store.savePending("k", pending)
       expect(await store.takePending("k")).toEqual(pending)
       expect(await store.takePending("k")).toBeUndefined()
+    })
+
+    it("keeps the account id on a pending authorization", async () => {
+      const store = open(manualClock())
+      const owned = { ...pending, owner: "alice" }
+      await store.savePending("owned", owned)
+      expect(await store.takePending("owned")).toEqual(owned)
     })
 
     it("hands out a pending authorization to only one of two concurrent takers", async () => {
