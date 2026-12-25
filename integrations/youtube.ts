@@ -1,11 +1,10 @@
 /**
- * YouTube: sign the channel owner in once through Google, keep the access token fresh and read
- * which channel signed in.
+ * YouTube: sign the channel owner in once through Google, keep the access token fresh, read which
+ * channel signed in, upload a video that survives a crash, and read videos by id.
  *
  * The flow is Google's OAuth 2.0 for web server apps
- * (https://developers.google.com/identity/protocols/oauth2/web-server). Uploads, captions,
- * thumbnails and analytics are not here yet; the default scopes already cover them, so the owner
- * signs in once.
+ * (https://developers.google.com/identity/protocols/oauth2/web-server). Captions, thumbnails and
+ * analytics are not here yet; the default scopes already cover them, so the owner signs in once.
  *
  * - **`youtubeAuthorizeUrl({ clientId, redirectUri, state, scopes? })`** builds Google's consent
  *   address with `access_type=offline` and `prompt=consent`, so Google sends a refresh token every
@@ -20,19 +19,32 @@
  *   accepts the refresh token, so the owner must sign in again, and `"failed"` otherwise.
  * - **`readYoutubeChannel({ accessToken, … })`** reads the signed-in owner's channel and answers
  *   `{ id, title, url }`. A Google account without a channel is a failure.
+ * - **`startYoutubeUpload({ accessToken, video, size, mimeType, … })`** sends a video's title,
+ *   description and privacy and answers `{ uploadUrl }`, the address of a new upload session. No
+ *   byte is sent and no video exists yet: store the address, as a secret, before going on.
+ * - **`resumeYoutubeUpload({ accessToken, uploadUrl, size, read, partSize?, … })`** asks YouTube
+ *   how much of the file it has and sends the rest, one part in memory at a time. The same call
+ *   starts an upload, continues one after a crash and finds a finished one, so one session makes
+ *   one video. A failure carries `code`: `"expired"` when the session is gone and a new one is
+ *   needed, `"unauthorized"` when the access token needs a refresh before the same call continues,
+ *   and `"failed"` otherwise.
+ * - **`readYoutubeVideos({ accessToken, ids, … })`** reads up to 50 videos: title, privacy,
+ *   `publishAt`, and the upload, failure and rejection status. A missing id is left out.
  * - **"Testing" apps.** Google gives an app whose consent screen is external and still in
  *   "Testing" a refresh token that expires in 7 days; publish the app to keep it longer. A token
  *   unused for six months, or whose access the owner removed, also ends in `invalid_grant`.
  * - **Retries.** The code exchange is sent once, and again only after a `429`: a code works a
- *   single time. A refresh and a channel read change nothing, so a `429`, a `5xx`, a timeout and a
- *   dropped connection are retried. `Retry-After` is waited exactly, up to 30 s; three attempts at
- *   most.
+ *   single time. A refresh, a read and opening an upload session make nothing public, so a `429`, a
+ *   `5xx`, a timeout and a dropped connection are retried. `Retry-After` is waited exactly, up to
+ *   30 s; three attempts at most. An upload under way never sends a part again blindly: it asks
+ *   YouTube how much arrived, and gives up after three failed tries in a row without a new byte.
  * - **Secrets stay secret.** The access token goes only in the `Authorization` header; the client
  *   secret, the code and the refresh token only in the token request's form body. A redirect is
  *   refused, transport errors carry only the error class, and Google's text has the client secret,
- *   the code and both tokens replaced by `<REDACTED:TOKEN>`.
- * - **Answers are checked.** Bodies are read under a 64 KiB cap and validated with arktype. The
- *   network calls never throw.
+ *   the code, both tokens and the upload address replaced by `<REDACTED:TOKEN>`. The upload address
+ *   lets its holder send bytes, so only one on YouTube's own upload endpoint is accepted.
+ * - **Answers are checked.** Bodies are read under a cap (256 KiB for each video, 64 KiB for the
+ *   rest) and validated with arktype. The network calls never throw.
  *
  * @example
  * ```ts
@@ -47,12 +59,46 @@
  * }
  * ```
  *
+ * @example
+ * ```ts
+ * declare const accessToken: string, file: Blob
+ * declare const store: (uploadUrl: string) => Promise<void>
+ *
+ * const started = await startYoutubeUpload({
+ *   accessToken,
+ *   video: {
+ *     title: "A tour of the app",
+ *     description: "",
+ *     privacyStatus: "private",
+ *     selfDeclaredMadeForKids: false,
+ *     containsSyntheticMedia: false,
+ *   },
+ *   size: file.size,
+ *   mimeType: "video/mp4",
+ * })
+ * if (started.success) {
+ *   const { uploadUrl } = started.output
+ *   await store(uploadUrl)
+ *   // After a crash, this call alone continues the upload.
+ *   const sent = await resumeYoutubeUpload({
+ *     accessToken,
+ *     uploadUrl,
+ *     size: file.size,
+ *     read: async (start, end) => new Uint8Array(await file.slice(start, end + 1).arrayBuffer()),
+ *   })
+ *   console.log(sent.success ? sent.output.url : sent.code)
+ * }
+ * ```
+ *
  * @module
  */
 
 import { type } from "arktype"
+import { readBoundedJson } from "@spy4x/net/bounded-body"
+import { dateSchema } from "@spy4x/platform/model"
 import {
   createJsonTransport,
+  describeHttpFailure,
   failure,
   type JsonClientOptions,
   type JsonOutcome,
@@ -61,13 +107,23 @@ import {
   webUrl,
 } from "./_json-request.ts"
 import type { PostTransport } from "./_post.ts"
-import type { Clock } from "./retry.ts"
+import { isRedirect } from "./_redirect.ts"
+import {
+  type Clock,
+  describeTransportError,
+  isRequestTimeout,
+  parseRetryAfterMs,
+  releaseResponseBody,
+} from "./retry.ts"
 
 // The same endpoints as `@spy4x/server/auth/oauth-google`, kept here so this package does not
 // depend on the server package for two constants.
 const AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
 const TOKEN = "https://oauth2.googleapis.com/token"
 const CHANNELS = "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true"
+const VIDEOS = "https://www.googleapis.com/youtube/v3/videos"
+const UPLOAD_ORIGIN = "https://www.googleapis.com"
+const UPLOAD_PATH = "/upload/youtube/v3/videos"
 
 /** Upload videos, manage captions and read the own channel, and read the channel's analytics. */
 export const YOUTUBE_DEFAULT_SCOPES: readonly string[] = [
@@ -77,6 +133,15 @@ export const YOUTUBE_DEFAULT_SCOPES: readonly string[] = [
 ]
 
 const MAX_BYTES = 64 * 1024
+// A video's answer holds its description twice, so 64 KiB could refuse a finished upload.
+const MAX_VIDEO_BYTES = 256 * 1024
+const MAX_VIDEOS = 50
+const PART_UNIT = 256 * 1024
+const DEFAULT_PART_SIZE = 8 * 1024 * 1024
+const PART_TIMEOUT_MS = 5 * 60_000
+const MAX_FAILED_TRIES = 3
+/** The statuses after which an upload asks YouTube how much arrived and goes on. */
+const RESUMABLE = new Set([429, 500, 502, 503, 504])
 
 /** Options for {@link youtubeAuthorizeUrl}. */
 export interface YoutubeAuthorizeUrlOptions {
@@ -144,6 +209,105 @@ export interface YoutubeChannel {
   url: string
 }
 
+/** What a new video says about itself. */
+export interface YoutubeVideoDetails {
+  /** 1 to 100 characters, without `<` or `>`. */
+  title: string
+  /** Up to 5,000 characters, without `<` or `>`; may be empty. */
+  description: string
+  /** Search keywords. */
+  tags?: string[]
+  /** Who can watch it. */
+  privacyStatus: "private" | "unlisted" | "public"
+  /** When YouTube makes a `private` video public, ISO 8601; a time needs `Z` or an offset. */
+  publishAt?: string
+  /** The owner's answer to YouTube's "made for kids" question. */
+  selfDeclaredMadeForKids: boolean
+  /** Whether it shows realistic content that was altered or generated. */
+  containsSyntheticMedia: boolean
+}
+
+/** Options for {@link startYoutubeUpload}. */
+export interface StartYoutubeUploadOptions extends JsonClientOptions {
+  /** The owner's access token. Never logged. */
+  accessToken: string
+  /** Title, description, privacy and the answers YouTube asks for. */
+  video: YoutubeVideoDetails
+  /** The file's exact size in bytes. */
+  size: number
+  /** `video/mp4` or another `video/*` type, or `application/octet-stream`. */
+  mimeType: string
+}
+
+/** Options for {@link resumeYoutubeUpload}. */
+export interface ResumeYoutubeUploadOptions extends JsonClientOptions {
+  /** The owner's access token. Never logged. */
+  accessToken: string
+  /** The address {@link startYoutubeUpload} answered. Never logged. */
+  uploadUrl: string
+  /** The file's exact size in bytes, the same as when the upload started. */
+  size: number
+  /**
+   * Answers the file's bytes `start` to `end`, inclusive; asked again for the same bytes after a
+   * break. No time limit applies to it here, so it needs its own.
+   */
+  read: (start: number, end: number) => Uint8Array | Promise<Uint8Array>
+  /** Bytes held in memory and sent at a time: a multiple of 256 KiB, 8 MiB by default. */
+  partSize?: number
+  /** Limit for each request, a part's bytes included; 5 minutes by default. */
+  requestTimeoutMs?: number
+}
+
+/** Options for {@link readYoutubeVideos}. */
+export interface ReadYoutubeVideosOptions extends JsonClientOptions {
+  /** The owner's access token. Never logged. */
+  accessToken: string
+  /** 1 to 50 video ids. */
+  ids: readonly string[]
+}
+
+/** A video on YouTube. The optional fields are there when YouTube sent them. */
+export interface YoutubeVideo {
+  /** The video id. */
+  id: string
+  /** `https://www.youtube.com/watch?v=<id>`. */
+  url: string
+  /** The video's title. */
+  title?: string
+  /** `private`, `unlisted` or `public`. */
+  privacyStatus?: string
+  /** When a private video becomes public. */
+  publishAt?: string
+  /** `uploaded`, `processed`, `failed`, `rejected` or `deleted`. */
+  uploadStatus?: string
+  /** Why processing failed, such as `codec` or `invalidFile`. */
+  failureReason?: string
+  /** Why YouTube rejected it, such as `duplicate` or `copyright`. */
+  rejectionReason?: string
+}
+
+/**
+ * Why an upload stopped: `"expired"` when the session is gone, so a new one must be started;
+ * `"unauthorized"` when the access token must be refreshed, after which the same call continues;
+ * `"failed"` for anything else.
+ */
+export type YoutubeUploadErrorCode = "expired" | "unauthorized" | "failed"
+
+/** Outcome of {@link startYoutubeUpload}. */
+export type YoutubeUploadStartResult =
+  | { success: true; output: { uploadUrl: string }; error: "" }
+  | { success: false; output: null; error: string }
+
+/** Outcome of {@link resumeYoutubeUpload}. */
+export type YoutubeUploadResult =
+  | { success: true; output: YoutubeVideo; error: "" }
+  | { success: false; output: null; error: string; code: YoutubeUploadErrorCode }
+
+/** Outcome of {@link readYoutubeVideos}. */
+export type YoutubeVideosResult =
+  | { success: true; output: YoutubeVideo[]; error: "" }
+  | { success: false; output: null; error: string }
+
 /**
  * Why a refresh failed: `"invalid_grant"` when Google no longer accepts the refresh token, so the
  * owner must sign in again; `"failed"` for anything else, which a later attempt may get past.
@@ -176,6 +340,41 @@ const TokenAnswer = type({
 
 const ChannelList = type({
   "items?": type({ id: "string", snippet: { title: "string" } }).array(),
+})
+
+// Google documents no length for a video id, so only its characters are checked.
+const VIDEO_ID = /^[A-Za-z0-9_-]{1,64}$/
+const MIME_TYPE = /^(?:video\/[a-z0-9!#$&^_.+*-]+|application\/octet-stream)$/i
+const RECEIVED = /^(?:bytes=)?0-(\d+)$/
+
+const VideoDetails = type({
+  title: "string",
+  description: "string",
+  "tags?": "string[] | undefined",
+  privacyStatus: "'private' | 'unlisted' | 'public'",
+  "publishAt?": "string | undefined",
+  selfDeclaredMadeForKids: "boolean",
+  containsSyntheticMedia: "boolean",
+})
+
+const VideoAnswer = type({ id: VIDEO_ID, "snippet?": "unknown", "status?": "unknown" })
+const VideoList = type({ "items?": VideoAnswer.array() })
+
+/** `{ [key]: part[key] }` when that is a string, else nothing: a video needs only its id. */
+const pickText = <Key extends string>(part: unknown, key: Key): { [K in Key]?: string } => {
+  const value = (part as Record<string, unknown> | null | undefined)?.[key]
+  return typeof value === "string" ? { [key]: value } as { [K in Key]?: string } : {}
+}
+
+const toVideo = ({ id, snippet, status }: typeof VideoAnswer.infer): YoutubeVideo => ({
+  id,
+  url: `https://www.youtube.com/watch?v=${id}`,
+  ...pickText(snippet, "title"),
+  ...pickText(status, "privacyStatus"),
+  ...pickText(status, "publishAt"),
+  ...pickText(status, "uploadStatus"),
+  ...pickText(status, "failureReason"),
+  ...pickText(status, "rejectionReason"),
 })
 
 /**
@@ -423,4 +622,330 @@ export const readYoutubeChannel = async (
     },
     error: "",
   }
+}
+
+const checkSize = (size: unknown): string | undefined =>
+  Number.isSafeInteger(size) && (size as number) > 0
+    ? undefined
+    : "invalid options: size must be a positive whole number of bytes"
+
+/** Whether `input` is an address on YouTube's upload endpoint, the only one that gets bytes. */
+const isUploadUrl = (input: unknown): input is string => {
+  if (typeof input !== "string" || !TOKEN_SHAPE.test(input)) return false
+  const url = webUrl(input)
+  return url?.origin === UPLOAD_ORIGIN && url.pathname === UPLOAD_PATH &&
+    url.username === "" && url.password === ""
+}
+
+/** The `videos.insert` metadata for `input`, or why YouTube would refuse it. */
+const videoMetadata = (input: unknown): Record<string, unknown> | string => {
+  const video = VideoDetails(input)
+  if (video instanceof type.errors) return `invalid video: ${video.summary}`
+  const { title, description, tags, privacyStatus } = video
+  if (title.trim() === "" || [...title].length > 100) {
+    return "invalid video: title must have 1 to 100 characters"
+  }
+  if ([...description].length > 5_000) {
+    return "invalid video: description must have at most 5,000 characters"
+  }
+  if (/[<>]/.test(title + description)) {
+    return "invalid video: title and description must not contain < or >"
+  }
+  let publishAt: string | undefined
+  if (video.publishAt !== undefined) {
+    if (privacyStatus !== "private") return "invalid video: publishAt needs privacyStatus private"
+    const time = dateSchema(video.publishAt)
+    if (time instanceof type.errors) return `invalid video: publishAt ${time.summary}`
+    publishAt = time.toISOString()
+  }
+  const { selfDeclaredMadeForKids, containsSyntheticMedia } = video
+  return {
+    snippet: { title, description, tags },
+    status: { privacyStatus, publishAt, selfDeclaredMadeForKids, containsSyntheticMedia },
+  }
+}
+
+/**
+ * Opens an upload session for a new video and answers its address. Never throws.
+ *
+ * No byte is sent, so no video exists yet: it is retried on `429`, `5xx`, a timeout and a dropped
+ * connection. Store the address before calling {@link resumeYoutubeUpload}, so a crash cannot lead
+ * to a second video. The address lets its holder send bytes: keep it as a secret.
+ */
+export const startYoutubeUpload = async (
+  options: StartYoutubeUploadOptions,
+): Promise<YoutubeUploadStartResult> => {
+  if (typeof options !== "object" || options === null) {
+    return failure("invalid options: expected an options object")
+  }
+  const { accessToken, size, mimeType } = options
+  const problem = checkString(accessToken, "accessToken") ?? checkSize(size) ??
+    (typeof mimeType === "string" && MIME_TYPE.test(mimeType)
+      ? undefined
+      : "invalid options: mimeType must be video/* or application/octet-stream")
+  if (problem !== undefined) return failure(problem)
+  const metadata = videoMetadata(options.video)
+  if (typeof metadata === "string") return failure(metadata)
+  const transport = createJsonTransport(options)
+  if (typeof transport === "string") return failure(transport)
+
+  const outcome = await sendJson(transport, {
+    service: "youtube",
+    method: "POST",
+    url: `${UPLOAD_ORIGIN}${UPLOAD_PATH}?uploadType=resumable&part=snippet,status`,
+    headers: new Headers({
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json; charset=UTF-8",
+      "X-Upload-Content-Length": String(size),
+      "X-Upload-Content-Type": mimeType,
+    }),
+    body: JSON.stringify(metadata),
+    maxBytes: MAX_BYTES,
+    idempotent: true,
+    readBody: false,
+    secrets: [accessToken],
+    detail: googleDetail,
+  })
+  if (!outcome.ok) return failure(outcome.message)
+  const uploadUrl = outcome.headers.get("Location")
+  return isUploadUrl(uploadUrl)
+    ? { success: true, output: { uploadUrl }, error: "" }
+    : failure("youtube answered without a usable upload address")
+}
+
+/** What YouTube answered to a status question or a part. */
+type UploadAnswer =
+  | { kind: "done"; video: YoutubeVideo }
+  | { kind: "received"; bytes: number }
+  | { kind: "retry"; message: string; retryAfterMs?: number }
+  | { kind: "stop"; message: string; code: YoutubeUploadErrorCode }
+
+/** How many bytes a `308` says YouTube has, or `undefined` when its `Range` makes no sense. */
+const receivedBytes = (range: string | null, size: number): number | undefined => {
+  if (range === null) return 0
+  const last = Number(RECEIVED.exec(range)?.[1] ?? NaN)
+  return last < size ? last + 1 : undefined
+}
+
+/**
+ * Sends one `PUT` to the session: a part, or an empty body that asks for the status. Never throws
+ * and never sends twice. `sendJson` cannot do it: it refuses the `308` YouTube answers with.
+ */
+const putPart = async (
+  transport: PostTransport,
+  { accessToken, uploadUrl, size }: ResumeYoutubeUploadOptions,
+  range: string,
+  body: Uint8Array | undefined,
+): Promise<UploadAnswer> => {
+  const stop = (message: string, code: YoutubeUploadErrorCode = "failed"): UploadAnswer => ({
+    kind: "stop",
+    message,
+    code,
+  })
+  try {
+    const response = await transport.fetcher(uploadUrl, {
+      method: "PUT",
+      headers: new Headers({
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Range": `bytes ${range}/${size}`,
+      }),
+      body: body as Uint8Array<ArrayBuffer> | undefined,
+      // Following a redirect would carry the token and the file to wherever `Location` points.
+      redirect: "manual",
+      signal: AbortSignal.timeout(transport.requestTimeoutMs),
+    })
+    const { status, headers } = response
+    if (isRedirect(response)) {
+      await releaseResponseBody(response).catch(() => undefined)
+      if (status !== 308 || headers.has("Location")) {
+        return stop(`youtube answered with a redirect (${status})`)
+      }
+      const bytes = receivedBytes(headers.get("Range"), size)
+      return bytes === undefined
+        ? stop("youtube answered with a malformed Range")
+        : { kind: "received", bytes }
+    }
+    if (response.ok) {
+      const video = VideoAnswer(
+        await readBoundedJson(response, { maxBytes: MAX_VIDEO_BYTES }).catch(() => undefined),
+      )
+      return video instanceof type.errors
+        ? { kind: "retry", message: "youtube answered with an unreadable video" }
+        : { kind: "done", video: toVideo(video) }
+    }
+    const message = await describeHttpFailure(response, {
+      service: "youtube",
+      // Each `upload_id` both as it stands in the address and decoded.
+      secrets: [
+        uploadUrl,
+        ...[...uploadUrl.matchAll(/[?&]upload_id=([^&#]+)/g)].map((match) => match[1]),
+        ...new URL(uploadUrl).searchParams.getAll("upload_id"),
+        accessToken,
+      ],
+      detail: googleDetail,
+    })
+    if (status === 401) {
+      return stop(`${message}; refresh the access token and call again`, "unauthorized")
+    }
+    if (status === 404) {
+      return stop(`${message}; the upload session has expired, start a new one`, "expired")
+    }
+    return RESUMABLE.has(status)
+      ? { kind: "retry", message, retryAfterMs: parseRetryAfterMs(headers.get("Retry-After")) }
+      : stop(message)
+  } catch (cause) {
+    // Only the error class: `fetch` puts the whole address in its error text.
+    return {
+      kind: "retry",
+      message: isRequestTimeout(cause)
+        ? `youtube request timed out after ${transport.requestTimeoutMs} ms`
+        : `youtube request failed (${describeTransportError(cause)})`,
+    }
+  }
+}
+
+/** The file's bytes `start` to `end`, inclusive, or why they cannot be sent. */
+const readPart = async (
+  read: ResumeYoutubeUploadOptions["read"],
+  start: number,
+  end: number,
+): Promise<Uint8Array | string> => {
+  try {
+    const bytes = await read(start, end)
+    if (!(bytes instanceof Uint8Array)) return "read did not answer a Uint8Array"
+    const asked = end - start + 1
+    return bytes.length === asked ? bytes : `read answered ${bytes.length} bytes, not ${asked}`
+  } catch (cause) {
+    // Only the class: a store's error text can hold a signed address.
+    return `read failed (${cause instanceof Error ? cause.constructor.name : typeof cause})`
+  }
+}
+
+/**
+ * Sends a file to an upload session, from the byte YouTube asks for, and answers the video. Never
+ * throws.
+ *
+ * It always asks for the session's status first, so the same call starts an upload, continues one
+ * after a crash or a refreshed token, and finds a finished one without reading the file. After a
+ * `429`, `500`, `502`, `503` or `504`, a timeout or a lost connection it waits and asks again; it
+ * gives up after three failed tries in a row without a new byte.
+ *
+ * Success means YouTube has the file, not that the video plays: `uploadStatus` can still become
+ * `failed` or `rejected`, which {@link readYoutubeVideos} shows. Run one call per session at a
+ * time.
+ */
+export const resumeYoutubeUpload = async (
+  options: ResumeYoutubeUploadOptions,
+): Promise<YoutubeUploadResult> => {
+  const failed = (error: string, code: YoutubeUploadErrorCode = "failed") => ({
+    ...failure(error),
+    code,
+  })
+  if (typeof options !== "object" || options === null) {
+    return failed("invalid options: expected an options object")
+  }
+  const { size, read, partSize = DEFAULT_PART_SIZE } = options
+  const problem = checkString(options.accessToken, "accessToken") ??
+    (isUploadUrl(options.uploadUrl)
+      ? undefined
+      : "invalid options: uploadUrl must be the address startYoutubeUpload answered") ??
+    checkSize(size) ??
+    (typeof read === "function" ? undefined : "invalid options: read must be a function") ??
+    (Number.isSafeInteger(partSize) && partSize > 0 && partSize % PART_UNIT === 0
+      ? undefined
+      : "invalid options: partSize must be a multiple of 262144 bytes")
+  if (problem !== undefined) return failed(problem)
+  const transport = createJsonTransport({
+    ...options,
+    requestTimeoutMs: options.requestTimeoutMs ?? PART_TIMEOUT_MS,
+  })
+  if (typeof transport === "string") return failed(transport)
+
+  /** The most bytes YouTube has reported. */
+  let most = 0
+  let failedTries = 0
+  /** The byte to send from, or `undefined` to ask for the status. */
+  let from: number | undefined
+  // Every part either raises `most` or uses up a try, so the loop ends.
+  while (true) {
+    let range = "*"
+    let part: Uint8Array | undefined
+    if (from !== undefined) {
+      const end = Math.min(from + partSize, size) - 1
+      const bytes = await readPart(read, from, end)
+      if (typeof bytes === "string") return failed(bytes)
+      range = `${from}-${end}`
+      part = bytes
+    }
+    const answer = await putPart(transport, options, range, part)
+    if (answer.kind === "done") return { success: true, output: answer.video, error: "" }
+    if (answer.kind === "stop") return failed(answer.message, answer.code)
+    if (answer.kind === "received") {
+      const grew = answer.bytes > most
+      if (grew) {
+        most = answer.bytes
+        failedTries = 0
+      }
+      if (answer.bytes < size && (grew || from === undefined)) {
+        from = answer.bytes
+        continue
+      }
+    }
+    const { message, retryAfterMs } = answer.kind === "retry"
+      ? answer
+      : { message: "youtube did not finish the upload", retryAfterMs: undefined }
+    failedTries++
+    if (failedTries === MAX_FAILED_TRIES) {
+      return failed(`${message}; gave up after ${MAX_FAILED_TRIES} tries without new bytes`)
+    }
+    try {
+      await transport.sleep(transport.backoff(failedTries, retryAfterMs))
+    } catch {
+      return failed(message)
+    }
+    from = undefined
+  }
+}
+
+/**
+ * Reads up to 50 videos by id. Never throws. An id YouTube does not know, or does not show this
+ * account, is left out of the answer. Retried on `429`, `5xx`, a timeout and a dropped connection.
+ */
+export const readYoutubeVideos = async (
+  options: ReadYoutubeVideosOptions,
+): Promise<YoutubeVideosResult> => {
+  if (typeof options !== "object" || options === null) {
+    return failure("invalid options: expected an options object")
+  }
+  const { accessToken, ids } = options
+  const problem = checkString(accessToken, "accessToken")
+  if (problem !== undefined) return failure(problem)
+  if (
+    !Array.isArray(ids) || ids.length < 1 || ids.length > MAX_VIDEOS ||
+    !ids.every((id) => typeof id === "string" && VIDEO_ID.test(id))
+  ) {
+    return failure("invalid options: ids must be a list of 1 to 50 video ids")
+  }
+  const transport = createJsonTransport(options)
+  if (typeof transport === "string") return failure(transport)
+
+  const outcome = await sendJson(transport, {
+    service: "youtube",
+    method: "GET",
+    url: `${VIDEOS}?part=snippet,status&id=${ids.join(",")}`,
+    headers: new Headers({
+      Authorization: `Bearer ${accessToken}`,
+      Accept: "application/json",
+    }),
+    maxBytes: MAX_VIDEOS * MAX_VIDEO_BYTES,
+    idempotent: true,
+    readBody: true,
+    secrets: [accessToken],
+    detail: googleDetail,
+  })
+  if (!outcome.ok) return failure(outcome.message)
+  const list = VideoList(outcome.body)
+  return list instanceof type.errors
+    ? failure("youtube video answer is malformed")
+    : { success: true, output: (list.items ?? []).map(toVideo), error: "" }
 }

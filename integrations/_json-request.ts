@@ -207,7 +207,14 @@ export const createJsonTransport = (
   return transport
 }
 
-const describeHttpFailure = async (response: Response, request: JsonRequest) => {
+/**
+ * `<service> answered HTTP <status>` with the provider's own message, cleaned of every secret. The
+ * body is read under a cap or released; never throws.
+ */
+export const describeHttpFailure = async (
+  response: Response,
+  request: Pick<JsonRequest, "service" | "secrets" | "redactAs" | "detail" | "hints">,
+): Promise<string> => {
   let detail = ""
   if (request.detail === null) {
     await releaseResponseBody(response).catch(() => undefined)

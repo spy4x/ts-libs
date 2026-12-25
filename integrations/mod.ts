@@ -250,14 +250,20 @@ export type {
 export {
   exchangeYoutubeCode,
   readYoutubeChannel,
+  readYoutubeVideos,
   refreshYoutubeAccessToken,
+  resumeYoutubeUpload,
+  startYoutubeUpload,
   YOUTUBE_DEFAULT_SCOPES,
   youtubeAuthorizeUrl,
 } from "./youtube.ts"
 export type {
   ExchangeYoutubeCodeOptions,
   ReadYoutubeChannelOptions,
+  ReadYoutubeVideosOptions,
   RefreshYoutubeAccessTokenOptions,
+  ResumeYoutubeUploadOptions,
+  StartYoutubeUploadOptions,
   YoutubeAccessToken,
   YoutubeAuthorizeUrlOptions,
   YoutubeChannel,
@@ -267,6 +273,12 @@ export type {
   YoutubeRefreshResult,
   YoutubeTokens,
   YoutubeTokensResult,
+  YoutubeUploadErrorCode,
+  YoutubeUploadResult,
+  YoutubeUploadStartResult,
+  YoutubeVideo,
+  YoutubeVideoDetails,
+  YoutubeVideosResult,
 } from "./youtube.ts"
 
 export {
