@@ -327,7 +327,7 @@ Deno.test("record: session without sessions policy throws before count check", a
   assertEquals(calls.increment, 0)
 })
 
-Deno.test("record: the ceiling is a limit on one call, not a cap on the counter", async () => {
+Deno.test("record: consecutive large calls accumulate past the limit", async () => {
   const { meter } = makeMeter({ policy: { limit: 100 } })
   await meter.record(USER, 1_000_000)
   const state = await meter.record(USER, 1_000_000)
