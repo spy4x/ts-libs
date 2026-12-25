@@ -6,6 +6,12 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+### Upgrade
+
+- `parseFireflyIii` in `@spy4x/bank-statements/app-exports` now reads withdrawals to a liability
+  account and deposits from a liability account (between asset or liability accounts) as transfers
+  instead of entries.
+
 ## 1.157.0
 
 ### Upgrade

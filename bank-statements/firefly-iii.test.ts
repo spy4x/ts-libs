@@ -277,6 +277,172 @@ Deno.test("a liability credit is an entry on the liability, and liabilities keep
   assertEquals(history.accounts, [{ name: "Car loan", kind: "liability", currency: "EUR" }])
 })
 
+Deno.test("a withdrawal from an asset to a liability becomes a transfer", () => {
+  for (const liabilityType of ["Loan", "Debt", "Mortgage", "Credit card"]) {
+    const history = parseFireflyIii(exportOf([{
+      group_id: "50",
+      journal_id: "51",
+      type: "Withdrawal",
+      currency_code: "EUR",
+      amount: "'-250.00",
+      description: "Loan payment",
+      date: "2024-03-10T00:00:00+01:00",
+      ...checking,
+      destination_name: "Car loan",
+      destination_type: liabilityType,
+    }]))
+    assertEquals(history.rowErrors, [])
+    assertEquals(history.entries, [])
+    assertEquals(history.transfers, [{
+      line: 2,
+      date: "2024-03-10",
+      description: "Loan payment",
+      tags: [],
+      sourceId: "51",
+      groupId: "50",
+      from: "Checking",
+      to: "Car loan",
+      amount: 25000,
+      currency: "EUR",
+    }])
+    assertEquals(history.accounts, [
+      { name: "Checking", kind: "asset", iban: "DE00123456780000000001", currency: "EUR" },
+      { name: "Car loan", kind: "liability", currency: "EUR" },
+    ])
+  }
+})
+
+Deno.test("a deposit from a liability to an asset becomes a transfer", () => {
+  const history = parseFireflyIii(exportOf([{
+    group_id: "60",
+    journal_id: "61",
+    type: "Deposit",
+    currency_code: "EUR",
+    amount: "500.00",
+    description: "Loan payout",
+    date: "2024-03-12T00:00:00+01:00",
+    source_name: "Car loan",
+    source_type: "Loan",
+    destination_name: "Checking",
+    destination_type: "Asset account",
+  }]))
+  assertEquals(history.rowErrors, [])
+  assertEquals(history.entries, [])
+  assertEquals(history.transfers, [{
+    line: 2,
+    date: "2024-03-12",
+    description: "Loan payout",
+    tags: [],
+    sourceId: "61",
+    groupId: "60",
+    from: "Car loan",
+    to: "Checking",
+    amount: 50000,
+    currency: "EUR",
+  }])
+})
+
+Deno.test("a cross-currency withdrawal to a liability keeps the foreign fields", () => {
+  const history = parseFireflyIii(exportOf([{
+    group_id: "70",
+    journal_id: "71",
+    type: "Withdrawal",
+    currency_code: "EUR",
+    amount: "'-100.00",
+    foreign_currency_code: "USD",
+    foreign_amount: "108.50",
+    description: "USD loan payment",
+    date: "2024-03-15T00:00:00+01:00",
+    ...checking,
+    destination_name: "USD Loan",
+    destination_type: "Loan",
+  }]))
+  assertEquals(history.rowErrors, [])
+  assertEquals(history.entries, [])
+  assertEquals(history.transfers[0].amount, 10000)
+  assertEquals(history.transfers[0].foreignAmount, 10850)
+  assertEquals(history.transfers[0].foreignCurrency, "USD")
+  assertEquals(history.accounts, [
+    { name: "Checking", kind: "asset", iban: "DE00123456780000000001", currency: "EUR" },
+    { name: "USD Loan", kind: "liability", currency: "USD" },
+  ])
+})
+
+Deno.test("a withdrawal from a liability to an expense stays an entry", () => {
+  const history = parseFireflyIii(exportOf([{
+    type: "Withdrawal",
+    currency_code: "EUR",
+    amount: "'-15.00",
+    description: "Interest",
+    date: "2024-03-20T00:00:00+01:00",
+    source_name: "Car loan",
+    source_type: "Loan",
+    destination_name: "Bank interest",
+    destination_type: "Expense account",
+  }]))
+  assertEquals(history.rowErrors, [])
+  assertEquals(history.transfers, [])
+  assertEquals(history.entries.map(({ account, amount, payee }) => ({ account, amount, payee })), [
+    { account: "Car loan", amount: -1500, payee: "Bank interest" },
+  ])
+})
+
+Deno.test("a deposit from a revenue account to a liability stays an entry", () => {
+  const history = parseFireflyIii(exportOf([{
+    type: "Deposit",
+    currency_code: "EUR",
+    amount: "100.00",
+    description: "Loan gift",
+    date: "2024-03-22T00:00:00+01:00",
+    source_name: "Benefactor",
+    source_type: "Revenue account",
+    destination_name: "Car loan",
+    destination_type: "Loan",
+  }]))
+  assertEquals(history.rowErrors, [])
+  assertEquals(history.transfers, [])
+  assertEquals(history.entries.map(({ account, amount, payee }) => ({ account, amount, payee })), [
+    { account: "Car loan", amount: 10000, payee: "Benefactor" },
+  ])
+})
+
+Deno.test("a withdrawal or deposit between two liabilities becomes a transfer", () => {
+  const history = parseFireflyIii(exportOf([
+    {
+      group_id: "80",
+      journal_id: "81",
+      type: "Withdrawal",
+      currency_code: "EUR",
+      amount: "'-50.00",
+      description: "Move debt",
+      date: "2024-03-24T00:00:00+01:00",
+      source_name: "Loan A",
+      source_type: "Loan",
+      destination_name: "Debt B",
+      destination_type: "Debt",
+    },
+    {
+      group_id: "82",
+      journal_id: "83",
+      type: "Deposit",
+      currency_code: "EUR",
+      amount: "25.00",
+      description: "Shift back",
+      date: "2024-03-25T00:00:00+01:00",
+      source_name: "Debt B",
+      source_type: "Debt",
+      destination_name: "Loan A",
+      destination_type: "Loan",
+    },
+  ]))
+  assertEquals(history.rowErrors, [])
+  assertEquals(history.entries, [])
+  assertEquals(history.transfers.map(({ from, to, amount }) => ({ from, to, amount })), [
+    { from: "Loan A", to: "Debt B", amount: 5000 },
+    { from: "Debt B", to: "Loan A", amount: 2500 },
+  ])
+})
+
 Deno.test("accounts and categories are listed once, first seen first, an account per kind and name", () => {
   const history = parseFireflyIii(exportOf([
     withdrawal,
