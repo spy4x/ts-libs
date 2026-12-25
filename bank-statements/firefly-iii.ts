@@ -70,13 +70,19 @@ function unescapeCell(cell: string): string {
     : cell
 }
 
+/** The kind a Firefly III account type maps to, or `"other"` when unlisted. */
+function accountKind(type: string): HistoryAccountKind {
+  return Object.hasOwn(ACCOUNT_KINDS, type) ? ACCOUNT_KINDS[type] : "other"
+}
+
 /**
  * Read Firefly III's transactions export. The header may list the columns in any order and may
  * carry extra ones. Withdrawals become entries on their source account, deposits entries on their
- * destination account, transfers transfers, and opening balances, reconciliations and liability
- * credits entries on the real account, signed as that account sees them. Each split is its own
- * entry; the rows of a split share `groupId`. Dates are the local date as written, never shifted
- * by the offset.
+ * destination account, transfers become transfers, withdrawals to a liability and deposits from a
+ * liability between asset or liability accounts become transfers, and opening balances,
+ * reconciliations and liability credits become entries on the real account, signed as that account
+ * sees them. Each split is its own entry; the rows of a split share `groupId`. Dates are the local
+ * date as written, never shifted by the offset.
  *
  * Throws a {@link StatementError}: `"too-large"` over `maxBytes` or `maxRows`, `"malformed"` when
  * the header lacks a required column. A row that does not read (an unknown type, a bad date,
@@ -114,7 +120,7 @@ export function parseFireflyIii(text: string, limits: StatementLimits = {}): Par
   const categories = new Set<string>()
 
   const noteAccount = (name: string, type: string, iban: string, currency: string) => {
-    const kind = Object.hasOwn(ACCOUNT_KINDS, type) ? ACCOUNT_KINDS[type] : "other"
+    const kind = accountKind(type)
     const key = `${kind}\n${name}`
     let account = accounts.get(key)
     if (!account) {
@@ -213,7 +219,14 @@ function readRow(
   ) {
     if (cell(column)) item[field] = cell(column)
   }
-  if (kind === "transfer") {
+  const sourceKind = accountKind(cell("source_type").toLowerCase())
+  const destinationKind = accountKind(cell("destination_type").toLowerCase())
+  const isTransfer = kind === "transfer" ||
+    (kind === "withdrawal" && destinationKind === "liability" &&
+      (sourceKind === "asset" || sourceKind === "liability")) ||
+    (kind === "deposit" && sourceKind === "liability" &&
+      (destinationKind === "asset" || destinationKind === "liability"))
+  if (isTransfer) {
     const transfer: HistoryTransfer = {
       ...item,
       from: source,
