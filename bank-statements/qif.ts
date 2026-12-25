@@ -116,11 +116,12 @@ export function parseQif(
   if (!skipping && current) records.push(current)
 
   const dates = records.map((record) => qifDate(record.fields.get("D") ?? ""))
-  const fitting = detectDatePatterns(dates)
+  const validDates = dates.filter((date) => detectDatePatterns([date]).length > 0)
+  const fitting = detectDatePatterns(validDates)
   const pattern = options.datePattern ??
     fitting.find((p) => p.startsWith("MM")) ?? fitting[0] ??
     "MM/DD/YYYY"
-  const rivals = options.datePattern ? [] : differentReadings(dates, [pattern, ...fitting])
+  const rivals = options.datePattern ? [] : differentReadings(validDates, [pattern, ...fitting])
   const format = options.numberFormat ?? { decimal: ".", group: "," }
 
   const rows: StatementRow[] = []

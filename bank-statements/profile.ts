@@ -248,7 +248,7 @@ export function parseWithProfile(
     throw new TypeError(`bad profile: ${checked.summary}`)
   }
   checkTextSize(text, limits.maxBytes)
-  const [header, ...records] = csvRecords(text, profile.headerLine)
+  const [header, ...records] = csvRecords(text, profile.headerLine, profile.delimiter)
   checkHeader(header, profile)
   checkRowCount(records.length, limits.maxRows)
 
@@ -378,11 +378,13 @@ export function readRow(
 
 /**
  * The CSV records of `text` from line `fromLine` on, each with its 1-based first line. A record
- * runs on past a line break while a quote is open; blank lines are skipped. One pass.
+ * runs on past a line break only while a quote opened at the start of a field (split on
+ * `delimiter`) is still open, with `""` as an escaped quote; blank lines are skipped. One pass.
  */
 export function csvRecords(
   text: string,
   fromLine = 1,
+  delimiter = ",",
 ): { line: number; text: string }[] {
   let line = 1
   let start = 0
@@ -393,18 +395,34 @@ export function csvRecords(
     line++
   }
   const records: { line: number; text: string }[] = []
+  const delimiterCode = delimiter.charCodeAt(0)
   let recordLine = line
   let open = false
+  let fieldStart = true
   for (let at = start; at <= text.length; at++) {
     const char = text.charCodeAt(at)
-    if (char === 34) open = !open
-    if ((char === 10 && !open) || at === text.length) {
+    if (open && at < text.length) {
+      if (char === 34) {
+        if (text.charCodeAt(at + 1) === 34) at++
+        else open = false
+      } else if (char === 10) line++
+      continue
+    }
+    if (char === 10 || at === text.length) {
       const body = text.slice(start, at).replace(/\r$/, "")
       if (body.trim() !== "") records.push({ line: recordLine, text: body })
       start = at + 1
       recordLine = line + 1
+      fieldStart = true
+      if (char === 10) line++
+    } else if (char === delimiterCode) {
+      fieldStart = true
+    } else if (char === 34 && fieldStart) {
+      open = true
+      fieldStart = false
+    } else {
+      fieldStart = false
     }
-    if (char === 10) line++
   }
   return records
 }
