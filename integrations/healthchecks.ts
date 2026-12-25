@@ -201,7 +201,7 @@ export const healthchecksConfigFromEnv = (
  * when the provider sends it — healthchecks.io rate-limits with `429`.
  */
 export class HealthchecksClient {
-  private readonly pingUrl: string
+  private readonly pingUrl: URL
   private readonly transport: PostTransport
 
   /** Throws when `config.pingUrl` is empty or unparseable. */
@@ -218,10 +218,14 @@ export class HealthchecksClient {
     // dead-man's switch. Refused at construction, matching how an empty URL is
     // refused, so no error code has to exist for a state that cannot produce a
     // result.
-    if (!URL.canParse(pingUrl)) {
+    let parsed: URL
+    try {
+      parsed = new URL(pingUrl)
+    } catch {
       throw new Error("HealthchecksClient: pingUrl is not a valid absolute URL")
     }
-    this.pingUrl = pingUrl.replace(/\/+$/, "")
+    parsed.pathname = parsed.pathname.replace(/\/+$/, "")
+    this.pingUrl = parsed
     this.transport = createPostTransport(DEFAULT_RETRY_POLICY, options)
   }
 
@@ -271,9 +275,12 @@ export class HealthchecksClient {
   /** The URL a given outcome would call. Useful for diagnostics and tests. */
   urlFor(outcome: HealthchecksOutcome): string {
     if (outcome === HealthchecksOutcome.Success) {
-      return this.pingUrl
+      return this.pingUrl.href
     }
-    return `${this.pingUrl}/${outcome === HealthchecksOutcome.Fail ? "fail" : "start"}`
+    const url = new URL(this.pingUrl)
+    const basePath = url.pathname.replace(/\/+$/, "")
+    url.pathname = `${basePath}/${outcome === HealthchecksOutcome.Fail ? "fail" : "start"}`
+    return url.href
   }
 }
 
