@@ -6,8 +6,10 @@
  *   `/select/logsql/query`, which answers JSON lines, one log entry each. `limit` defaults to
  *   {@link VICTORIALOGS_DEFAULT_LIMIT}; VictoriaLogs then answers the newest entries.
  * - **`countVictoriaLogsHits({ baseUrl, query, start, end, field, auth? })`** reads
- *   `/select/logsql/hits` with one bucket as wide as the range, and answers each value of `field`
- *   with how many entries had it, most first. An entry without the field counts under `""`.
+ *   `/select/logsql/hits` with one bucket as wide as the range and `_time:[start, end)` added to
+ *   the query so counts stay inside `[start, end)` even when VictoriaLogs rounds bucket boundaries
+ *   outward. It answers each value of `field` with how many entries had it, most first. An entry
+ *   without the field counts under `""`.
  *
  * `start` and `end` are milliseconds since the epoch; `end` is exclusive. `auth` is a Bearer token
  * or a user name and password, for a VictoriaLogs behind a proxy. Every answer is checked with
@@ -164,6 +166,53 @@ export const queryVictoriaLogs = async (
 }
 
 /**
+ * Prepends `_time:[from, to)` to a LogsQL query, wrapping the filter part in parens and keeping
+ * any top-level pipe stages outside so `OR` precedence and pipes stay valid.
+ */
+const scopeQueryTime = (query: string, from: string, to: string): string => {
+  let depth = 0
+  let quote: string | null = null
+  let inComment = false
+  let commentAtLastNonWs = false
+  let pipeIndex = -1
+  for (let i = 0; i < query.length; i++) {
+    const ch = query[i]
+    if (inComment) {
+      if (ch === "\n") inComment = false
+      else if (ch.trim() !== "") commentAtLastNonWs = true
+      continue
+    }
+    if (quote !== null) {
+      if (ch === "\\" && quote !== "`") i++
+      else if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch
+      commentAtLastNonWs = false
+    } else if (ch === "#") {
+      inComment = true
+      commentAtLastNonWs = true
+    } else {
+      if (ch === "(") depth++
+      else if (ch === ")" && depth > 0) depth--
+      else if (ch === "|" && depth === 0) {
+        pipeIndex = i
+        break
+      }
+      if (ch.trim() !== "") commentAtLastNonWs = false
+    }
+  }
+  const filter = (pipeIndex === -1 ? query : query.slice(0, pipeIndex)).trim()
+  const pipes = pipeIndex === -1 ? "" : query.slice(pipeIndex).trimStart()
+  const window = `_time:[${from}, ${to})`
+  const suffix = pipes === "" ? "" : ` ${pipes}`
+  if (filter === "") return `${window}${suffix}`
+  const body = commentAtLastNonWs ? `${filter}\n` : filter
+  return `${window} (${body})${suffix}`
+}
+
+/**
  * Counts the log entries a LogsQL query matches over a time range, grouped by the values of one
  * field, most first. Never throws.
  *
@@ -189,14 +238,20 @@ export const countVictoriaLogsHits = async (
   if (typeof field !== "string" || field.trim() === "") {
     return failure("invalid options: field is empty")
   }
-  // One bucket as wide as the range; the sum below also covers a range split across two.
+  // Keep one bucket as wide as the range and scope the query to `[start, end)` so counts stay
+  // exact even when VictoriaLogs rounds bucket boundaries outward to multiples of `step`.
   const step = `${Math.max(Math.ceil((options.end - options.start) / 1000), 1)}s`
   const read = await opsGet({
     service: "victorialogs",
     options,
     auth: options.auth,
     path: "/select/logsql/hits",
-    query: { ...params, step, field },
+    query: {
+      ...params,
+      query: scopeQueryTime(params.query, params.start, params.end),
+      step,
+      field,
+    },
     maxBytes: MAX_BYTES,
   })
   if (!read.ok) return failure(read.error)
