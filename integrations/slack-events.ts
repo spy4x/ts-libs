@@ -76,6 +76,11 @@ export type SlackEvent =
     appId?: string
     /** Unique per event: Slack sends an unanswered event again, so skip one already seen. */
     eventId: string
+    /**
+     * Epoch seconds when Slack dispatched the event; compare it with when the install was stored,
+     * to skip an event older than the install.
+     */
+    eventTime?: number
   }
   | {
     /** Some of the app's tokens in a workspace were revoked. */
@@ -86,6 +91,11 @@ export type SlackEvent =
     appId?: string
     /** Unique per event: Slack sends an unanswered event again, so skip one already seen. */
     eventId: string
+    /**
+     * Epoch seconds when Slack dispatched the event; compare it with when the install was stored,
+     * to skip an event older than the install.
+     */
+    eventTime?: number
     /** Ids of the users whose user tokens were revoked. */
     oauth: string[]
     /** Ids of the bot users whose bot tokens were revoked. */
@@ -128,6 +138,7 @@ const Callback = type({
   team_id: Id,
   "api_app_id?": Id,
   event_id: Id,
+  "event_time?": "number.integer >= 0",
   event: { type: "string > 0" },
 })
 
@@ -240,6 +251,7 @@ export const parseSlackEvent = (json: unknown): SlackEventResult => {
     teamId: callback.team_id,
     ...(callback.api_app_id === undefined ? {} : { appId: callback.api_app_id }),
     eventId: callback.event_id,
+    ...(callback.event_time === undefined ? {} : { eventTime: callback.event_time }),
   }
   switch (callback.event.type) {
     case "app_uninstalled":
