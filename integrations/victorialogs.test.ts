@@ -100,6 +100,72 @@ Deno.test("counts hits per value of a field, most first, summing every bucket", 
   assertEquals(calls[0].url.pathname, "/select/logsql/hits")
   assertEquals(calls[0].url.searchParams.get("field"), "level")
   assertEquals(calls[0].url.searchParams.get("step"), "129600s")
+  assertEquals(
+    calls[0].url.searchParams.get("query"),
+    "_time:[2024-01-01T00:00:00.000Z, 2024-01-02T12:00:00.000Z) (*)",
+  )
+})
+
+Deno.test("scopes hits query to exact non-midnight range and keeps semantics", async () => {
+  const start = Date.UTC(2024, 0, 1, 9, 30)
+  const end = Date.UTC(2024, 0, 2, 9, 30)
+  const window = "_time:[2024-01-01T09:30:00.000Z, 2024-01-02T09:30:00.000Z)"
+  const cases: Array<[string, string]> = [
+    ["error OR warn", `${window} (error OR warn)`],
+    ["error OR warn | filter level:warn", `${window} (error OR warn) | filter level:warn`],
+    [`"a|b" OR warn`, `${window} ("a|b" OR warn)`],
+    [`'a|b' OR warn`, `${window} ('a|b' OR warn)`],
+    ["`a|b` OR warn", `${window} (\`a|b\` OR warn)`],
+    [`"a\\"b|c" OR warn`, `${window} ("a\\"b|c" OR warn)`],
+    ["level:in(error | fields level)", `${window} (level:in(error | fields level))`],
+    ["error # comment | not a pipe", `${window} (error # comment | not a pipe\n)`],
+    ["error # trailing comment\n", `${window} (error # trailing comment\n)`],
+    ["| stats count()", `${window} | stats count()`],
+    ["options(concurrency=2) error", `options(concurrency=2) ${window} (error)`],
+    [
+      "options(concurrency=2) error OR warn | filter level:warn",
+      `options(concurrency=2) ${window} (error OR warn) | filter level:warn`,
+    ],
+    ["# header\n| stats count()", `${window} | stats count()`],
+    [`"a\\\\" | filter level:warn`, `${window} ("a\\\\") | filter level:warn`],
+    [`"#a" | filter level:warn`, `${window} ("#a") | filter level:warn`],
+    ["error # comment\nwarn", `${window} (error # comment\nwarn)`],
+  ]
+  for (const [query, expected] of cases) {
+    const { calls, fetcher } = stub(() => recorded("victorialogs/hits-by-level.json"))
+    const read = await countVictoriaLogsHits({
+      baseUrl: BASE,
+      query,
+      field: "level",
+      start,
+      end,
+      fetch: fetcher,
+    })
+    assert(read.success, query)
+    assertEquals(calls[0].url.searchParams.get("query"), expected, query)
+    assertEquals(calls[0].url.searchParams.get("start"), "2024-01-01T09:30:00.000Z", query)
+    assertEquals(calls[0].url.searchParams.get("end"), "2024-01-02T09:30:00.000Z", query)
+    assertEquals(calls[0].url.searchParams.get("step"), "86400s", query)
+    assertEquals(calls[0].url.searchParams.get("field"), "level", query)
+  }
+})
+
+Deno.test("refuses queries with unbalanced parentheses, sending nothing", async () => {
+  const { calls, fetcher } = stub(() => recorded("victorialogs/hits-by-level.json"))
+  const bad = ["error) OR (warn", "error)", "(error", "options(concurrency=2 error"]
+  for (const query of bad) {
+    const read = await countVictoriaLogsHits({
+      baseUrl: BASE,
+      query,
+      field: "level",
+      start: START,
+      end: END,
+      fetch: fetcher,
+    })
+    assert(!read.success, query)
+    assertStringIncludes(read.error, "invalid options", query)
+  }
+  assertEquals(calls.length, 0)
 })
 
 Deno.test("fails on a hits answer of another shape", async () => {
