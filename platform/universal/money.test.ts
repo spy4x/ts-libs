@@ -25,6 +25,7 @@ import {
   plainDecimal,
   sumMoney,
 } from "./money.ts"
+import { REGION_FORMAT_LOCALES } from "@spy4x/time/locale"
 import { seededRandom } from "./statistics.ts"
 
 /** Locales exercised by the round-trip test below — see its own doc for what each one covers. */
@@ -302,6 +303,61 @@ describe("parseMoney", () => {
       for (const value of [12345, -12345, 0, 1, 9007199254740991]) {
         const text = editableText(value, "USD", locale)
         const result = parseMoney(text, "USD", locale)
+        expect({ locale, value, text, result }).toEqual({
+          locale,
+          value,
+          text,
+          result: { ok: true, value },
+        })
+      }
+    }
+  })
+
+  it("reads de-AT currency separators and keeps plain-number separators working", () => {
+    expect(parseMoney("1.234,56", "EUR", "de-AT")).toEqual({ ok: true, value: 123456 })
+    expect(parseMoney("1.234", "EUR", "de-AT")).toEqual({ ok: true, value: 123400 })
+    expect(parseMoney("1.234", "KWD", "de-AT")).toEqual({ ok: true, value: 1234000 })
+    expect(parseMoney("1\u00a0234,56", "EUR", "de-AT")).toEqual({ ok: true, value: 123456 })
+    expect(parseMoney("1 234,56", "EUR", "de-AT")).toEqual({ ok: true, value: 123456 })
+    expect(parseMoney("1 234", "EUR", "de-AT")).toEqual({ ok: true, value: 123400 })
+    expect(parseMoney("12.50", "EUR", "de-AT")).toEqual({ ok: true, value: 1250 })
+    expect(parseMoney("1 234.56", "EUR", "de-AT")).toEqual({ ok: true, value: 123456 })
+    expect(parseMoney("1.2.3", "EUR", "de-AT")).toEqual({
+      ok: false,
+      error: { type: "invalid-characters" },
+    })
+    expect(parseMoney("1.234.56", "EUR", "de-AT")).toEqual({
+      ok: false,
+      error: { type: "invalid-characters" },
+    })
+  })
+
+  it("reads fr-CH currency dot decimal and plain comma decimal", () => {
+    expect(parseMoney("1\u202f234.56", "CHF", "fr-CH")).toEqual({ ok: true, value: 123456 })
+    expect(parseMoney("1 234,56", "CHF", "fr-CH")).toEqual({ ok: true, value: 123456 })
+    expect(parseMoney(",", "CHF", "fr-CH")).toEqual({ ok: false, error: { type: "empty" } })
+    expect(parseMoney("1.234", "EUR", "fr-CH")).toEqual({
+      ok: false,
+      error: { type: "too-many-decimals", maxDecimals: 2 },
+    })
+  })
+
+  it("reads both currency and plain grouping patterns in ml-IN and mr-IN", () => {
+    expect(parseMoney("1,234,567.89", "INR", "ml-IN")).toEqual({ ok: true, value: 123456789 })
+    expect(parseMoney("12,34,567.89", "INR", "ml-IN")).toEqual({ ok: true, value: 123456789 })
+    expect(parseMoney("१,२३४,५६७.८९", "INR", "mr-IN")).toEqual({ ok: true, value: 123456789 })
+    expect(parseMoney("१२,३४,५६७.८९", "INR", "mr-IN")).toEqual({ ok: true, value: 123456789 })
+  })
+
+  it("round-trips formatMoneyParts number text for every region format locale", () => {
+    const numberParts = new Set(["minusSign", "integer", "group", "decimal", "fraction"])
+    for (const locale of REGION_FORMAT_LOCALES) {
+      for (const value of [123456789, -123456789, 123456]) {
+        const text = formatMoneyParts(value, "EUR", locale)
+          .filter((part) => numberParts.has(part.type))
+          .map((part) => part.value)
+          .join("")
+        const result = parseMoney(text, "EUR", locale)
         expect({ locale, value, text, result }).toEqual({
           locale,
           value,
