@@ -1,3 +1,4 @@
+import { escapeXml } from "@spy4x/platform/universal/xml"
 import { StorageError } from "./errors.ts"
 import { createObjectFs } from "./fs.ts"
 import { assertBucket, assertDestinationPath, encodeS3Path, resolveObjectKey } from "./paths.ts"
@@ -630,13 +631,23 @@ export class S3Storage implements FileStorage {
     ) {
       throw new StorageError("invalid_config", "parts must not repeat a part number")
     }
-    const body = `<CompleteMultipartUpload>${
-      sorted.map((part) =>
-        `<Part><PartNumber>${part.partNumber}</PartNumber><ETag>${
-          escapeXml(part.etag)
-        }</ETag></Part>`
-      ).join("")
-    }</CompleteMultipartUpload>`
+    let body: string
+    try {
+      body = `<CompleteMultipartUpload>${
+        sorted.map((part) =>
+          `<Part><PartNumber>${part.partNumber}</PartNumber><ETag>${
+            escapeXml(part.etag)
+          }</ETag></Part>`
+        ).join("")
+      }</CompleteMultipartUpload>`
+    } catch (error) {
+      // escapeXml throws RangeError for a character XML cannot carry (U+0001, a lone surrogate).
+      if (!(error instanceof RangeError)) throw error
+      throw new StorageError("invalid_config", `etag: ${error.message}`, {
+        operation,
+        cause: error,
+      })
+    }
     await this.withDeadline(operation, bucket, path, options, async (signal) => {
       const url = await this.presign("POST", address, { query: { uploadId } })
       const response = await this.fetchOrFail(
@@ -973,18 +984,6 @@ function parseListPage(xml: string): S3ListPage {
   const truncated = xmlField(xml, "IsTruncated") === "true"
   const token = xmlField(xml, "NextContinuationToken")
   return truncated && token !== undefined ? { objects, continuationToken: token } : { objects }
-}
-
-/** Escape the five characters XML text must not carry raw. */
-function escapeXml(text: string): string {
-  const entities: Record<string, string> = {
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&apos;",
-  }
-  return text.replace(/[&<>"']/g, (char) => entities[char])
 }
 
 /**

@@ -523,6 +523,30 @@ describe("S3Storage multipart upload", () => {
     )
   })
 
+  it("escapes a carriage return in an ETag and refuses one XML cannot carry", async () => {
+    const { fetch, calls } = fakeFetch(() => new Response("<CompleteMultipartUploadResult/>"))
+    const storage = garage(fetch)
+    await storage.completeMultipartUpload("uploads", "v/a.mp4", "u-1", [
+      { partNumber: 1, etag: "a\rb" },
+    ])
+    assertEquals(
+      calls[0].init?.body,
+      `<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>a&#13;b</ETag></Part>` +
+        `</CompleteMultipartUpload>`,
+    )
+
+    const error = await assertRejects(
+      () =>
+        storage.completeMultipartUpload("uploads", "v/a.mp4", "u-1", [
+          { partNumber: 1, etag: "a\u0001b" },
+        ]),
+      StorageError,
+      "U+0001",
+    )
+    assertEquals(error.code, "invalid_config")
+    assertEquals(calls.length, 1)
+  })
+
   it("throws when the store refuses the completion or answers 200 with an error", async () => {
     const refused = fakeFetch(() => new Response(null, { status: 404 }))
     await assertRejects(
