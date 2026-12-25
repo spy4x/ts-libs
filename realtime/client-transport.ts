@@ -192,6 +192,7 @@ export {
   AuthGateError,
   ConnectionLostError,
   ConnectTimeoutError,
+  GateTimeoutError,
   PongTimeoutError,
   PullTimeoutError,
   RequestTimeoutError,

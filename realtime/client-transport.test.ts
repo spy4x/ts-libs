@@ -25,6 +25,7 @@ import {
   ConnectTimeoutError,
   type CursorPort,
   type GateResult,
+  GateTimeoutError,
   PongTimeoutError,
   PullTimeoutError,
   RequestTimeoutError,
@@ -47,6 +48,7 @@ interface HarnessOptions {
   /** Whether a created socket opens immediately. `false` exercises the connect timeout. */
   autoOpen?: boolean
   gate?: () => GateResult | Promise<GateResult>
+  gateTimeoutMs?: number
   random?: () => number
   backoff?: Partial<BackoffConfig>
   heartbeatIntervalMs?: number
@@ -83,7 +85,10 @@ interface Harness {
 
 function createHarness(options: HarnessOptions = {}): Harness {
   const clock = new FakeClock()
-  const factory = new FakeSocketFactory({ autoOpen: options.autoOpen ?? true })
+  const factory = new FakeSocketFactory({
+    autoOpen: options.autoOpen ?? true,
+    clientCloseCodes: true,
+  })
   const storage = new MemoryKeyValueStore()
   const store = new PersistentCursorStore({ storage, clock })
   for (const [groupId, sequence] of Object.entries(options.cursors ?? {})) {
@@ -116,6 +121,7 @@ function createHarness(options: HarnessOptions = {}): Harness {
     random: options.random ?? sequenceRandom([1]),
   }
   if (options.gate) transportOptions.gate = options.gate
+  if (options.gateTimeoutMs !== undefined) transportOptions.gateTimeoutMs = options.gateTimeoutMs
   if (options.pullTimeoutMs !== undefined) transportOptions.pullTimeoutMs = options.pullTimeoutMs
   if (options.handshakeAttempts !== undefined) {
     transportOptions.handshakeAttempts = options.handshakeAttempts
@@ -779,14 +785,16 @@ describe("ClientTransport heartbeat", () => {
       pongTimeoutMs: 500,
     })
     await harness.open()
+    const oldSocket = harness.factory.latest
 
     await harness.clock.advance(1_500)
 
     expect(harness.errors.at(-1)).toBeInstanceOf(PongTimeoutError)
-    expect(harness.factory.latest.closeCalls.at(-1)).toEqual({
-      code: 1001,
+    expect(oldSocket.closeCalls.at(-1)).toEqual({
+      code: 1000,
       reason: "pong timeout",
     })
+    expect([SocketState.Closing, SocketState.Closed]).toContain(oldSocket.state)
     expect(harness.transport.status).toBe(TransportStatus.Reconnecting)
 
     await harness.clock.advance(100)
@@ -942,9 +950,11 @@ describe("ClientTransport reconnect", () => {
     harness.transport.connect()
     expect(harness.factory.sockets.length).toBe(1)
 
+    const firstSocket = harness.factory.latest
     await harness.clock.advance(10)
     expect(harness.errors.at(-1)).toBeInstanceOf(ConnectTimeoutError)
-    expect(harness.factory.latest.closeCalls.at(-1)?.code).toBe(1001)
+    expect(firstSocket.closeCalls.at(-1)?.code).toBe(1000)
+    expect([SocketState.Closing, SocketState.Closed]).toContain(firstSocket.state)
 
     await harness.clock.advance(99)
     expect(harness.factory.sockets.length).toBe(1)
@@ -1842,6 +1852,82 @@ describe("ClientTransport stopped during the first handshake", () => {
     expect(harness.degraded).toEqual([])
     expect(harness.errors).toEqual([])
   })
+
+  it("stays silent and sends no sync frame when stopped while syncRequest resolves", async () => {
+    let resolveSync: (value: { cursors: []; fromStart: true }) => void = () => {}
+    const harness = createHarness({
+      cursorsPort: (store) => ({
+        cursorFor: (groupId) => store.cursorFor(groupId),
+        apply: (change) => store.apply(change),
+        syncRequest: () =>
+          new Promise((resolve) => {
+            resolveSync = resolve
+          }),
+      }),
+    })
+    harness.transport.connect()
+    await drainMicrotasks()
+
+    harness.transport.stop()
+    resolveSync({ cursors: [], fromStart: true })
+    await drainMicrotasks()
+
+    expect(harness.degraded).toEqual([])
+    expect(harness.errors).toEqual([])
+    expect(kinds(harness.factory.latest)).not.toContain("client.sync")
+  })
+
+  it("stays silent when stopped while syncRequest rejects", async () => {
+    let rejectSync: (error: Error) => void = () => {}
+    const harness = createHarness({
+      cursorsPort: (store) => ({
+        cursorFor: (groupId) => store.cursorFor(groupId),
+        apply: (change) => store.apply(change),
+        syncRequest: () =>
+          new Promise((_resolve, reject) => {
+            rejectSync = reject
+          }),
+      }),
+    })
+    harness.transport.connect()
+    await drainMicrotasks()
+
+    harness.transport.stop()
+    rejectSync(new Error("cursor storage unavailable"))
+    await drainMicrotasks()
+
+    expect(harness.degraded).toEqual([])
+    expect(harness.errors).toEqual([])
+  })
+
+  it("sends no stale sync frame when stop() and connect() run during syncRequest", async () => {
+    const resolvers: ((value: { cursors: []; fromStart: true }) => void)[] = []
+    const harness = createHarness({
+      cursorsPort: (store) => ({
+        cursorFor: (groupId) => store.cursorFor(groupId),
+        apply: (change) => store.apply(change),
+        syncRequest: () =>
+          new Promise((resolve) => {
+            resolvers.push(resolve)
+          }),
+      }),
+    })
+    harness.transport.connect()
+    await drainMicrotasks()
+    const firstSocket = harness.factory.latest
+
+    harness.transport.stop()
+    harness.transport.connect()
+    await drainMicrotasks()
+    const secondSocket = harness.factory.latest
+    resolvers[0]({ cursors: [], fromStart: true })
+    await drainMicrotasks()
+
+    expect(harness.degraded).toEqual([])
+    expect(harness.errors).toEqual([])
+    expect(kinds(firstSocket)).not.toContain("client.sync")
+    expect(kinds(secondSocket)).not.toContain("client.sync")
+  })
 })
 
 /**
@@ -1948,6 +2034,81 @@ describe("ClientTransport reconnect gate answering late", () => {
     expect(harness.transport.status).toBe(TransportStatus.Open)
     expect(live()).toBe(1)
     expect(harness.errors.some((error) => error instanceof AuthGateError)).toBe(false)
+  })
+
+  it("times out a hung gate, retries, and ignores late settle from it", async () => {
+    const { harness, answers, failures, live } = await gateAnswering({ gateTimeoutMs: 500 })
+
+    await harness.clock.advance(499)
+    expect(harness.errors).toEqual([])
+    expect(harness.transport.status).toBe(TransportStatus.Reconnecting)
+
+    await harness.clock.advance(1)
+    expect(harness.errors.at(-1)).toBeInstanceOf(GateTimeoutError)
+    expect((harness.errors.at(-1) as GateTimeoutError).timeoutMs).toBe(500)
+    expect(harness.factory.sockets.length).toBe(1)
+    expect(harness.transport.status).toBe(TransportStatus.Reconnecting)
+
+    // Backoff for attempt 1 is 200ms.
+    await harness.clock.advance(200)
+    expect(answers.length).toBe(2)
+
+    // Late settle (resolve or reject) from the timed-out first gate is ignored.
+    answers[0]({ allowed: false, reason: "stale refusal" })
+    failures[0](new Error("stale failure"))
+    await drainMicrotasks()
+    expect(harness.transport.status).toBe(TransportStatus.Reconnecting)
+    expect(harness.errors.length).toBe(1)
+
+    // The retry gate succeeds and opens a socket.
+    answers[1]({ allowed: true })
+    await drainMicrotasks()
+    expect(harness.factory.sockets.length).toBe(2)
+    expect(live()).toBe(1)
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+  })
+
+  it("clears the gate timer when stop() runs while the gate is pending", async () => {
+    const { harness } = await gateAnswering({ gateTimeoutMs: 500 })
+    expect(harness.clock.pendingTimers).toBe(1)
+
+    harness.transport.stop()
+    expect(harness.clock.pendingTimers).toBe(0)
+
+    await harness.clock.advance(1_000)
+    expect(harness.errors).toEqual([])
+    expect(harness.transport.status).toBe(TransportStatus.Stopped)
+    expect(harness.factory.sockets.length).toBe(1)
+  })
+
+  it("clears the old gate timer when resume() runs while the gate is pending", async () => {
+    const { harness, answers } = await gateAnswering({ gateTimeoutMs: 500 })
+
+    await harness.clock.advance(400)
+    harness.transport.resume()
+    await drainMicrotasks()
+    expect(answers.length).toBe(2)
+
+    // Passing the first gate's deadline (t+500) must not emit GateTimeoutError.
+    await harness.clock.advance(100)
+    expect(harness.errors).toEqual([])
+
+    answers[1]({ allowed: true })
+    await drainMicrotasks()
+    expect(harness.factory.sockets.length).toBe(2)
+    expect(harness.transport.status).toBe(TransportStatus.Open)
+  })
+
+  it("clears the old gate timer when connect() runs while the gate is pending", async () => {
+    const { harness } = await gateAnswering({ gateTimeoutMs: 500 })
+
+    harness.transport.connect()
+    await drainMicrotasks()
+
+    await harness.clock.advance(600)
+    expect(harness.errors).toEqual([])
+    expect(harness.factory.sockets.length).toBe(2)
+    expect(harness.transport.status).toBe(TransportStatus.Open)
   })
 
   it("opens one socket when resume() starts a second attempt and the first gate allows later", async () => {

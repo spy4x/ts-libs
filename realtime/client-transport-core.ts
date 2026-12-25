@@ -35,6 +35,7 @@ import {
   AuthGateError,
   ConnectionLostError,
   ConnectTimeoutError,
+  GateTimeoutError,
   PongTimeoutError,
   PullTimeoutError,
   RequestTimeoutError,
@@ -55,6 +56,7 @@ const DEFAULT_ACK_TIMEOUT_MS = 5_000
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 const DEFAULT_HANDSHAKE_ATTEMPTS = 2
 const DEFAULT_PULL_TIMEOUT_MS = 30_000
+const DEFAULT_GATE_TIMEOUT_MS = 15_000
 
 /**
  * A reconnecting client transport over an injected socket factory.
@@ -79,6 +81,7 @@ export class ClientTransport {
   readonly #minHealthyMs: number
   readonly #random: () => number
   readonly #pullTimeoutMs: number
+  readonly #gateTimeoutMs: number
   readonly #pending = new Map<string, PendingRequest>()
   readonly #calls = new Map<string, PendingCall>()
   readonly #requestTimeoutMs: number
@@ -120,6 +123,8 @@ export class ClientTransport {
   #hintChain: Promise<void> = Promise.resolve()
   /** Ends the pull in flight as failed, silently; set while one runs. Called by `stop()`. */
   #abandonPull: (() => void) | null = null
+  /** Ends the gate wait in flight, clearing its timer; set while one runs. */
+  #abandonGate: (() => void) | null = null
 
   /** Builds a transport that stays idle until `connect()`. */
   constructor(options: ClientTransportOptions) {
@@ -143,6 +148,7 @@ export class ClientTransport {
     this.#minHealthyMs = options.minHealthyMs ?? this.#backoff.baseMs
     this.#random = options.random ?? Math.random
     this.#pullTimeoutMs = options.pullTimeoutMs ?? DEFAULT_PULL_TIMEOUT_MS
+    this.#gateTimeoutMs = options.gateTimeoutMs ?? DEFAULT_GATE_TIMEOUT_MS
   }
 
   /** Current lifecycle state. */
@@ -181,6 +187,7 @@ export class ClientTransport {
     this.#stopped = false
     this.#attempt = 0
     this.#reconnects += 1
+    this.#abandonGate?.()
     this.#clearReconnectTimer()
     this.#openSocket()
   }
@@ -226,6 +233,7 @@ export class ClientTransport {
     this.#stops += 1
     this.#reconnects += 1
     this.#clearTimers()
+    this.#abandonGate?.()
     this.#abandonPull?.()
     const socket = this.#socket
     this.#rejectAllPending(new ConnectionLostError("transport stopped"))
@@ -474,7 +482,7 @@ export class ClientTransport {
     if (this.#socket !== socket || socket.state === SocketState.Open) return
     this.#report(new ConnectTimeoutError(this.#connectTimeoutMs))
     try {
-      socket.close(1001, "connect timeout")
+      socket.close(1000, "connect timeout")
     } catch {
       // A transport that cannot even close is treated as already gone.
     }
@@ -681,14 +689,21 @@ export class ClientTransport {
    * its own first open simply pulls twice.
    */
   async #handshake(isReconnect: boolean, socket: ManagedSocket): Promise<void> {
-    const request = await this.#options.cursors.syncRequest()
+    const stops = this.#stops
+    let request
+    try {
+      request = await this.#options.cursors.syncRequest()
+    } catch (error) {
+      if (this.#stops !== stops) return
+      throw error
+    }
+    if (this.#stops !== stops) return
     const frame: ClientMessage = {
       kind: "client.sync",
       cursors: toWireCursors(request.cursors),
       fromStart: request.fromStart,
     }
     let failure: Error | null = null
-    const stops = this.#stops
     try {
       await this.request(frame, {
         timeoutMs: this.#handshakeAckTimeoutMs,
@@ -781,6 +796,7 @@ export class ClientTransport {
    * make one attempt.
    */
   #reconnect(): void {
+    this.#abandonGate?.()
     const id = ++this.#reconnects
     Promise.resolve()
       .then(() => this.#attemptReconnect(id))
@@ -791,10 +807,10 @@ export class ClientTransport {
    * One reconnect attempt.
    *
    * The gate is asked first. A refusal stops the transport, as `stop()` does — a signed-out client
-   * retrying forever is how a server ends up with a reconnect storm. A gate that *throws* has not
-   * answered, so the attempt is deferred to the next backoff step rather than being treated as
-   * permission. An attempt that `stop()`, `connect()` or a newer attempt replaced while the gate
-   * was answering does nothing.
+   * retrying forever is how a server ends up with a reconnect storm. A gate that *throws* or does
+   * not settle within `gateTimeoutMs` has not answered, so the attempt is deferred to the next
+   * backoff step rather than being treated as permission. An attempt that `stop()`, `connect()` or
+   * a newer attempt replaced while the gate was answering does nothing.
    */
   async #attemptReconnect(id: number): Promise<void> {
     const current = () => !this.#stopped && this.#reconnects === id
@@ -803,7 +819,7 @@ export class ClientTransport {
     if (gate) {
       let result: GateResult
       try {
-        result = await gate()
+        result = await this.#runGate(gate)
       } catch (error) {
         if (!current()) return
         this.#report(toError(error))
@@ -818,6 +834,35 @@ export class ClientTransport {
       }
     }
     this.#openSocket()
+  }
+
+  /**
+   * Run the reconnect gate with a deadline on the injected clock so a hung gate cannot stall
+   * reconnects forever. Mirrors `#runPull`: clears the timer on settle or abandon, rejects with
+   * {@link GateTimeoutError} when the timer fires, and ignores any late settle afterwards.
+   */
+  #runGate(gate: () => GateResult | Promise<GateResult>): Promise<GateResult> {
+    return new Promise((resolve, reject) => {
+      let done = false
+      const settle = (fn: () => void) => {
+        if (done) return
+        done = true
+        this.#clock.clearTimeout(timer)
+        if (this.#abandonGate === abandon) this.#abandonGate = null
+        fn()
+      }
+      const abandon = () => {
+        settle(() => {})
+      }
+      const timer = this.#clock.setTimeout(() => {
+        settle(() => reject(new GateTimeoutError(this.#gateTimeoutMs)))
+      }, this.#gateTimeoutMs)
+      this.#abandonGate = abandon
+      new Promise<GateResult>((gated) => gated(gate())).then(
+        (result) => settle(() => resolve(result)),
+        (error: unknown) => settle(() => reject(error)),
+      )
+    })
   }
 
   #startHeartbeat(): void {
@@ -858,7 +903,7 @@ export class ClientTransport {
     const socket = this.#socket
     if (!socket) return
     try {
-      socket.close(1001, "pong timeout")
+      socket.close(1000, "pong timeout")
     } catch {
       // Already gone; the reconnect path below still runs.
     }
