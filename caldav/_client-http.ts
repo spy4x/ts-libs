@@ -254,6 +254,13 @@ export async function send(settings: Settings, call: Call, exchange: Exchange): 
           target: target.href,
         })
       }
+      // A sign-in proxy can answer a write with 303 to its HTML login page; following it as GET
+      // would turn a 200 login page into a "saved" write.
+      if (response.status === 303 && method !== "GET") {
+        fail(CalDavErrorCode.Server, "the server answered a non-GET request with 303", {
+          status: response.status,
+        })
+      }
       if (hop >= maxRedirects) {
         fail(CalDavErrorCode.TooManyRedirects, `more than ${maxRedirects} redirects`)
       }
