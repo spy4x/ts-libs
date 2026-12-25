@@ -235,7 +235,7 @@ export async function inferProfile(
   if (!reply.ok) return reply
   const proposal = reply.value
   const delimiterOf = proposal.delimiter as NonNullable<ProfileProposal["delimiter"]>
-  const records = csvRecords(text.slice(0, SAMPLE_CHARACTERS), proposal.headerLine)
+  const records = csvRecords(text.slice(0, SAMPLE_CHARACTERS), proposal.headerLine, delimiterOf)
   const names = records[0] ? csvCells(records[0].text, delimiterOf) : []
   if (names.length === 0) {
     return err({ code: "invalid-reply", message: "the proposed header line is not in the file" })

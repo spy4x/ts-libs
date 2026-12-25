@@ -123,7 +123,7 @@ export function matchProfile(
   const matches: ProfileMatch[] = []
   for (const profile of profiles) {
     const { headers, columns, delimiter } = profile.fingerprint
-    const [header] = csvRecords(sample.slice(0, 65_536), profile.headerLine)
+    const [header] = csvRecords(sample.slice(0, 65_536), profile.headerLine, delimiter)
     const parsed = header && parseCsv(header.text, { delimiter })
     const names = parsed && parsed.ok ? parsed.value[0] ?? [] : []
     if (names.length !== columns || headers.length === 0) continue
@@ -179,7 +179,7 @@ export function guessProfileAndDates(
     throw new RangeError(`unknown currency ${quote(currency)}`)
   }
   const { delimiter } = sniffCsv(text)
-  const lines = csvRecords(text.slice(0, 65_536)).slice(0, GUESS_LINES).map(
+  const lines = csvRecords(text.slice(0, 65_536), 1, delimiter).slice(0, GUESS_LINES).map(
     (record) => {
       const parsed = parseCsv(record.text, { delimiter })
       return {

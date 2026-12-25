@@ -579,12 +579,15 @@ Deno.test("the SQLite migrator wraps a transactional migration in BEGIN and COMM
   })
 
   assertEquals(report.applied, ["0001_one"])
-  // The history table is created first; everything after it is the transaction around the
-  // migration and its history insert.
+  // The history table is created first; everything after it disables foreign keys,
+  // runs the transaction around the migration and its history insert, and turns them
+  // back on.
   assertEquals(statements.slice(1), [
+    "PRAGMA foreign_keys = OFF",
     "BEGIN IMMEDIATE",
     "CREATE TABLE one (id INTEGER)",
     "COMMIT",
+    "PRAGMA foreign_keys = ON",
   ])
   assertEquals(await appliedNames(migrations()), ["0001_one"])
   await db.close()
@@ -774,5 +777,126 @@ Deno.test("the SQLite migrator is idempotent across two runs", async () => {
   ])
   assertEquals(statements.includes("BEGIN IMMEDIATE"), true)
   assertEquals(await appliedNames(migrations()), ["0001_one"])
+  await db.close()
+})
+
+Deno.test("a SQLite migration rebuilding a parent keeps CASCADE and SET NULL rows", async () => {
+  const { db, migrations } = await recordingSqlite()
+  await db.exec("PRAGMA foreign_keys = ON")
+  await db.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE notes (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE TABLE audit (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL
+    );
+    INSERT INTO users (id, name) VALUES (1, 'Alice');
+    INSERT INTO notes (id, user_id) VALUES (10, 1);
+    INSERT INTO audit (id, user_id) VALUES (20, 1);
+  `)
+
+  const report = await runMigrations(migrations(), {
+    folder: "/migrations",
+    reader: memoryReader({
+      "0001_rebuild_users.sql": `
+        CREATE TABLE users_new (
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'member'
+        );
+        INSERT INTO users_new (id, name) SELECT id, name FROM users;
+        DROP TABLE users;
+        ALTER TABLE users_new RENAME TO users;
+      `,
+    }),
+  })
+
+  assertEquals(report.applied, ["0001_rebuild_users"])
+  assertEquals(await db.queryAll("SELECT id, user_id FROM notes"), [{ id: 10, user_id: 1 }])
+  assertEquals(await db.queryAll("SELECT id, user_id FROM audit"), [{ id: 20, user_id: 1 }])
+  assertEquals(await db.foreignKeysEnabled(), true)
+  await db.close()
+})
+
+Deno.test("a SQLite migration leaving a dangling foreign key rolls back", async () => {
+  const { db, migrations } = await recordingSqlite()
+  await db.exec("PRAGMA foreign_keys = ON")
+  await db.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE notes (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
+    );
+    INSERT INTO users (id, name) VALUES (1, 'Alice'), (2, 'Bob');
+    INSERT INTO notes (id, user_id) VALUES (10, 1), (11, 2);
+  `)
+
+  await assertRejects(
+    () =>
+      runMigrations(migrations(), {
+        folder: "/migrations",
+        reader: memoryReader({
+          "0001_drop_user_2.sql": `
+            CREATE TABLE users_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+            INSERT INTO users_new (id, name) SELECT id, name FROM users WHERE id = 1;
+            DROP TABLE users;
+            ALTER TABLE users_new RENAME TO users;
+          `,
+        }),
+      }),
+    Error,
+    "foreign key check failed",
+  )
+
+  assertEquals(await db.queryAll("SELECT id FROM users ORDER BY id"), [{ id: 1 }, { id: 2 }])
+  assertEquals(await db.queryAll("SELECT id, user_id FROM notes ORDER BY id"), [
+    { id: 10, user_id: 1 },
+    { id: 11, user_id: 2 },
+  ])
+  assertEquals(await appliedNames(migrations()), [])
+  assertEquals(await db.foreignKeysEnabled(), true)
+  await db.close()
+})
+
+Deno.test("a failing SQLite migration restores foreign key enforcement", async () => {
+  const { db, migrations } = await recordingSqlite()
+  await db.exec("PRAGMA foreign_keys = ON")
+
+  await assertRejects(
+    () =>
+      runMigrations(migrations(), {
+        folder: "/migrations",
+        reader: memoryReader({
+          "0001_bad.sql": "CREATE TABLE broken (id INTEGER); SELECT * FROM missing_table;",
+        }),
+      }),
+    Error,
+    "no such table: missing_table",
+  )
+
+  assertEquals(await appliedNames(migrations()), [])
+  assertEquals(await db.foreignKeysEnabled(), true)
+  await db.close()
+})
+
+Deno.test("a SQLite migration leaves foreign keys off when they were already off", async () => {
+  const { db, migrations, statements } = await recordingSqlite()
+  await db.exec("PRAGMA foreign_keys = OFF")
+  statements.length = 0
+
+  await runMigrations(migrations(), {
+    folder: "/migrations",
+    reader: memoryReader({ "0001_one.sql": "CREATE TABLE one (id INTEGER)" }),
+  })
+
+  assertEquals(statements.slice(1), [
+    "BEGIN IMMEDIATE",
+    "CREATE TABLE one (id INTEGER)",
+    "COMMIT",
+  ])
+  assertEquals(await db.foreignKeysEnabled(), false)
   await db.close()
 })
