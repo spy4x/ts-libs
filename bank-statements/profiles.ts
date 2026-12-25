@@ -143,17 +143,23 @@ const GUESS_LINES = 60
 /** A header that holds an amount word whole, as `Betrag` does and `Umsatzsteuer` does not. */
 const WHOLE_AMOUNT_WORD = new RegExp(`(?<!\\p{L})(?:${HEADER_WORDS.amount.source})(?!\\p{L})`, "u")
 
+/** A header that names an original or foreign amount or currency (already folded to lowercase). */
+const ORIGINAL_HEADER = /original|foreign|fremd|ursprung|origine|étrangère|исходн|иностранн/
+
 /**
  * Build a candidate profile for a CSV file from the file alone, for a person to confirm: the
  * delimiter, the header line (the first line with as many columns as most lines), the date column
  * and pattern, the amount as a debit and credit pair or one signed column, the number format, and
  * the balance, payee, description and reference columns by their header names. A signed amount
  * column is the first numeric one whose header holds an amount word whole (`Betrag`), else the
- * first whose header contains one (`Umsatzsteuer`), else the first numeric one. A header that
- * names an original amount (`Originalbetrag`) is never chosen by its name, and the reference and
- * balance columns are never the amount. `currency` is the account's, used when no column holds
- * currency codes; `encoding` is set to `"utf-8"`, since the text is already decoded. `null`
- * when no header, date column or amount column is found.
+ * first whose header contains one (`Umsatzsteuer`), else the first non-original numeric one. A
+ * header that names an original or foreign amount or currency (`Originalbetrag`, `Original
+ * Currency`, `Fremdwährung`) is never chosen for the account amount or currency; `originalAmount`
+ * and `originalCurrency` are set when both columns are present and every row with an original
+ * amount also names its currency. The reference and balance columns are never the amount.
+ * `currency` is the account's, used when no column holds account currency codes; `encoding` is set
+ * to `"utf-8"`, since the text is already decoded. `null` when no header, date column or amount
+ * column is found.
  *
  * The date pattern is the first that fits every date. When a file's days are all 12 or lower,
  * several patterns fit and read the dates differently; use {@link guessProfileAndDates} to learn
@@ -217,14 +223,16 @@ export function guessProfileAndDates(
     isDebitCreditPair(cells(column), cells(column + 1))
   )
   const namedAmount = numeric.filter((column) =>
-    HEADER_WORDS.amount.test(header[column]) && !header[column].includes("original")
+    HEADER_WORDS.amount.test(header[column]) && !ORIGINAL_HEADER.test(header[column])
   )
   const amount: StatementProfile["amount"] | undefined = pair !== -1
     ? { debit: numeric[pair], credit: numeric[pair] + 1 }
     : numeric.length > 0
     ? {
       column: namedAmount.find((column) => WHOLE_AMOUNT_WORD.test(header[column])) ??
-        namedAmount[0] ?? numeric[0],
+        namedAmount[0] ??
+        numeric.find((column) => !ORIGINAL_HEADER.test(header[column])) ??
+        numeric[0],
     }
     : undefined
   if (!amount) return null
@@ -235,9 +243,24 @@ export function guessProfileAndDates(
     ),
   )[0]
   if (!numberFormat) return null
-  const currencyColumn = header.findIndex((_, column) =>
-    cells(column).every((cell) => isCurrencyCode(cell))
+  const currencyColumn = header.findIndex((name, column) =>
+    !ORIGINAL_HEADER.test(name) && cells(column).every((cell) => isCurrencyCode(cell))
   )
+  const amountColumnSet = new Set(amountColumns)
+  const originalAmountColumn = numeric.find((column) =>
+    !amountColumnSet.has(column) && ORIGINAL_HEADER.test(header[column])
+  )
+  const originalCurrencyColumn = header.findIndex((name, column) =>
+    column !== currencyColumn && ORIGINAL_HEADER.test(name) &&
+    cells(column).some((cell) => cell !== "") &&
+    cells(column).every((cell) => cell === "" || isCurrencyCode(cell))
+  )
+  const hasOriginalPair = originalAmountColumn !== undefined &&
+    originalCurrencyColumn !== -1 &&
+    data.every(({ fields }) =>
+      fields[originalAmountColumn].trim() === "" ||
+      fields[originalCurrencyColumn].trim() !== ""
+    )
 
   const datePatterns = detectDatePatterns(cells(dateColumn))
   const profile: StatementProfile = {
@@ -258,9 +281,20 @@ export function guessProfileAndDates(
     description: named(HEADER_WORDS.description),
     reference,
     balance,
+    originalAmount: hasOriginalPair ? originalAmountColumn : undefined,
+    originalCurrency: hasOriginalPair ? originalCurrencyColumn : undefined,
     fingerprint: { headers: header, columns, delimiter },
   }
-  for (const key of ["payee", "description", "reference", "balance"] as const) {
+  for (
+    const key of [
+      "payee",
+      "description",
+      "reference",
+      "balance",
+      "originalAmount",
+      "originalCurrency",
+    ] as const
+  ) {
     if (profile[key] === undefined) delete profile[key]
   }
   const rivals = differentReadings(cells(dateColumn), datePatterns)
