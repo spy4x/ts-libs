@@ -1,0 +1,84 @@
+# The pull-request `check`, `runtimes` and `vips` steps of `.woodpecker.yml`, on GitHub's machines.
+# Woodpecker skips them on a pull request and still runs them on `main` and on a tag, which
+# publishes. `infra/scripts/github-checks.test.ts` keeps the two files in step. `checks` is the one
+# check that stands for them all.
+#
+# A newer run of this workflow on the same commit replaces the older one in the merge tools, so only
+# a push may start one: add no `types`, or a title or body edit would start a run too.
+name: checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # All of the history: `lines:check` diffs against the merge base with `origin/main`.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.9.7
+      - run: deno --version
+      - run: deno task check:cold install:frozen check publish:dry
+
+  # The Woodpecker step's image and script, so Node, Deno and Bun are the same builds.
+  runtimes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: docker.io/library/node:26.13.0-bookworm@sha256:fa52d1669505e29b58c042875b1d65c229e0787a3610fd52869b22b68e480853
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/deno.zip https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-unknown-linux-gnu.zip
+          echo "c6527f24f4b16031d3ae4fa9f658d5f11534c8d84ce7dc8502420280919c3490  /tmp/deno.zip" | sha256sum -c -
+          unzip -q -o /tmp/deno.zip -d /usr/local/bin
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  /tmp/bun.zip" | sha256sum -c -
+          unzip -q -o -j /tmp/bun.zip bun-linux-x64/bun -d /usr/local/bin
+          chmod +x /usr/local/bin/deno /usr/local/bin/bun
+      - run: deno --version && node --version && bun --version
+      - run: deno task check:cold install:frozen test:runtimes
+
+  vips:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: antonshubin/ts-libs-ci:vips-deno2.9.7-2@sha256:72ab46b42057738014f758eff6cc109aa3cdfd0ea305870e6a87a7db75ec9458
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: deno task install:retry
+      - run: deno task test:vips
+
+  # The one required check. It runs whatever happened before it: a skipped job would count as
+  # passed.
+  checks:
+    needs: [check, runtimes, vips]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHECK: ${{ needs.check.result }}
+          RUNTIMES: ${{ needs.runtimes.result }}
+          VIPS: ${{ needs.vips.result }}
+        run: |
+          echo "check: $CHECK, runtimes: $RUNTIMES, vips: $VIPS"
+          [ "$CHECK" = success ] && [ "$RUNTIMES" = success ] && [ "$VIPS" = success ]

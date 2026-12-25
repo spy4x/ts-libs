@@ -136,6 +136,11 @@ export as of the last release, which `schemas:check` compares the code with.
 line per task; a failing task also prints its errors (`infra/scripts/check.ts`). It needs no
 containers, so a package PR can be verified anywhere.
 
+On a pull request GitHub runs CI's `check`, `runtimes` and `vips` (`.github/workflows/checks.yml`,
+required status `checks`) and Woodpecker runs `jsr-exists` and the integration steps. `main` and tag
+builds run all of them on Woodpecker. A change to a moved step goes into both files;
+`infra/scripts/github-checks.test.ts` fails when they drift.
+
 Run `deno task check:push` as the last command before every push, after any edit since the last
 `check`: it runs `fmt:check` and `lines:check` in about a second without the limiter, so a
 formatting or line-width failure never costs a CI round.

@@ -37,7 +37,7 @@
       "description": "Format, lint, types, docs and the unit tier; quiet unless something fails"
     },
     // Lines this change adds, against the merge base with `origin/main`, are at most 100 columns
-    // (#1066). CI passes the diff in `LINE_WIDTH_DIFF`, since its Deno image has no git.
+    // (#1066). Woodpecker passes the diff in `LINE_WIDTH_DIFF`, since its Deno image has no git.
     "lines:check": {
       "command": "deno run --allow-run=git --allow-read --allow-env=LINE_WIDTH_DIFF infra/scripts/line-width.ts",
       "description": "Fail on an added line over 100 columns"
@@ -201,6 +201,8 @@
     // The fake clock for `serve`'s shutdown timer, so its tests wait no real time (#1053).
     "@std/testing/time": "jsr:@std/testing@1.0.20/time",
     "@std/path": "jsr:@std/path@1.1.6",
+    // `infra/scripts/github-checks.test.ts` reads both CI configs, to hold them in step.
+    "@std/yaml": "jsr:@std/yaml@1.3.0",
     "@std/encoding": "jsr:@std/encoding@1.0.11",
     "@std/crypto": "jsr:@std/crypto@1.1.0",
     // `platform/tokens.ts`'s ULID generator (#70): replaces a hand-written encoder that existed
