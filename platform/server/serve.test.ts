@@ -78,6 +78,69 @@ describe("serve on Deno", () => {
     ])
     assertEquals(upgraded.response, response)
   })
+
+  it("does not pass signal to Deno.serve and shuts down once on abort and shutdown", async () => {
+    let givenOptions: object | undefined
+    let shutdowns = 0
+    const denoFinished = Promise.resolve()
+    const host: ServeHost = {
+      Deno: {
+        serve: (options) => {
+          givenOptions = options
+          return {
+            finished: denoFinished,
+            shutdown: () => {
+              shutdowns++
+              return Promise.resolve()
+            },
+          }
+        },
+        upgradeWebSocket: () => ({ socket: new BridgedSocket(), response: new Response(null) }),
+      },
+      process: {},
+    }
+    const controller = new AbortController()
+    const server = await serveOver(host)(echoPeer, {
+      hostname: "0.0.0.0",
+      port: 8000,
+      signal: controller.signal,
+    })
+
+    controller.abort()
+    await server.shutdown()
+    await server.finished
+
+    assertEquals("signal" in givenOptions!, false)
+    assertEquals(server.finished, denoFinished)
+    assertEquals(shutdowns, 1)
+  })
+
+  it("calls server.shutdown() immediately when signal is already aborted", async () => {
+    let shutdowns = 0
+    const host: ServeHost = {
+      Deno: {
+        serve: () => ({
+          finished: Promise.resolve(),
+          shutdown: () => {
+            shutdowns++
+            return Promise.resolve()
+          },
+        }),
+        upgradeWebSocket: () => ({ socket: new BridgedSocket(), response: new Response(null) }),
+      },
+      process: {},
+    }
+    const controller = new AbortController()
+    controller.abort()
+
+    await serveOver(host)(echoPeer, {
+      hostname: "0.0.0.0",
+      port: 8000,
+      signal: controller.signal,
+    })
+
+    assertEquals(shutdowns, 1)
+  })
 })
 
 /**
@@ -119,12 +182,20 @@ function fakeBun(drained: Promise<void> = Promise.resolve()) {
   }
 }
 
-function fakeBunSocket(data: BridgedSocket) {
+function fakeBunSocket(
+  data: BridgedSocket,
+  sendResult?: (data: string | ArrayBuffer | Uint8Array) => number,
+) {
   const sent: unknown[] = []
   const closed: unknown[] = []
   const socket: BunSocket = {
     data,
-    send: (frame) => sent.push(frame),
+    send: (frame) => {
+      sent.push(frame)
+      return sendResult
+        ? sendResult(frame)
+        : (typeof frame === "string" ? frame.length : frame.byteLength)
+    },
     close: (...args) => void closed.push(args),
   }
   return { socket, sent, closed }
@@ -218,6 +289,76 @@ describe("serve on Bun", () => {
     await time.tickAsync(2100)
 
     assertEquals(bun.forced(), [undefined])
+  })
+
+  it("disables idleTimeout and sets explicit message and body limits", async () => {
+    const bun = fakeBun()
+    await serveOver(bun.host)(echoPeer, OPTIONS)
+
+    const opts = bun.options()
+    assertEquals(opts.idleTimeout, 0)
+    assertEquals(opts.maxRequestBodySize, 128 * 1024 * 1024)
+    assertEquals(opts.websocket.maxPayloadLength, 64 * 1024 * 1024)
+  })
+
+  it("closes the socket with 1011 when ws.send drops a non-empty message", async () => {
+    for (const payload of ["hi", new Uint8Array([1, 2]), new ArrayBuffer(2)]) {
+      const bun = fakeBun()
+      let socket: BridgedSocket | undefined
+      await serveOver(bun.host)((request) => {
+        const upgraded = upgradeOver(bun.host)(request)
+        socket = upgraded.socket as BridgedSocket
+        return upgraded.response
+      }, OPTIONS)
+      await bun.options().fetch(handshake(), bun.server)
+      const ws = fakeBunSocket(socket!, () => 0)
+      bun.options().websocket.open(ws.socket)
+
+      socket!.send(payload)
+
+      assertEquals(ws.closed, [[1011, "send buffer full"]])
+      assertEquals(socket!.readyState, 2)
+    }
+  })
+
+  it("keeps the socket open when ws.send returns 0 for empty payloads", async () => {
+    for (const payload of ["", new Uint8Array(0), new ArrayBuffer(0)]) {
+      const bun = fakeBun()
+      let socket: BridgedSocket | undefined
+      await serveOver(bun.host)((request) => {
+        const upgraded = upgradeOver(bun.host)(request)
+        socket = upgraded.socket as BridgedSocket
+        return upgraded.response
+      }, OPTIONS)
+      await bun.options().fetch(handshake(), bun.server)
+      const ws = fakeBunSocket(socket!, () => 0)
+      bun.options().websocket.open(ws.socket)
+
+      socket!.send(payload)
+
+      assertEquals(ws.closed, [])
+      assertEquals(socket!.readyState, 1)
+    }
+  })
+
+  it("keeps the socket open when ws.send returns -1 or a positive byte count", async () => {
+    for (const result of [-1, 2]) {
+      const bun = fakeBun()
+      let socket: BridgedSocket | undefined
+      await serveOver(bun.host)((request) => {
+        const upgraded = upgradeOver(bun.host)(request)
+        socket = upgraded.socket as BridgedSocket
+        return upgraded.response
+      }, OPTIONS)
+      await bun.options().fetch(handshake(), bun.server)
+      const ws = fakeBunSocket(socket!, () => result)
+      bun.options().websocket.open(ws.socket)
+
+      socket!.send("hi")
+
+      assertEquals(ws.closed, [])
+      assertEquals(socket!.readyState, 1)
+    }
   })
 })
 
