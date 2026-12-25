@@ -46,8 +46,10 @@ const REQUIRED_COLUMNS = [
  *   outcome account, an income alone money into the income account.
  * - A row with an outcome and an income on two different accounts is a transfer: the outcome
  *   leaves `outcomeAccountName` in its currency, the income reaches `incomeAccountName`, kept as
- *   `foreignAmount` when its currency differs. On one account, it is an entry of income minus
- *   outcome. A row with neither is an entry of 0.
+ *   `foreignAmount` when its currency differs. On one account in two currencies, both non-zero, it
+ *   becomes two entries on that account (one negative outcome, one positive income). On one
+ *   account in one currency, it is an entry of income minus outcome. A row with neither is an
+ *   entry of 0.
  * - `categoryName` is the category as written (`Food / Cafe` for a subcategory), not on a
  *   transfer. `description` is the payee, else the comment; `notes` the comment; `payee` the payee.
  *   `createdDate`, `changedDate` and `qrCode` are not read.
@@ -109,6 +111,18 @@ export function parseZenmoney(text: string, options: AppExportOptions = {}): Par
     if (category) {
       item.category = category
       collector.category(category)
+    }
+    if (outcome?.amount && income?.amount && outcome.currency !== income.currency) {
+      for (
+        const [account, amount, currency] of [
+          [outcome.account, -outcome.amount, outcome.currency],
+          [income.account, income.amount, income.currency],
+        ] as const
+      ) {
+        const entry = { ...item, tags: [], account, amount, currency }
+        history.entries.push(payee ? { ...entry, payee } : entry)
+      }
+      return
     }
     // An income on the row's only account wins; else the outcome side holds the account.
     const own = income?.amount ? income : outcome ?? income

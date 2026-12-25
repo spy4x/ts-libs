@@ -77,6 +77,23 @@ Deno.test("a transfer half whose wallet is in another file is an entry on its wa
   ])
 })
 
+Deno.test("same-currency transfer halves with the same Date cell pair by matching amount", () => {
+  const history = parseSpendee(exportOf(
+    `2024-03-02,A,Outgoing Transfer,Transfer,-100,EUR,,,Ann`,
+    `2024-03-02,C,Outgoing Transfer,Transfer,-200,EUR,,,Ann`,
+    `2024-03-02,D,Incoming Transfer,Transfer,200,EUR,,,Ann`,
+    `2024-03-02,B,Incoming Transfer,Transfer,100,EUR,,,Ann`,
+  ))
+  assertEquals(history.entries, [])
+  assertEquals(
+    history.transfers.map(({ from, to, amount, currency }) => ({ from, to, amount, currency })),
+    [
+      { from: "A", to: "B", amount: 10000, currency: "EUR" },
+      { from: "C", to: "D", amount: 20000, currency: "EUR" },
+    ],
+  )
+})
+
 Deno.test("a header that is not Spendee's is refused, naming what is missing", () => {
   const error = assertThrows(
     () => parseSpendee("account;category;currency;amount;type;date;transfer\n"),

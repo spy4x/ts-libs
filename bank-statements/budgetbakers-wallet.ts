@@ -39,10 +39,11 @@ const TRANSFER_CATEGORY = "transfer, withdraw"
  *   `Income` money in. Another type is a row error. `ref_currency_amount`, the amount in the
  *   user's reference currency, is not read: its currency is not in the file.
  * - Transfers: Wallet writes each transfer twice, `transfer` `true`, once on each account, both
- *   at the same time. Two such rows with the same `date` cell, opposite signs and different
- *   accounts become one transfer from the account the money left, with the received amount as
- *   `foreignAmount` when the accounts' currencies differ. A transfer row without its other half
- *   (an account left out of the export) is an entry on its account.
+ *   at the same time. Two such rows with the same `date` cell, opposite signs, different accounts
+ *   and (when in the same currency) equal amounts become one transfer from the account the money
+ *   left, with the received amount as `foreignAmount` when the accounts' currencies differ. A
+ *   transfer row without its other half (an account left out of the export) is an entry on its
+ *   account.
  * - `description` is the payee, else the note; `notes` the note; `payee` the payee; `tags` the
  *   comma-separated `labels`. The category `Transfer, withdraw` is no category.
  * - Dates may carry a time (`2024-03-01T10:00:00.000Z`, `01/03/2024 10:00`); the date is kept as

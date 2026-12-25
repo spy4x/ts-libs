@@ -185,11 +185,12 @@ export interface TransferLeg {
 const PAIR_SCAN = 64
 
 /**
- * Pairs each leg with the first waiting leg of the same key, the opposite sign and another account,
- * first in first out, and adds the pair to `collector` as one transfer from the account the money
- * left, with the received amount as `foreignAmount` when it is in another currency. The item is
- * the leaving row's. A leg left without a partner is an entry on its account, so its balance still
- * adds up. Entries, transfers and row errors end in file order.
+ * Pairs each leg with the first waiting leg of the same key, the opposite sign and another account
+ * (and equal absolute amount when in the same currency), first in first out, and adds the pair to
+ * `collector` as one transfer from the account the money left, with the received amount as
+ * `foreignAmount` when it is in another currency. The item is the leaving row's. A leg left
+ * without a partner is an entry on its account, so its balance still adds up. Entries, transfers
+ * and row errors end in file order.
  */
 export function pairTransferLegs(legs: TransferLeg[], collector: HistoryCollector): void {
   const { history } = collector
@@ -203,6 +204,10 @@ export function pairTransferLegs(legs: TransferLeg[], collector: HistoryCollecto
       for (let at = other.next; at < end; at++) {
         const candidate = other.legs[at]
         if (!candidate || candidate.account === leg.account) continue
+        if (
+          candidate.currency === leg.currency &&
+          Math.abs(candidate.amount) !== Math.abs(leg.amount)
+        ) continue
         partner = candidate
         other.legs[at] = undefined
         while (other.next < other.legs.length && !other.legs[other.next]) other.next++

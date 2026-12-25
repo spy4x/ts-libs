@@ -34,9 +34,10 @@ const REQUIRED_COLUMNS = ["account", "amount", "currency", "title", "note", "dat
  * - Transfers: Cashew writes a transfer as two balance corrections, one on each account, a second
  *   apart, both with the note `Transferred Balance` and a line `From → To` (`←` when reversed),
  *   in the app's language. Rows whose note holds that arrow line pair when they have the same note,
- *   the same date, opposite signs and different accounts: one transfer from the account the money
- *   left, with the received amount as `foreignAmount` when the currencies differ. Such a row
- *   without its other half is an entry on its account, without a category.
+ *   the same date, opposite signs, different accounts and (when in the same currency) equal
+ *   amounts: one transfer from the account the money left, with the received amount as
+ *   `foreignAmount` when the currencies differ. Such a row without its other half is an entry on
+ *   its account, without a category.
  * - The category is `category name`, or `category name: subcategory name` with a subcategory.
  *   `description` is `title`; `notes` is `note`. `income` repeats the sign; `type` (upcoming,
  *   subscription, repetitive, lent, borrowed), `budget`, `objective` and the category's colour,

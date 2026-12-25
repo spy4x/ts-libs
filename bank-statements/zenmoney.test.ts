@@ -75,6 +75,70 @@ Deno.test("a row with an outcome and an income on two accounts in two currencies
   ])
 })
 
+Deno.test("a same-account two-currency row becomes two entries", () => {
+  const history = parseZenmoney(exportOf(
+    "2024-03-02;Exchange;Bank;swap;Card;100;USD;Card;9000;RUB;;;",
+  ))
+  assertEquals(history.rowErrors, [])
+  assertEquals(history.transfers, [])
+  assertEquals(history.categories, [{ name: "Exchange" }])
+  assertEquals(history.entries, [
+    {
+      line: 2,
+      date: "2024-03-02",
+      description: "Bank",
+      notes: "swap",
+      tags: [],
+      category: "Exchange",
+      account: "Card",
+      amount: -10000,
+      currency: "USD",
+      payee: "Bank",
+    },
+    {
+      line: 2,
+      date: "2024-03-02",
+      description: "Bank",
+      notes: "swap",
+      tags: [],
+      category: "Exchange",
+      account: "Card",
+      amount: 900000,
+      currency: "RUB",
+      payee: "Bank",
+    },
+  ])
+  assertEquals(history.accounts, [{ name: "Card", kind: "asset" }])
+})
+
+Deno.test("a same-account one-currency row nets into one entry", () => {
+  const history = parseZenmoney(exportOf(
+    "2024-03-02;Food;Shop;net;Card;100;EUR;Card;25;EUR;;;",
+  ))
+  assertEquals(history.rowErrors, [])
+  assertEquals(history.transfers, [])
+  assertEquals(
+    history.entries.map(({ account, amount, currency }) => ({ account, amount, currency })),
+    [
+      { account: "Card", amount: -7500, currency: "EUR" },
+    ],
+  )
+})
+
+Deno.test("a same-account two-currency row with one zero keeps the other", () => {
+  const history = parseZenmoney(exportOf(
+    "2024-03-02;Food;Shop;;Card;50;USD;Card;0;RUB;;;",
+  ))
+  assertEquals(history.rowErrors, [])
+  assertEquals(history.transfers, [])
+  assertEquals(
+    history.entries.map(({ account, amount, currency }) => ({ account, amount, currency })),
+    [
+      { account: "Card", amount: -5000, currency: "USD" },
+    ],
+  )
+})
+
 Deno.test("a comma-separated export reads the same", () => {
   const history = parseZenmoney([
     HEADER.replaceAll(";", ","),
