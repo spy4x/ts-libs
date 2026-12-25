@@ -1,8 +1,16 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
-import { backoffDelay, debounce, sleep } from "./async.ts"
+import {
+  backoffDelay,
+  debounce,
+  type RetryPolicy,
+  runWithRetry,
+  sleep,
+  type Sleeper,
+} from "./async.ts"
 import { DEFAULT_DEBOUNCE_DELAY } from "./constants.ts"
+import type { NowFn } from "./time.ts"
 
 describe("sleep", () => {
   it("resolves after at least the requested delay", async () => {
@@ -226,5 +234,282 @@ describe("backoffDelay", () => {
     } finally {
       Math.random = original
     }
+  })
+})
+
+describe("runWithRetry", () => {
+  interface RecordingTimer {
+    clock: NowFn
+    sleep: Sleeper
+    delays: number[]
+  }
+
+  const recordingTimer = (): RecordingTimer => {
+    const delays: number[] = []
+    let now = 0
+    return {
+      delays,
+      clock: () => now,
+      sleep: (ms: number): Promise<void> => {
+        delays.push(ms)
+        now += ms
+        return Promise.resolve()
+      },
+    }
+  }
+
+  const policy: RetryPolicy = {
+    maxAttempts: 3,
+    baseDelayMs: 1000,
+    maxDelayMs: 10_000,
+    totalBudgetMs: 60_000,
+    jitterRatio: 0,
+  }
+
+  it("returns after the first non-failing attempt", async () => {
+    const timer = recordingTimer()
+    let calls = 0
+    const run = await runWithRetry<number>({
+      policy,
+      sleep: timer.sleep,
+      clock: timer.clock,
+      attempt: () => {
+        calls++
+        return Promise.resolve({ failed: false, value: 7 })
+      },
+    })
+    expect(calls).toBe(1)
+    expect(run).toEqual({ attempts: 1, waitedMs: 0, result: 7 })
+  })
+
+  it("retries a transient failure and reports the total attempts", async () => {
+    const timer = recordingTimer()
+    const run = await runWithRetry<number>({
+      policy,
+      sleep: timer.sleep,
+      clock: timer.clock,
+      attempt: (attempt) => Promise.resolve({ failed: attempt < 2, value: attempt }),
+    })
+    expect(timer.delays).toEqual([1000])
+    expect(run).toEqual({ attempts: 2, waitedMs: 1000, result: 2 })
+  })
+
+  it("keeps the first failure without counting a delay when sleep throws", async () => {
+    const run = await runWithRetry({
+      policy,
+      sleep: () => {
+        throw new Error("delay")
+      },
+      clock: () => 0,
+      attempt: (attempt) => Promise.resolve({ failed: true, value: attempt }),
+    })
+    expect(run).toEqual({ attempts: 1, waitedMs: 0, result: 1 })
+  })
+
+  it("keeps the latest failure and completed waits when the second sleep rejects", async () => {
+    const timer = recordingTimer()
+    const requested: number[] = []
+    const run = await runWithRetry({
+      policy: { ...policy, onDelay: (ms) => requested.push(ms) },
+      sleep: (ms) => ms === 1000 ? timer.sleep(ms) : Promise.reject(new Error("delay")),
+      clock: timer.clock,
+      attempt: (attempt) => Promise.resolve({ failed: true, value: attempt }),
+    })
+    expect(requested).toEqual([1000, 2000])
+    expect(run).toEqual({ attempts: 2, waitedMs: 1000, result: 2 })
+  })
+
+  it("gives up after maxAttempts on a persistent failure", async () => {
+    const timer = recordingTimer()
+    let calls = 0
+    const run = await runWithRetry<string>({
+      policy,
+      sleep: timer.sleep,
+      clock: timer.clock,
+      attempt: () => {
+        calls++
+        return Promise.resolve({ failed: true, value: "down" })
+      },
+    })
+    expect(calls).toBe(3)
+    expect(timer.delays).toEqual([1000, 2000])
+    expect(run).toEqual({ attempts: 3, waitedMs: 3000, result: "down" })
+  })
+
+  it("stops before a delay that would exceed totalBudgetMs", async () => {
+    const timer = recordingTimer()
+    const tight = { ...policy, maxAttempts: 10, totalBudgetMs: 2500 }
+    const run = await runWithRetry<number>({
+      policy: tight,
+      sleep: timer.sleep,
+      clock: timer.clock,
+      attempt: (attempt) => Promise.resolve({ failed: true, value: attempt }),
+    })
+    expect(timer.delays).toEqual([1000])
+    expect(run.attempts).toBe(2)
+  })
+
+  it("waits when elapsed + delayMs equals totalBudgetMs and stops when it exceeds it", async () => {
+    const exactTimer = recordingTimer()
+    const exactRun = await runWithRetry<number>({
+      policy: { ...policy, maxAttempts: 5, totalBudgetMs: 3000 },
+      sleep: exactTimer.sleep,
+      clock: exactTimer.clock,
+      attempt: (attempt) => Promise.resolve({ failed: true, value: attempt }),
+    })
+    // 1000 + 2000 === 3000 fits; next delay (4000) exceeds totalBudgetMs.
+    expect(exactTimer.delays).toEqual([1000, 2000])
+    expect(exactRun).toEqual({ attempts: 3, waitedMs: 3000, result: 3 })
+
+    const overTimer = recordingTimer()
+    const overRun = await runWithRetry<number>({
+      policy: { ...policy, maxAttempts: 5, totalBudgetMs: 2999 },
+      sleep: overTimer.sleep,
+      clock: overTimer.clock,
+      attempt: (attempt) => Promise.resolve({ failed: true, value: attempt }),
+    })
+    expect(overTimer.delays).toEqual([1000])
+    expect(overRun).toEqual({ attempts: 2, waitedMs: 1000, result: 2 })
+  })
+
+  it("makes exactly one attempt when maxAttempts is 1, 0, or negative", async () => {
+    for (const maxAttempts of [1, 0, -1]) {
+      const timer = recordingTimer()
+      let calls = 0
+      const run = await runWithRetry<number>({
+        policy: { ...policy, maxAttempts },
+        sleep: timer.sleep,
+        clock: timer.clock,
+        attempt: () => {
+          calls++
+          return Promise.resolve({ failed: true, value: calls })
+        },
+      })
+      expect(calls).toBe(1)
+      expect(run).toEqual({ attempts: 1, waitedMs: 0, result: 1 })
+      expect(timer.delays).toEqual([])
+    }
+  })
+
+  it("passes the shrinking remaining budget to each attempt", async () => {
+    const timer = recordingTimer()
+    const seen: number[] = []
+    await runWithRetry<number>({
+      policy,
+      sleep: timer.sleep,
+      clock: timer.clock,
+      attempt: (attempt, remainingBudgetMs) => {
+        seen.push(remainingBudgetMs)
+        return Promise.resolve({ failed: true, value: attempt })
+      },
+    })
+    expect(seen).toEqual([60_000, 59_000, 57_000])
+  })
+
+  it("floors the remaining budget at zero when a sleep runs slightly long", async () => {
+    let now = 0
+    const tight = { ...policy, maxAttempts: 2, totalBudgetMs: 1000 }
+    const seen: number[] = []
+    await runWithRetry<number>({
+      policy: tight,
+      sleep: (ms) => {
+        now += ms + 50
+        return Promise.resolve()
+      },
+      clock: () => now,
+      backoff: () => 1000,
+      attempt: (attempt, remainingBudgetMs) => {
+        seen.push(remainingBudgetMs)
+        return Promise.resolve({ failed: true, value: attempt })
+      },
+    })
+    expect(seen).toEqual([1000, 0])
+  })
+
+  it("uses injected backoff when provided", async () => {
+    const timer = recordingTimer()
+    const run = await runWithRetry<number>({
+      policy,
+      sleep: timer.sleep,
+      clock: timer.clock,
+      backoff: (attempt, retryAfterMs) => retryAfterMs ?? attempt * 100,
+      attempt: (attempt) =>
+        Promise.resolve({ failed: true, retryAfterMs: attempt === 2 ? 450 : undefined, value: 0 }),
+    })
+    expect(timer.delays).toEqual([100, 450])
+    expect(run.waitedMs).toBe(550)
+  })
+
+  it("default backoff doubles from baseDelayMs and clamps to maxDelayMs", async () => {
+    const timer = recordingTimer()
+    await runWithRetry<number>({
+      policy: { ...policy, maxAttempts: 5, baseDelayMs: 1000, maxDelayMs: 3000 },
+      sleep: timer.sleep,
+      clock: timer.clock,
+      attempt: (attempt) => Promise.resolve({ failed: true, value: attempt }),
+    })
+    expect(timer.delays).toEqual([1000, 2000, 3000, 3000])
+  })
+
+  it("default backoff honours retryAfterMs clamped to [0, maxDelayMs] without jitter", async () => {
+    const timer = recordingTimer()
+    const original = Math.random
+    try {
+      Math.random = () => 0
+      await runWithRetry<number>({
+        policy: {
+          ...policy,
+          maxAttempts: 4,
+          baseDelayMs: 1000,
+          maxDelayMs: 5000,
+          jitterRatio: 0.5,
+        },
+        sleep: timer.sleep,
+        clock: timer.clock,
+        attempt: (attempt) => {
+          const hints = [2000, 99_000, -500]
+          return Promise.resolve({ failed: true, retryAfterMs: hints[attempt - 1], value: attempt })
+        },
+      })
+    } finally {
+      Math.random = original
+    }
+    expect(timer.delays).toEqual([2000, 5000, 0])
+  })
+
+  it("default backoff returns 0 when baseDelayMs is 0 even with jitter", async () => {
+    const timer = recordingTimer()
+    await runWithRetry<number>({
+      policy: { ...policy, maxAttempts: 3, baseDelayMs: 0, maxDelayMs: 5000, jitterRatio: 0.5 },
+      sleep: timer.sleep,
+      clock: timer.clock,
+      attempt: (attempt) => Promise.resolve({ failed: true, value: attempt }),
+    })
+    expect(timer.delays).toEqual([0, 0])
+  })
+
+  it("uses default sleep and clock when omitted", async () => {
+    const ok = await runWithRetry<number>({
+      policy: { ...policy, baseDelayMs: 0 },
+      attempt: () => Promise.resolve({ failed: false, value: 42 }),
+    })
+    expect(ok).toEqual({ attempts: 1, waitedMs: 0, result: 42 })
+
+    const retried = await runWithRetry<number>({
+      policy: { ...policy, maxAttempts: 2, baseDelayMs: 0 },
+      attempt: (attempt) => Promise.resolve({ failed: attempt < 2, value: attempt }),
+    })
+    expect(retried).toEqual({ attempts: 2, waitedMs: 0, result: 2 })
+  })
+
+  it("propagates errors thrown or rejected by attempt", async () => {
+    await expect(
+      runWithRetry<number>({
+        policy,
+        sleep: () => Promise.resolve(),
+        clock: () => 0,
+        attempt: () => Promise.reject(new Error("boom")),
+      }),
+    ).rejects.toThrow("boom")
   })
 })
