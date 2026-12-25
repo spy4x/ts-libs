@@ -186,8 +186,39 @@ describe("parseXml", () => {
   })
 
   it("refuses the same attribute written through two prefixes bound to one namespace", () => {
-    const xml = `<a xmlns:p="urn:x" xmlns:q="urn:x" p:v="1" q:v="2"/>`
-    assertEquals(errorCode(parseXml(xml)), XmlErrorCode.Malformed)
+    const longUri = `urn:${"a".repeat(200_000)}`
+    const cases = [
+      `<a xmlns:p="urn:x" xmlns:q="urn:x" p:v="1" q:v="2"/>`,
+      `<a xmlns:p="${longUri}" xmlns:q="${longUri}" p:v="1" q:v="2"/>`,
+      `<a xmlns:p="urn:x"><b xmlns:q="urn:x" p:v="1" q:v="2"/></a>`,
+      `<a xmlns:p="urn:x" xmlns:q="urn:y"><b xmlns:q="urn:x" p:v="1" q:v="2"/></a>`,
+      `<a xmlns:p="urn:a&amp;b" xmlns:q="urn:a&amp;b" p:v="1" q:v="2"/>`,
+    ]
+    for (const xml of cases) {
+      assertEquals(errorCode(parseXml(xml)), XmlErrorCode.Malformed, xml.slice(0, 80))
+    }
+  })
+
+  it("allows attributes with the same local name after redeclaring an outer prefix", () => {
+    const root = output(parseXml(
+      `<a xmlns:p="urn:x" xmlns:q="urn:x"><b xmlns:q="urn:y" p:v="1" q:v="2"/></a>`,
+    ))
+    const child = childElement(root, "", "b")
+    assert(child !== undefined)
+    assertEquals(child.attributes, [
+      { namespace: "urn:x", name: "v", value: "1" },
+      { namespace: "urn:y", name: "v", value: "2" },
+    ])
+  })
+
+  it("resolves explicit xml namespace declarations and rejects duplicate xml:lang", () => {
+    const xmlNs = "http://www.w3.org/XML/1998/namespace"
+    const root = output(parseXml(`<a xmlns:xml="${xmlNs}" xml:lang="en"/>`))
+    assertEquals(root.attributes, [{ namespace: xmlNs, name: "lang", value: "en" }])
+    assertEquals(
+      errorCode(parseXml(`<a xmlns:xml="${xmlNs}" xml:lang="en" xml:lang="fr"/>`)),
+      XmlErrorCode.Malformed,
+    )
   })
 
   // Fixed budgets on large hostile inputs. Linear code parses each in well under a second; the
@@ -196,11 +227,12 @@ describe("parseXml", () => {
   // a loaded machine and is still far from them.
   const budgetMs = 10_000
   const maxBytes = 64 * 1024 * 1024
-  const assertParsesWithin = (xml: string) => {
+  const assertParsesWithin = (xml: string): XmlElement => {
     const start = performance.now()
-    output(parseXml(xml, { maxBytes }))
+    const root = output(parseXml(xml, { maxBytes }))
     const elapsed = performance.now() - start
     assert(elapsed < budgetMs, `parsing took ${elapsed.toFixed(0)} ms, budget ${budgetMs} ms`)
+    return root
   }
   const declarations = (count: number, uri: (i: number) => string) =>
     Array.from({ length: count }, (_, i) => ` xmlns:p${i}="${uri(i)}"`).join("")
@@ -218,6 +250,15 @@ describe("parseXml", () => {
     assertParsesWithin(
       `<r${declarations(80_000, () => "u")}>${`<a xmlns="u"/>`.repeat(80_000)}</r>`,
     )
+  })
+
+  it("parses 10,000 attributes on a 200 KB namespace URI within its time budget", () => {
+    const uri = `urn:${"a".repeat(200_000)}`
+    const attrs = Array.from({ length: 10_000 }, (_, i) => ` p:a${i}="1"`).join("")
+    const root = assertParsesWithin(`<r xmlns:p="${uri}"${attrs}/>`)
+    assertEquals(root.attributes.length, 10_000)
+    assertEquals(root.attributes[0], { namespace: uri, name: "a0", value: "1" })
+    assertEquals(root.attributes[9_999], { namespace: uri, name: "a9999", value: "1" })
   })
 })
 
