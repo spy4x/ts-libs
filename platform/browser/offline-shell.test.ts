@@ -255,6 +255,126 @@ describe("install", () => {
     await s.lifecycle("install")
     expect([...s.cache().keys()]).toEqual(["/"])
   })
+
+  it("rejects install and keeps the older shell cache when offline during an update", async () => {
+    const s = setup({ cacheName: "shell-v2" })
+    const oldCache = await s.scope.caches.open("shell-v1")
+    await oldCache.put("/", new Response("old shell"))
+    s.net.online = false
+    await expect(s.lifecycle("install")).rejects.toThrow("could not cache /")
+    expect([...s.stores.keys()]).toEqual(["shell-v1"])
+    expect(await (await oldCache.match("/"))!.text()).toBe("old shell")
+  })
+
+  it("rejects install and keeps the older shell cache when the page answers 502", async () => {
+    const s = setup({ cacheName: "shell-v2" })
+    const oldCache = await s.scope.caches.open("shell-v1")
+    await oldCache.put("/", new Response("old shell"))
+    s.net.responses.set("/", () => new Response("bad gateway", { status: 502 }))
+    await expect(s.lifecycle("install")).rejects.toThrow("could not cache /")
+    expect([...s.stores.keys()]).toEqual(["shell-v1"])
+    expect(await (await oldCache.match("/"))!.text()).toBe("old shell")
+  })
+
+  it("rejects install and keeps the older shell cache when the page redirects", async () => {
+    const s = setup({ cacheName: "shell-v2" })
+    const oldCache = await s.scope.caches.open("shell-v1")
+    await oldCache.put("/", new Response("old shell"))
+    s.net.responses.set("/", () => {
+      const response = new Response("login page")
+      Object.defineProperty(response, "redirected", { value: true })
+      return response
+    })
+    await expect(s.lifecycle("install")).rejects.toThrow("could not cache /")
+    expect([...s.stores.keys()]).toEqual(["shell-v1"])
+    expect(await (await oldCache.match("/"))!.text()).toBe("old shell")
+  })
+
+  it("rejects install and keeps the older shell cache when cache.put fails", async () => {
+    const s = setup({ cacheName: "shell-v2" })
+    const oldCache = await s.scope.caches.open("shell-v1")
+    await oldCache.put("/", new Response("old shell"))
+    const open = s.scope.caches.open
+    s.scope.caches.open = async (name) => {
+      const cache = await open(name)
+      if (name === "shell-v2") {
+        cache.put = () => Promise.reject(new Error("quota"))
+      }
+      return cache
+    }
+    await expect(s.lifecycle("install")).rejects.toThrow("could not cache /")
+    expect([...s.stores.keys()]).toEqual(["shell-v1"])
+    expect(await (await oldCache.match("/"))!.text()).toBe("old shell")
+  })
+
+  it("rejects install when a custom navigationKey fails during an update", async () => {
+    const s = setup({
+      cacheName: "shell-v2",
+      navigationKey: "/app",
+      shellUrls: ["/app", "/config.json"],
+    })
+    const oldCache = await s.scope.caches.open("shell-v1")
+    await oldCache.put("/app", new Response("old app"))
+    s.net.responses.set("/app", () => new Response("bad gateway", { status: 502 }))
+    await expect(s.lifecycle("install")).rejects.toThrow("could not cache /app")
+    expect([...s.stores.keys()]).toEqual(["shell-v1"])
+    expect(await (await oldCache.match("/app"))!.text()).toBe("old app")
+  })
+
+  it("still installs an update when a secondary shell URL fails", async () => {
+    const s = setup({ cacheName: "shell-v2", shellUrls: ["/", "/config.json"] })
+    const oldCache = await s.scope.caches.open("shell-v1")
+    await oldCache.put("/", new Response("old shell"))
+    s.net.responses.set("/config.json", () => new Response("missing", { status: 404 }))
+    await s.lifecycle("install")
+    expect([...s.cache().keys()]).toEqual(["/"])
+  })
+
+  it("still installs an update when a linked file fails", async () => {
+    const s = setup({ cacheName: "shell-v2" })
+    const oldCache = await s.scope.caches.open("shell-v1")
+    await oldCache.put("/", new Response("old shell"))
+    s.net.responses.set(
+      "/",
+      () =>
+        new Response(`<script src="/assets/a.js"></script><script src="/assets/b.js"></script>`, {
+          headers: { "content-type": "text/html" },
+        }),
+    )
+    s.net.responses.set("/assets/b.js", () => new Response("", { status: 500 }))
+    await s.lifecycle("install")
+    expect([...s.cache().keys()].sort()).toEqual(["/", "/assets/a.js"])
+  })
+
+  it("still installs when cacheName matches the existing cache and the page fails", async () => {
+    const s = setup({ cacheName: "shell-v1" })
+    const oldCache = await s.scope.caches.open("shell-v1")
+    await oldCache.put("/", new Response("old shell"))
+    s.net.online = false
+    await s.lifecycle("install")
+    expect([...s.stores.keys()]).toEqual(["shell-v1"])
+    expect(await (await oldCache.match("/"))!.text()).toBe("old shell")
+  })
+
+  it("still installs offline when only an unrelated cache exists", async () => {
+    const s = setup({ cacheName: "shell-v2" })
+    await s.scope.caches.open("other")
+    s.net.online = false
+    await s.lifecycle("install")
+    expect(s.cache().size).toBe(0)
+  })
+
+  it("still installs an update when navigationKey is not in shellUrls", async () => {
+    const s = setup({
+      cacheName: "shell-v2",
+      navigationKey: "/",
+      shellUrls: ["/config.json"],
+    })
+    const oldCache = await s.scope.caches.open("shell-v1")
+    await oldCache.put("/", new Response("old shell"))
+    await s.lifecycle("install")
+    expect([...s.cache().keys()]).toEqual(["/config.json"])
+  })
 })
 
 describe("activate", () => {
