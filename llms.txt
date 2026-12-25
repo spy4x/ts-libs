@@ -1,9 +1,9 @@
-# ts-libs 1.157.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.158.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.157.0 after the package>, e.g. jsr:@spy4x/net@1.157.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.158.0 after the package>, e.g. jsr:@spy4x/net@1.158.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -654,7 +654,7 @@ verifyWebhookRequest	function	@spy4x/integrations/webhooks	Verifies one inbound 
 @spy4x/integrations/woodpecker	module	@spy4x/integrations/woodpecker	Woodpecker CI: list a repository's recent pipelines.
 WoodpeckerPipeline	interface	@spy4x/integrations/woodpecker	One pipeline run.
 readWoodpeckerPipelines	function	@spy4x/integrations/woodpecker	Lists a repository's recent pipelines, newest first.
-@spy4x/integrations/youtube	module	@spy4x/integrations/youtube	YouTube: sign the channel owner in once through Google, keep the access token fresh and read which channel signed in.
+@spy4x/integrations/youtube	module	@spy4x/integrations/youtube	YouTube: sign the channel owner in once through Google, keep the access token fresh, read which channel signed in, upload a video that survives a crash, and read videos by id.
 YOUTUBE_DEFAULT_SCOPES	constant	@spy4x/integrations/youtube	Upload videos, manage captions and read the own channel, and read the channel's analytics.
 YoutubeAccessToken	interface	@spy4x/integrations/youtube	A fresh access token.
 YoutubeChannel	interface	@spy4x/integrations/youtube	The signed-in owner's channel.
@@ -664,9 +664,18 @@ YoutubeRefreshErrorCode	type	@spy4x/integrations/youtube	Why a refresh failed: `
 YoutubeRefreshResult	type	@spy4x/integrations/youtube	Outcome of refreshYoutubeAccessToken.
 YoutubeTokens	interface	@spy4x/integrations/youtube	The owner's tokens after signing in.
 YoutubeTokensResult	type	@spy4x/integrations/youtube	Outcome of exchangeYoutubeCode.
+YoutubeUploadErrorCode	type	@spy4x/integrations/youtube	Why an upload stopped: `"expired"` when the session is gone, so a new one must be started; `"unauthorized"` when the access token must be refreshed, after which the same call continues; `"failed"` for anything else.
+YoutubeUploadResult	type	@spy4x/integrations/youtube	Outcome of resumeYoutubeUpload.
+YoutubeUploadStartResult	type	@spy4x/integrations/youtube	Outcome of startYoutubeUpload.
+YoutubeVideo	interface	@spy4x/integrations/youtube	A video on YouTube.
+YoutubeVideoDetails	interface	@spy4x/integrations/youtube	What a new video says about itself.
+YoutubeVideosResult	type	@spy4x/integrations/youtube	Outcome of readYoutubeVideos.
 exchangeYoutubeCode	function	@spy4x/integrations/youtube	Trades the callback's `code` for the owner's tokens.
 readYoutubeChannel	function	@spy4x/integrations/youtube	Reads the signed-in owner's channel.
+readYoutubeVideos	function	@spy4x/integrations/youtube	Reads up to 50 videos by id.
 refreshYoutubeAccessToken	function	@spy4x/integrations/youtube	Trades the refresh token for a new access token.
+resumeYoutubeUpload	function	@spy4x/integrations/youtube	Sends a file to an upload session, from the byte YouTube asks for, and answers the video.
+startYoutubeUpload	function	@spy4x/integrations/youtube	Opens an upload session for a new video and answers its address.
 youtubeAuthorizeUrl	function	@spy4x/integrations/youtube	Builds Google's consent address, asking for offline access so the answer carries a refresh token.
 @spy4x/net	module	@spy4x/net	`@spy4x/net` — outbound-request primitives.
 @spy4x/net/bounded-body	module	@spy4x/net/bounded-body	Bounded body reading — a hard byte cap, a stall budget and an optional total deadline.
@@ -1091,12 +1100,18 @@ newOpaqueToken	function	@spy4x/platform/tokens	Mints an opaque token: `raw` goes
 randomBase64Url	function	@spy4x/platform/tokens	Cryptographically random bytes, base64url, unpadded.
 sha256Hex	function	@spy4x/platform/tokens	SHA-256 digest of one UTF-8 string, as lower-case hex, 64 characters.
 verifyOpaqueToken	function	@spy4x/platform/tokens	Recomputes `sha256Hex(raw + secret)` and compares it to the stored hash via `constantTimeEquals` — never `===` or `!==`, which leak timing.
-@spy4x/platform/universal/async	module	@spy4x/platform/universal/async	`sleep`, `debounce` (cancelable, unref'd) and `backoffDelay` (a capped, jittered backoff delay).
+@spy4x/platform/universal/async	module	@spy4x/platform/universal/async	`sleep`, `debounce` (cancelable, unref'd), `backoffDelay` (a capped, jittered backoff delay) and `runWithRetry` (a generic retry loop with policy, budget and injectable timing).
+BackoffFn	type	@spy4x/platform/universal/async	Computes a delay in milliseconds.
 BackoffJitterMode	type	@spy4x/platform/universal/async	How backoffDelay spreads a capped delay.
 Debounced	interface	@spy4x/platform/universal/async	Trailing-edge debounce.
 RandomSource	type	@spy4x/platform/universal/async	A source of numbers in `[0, 1)`, the shape `Math.random` has.
+RetryPolicy	interface	@spy4x/platform/universal/async	How often and how long to retry a failed call: attempts, backoff delays and jitter.
+RetryRunOptions	interface	@spy4x/platform/universal/async	What runWithRetry takes: the retry policy, attempt callback and optional timing.
+RetryRunResult	interface	@spy4x/platform/universal/async	What runWithRetry returns: the last attempt's result, count and time waited.
+Sleeper	type	@spy4x/platform/universal/async	Waits a duration.
 backoffDelay	function	@spy4x/platform/universal/async	Caps a raw delay and jitters it: the exponential-backoff arithmetic shared by `integrations/retry.ts`'s `createExponentialBackoff` (symmetric jitter around the capped delay) and `realtime/backoff.ts`'s `nextBackoffDelay` (jitter that only ever shortens the wait).
 debounce	function	@spy4x/platform/universal/async	Wrap `fn` in a trailing-edge debounce.
+runWithRetry	function	@spy4x/platform/universal/async	Runs `attempt` under `policy`.
 sleep	function	@spy4x/platform/universal/async	Wait `ms` milliseconds.
 @spy4x/platform/universal/axis	module	@spy4x/platform/universal/axis	"Nice" axis scales for charts: a round step near a target tick count, and tick values on that step for a range.
 MAX_TICKS	constant	@spy4x/platform/universal/axis	Hard ceiling on generated ticks, and on the iterations the tick loop may spend producing them — see the doc of `ticksForStep` (the private loop behind ticks and stepAxis) for why the loop needs its own bound, not just the output's.
@@ -1521,7 +1536,7 @@ ChangesKind	interface	@spy4x/realtime/changes	How the device reads one kind of r
 ChangesKinds	type	@spy4x/realtime/changes	Every kind an app pulls, by name: the names the server uses in `upserts` and tombstones.
 ChangesPage	interface	@spy4x/realtime/changes	One page of the changes of a group after a sequence.
 ChangesPagePlan	type	@spy4x/realtime/changes	What one page covers, or that the cursor cannot be answered.
-ChangesPagePlanInput	interface	@spy4x/realtime/changes	What planChangesPage is given: three numbers the app reads in one snapshot.
+ChangesPagePlanInput	interface	@spy4x/realtime/changes	What planChangesPage is given: the values the app reads in one snapshot.
 ChangesPullResult	interface	@spy4x/realtime/changes	What one pull did.
 CursorTooOld	interface	@spy4x/realtime/changes	The server cannot say what changed after this cursor: read the group in full.
 RowsByKind	type	@spy4x/realtime/changes	Rows by kind.
@@ -2599,7 +2614,7 @@ rangeForTimePreset	function	@spy4x/time/date-range	The inclusive wall-clock rang
 resolveDateTime	function	@spy4x/time/date-range	Whether a `YYYY-MM-DDTHH:mm` wall-clock value happens once, never or twice in `timeZone`, with the instants behind it — `resolveWallClock` from `@spy4x/time/tz`, taking this module's value shape and answering in its string instants.
 timeRangePresets	constant	@spy4x/time/date-range	Canonical presentation order — the TimeRangePreset counterpart of dateRangePresets.
 @spy4x/time/format	module	@spy4x/time/format	One set of formatters for a person's settings: their region format, their time zone and their 12- or 24-hour clock, each "automatic" (the device's own) when not set.
-DateInput	type	@spy4x/time/format	A value a formatter accepts: a `Date`, epoch milliseconds or a string `Date` can parse.
+DateInput	type	@spy4x/time/format	A value a formatter accepts: a `Date`, epoch milliseconds or a string.
 DateLength	type	@spy4x/time/format	A date's length, as `Intl.DateTimeFormat`'s `dateStyle`: `17/10/2026` … `Saturday 17 October 2026`.
 DeviceFormat	interface	@spy4x/time/format	What "automatic" resolves to.
 FormatSettings	interface	@spy4x/time/format	A person's display settings.
