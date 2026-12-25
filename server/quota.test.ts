@@ -239,30 +239,92 @@ Deno.test("record: a rejected count never reaches the store", async () => {
   assertEquals(calls.read, 0)
 })
 
-Deno.test("record: a count above the ceiling is InvalidCount, at the ceiling it succeeds", async () => {
+Deno.test("record: accepts counts above 1_000_000 up to MAX_SAFE_INTEGER", async () => {
   const { meter, calls } = makeMeter({ policy: { limit: 1_000_000 } })
-  const message = "count must be an integer between 1 and 1000000"
+  const message = "count must be a positive safe integer"
 
-  // 1e9 in one call is a caller bug (a swapped argument, an unbounded batch),
-  // not a batch: it would drain a whole budget in one request.
-  for (const count of [1e9, 1_000_001]) {
+  for (
+    const count of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]
+  ) {
     const thrown = await rejectedError(() => meter.record(USER, count))
     assertInstanceOf(thrown, QuotaError)
     assertEquals(thrown.code, QuotaErrorCode.InvalidCount)
     assertEquals(thrown.message, message)
-    assertFalse(thrown.message.includes("1000001"))
-    assertFalse(thrown.message.includes("1000000000"))
+    assertFalse(thrown.message.includes("9007199254740992"))
+    assertFalse(thrown.message.includes("1.5"))
     assertFalse(thrown.message.includes("was "))
   }
   assertEquals(calls.increment, 0)
 
-  // The ceiling itself is legal, and it is spent exactly, never clamped.
-  const state = await meter.record(USER, 1_000_000)
-  assertEquals(state.used, 1_000_000)
-  assertEquals(state.limit, 1_000_000)
-  assertEquals(state.remaining, 0)
-  assertEquals(state.decision, QuotaDecision.Exhausted)
-  assertEquals(calls.increment, 1)
+  // Overspend is recorded in full: work that already happened must never be dropped.
+  const first = await meter.record(USER, 1_000_001)
+  assertEquals(first.used, 1_000_001)
+  assertEquals(first.limit, 1_000_000)
+  assertEquals(first.remaining, 0)
+  assertEquals(first.decision, QuotaDecision.Exhausted)
+
+  const big = await makeMeter({ policy: { limit: 1_000_000 } }).meter.record(USER, 1e9)
+  assertEquals(big.used, 1e9)
+  assertEquals(big.decision, QuotaDecision.Exhausted)
+
+  const max = await makeMeter({ policy: { limit: 1_000_000 } }).meter.record(
+    USER,
+    Number.MAX_SAFE_INTEGER,
+  )
+  assertEquals(max.used, Number.MAX_SAFE_INTEGER)
+  assertEquals(max.decision, QuotaDecision.Exhausted)
+})
+
+Deno.test("record: 2_000_000 against a 1_000_000 limit blocks the next reserve", async () => {
+  const { meter } = makeMeter({ policy: { limit: 1_000_000 } })
+  const recorded = await meter.record(USER, 2_000_000)
+  assertEquals(recorded.decision, QuotaDecision.Exhausted)
+  assertEquals(recorded.used, 2_000_000)
+  assertEquals(recorded.limit, 1_000_000)
+  assertEquals(recorded.remaining, 0)
+
+  const next = await meter.reserve(USER)
+  assertEquals(next.decision, QuotaDecision.Exhausted)
+  assertEquals(next.used, 2_000_000)
+  assertEquals(next.remaining, 0)
+
+  // Session principals record into the shared pool too, blocking subsequent sessions.
+  const store = inMemoryStore()
+  const policy: QuotaPolicy = { limit: 1_000_000, sessions: { poolLimit: 1_000_000 } }
+  const sessionMeter = createQuotaMeter({
+    policy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => 0,
+  })
+  const sessionRecorded = await sessionMeter.record(SESSION, 2_000_000)
+  assertEquals(sessionRecorded.decision, QuotaDecision.Exhausted)
+  assertEquals(sessionRecorded.used, 2_000_000)
+  assertEquals(await store.read(sessionPoolKey(policy, 0)), 2_000_000)
+  const otherSession = await sessionMeter.reserve({
+    kind: QuotaPrincipalKind.Session,
+    id: "other",
+  })
+  assertEquals(otherSession.decision, QuotaDecision.Exhausted)
+})
+
+Deno.test("record: unavailable service validates count before returning", async () => {
+  const { meter, calls } = makeMeter({ meteredResourceAvailable: false })
+  for (const count of [0, Number.MAX_SAFE_INTEGER + 1]) {
+    const thrown = await rejectedError(() => meter.record(USER, count))
+    assertInstanceOf(thrown, QuotaError)
+    assertEquals(thrown.code, QuotaErrorCode.InvalidCount)
+    assertEquals(thrown.message, "count must be a positive safe integer")
+  }
+  assertEquals(calls.increment, 0)
+})
+
+Deno.test("record: session without sessions policy throws before count check", async () => {
+  const { meter, calls } = makeMeter({ policy: { limit: 10 } })
+  const thrown = await rejectedError(() => meter.record(SESSION, 0))
+  assertInstanceOf(thrown, QuotaError)
+  assertEquals(thrown.code, QuotaErrorCode.SessionPrincipalNotAllowed)
+  assertEquals(calls.increment, 0)
 })
 
 Deno.test("record: the ceiling is a limit on one call, not a cap on the counter", async () => {
@@ -712,11 +774,17 @@ Deno.test("QuotaError: an arktype-shaped policy failure never echoes the value",
     assertFalse(thrown.message.includes("was "))
   }
 
-  const countError = await rejectedError(() => makeMeter().meter.record(USER, 1.5))
-  assertInstanceOf(countError, QuotaError)
-  assertEquals(countError.code, QuotaErrorCode.InvalidCount)
-  assertEquals(countError.message, "count must be an integer between 1 and 1000000")
-  assertFalse(countError.message.includes("1.5"))
+  const recordCountError = await rejectedError(() => makeMeter().meter.record(USER, 1.5))
+  assertInstanceOf(recordCountError, QuotaError)
+  assertEquals(recordCountError.code, QuotaErrorCode.InvalidCount)
+  assertEquals(recordCountError.message, "count must be a positive safe integer")
+  assertFalse(recordCountError.message.includes("1.5"))
+
+  const reserveCountError = await rejectedError(() => makeMeter().meter.reserve(USER, 1.5))
+  assertInstanceOf(reserveCountError, QuotaError)
+  assertEquals(reserveCountError.code, QuotaErrorCode.InvalidCount)
+  assertEquals(reserveCountError.message, "count must be an integer between 1 and 1000000")
+  assertFalse(reserveCountError.message.includes("1.5"))
 })
 
 // ── get ────────────────────────────────────────────────────────────────────
@@ -851,6 +919,45 @@ Deno.test("reserve: a count of 0, -1, 1.5 or NaN throws InvalidCount before the 
     assertEquals(await caughtCode(() => meter.reserve(USER, count)), QuotaErrorCode.InvalidCount)
   }
   assertEquals(calls.reserve, 0)
+})
+
+Deno.test("reserve: refuses counts above 1_000_000 and accepts 1_000_000", async () => {
+  const { meter, calls } = makeMeter({ policy: { limit: 1_000_000 } })
+  const message = "count must be an integer between 1 and 1000000"
+
+  for (const count of [1_000_001, 2_000_000, 1e9]) {
+    const thrown = await rejectedError(() => meter.reserve(USER, count))
+    assertInstanceOf(thrown, QuotaError)
+    assertEquals(thrown.code, QuotaErrorCode.InvalidCount)
+    assertEquals(thrown.message, message)
+    assertFalse(thrown.message.includes("1000001"))
+    assertFalse(thrown.message.includes("2000000"))
+    assertFalse(thrown.message.includes("1000000000"))
+    assertFalse(thrown.message.includes("was "))
+  }
+  assertEquals(calls.reserve, 0)
+
+  const state = await meter.reserve(USER, 1_000_000)
+  assertEquals(state.decision, QuotaDecision.Allowed)
+  assertEquals(state.used, 1_000_000)
+  assertEquals(calls.reserve, 1)
+})
+
+Deno.test("release: refuses counts above 1_000_000 and accepts 1_000_000", async () => {
+  const { meter, calls } = makeMeter({ policy: { limit: 1_000_000 } })
+  const message = "count must be an integer between 1 and 1000000"
+
+  const thrown = await rejectedError(() => meter.release(USER, 1_000_001))
+  assertInstanceOf(thrown, QuotaError)
+  assertEquals(thrown.code, QuotaErrorCode.InvalidCount)
+  assertEquals(thrown.message, message)
+  assertFalse(thrown.message.includes("1000001"))
+  assertEquals(calls.release, 0)
+
+  await meter.reserve(USER, 1_000_000)
+  const state = await meter.release(USER, 1_000_000)
+  assertEquals(state.used, 0)
+  assertEquals(calls.release, 1)
 })
 
 // ── release: the refund ────────────────────────────────────────────────────

@@ -394,8 +394,8 @@ export interface QuotaMeter {
    * unconditionally charges the metered budget for BYOK work. That is the caller's invariant to keep, and
    * this contract is stated rather than silently assumed.
    *
-   * @throws {QuotaError} `InvalidCount` when `count` is not an integer between 1
-   * and 1_000_000.
+   * @throws {QuotaError} `InvalidCount` when `count` is not a positive safe
+   * integer.
    */
   record(principal: QuotaPrincipal, count?: number): Promise<QuotaState>
   /**
