@@ -41,7 +41,8 @@
  * fake `fetch` that always resolves synchronously cannot prove a timeout actually bounds a hanging
  * request: these tests start a server that never answers and assert the call still returns, with
  * `code: "timeout"`, inside the configured budget, and a server that fails twice before succeeding to
- * prove a retry actually recovers over a real socket.
+ * prove a retry actually recovers over a real socket. `youtube.integration.test.ts` breaks
+ * a real connection during a part and asserts the upload asks how much arrived before resending.
  *
  * ## Retry policy
  *
@@ -250,14 +251,20 @@ export type {
 export {
   exchangeYoutubeCode,
   readYoutubeChannel,
+  readYoutubeVideos,
   refreshYoutubeAccessToken,
+  resumeYoutubeUpload,
+  startYoutubeUpload,
   YOUTUBE_DEFAULT_SCOPES,
   youtubeAuthorizeUrl,
 } from "./youtube.ts"
 export type {
   ExchangeYoutubeCodeOptions,
   ReadYoutubeChannelOptions,
+  ReadYoutubeVideosOptions,
   RefreshYoutubeAccessTokenOptions,
+  ResumeYoutubeUploadOptions,
+  StartYoutubeUploadOptions,
   YoutubeAccessToken,
   YoutubeAuthorizeUrlOptions,
   YoutubeChannel,
@@ -267,6 +274,12 @@ export type {
   YoutubeRefreshResult,
   YoutubeTokens,
   YoutubeTokensResult,
+  YoutubeUploadErrorCode,
+  YoutubeUploadResult,
+  YoutubeUploadStartResult,
+  YoutubeVideo,
+  YoutubeVideoDetails,
+  YoutubeVideosResult,
 } from "./youtube.ts"
 
 export {

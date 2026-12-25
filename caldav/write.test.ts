@@ -961,6 +961,18 @@ describe("answers", () => {
     const { transport } = setup()
     expect(transport.classify(new Error("boom"))).toEqual({ kind: "unreachable" })
   })
+
+  it("reads a cross-origin redirect as unreachable", () => {
+    for (const status of [302, 303]) {
+      const failure = classifyCalDavError({
+        code: CalDavErrorCode.CrossOriginRedirect,
+        message: "the server redirected to another origin",
+        status,
+        target: "https://sso.example.org/login",
+      })
+      expect(failure, `${status}`).toEqual({ kind: "unreachable" })
+    }
+  })
 })
 
 describe("a 403 that names no condition", () => {
@@ -1436,6 +1448,92 @@ describe("a path-only calendar address", () => {
         .catch((caught) => caught)
       expect(transport.classify(error).kind).toBe("rejected")
       expect(calls).toEqual([])
+    })
+  }
+})
+
+describe("sign-in redirects in the outbox", () => {
+  function redirectedQueue(respond: (method: string, url: URL) => Response) {
+    const known = new Map<string, { url: string; etag: string }>([
+      ["e1", { url: objectUrl(CALENDAR, "e1"), etag: `"1"` }],
+    ])
+    const seen: Seen[] = []
+    const client = createCalDavClient({
+      serverUrl: SERVER,
+      auth: { username: "me", password: "pw" },
+      fetch: (input, init) => {
+        const url = new URL(String(input))
+        const method = init?.method ?? "GET"
+        seen.push({
+          method,
+          url: url.href,
+          headers: new Headers(init?.headers),
+          body: typeof init?.body === "string" ? init.body : null,
+        })
+        return Promise.resolve(respond(method, url))
+      },
+    })
+    const transport = createCalDavWriteTransport<string, Task>({
+      writer: client,
+      calendarUrl: () => CALENDAR,
+      urlOf: (id) => known.get(id)?.url ?? objectUrl(CALENDAR, id),
+      etagOf: (command) => known.get(command.entityId)?.etag,
+      toIcs: (command) => ics(command.payload, command.entityId),
+      toEntity: (object) => ({
+        version: 1,
+        url: object.url,
+        etag: object.etag,
+        ics: object.data,
+      }),
+    })
+    const outbox = createOutbox<string, Task>({
+      store: createMemoryOutboxStore(),
+      send: (command: OutboxCommand<string>, key) => transport.send(command, key),
+      fetchServer: transport.fetchServer,
+      classify: (error): SendFailure => transport.classify(error),
+      lock: createPromiseLock(),
+      canSend: () => true,
+    })
+    return { outbox, seen, transport }
+  }
+
+  for (
+    const command of [
+      { kind: "create", entityId: "e2", payload: "eggs" },
+      { kind: "update", entityId: "e1", payload: "oat milk", version: 1 },
+      { kind: "delete", entityId: "e1", payload: "milk", version: 1 },
+    ] as const
+  ) {
+    it(`keeps a queued ${command.kind} waiting on a same-origin 303 login redirect`, async () => {
+      const { outbox, seen } = redirectedQueue((_method, url) =>
+        url.pathname === "/login"
+          ? new Response("<html>Sign in</html>", {
+            status: 200,
+            headers: { "Content-Type": "text/html", ETag: `"login"` },
+          })
+          : new Response(null, { status: 303, headers: { Location: "/login" } })
+      )
+      const outcome = await outbox.submit(command)
+      expect(outcome.kind).toBe("queued")
+      expect(outbox.entries().map((entry) => entry.kind)).toEqual([command.kind])
+      expect(seen.length).toBe(1)
+    })
+  }
+
+  for (const status of [302, 303]) {
+    it(`keeps a queued update waiting on a cross-origin ${status} redirect`, async () => {
+      const { outbox, seen } = redirectedQueue(() =>
+        new Response(null, { status, headers: { Location: "https://sso.example.org/login" } })
+      )
+      const outcome = await outbox.submit({
+        kind: "update",
+        entityId: "e1",
+        payload: "oat milk",
+        version: 1,
+      })
+      expect(outcome.kind).toBe("queued")
+      expect(outbox.entries().map((entry) => entry.kind)).toEqual(["update"])
+      expect(seen.length).toBe(1)
     })
   }
 })
