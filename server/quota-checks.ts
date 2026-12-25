@@ -58,21 +58,36 @@ export const limitOnlySchema = type({ limit: "number.integer >= 0" })
 export const sessionsOnlySchema = type({ "sessions?": SESSIONS_SHAPE })
 
 /**
- * The shape of one unit-of-work count: an integer inside a bounded range.
+ * The shape of one `reserve` or `release` unit-of-work count: an integer inside
+ * a bounded range.
  *
  * A fractional or negative count would corrupt a counter that every later read
  * divides into `remaining`, so it is refused at the boundary. So is an absurd
- * *large* one: one recorded unit of work is one billable action or one batch of
- * them, and a call spending a million units at once is a caller bug — a swapped
- * argument, or an unbounded batch size — that would otherwise silently drain a
- * principal's whole budget in a single request. The ceiling is set far above any
- * real batch on purpose, so it rejects bugs and never rejects real work;
- * `1e9` is not a batch, it is a budget.
+ * *large* one: one reserved or released unit of work is one billable action or
+ * one batch of them, and a call taking a million units at once is a caller bug
+ * — a swapped argument, or an unbounded batch size — that would otherwise
+ * silently drain a principal's whole budget in a single request. The ceiling is
+ * set far above any real batch on purpose, so it rejects bugs and never rejects
+ * real work; `1e9` is not a batch, it is a budget.
+ *
+ * `record` uses {@link recordCountSchema} instead because it counts work that
+ * already happened and must not drop overspend.
  *
  * `allows` is used rather than a parsed result because the count is consumed as
  * the caller's own value, never as a copy.
  */
 export const countSchema = type("1 <= number.integer <= 1000000")
+
+/**
+ * The shape of one `record` unit-of-work count: a positive safe integer.
+ *
+ * `9007199254740991` is `Number.MAX_SAFE_INTEGER`, because arktype's
+ * `number.integer` alone admits unsafe integers such as
+ * `Number.MAX_SAFE_INTEGER + 1`. `record` counts work that already happened and
+ * must not silently drop overspend above `1_000_000`, while still rejecting
+ * non-positive, fractional, `NaN`, `Infinity`, and unsafe integers.
+ */
+export const recordCountSchema = type("1 <= number.integer <= 9007199254740991")
 
 /** A `limit` that is not a counter at all, refused at construction. */
 export const POLICY_LIMIT_MESSAGE = "QuotaPolicy.limit must be a non-negative safe integer"
@@ -85,11 +100,17 @@ export const POLICY_SESSION_POOL_MESSAGE =
 /** A principal that cannot be keyed — refused rather than billed to `""`. */
 export const NO_PRINCIPAL_MESSAGE = "A userId or a sessionId is required"
 /**
- * A `count` that is not a quantity of work — refused rather than corrupting a
- * counter or draining a budget in one call. The ceiling is named so a caller
- * knows what to split; the offending value is deliberately not echoed.
+ * A `reserve` or `release` `count` that is not a quantity of work — refused
+ * rather than corrupting a counter or draining a budget in one call. The
+ * ceiling is named so a caller knows what to split; the offending value is
+ * deliberately not echoed.
  */
 export const INVALID_COUNT_MESSAGE = "count must be an integer between 1 and 1000000"
+/**
+ * A `record` `count` that is not a positive safe integer — refused rather than
+ * corrupting a counter. The offending value is deliberately not echoed.
+ */
+export const INVALID_RECORD_COUNT_MESSAGE = "count must be a positive safe integer"
 /** The injected persistence port is missing or half-wired. */
 export const STORE_PORT_MESSAGE =
   "QuotaStore must provide read, increment, reserve and release functions"
