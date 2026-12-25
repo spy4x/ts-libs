@@ -121,6 +121,15 @@ Deno.test("scopes hits query to exact non-midnight range and keeps semantics", a
     ["error # comment | not a pipe", `${window} (error # comment | not a pipe\n)`],
     ["error # trailing comment\n", `${window} (error # trailing comment\n)`],
     ["| stats count()", `${window} | stats count()`],
+    ["options(concurrency=2) error", `options(concurrency=2) ${window} (error)`],
+    [
+      "options(concurrency=2) error OR warn | filter level:warn",
+      `options(concurrency=2) ${window} (error OR warn) | filter level:warn`,
+    ],
+    ["# header\n| stats count()", `${window} | stats count()`],
+    [`"a\\\\" | filter level:warn`, `${window} ("a\\\\") | filter level:warn`],
+    [`"#a" | filter level:warn`, `${window} ("#a") | filter level:warn`],
+    ["error # comment\nwarn", `${window} (error # comment\nwarn)`],
   ]
   for (const [query, expected] of cases) {
     const { calls, fetcher } = stub(() => recorded("victorialogs/hits-by-level.json"))
@@ -139,6 +148,24 @@ Deno.test("scopes hits query to exact non-midnight range and keeps semantics", a
     assertEquals(calls[0].url.searchParams.get("step"), "86400s", query)
     assertEquals(calls[0].url.searchParams.get("field"), "level", query)
   }
+})
+
+Deno.test("refuses queries with unbalanced parentheses, sending nothing", async () => {
+  const { calls, fetcher } = stub(() => recorded("victorialogs/hits-by-level.json"))
+  const bad = ["error) OR (warn", "error)", "(error", "options(concurrency=2 error"]
+  for (const query of bad) {
+    const read = await countVictoriaLogsHits({
+      baseUrl: BASE,
+      query,
+      field: "level",
+      start: START,
+      end: END,
+      fetch: fetcher,
+    })
+    assert(!read.success, query)
+    assertStringIncludes(read.error, "invalid options", query)
+  }
+  assertEquals(calls.length, 0)
 })
 
 Deno.test("fails on a hits answer of another shape", async () => {

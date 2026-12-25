@@ -166,20 +166,59 @@ export const queryVictoriaLogs = async (
 }
 
 /**
- * Prepends `_time:[from, to)` to a LogsQL query, wrapping the filter part in parens and keeping
- * any top-level pipe stages outside so `OR` precedence and pipes stay valid.
+ * Prepends `_time:[from, to)` to a LogsQL query, keeping a leading `options(...)` clause ahead of
+ * it, wrapping the filter part in parens, and keeping any top-level pipe stages outside so `OR`
+ * precedence and pipes stay valid. Returns `undefined` when parentheses are unbalanced.
  */
-const scopeQueryTime = (query: string, from: string, to: string): string => {
+const scopeQueryTime = (query: string, from: string, to: string): string | undefined => {
+  let pos = 0
+  while (pos < query.length) {
+    const ch = query[pos]
+    if (ch === "#") {
+      const nl = query.indexOf("\n", pos)
+      if (nl === -1) return `_time:[${from}, ${to})`
+      pos = nl + 1
+    } else if (ch.trim() === "") {
+      pos++
+    } else {
+      break
+    }
+  }
+  let prefix = ""
+  let rest = query
+  if (query.startsWith("options", pos)) {
+    let parenStart = pos + "options".length
+    while (parenStart < query.length && query[parenStart].trim() === "") parenStart++
+    if (query[parenStart] === "(") {
+      let depth = 1
+      let quote: string | null = null
+      let i = parenStart + 1
+      for (; i < query.length && depth > 0; i++) {
+        const ch = query[i]
+        if (quote !== null) {
+          if (ch === "\\" && quote !== "`") i++
+          else if (ch === quote) quote = null
+          continue
+        }
+        if (ch === '"' || ch === "'" || ch === "`") quote = ch
+        else if (ch === "(") depth++
+        else if (ch === ")") depth--
+      }
+      if (depth !== 0) return undefined
+      prefix = `${query.slice(pos, i)} `
+      rest = query.slice(i)
+    }
+  }
   let depth = 0
   let quote: string | null = null
   let inComment = false
   let commentAtLastNonWs = false
+  let hasFilterToken = false
   let pipeIndex = -1
-  for (let i = 0; i < query.length; i++) {
-    const ch = query[i]
+  for (let i = 0; i < rest.length; i++) {
+    const ch = rest[i]
     if (inComment) {
       if (ch === "\n") inComment = false
-      else if (ch.trim() !== "") commentAtLastNonWs = true
       continue
     }
     if (quote !== null) {
@@ -190,26 +229,33 @@ const scopeQueryTime = (query: string, from: string, to: string): string => {
     if (ch === '"' || ch === "'" || ch === "`") {
       quote = ch
       commentAtLastNonWs = false
+      hasFilterToken = true
     } else if (ch === "#") {
       inComment = true
       commentAtLastNonWs = true
     } else {
       if (ch === "(") depth++
-      else if (ch === ")" && depth > 0) depth--
-      else if (ch === "|" && depth === 0) {
+      else if (ch === ")") {
+        if (depth === 0) return undefined
+        depth--
+      } else if (ch === "|" && depth === 0) {
         pipeIndex = i
         break
       }
-      if (ch.trim() !== "") commentAtLastNonWs = false
+      if (ch.trim() !== "") {
+        commentAtLastNonWs = false
+        hasFilterToken = true
+      }
     }
   }
-  const filter = (pipeIndex === -1 ? query : query.slice(0, pipeIndex)).trim()
-  const pipes = pipeIndex === -1 ? "" : query.slice(pipeIndex).trimStart()
+  if (depth !== 0) return undefined
+  const filter = (pipeIndex === -1 ? rest : rest.slice(0, pipeIndex)).trim()
+  const pipes = pipeIndex === -1 ? "" : rest.slice(pipeIndex).trimStart()
   const window = `_time:[${from}, ${to})`
   const suffix = pipes === "" ? "" : ` ${pipes}`
-  if (filter === "") return `${window}${suffix}`
+  if (!hasFilterToken) return `${prefix}${window}${suffix}`
   const body = commentAtLastNonWs ? `${filter}\n` : filter
-  return `${window} (${body})${suffix}`
+  return `${prefix}${window} (${body})${suffix}`
 }
 
 /**
@@ -238,6 +284,8 @@ export const countVictoriaLogsHits = async (
   if (typeof field !== "string" || field.trim() === "") {
     return failure("invalid options: field is empty")
   }
+  const scoped = scopeQueryTime(params.query, params.start, params.end)
+  if (scoped === undefined) return failure("invalid options: query has unbalanced parentheses")
   // Keep one bucket as wide as the range and scope the query to `[start, end)` so counts stay
   // exact even when VictoriaLogs rounds bucket boundaries outward to multiples of `step`.
   const step = `${Math.max(Math.ceil((options.end - options.start) / 1000), 1)}s`
@@ -248,7 +296,7 @@ export const countVictoriaLogsHits = async (
     path: "/select/logsql/hits",
     query: {
       ...params,
-      query: scopeQueryTime(params.query, params.start, params.end),
+      query: scoped,
       step,
       field,
     },
