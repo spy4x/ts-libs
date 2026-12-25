@@ -128,3 +128,54 @@ Deno.test(`gives up after requestTimeoutMs when Umami does not answer`, async ()
   const result = await event(fetcher, { requestTimeoutMs: 20 })
   assertEquals(result.error, `request failed (request timed out after 20 ms)`)
 })
+
+Deno.test(`asks fetch not to follow redirects`, async () => {
+  const { calls, fetcher } = stub(() => new Response(null, { status: 200 }))
+  await event(fetcher)
+  assertEquals(calls[0].init.redirect, `manual`)
+})
+
+Deno.test(`fails closed on HTTP redirects without leaking Location`, async () => {
+  for (const status of [301, 302, 303, 307, 308]) {
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true
+      },
+    })
+    const { fetcher } = stub(() =>
+      new Response(body, {
+        status,
+        headers: { Location: `https://elsewhere.example.invalid/secret-path` },
+      })
+    )
+    const result = await event(fetcher)
+    assertEquals(result, {
+      success: false,
+      output: null,
+      error: `send failed (answered with a redirect (${status}))`,
+      status,
+    })
+    assertEquals(cancelled, true)
+  }
+})
+
+Deno.test(`fails closed on an opaqueredirect response`, async () => {
+  let cancelled = false
+  const body = new ReadableStream<Uint8Array>({
+    cancel() {
+      cancelled = true
+    },
+  })
+  const opaque = new Response(body, { status: 200 })
+  Object.defineProperty(opaque, `type`, { value: `opaqueredirect` })
+  const { fetcher } = stub(() => opaque)
+  const result = await event(fetcher)
+  assertEquals(result, {
+    success: false,
+    output: null,
+    error: `send failed (answered with a redirect (200))`,
+    status: 200,
+  })
+  assertEquals(cancelled, true)
+})
