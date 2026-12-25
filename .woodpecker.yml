@@ -10,12 +10,13 @@
 # (#78). Tags get their own entry because a tag build has no branch to match `main` against.
 #
 # Editing the title or body of a pull request is a `pull_request_metadata` event with reason
-# `edited` (Woodpecker does not say which field changed). It runs the whole pipeline, so the
-# background lead can restart CI whose webhook was lost by editing the body (#1368). While the
-# title starts with `[WIP]` (Woodpecker sets `CI_COMMIT_MESSAGE` to the title on pull request
-# events) an edit runs nothing, so a draft's body rewrites cost no run; removing `[WIP]` runs the
-# pipeline once more on the head its last push already ran. Other metadata events (labels, review
-# requests) run nothing.
+# `edited` (Woodpecker does not say which field changed). It runs only the steps left on pull
+# requests (`jsr-exists`, `integration`, `integration-postgres-18`), and does not start GitHub's
+# run (`.github/workflows/checks.yml`). The background lead uses a body edit to restart a
+# Woodpecker run whose webhook was lost (#1368). While the title starts with `[WIP]` (Woodpecker
+# sets `CI_COMMIT_MESSAGE` to the title on pull request events) an edit runs nothing, so a draft's
+# body rewrites cost no run; removing `[WIP]` runs those Woodpecker steps once more on the head
+# its last push already ran. Other metadata events (labels, review requests) run nothing.
 when:
   - event: [push, pull_request]
     branch: main

@@ -9,6 +9,17 @@ import { parse } from "@std/yaml"
 const root = new URL("../../", import.meta.url)
 const read = (path: string) => Deno.readTextFile(new URL(path, root))
 
+interface WorkflowStep {
+  uses?: string
+  run?: string
+  if?: string
+  with?: Record<string, unknown>
+  env?: Record<string, string>
+  shell?: string
+  "working-directory"?: string
+  "continue-on-error"?: boolean
+}
+
 interface Job {
   needs?: string[]
   if?: string
@@ -17,13 +28,18 @@ interface Job {
   "timeout-minutes": number
   container?: { image: string }
   env?: Record<string, string>
-  steps: {
-    uses?: string
-    run?: string
-    if?: string
-    with?: Record<string, unknown>
-    env?: Record<string, string>
-  }[]
+  defaults?: unknown
+  steps: WorkflowStep[]
+}
+
+interface Workflow {
+  name: string
+  on: unknown
+  permissions: unknown
+  concurrency: unknown
+  env?: Record<string, string>
+  defaults?: unknown
+  jobs: Record<string, Job>
 }
 
 interface Step {
@@ -35,13 +51,7 @@ interface Step {
 }
 
 const source = await read(".github/workflows/checks.yml")
-const github = parse(source) as {
-  name: string
-  on: unknown
-  permissions: unknown
-  concurrency: unknown
-  jobs: Record<string, Job>
-}
+const github = parse(source) as Workflow
 const woodpecker = parse(await read(".woodpecker.yml")) as {
   when: { event: string | string[] }[]
   steps: Record<string, Step>
@@ -50,11 +60,15 @@ const woodpecker = parse(await read(".woodpecker.yml")) as {
 /** The Woodpecker steps GitHub runs on a pull request; each job has its step's name. */
 const MOVED = ["check", "runtimes", "vips"]
 
-/** The `run` lines of a job. */
-const runs = (job: Job) => job.steps.flatMap(({ run }) => run ? [run.trim()] : [])
-
 /** A step's commands as the shell sees them, after Woodpecker turns `$$` into `$`. */
 const commands = (step: Step) => step.commands.map((line) => line.replaceAll("$$", "$").trim())
+
+/** Normalizes a step's `run` string while keeping every key so unexpected overrides fail. */
+const normalizeStep = (step: WorkflowStep) =>
+  typeof step.run === "string" ? { ...step, run: step.run.trim() } : step
+
+/** Normalizes a job's steps without dropping any job or step keys. */
+const normalizeJob = (job: Job) => ({ ...job, steps: job.steps.map(normalizeStep) })
 
 /** Every step `name` waits for, directly or not. */
 function waitsFor(name: string, seen = new Set<string>()): Set<string> {
@@ -67,76 +81,145 @@ function waitsFor(name: string, seen = new Set<string>()): Set<string> {
   return seen
 }
 
-describe(".github/workflows/checks.yml", () => {
-  it("starts only on a push to a pull request to main, read-only and without a secret", () => {
-    // No `types`: a title edit would start a run that replaces the finished one.
-    expect(github.name).toBe("checks")
-    expect(github.on).toEqual({ pull_request: { branches: ["main"] } })
-    expect(github.permissions).toEqual({ contents: "read" })
-    expect(github.concurrency).toEqual({
+/** Validates the whole GitHub workflow shape and raw source against `.woodpecker.yml`. */
+function assertGithubWorkflow(workflow: Workflow, raw = source) {
+  const { jobs, ...top } = workflow
+  // No `types`: a title edit would start a run that replaces the finished one.
+  expect(top).toEqual({
+    name: "checks",
+    on: { pull_request: { branches: ["main"] } },
+    permissions: { contents: "read" },
+    concurrency: {
       group: "checks-${{ github.event.pull_request.number }}",
       "cancel-in-progress": true,
+    },
+  })
+  expect(raw).not.toMatch(/secrets\b|github\.token|continue-on-error|permissions:[^]*write/)
+
+  expect(Object.keys(jobs)).toEqual([...MOVED, "checks"])
+  for (const job of Object.values(jobs)) {
+    expect(job["timeout-minutes"]).toBeGreaterThan(0)
+  }
+
+  const version = woodpecker.steps.check.image.match(/^denoland\/deno:([\d.]+)@/)![1]
+  expect(normalizeJob(jobs.check)).toEqual({
+    "runs-on": "ubuntu-latest",
+    "timeout-minutes": expect.any(Number),
+    steps: [
+      {
+        uses: expect.stringMatching(/^actions\/checkout@[0-9a-f]{40}$/),
+        // The runner has git, so `lines:check` takes its own base: it needs all of `origin/main`.
+        with: { "fetch-depth": 0, "persist-credentials": false },
+      },
+      {
+        uses: expect.stringMatching(/^denoland\/setup-deno@[0-9a-f]{40}$/),
+        with: { "deno-version": `v${version}` },
+      },
+      ...commands(woodpecker.steps.check).map((run) => ({ run })),
+    ],
+  })
+
+  for (const name of ["runtimes", "vips"]) {
+    expect(normalizeJob(jobs[name])).toEqual({
+      "runs-on": "ubuntu-latest",
+      "timeout-minutes": expect.any(Number),
+      container: { image: woodpecker.steps[name].image },
+      steps: [
+        {
+          uses: expect.stringMatching(/^actions\/checkout@[0-9a-f]{40}$/),
+          with: { "persist-credentials": false },
+        },
+        ...commands(woodpecker.steps[name]).map((run) => ({ run })),
+      ],
     })
-    expect(source).not.toMatch(/secrets\b|github\.token|continue-on-error|permissions:[^]*write/)
+  }
+
+  const variable = (job: string) => job.toUpperCase()
+  expect(normalizeJob(jobs.checks)).toEqual({
+    needs: MOVED,
+    if: "always()",
+    "runs-on": "ubuntu-latest",
+    "timeout-minutes": expect.any(Number),
+    steps: [
+      {
+        env: Object.fromEntries(
+          MOVED.map((job) => [variable(job), `\${{ needs.${job}.result }}`]),
+        ),
+        run: expect.any(String),
+      },
+    ],
+  })
+  expect(jobs.checks.steps[0].run?.trim().split("\n").at(-1)).toBe(
+    MOVED.map((job) => `[ "$${variable(job)}" = success ]`).join(" && "),
+  )
+}
+
+describe(".github/workflows/checks.yml", () => {
+  it("matches the strict workflow specification", () => {
+    assertGithubWorkflow(github, source)
   })
 
-  it("pins every allowed action by commit, keeps no credentials and caches nothing", () => {
-    for (const job of Object.values(github.jobs)) {
-      expect(job["runs-on"]).toBe("ubuntu-latest")
-      expect(job["timeout-minutes"]).toBeGreaterThan(0)
-      for (const step of job.steps) {
-        expect(step.if).toBeUndefined()
-        if (!step.uses) continue
-        expect(step.uses).toMatch(/^(actions\/checkout|denoland\/setup-deno)@[0-9a-f]{40}$/)
-        expect(step.with?.cache).toBeUndefined()
-        if (step.uses.startsWith("actions/checkout@")) {
-          expect(step.with?.["persist-credentials"]).toBe(false)
-        }
-      }
-    }
-  })
-
-  it("runs each moved step's commands", () => {
-    expect(Object.keys(github.jobs)).toEqual([...MOVED, "checks"])
+  it("rejects checkout ref overrides", () => {
     for (const name of MOVED) {
-      expect({ name, if: github.jobs[name].if }).toEqual({ name, if: undefined })
-      expect({ name, runs: runs(github.jobs[name]) }).toEqual({
-        name,
-        runs: commands(woodpecker.steps[name]),
-      })
+      const mutated = structuredClone(github)
+      const checkout = mutated.jobs[name].steps.find(({ uses }) =>
+        uses?.startsWith("actions/checkout@")
+      )!
+      checkout.with = { ...checkout.with, ref: "main" }
+      expect(() => assertGithubWorkflow(mutated, source), name).toThrow()
     }
   })
 
-  it("runs runtimes and vips in their steps' images, which fix the tool versions", () => {
-    for (const name of ["runtimes", "vips"]) {
-      expect(github.jobs[name].container).toEqual({ image: woodpecker.steps[name].image })
+  it("rejects environment overrides on workflow, job, or check step", () => {
+    const cases: [string, (workflow: Workflow) => void][] = [
+      ["check step env", (workflow) => {
+        const step = workflow.jobs.check.steps.find(({ run }) => run?.includes("deno task"))!
+        step.env = { LINE_WIDTH_DIFF: "/dev/null" }
+      }],
+      ["check job env", (workflow) => {
+        workflow.jobs.check.env = { LINE_WIDTH_DIFF: "/dev/null" }
+      }],
+      ["workflow env", (workflow) => {
+        workflow.env = { LINE_WIDTH_DIFF: "/dev/null" }
+      }],
+    ]
+    for (const [label, mutate] of cases) {
+      const mutated = structuredClone(github)
+      mutate(mutated)
+      expect(() => assertGithubWorkflow(mutated, source), label).toThrow()
     }
   })
 
-  it("runs check with the step's Deno version and the history lines:check needs", () => {
-    const { steps, container, env } = github.jobs.check
-    const version = woodpecker.steps.check.image.match(/^denoland\/deno:([\d.]+)@/)![1]
-    const using = (action: string) => steps.find(({ uses }) => uses?.startsWith(`${action}@`))
-    expect(using("denoland/setup-deno")?.with).toEqual({ "deno-version": `v${version}` })
-    // The runner has git, so `lines:check` takes its own base: it needs all of `origin/main`.
-    expect(using("actions/checkout")?.with?.["fetch-depth"]).toBe(0)
-    expect([container, env]).toEqual([undefined, undefined])
-  })
-
-  it("has a `checks` job that fails unless every other job passed", () => {
-    const names = Object.keys(github.jobs).filter((name) => name !== "checks")
-    const { needs, if: condition, name, steps } = github.jobs.checks
-    expect(needs).toEqual(names)
-    expect(condition).toBe("always()")
-    expect(name).toBeUndefined()
-    const variable = (job: string) => job.toUpperCase()
-    expect(steps).toHaveLength(1)
-    expect(steps[0].env).toEqual(Object.fromEntries(
-      names.map((job) => [variable(job), `\${{ needs.${job}.result }}`]),
-    ))
-    expect(steps[0].run?.trim().split("\n").at(-1)).toBe(
-      names.map((job) => `[ "$${variable(job)}" = success ]`).join(" && "),
-    )
+  it("rejects shell, defaults, working-directory, if, and continue-on-error overrides", () => {
+    const cases: [string, (workflow: Workflow) => void][] = [
+      ["workflow defaults shell", (workflow) => {
+        workflow.defaults = { run: { shell: "true {0}" } }
+      }],
+      ["job defaults shell", (workflow) => {
+        workflow.jobs.check.defaults = { run: { shell: "true {0}" } }
+      }],
+      ["step shell", (workflow) => {
+        const step = workflow.jobs.check.steps.find(({ run }) => run?.includes("deno task"))!
+        step.shell = "true {0}"
+      }],
+      ["step if", (workflow) => {
+        const step = workflow.jobs.check.steps.find(({ run }) => run?.includes("deno task"))!
+        step.if = "false"
+      }],
+      ["step working-directory", (workflow) => {
+        const step = workflow.jobs.check.steps.find(({ run }) => run?.includes("deno task"))!
+        step["working-directory"] = "/tmp"
+      }],
+      ["step continue-on-error", (workflow) => {
+        const step = workflow.jobs.check.steps.find(({ run }) => run?.includes("deno task"))!
+        step["continue-on-error"] = true
+      }],
+    ]
+    for (const [label, mutate] of cases) {
+      const mutated = structuredClone(github)
+      mutate(mutated)
+      expect(() => assertGithubWorkflow(mutated, source), label).toThrow()
+    }
   })
 })
 
