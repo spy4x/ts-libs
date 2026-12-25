@@ -506,7 +506,7 @@ const upload = async (
   const reads: [number, number][] = []
   const { waits, sleep } = recorder()
   let extra = 0
-  const fetcher = ((input: RequestInfo | URL, init?: RequestInit) => {
+  const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const headers = new Headers(init?.headers)
     assertEquals(String(input), UPLOAD_URL)
     assertEquals(init?.method, "PUT")
@@ -514,11 +514,11 @@ const upload = async (
     assertEquals(headers.get("authorization"), `Bearer ${ACCESS}`)
     sent.push({
       range: headers.get("content-range"),
-      bytes: (init?.body as Uint8Array | undefined) ?? null,
+      bytes: init?.body == null ? null : await new Response(init.body).bytes(),
     })
     const answer = answers[sent.length - 1]
     if (answer === undefined) extra++
-    return Promise.resolve().then(answer ?? (() => new Response(null, { status: 400 })))
+    return answer?.() ?? new Response(null, { status: 400 })
   }) as typeof fetch
   const result = await resumeYoutubeUpload({
     accessToken: ACCESS,

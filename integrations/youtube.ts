@@ -23,7 +23,7 @@
  *   description and privacy and answers `{ uploadUrl }`, the address of a new upload session. No
  *   byte is sent and no video exists yet: store the address, as a secret, before going on.
  * - **`resumeYoutubeUpload({ accessToken, uploadUrl, size, read, partSize?, … })`** asks YouTube
- *   how much of the file it has and sends the rest, one part in memory at a time. The same call
+ *   how much of the file it has and sends the rest, one part at a time. The same call
  *   starts an upload, continues one after a crash and finds a finished one, so one session makes
  *   one video. A failure carries `code`: `"expired"` when the session is gone and a new one is
  *   needed, `"unauthorized"` when the access token needs a refresh before the same call continues,
@@ -252,7 +252,10 @@ export interface ResumeYoutubeUploadOptions extends JsonClientOptions {
    * break. No time limit applies to it here, so it needs its own.
    */
   read: (start: number, end: number) => Uint8Array | Promise<Uint8Array>
-  /** Bytes held in memory and sent at a time: a multiple of 256 KiB, 8 MiB by default. */
+  /**
+   * Bytes read and sent at a time: a multiple of 256 KiB, 8 MiB by default. Memory holds a part
+   * twice while it is sent.
+   */
   partSize?: number
   /** Limit for each request, a part's bytes included; 5 minutes by default. */
   requestTimeoutMs?: number
@@ -729,7 +732,7 @@ const receivedBytes = (range: string | null, size: number): number | undefined =
 
 /**
  * Sends one `PUT` to the session: a part, or an empty body that asks for the status. Never throws
- * and never sends twice. `sendJson` cannot do it: it refuses the `308` YouTube answers with.
+ * and never sends a part twice. `sendJson` cannot do it: it refuses the `308` YouTube answers with.
  */
 const putPart = async (
   transport: PostTransport,
@@ -749,7 +752,9 @@ const putPart = async (
         Authorization: `Bearer ${accessToken}`,
         "Content-Range": `bytes ${range}/${size}`,
       }),
-      body: body as Uint8Array<ArrayBuffer> | undefined,
+      // Deno's `fetch` sends plain bytes again by itself when a reused connection drops, and cannot
+      // do so with a `Blob`: how much arrived must be asked first.
+      body: body && new Blob([body as Uint8Array<ArrayBuffer>]),
       // Following a redirect would carry the token and the file to wherever `Location` points.
       redirect: "manual",
       signal: AbortSignal.timeout(transport.requestTimeoutMs),
