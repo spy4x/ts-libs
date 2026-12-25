@@ -4093,8 +4093,7 @@ describe("bounded DKIM header name matching", () => {
     const SMALL = 12_500
     const LARGE = SMALL * GROWTH
     const buildInput = (size: number) => {
-      // Every non-padding character is followed by a tab so a loop that
-      // lowercases the whole prefix at every padding run does quadratic work.
+      // A long name with padding throughout; the walk must stay linear in its length.
       const paddedName = "a\t".repeat(size)
       const target = "a".repeat(size) + "b"
       return { headers: [`${paddedName}: v`], names: [target] }
