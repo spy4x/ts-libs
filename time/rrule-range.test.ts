@@ -236,6 +236,50 @@ Deno.test(`occurrencesBetween reports a rule that never matches`, () => {
   assertEquals(result.error.code, RruleErrorCode.SearchLimit)
 })
 
+Deno.test(`occurrencesBetween skips ahead for huge daily/weekly COUNT rules from year 1`, () => {
+  const utcDay = (year: number, month: number, dayNum: number): number => {
+    const date = new Date(0)
+    date.setUTCFullYear(year, month - 1, dayNum)
+    date.setUTCHours(0, 0, 0, 0)
+    return date.getTime() / 86_400_000
+  }
+  const dailyStop = utcDay(2026, 10, 11) - utcDay(1, 1, 1) + 1
+  const beganDaily = performance.now()
+  const daily = occurrencesBetween(rule(`FREQ=DAILY;COUNT=${dailyStop}`), {
+    start: utc(`0001-01-01`),
+    from: new Date(`2026-10-09T00:00:00Z`),
+    to: new Date(`2026-10-20T23:59:59Z`),
+  })
+  assert(daily.success)
+  assertEquals(dates(daily.output), [`2026-10-09`, `2026-10-10`, `2026-10-11`])
+  assert(performance.now() - beganDaily < 500, `daily took ${performance.now() - beganDaily} ms`)
+
+  const weekStart = utcDay(1, 1, 1)
+  const k = Math.floor((utcDay(2026, 10, 12) - weekStart) / 7)
+  // 0001-01-01 is Monday: BYDAY=MO,WE gives 2 occurrences in every week from 0 to k - 1.
+  const weeklyStop = 2 * k + 1
+  const firstMonday = new Date((weekStart + 7 * k) * 86_400_000).toISOString().slice(0, 10)
+  const beganWeekly = performance.now()
+  const weekly = occurrencesBetween(rule(`FREQ=WEEKLY;BYDAY=MO,WE;COUNT=${weeklyStop}`), {
+    start: utc(`0001-01-01`),
+    from: new Date(`${firstMonday}T00:00:00Z`),
+    to: new Date(`${firstMonday}T23:59:59Z`),
+  })
+  assert(weekly.success)
+  assertEquals(dates(weekly.output), [firstMonday])
+  assert(performance.now() - beganWeekly < 500, `weekly took ${performance.now() - beganWeekly} ms`)
+})
+
+Deno.test(`occurrencesBetween fails with SearchLimit for filtered counted rules`, () => {
+  const result = occurrencesBetween(rule(`FREQ=DAILY;BYMONTH=1;COUNT=1000000`), {
+    start: utc(`0001-01-01`),
+    from: new Date(`2026-10-01T00:00:00Z`),
+    to: new Date(`2026-10-10T00:00:00Z`),
+  })
+  assert(!result.success)
+  assertEquals(result.error.code, RruleErrorCode.SearchLimit)
+})
+
 Deno.test(`occurrencesBetween refuses a start, zone or instant it cannot use`, () => {
   const good = { start: utc(`2026-01-01`), from: new Date(0), to: new Date(1) }
   const cases: OccurrencesBetweenOptions[] = [

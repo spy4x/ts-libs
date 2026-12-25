@@ -226,7 +226,10 @@ const WEEKDAY_BY_CODE: Record<string, RruleWeekday> = {
 }
 const MAX_INTERVAL = 100_000
 const MAX_COUNT = 1_000_000
-/** Consecutive periods without a match one search looks at. A rule without a match inside it is reported, not looped on. */
+/**
+ * Maximum periods one search visits. A rule that has not ended or matched within it is reported,
+ * not looped on.
+ */
 const SEARCH_LIMIT = 100_000
 
 /**
@@ -613,6 +616,31 @@ function firstPeriod(rule: Rrule, startDays: number, refDays: number): number {
   return Math.max(0, Math.floor(periods))
 }
 
+/**
+ * Starting period index and prior occurrence count for `walk`. Uncounted rules and plain daily or
+ * weekly counted rules skip straight to `firstPeriod`; other counted rules start from period 0 so
+ * filtered or irregular months and years are counted exactly.
+ */
+function countedStart(
+  rule: Rrule,
+  startDays: number,
+  refDays: number,
+  clip: boolean,
+): { k: number; seen: number } {
+  const k = firstPeriod(rule, startDays, refDays)
+  if (rule.count === undefined) return { k, seen: 0 }
+  if (k === 0) return { k: 0, seen: 0 }
+  if (rule.freq === RruleFreq.Daily && rule.byMonth.length === 0 && rule.byMonthDay.length === 0) {
+    return { k, seen: k }
+  }
+  if (rule.freq === RruleFreq.Weekly && rule.byMonth.length === 0) {
+    const firstCount = periodDays(rule, startDays, 0, clip).filter((day) => day >= startDays).length
+    const perPeriod = rule.byDay.length || 1
+    return { k, seen: firstCount + (k - 1) * perPeriod }
+  }
+  return { k: 0, seen: 0 }
+}
+
 // ---- stepping through a series -----------------------------------------------------------------
 
 /** How a plain monthly rule treats a month shorter than its day. */
@@ -643,9 +671,9 @@ interface Series {
   dateOnly: boolean
   zone: string
   /**
-   * Visit the occurrences in order, from a period safely before `refDays` (from the first period
-   * when the rule counts), until `visit` returns true (`found`), the rule ends (`ended`) or a run of
-   * {@link SEARCH_LIMIT} periods selects nothing (`limit`).
+   * Visit the occurrences in order, from a period safely before `refDays` (from period 0 for
+   * non-plain counted rules), until `visit` returns true (`found`), the rule ends (`ended`), or
+   * {@link SEARCH_LIMIT} periods have been visited (`limit`).
    */
   walk(refDays: number, visit: (date: string, days: number) => boolean): `found` | `ended` | `limit`
 }
@@ -702,13 +730,9 @@ function openSeries(rule: Rrule, options: SeriesOptions): RruleResult<Series> {
     dateOnly,
     zone,
     walk(refDays, visit) {
-      // COUNT needs every occurrence from the start counted; otherwise skip to near `refDays`.
-      let k = rule.count === undefined ? firstPeriod(rule, startDays, refDays) : 0
-      let seen = 0
-      let emptyRun = 0
-      while (emptyRun < SEARCH_LIMIT) {
+      let { k, seen } = countedStart(rule, startDays, refDays, clip)
+      for (let periods = 0; periods < SEARCH_LIMIT; periods++) {
         const days = periodDays(rule, startDays, k++, clip).filter((day) => day >= startDays)
-        emptyRun = days.length === 0 ? emptyRun + 1 : 0
         for (const day of days) {
           const date = isoDate(day)
           if (date === undefined) return `ended`
@@ -724,7 +748,7 @@ function openSeries(rule: Rrule, options: SeriesOptions): RruleResult<Series> {
 }
 
 const searchLimit = (): RruleResult<never> =>
-  fail(RruleErrorCode.SearchLimit, `no occurrence found in ${SEARCH_LIMIT} periods in a row`)
+  fail(RruleErrorCode.SearchLimit, `search limit of ${SEARCH_LIMIT} periods reached`)
 
 // ---- next occurrence ---------------------------------------------------------------------------
 

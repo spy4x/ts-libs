@@ -684,9 +684,14 @@ Deno.test(`nextOccurrence follows Tasks.org's chains of completions around month
   ])
 })
 
-Deno.test(`nextOccurrence walks a huge COUNT from year 1 without zone maths per day`, () => {
-  // About 740,000 days are counted. With zone maths on every day this takes minutes; without, a
-  // second or two. The 10-second bound leaves room for a loaded CI machine.
+function utcDay(year: number, month: number, day: number): number {
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, day)
+  date.setUTCHours(0, 0, 0, 0)
+  return date.getTime() / 86_400_000
+}
+
+Deno.test(`nextOccurrence skips ahead for a huge plain daily COUNT from year 1`, () => {
   const began = performance.now()
   const result = nextOccurrence(rule(`FREQ=DAILY;COUNT=1000000`), {
     start: berlin(`0001-01-01`),
@@ -694,7 +699,138 @@ Deno.test(`nextOccurrence walks a huge COUNT from year 1 without zone maths per 
   })
   assert(result.success)
   assertEquals(label(result.output), `2026-10-09T09:00:00[Europe/Berlin]`)
-  assert(performance.now() - began < 10_000, `took ${performance.now() - began} ms`)
+  assert(performance.now() - began < 500, `took ${performance.now() - began} ms`)
+})
+
+Deno.test(`nextOccurrence stops at exact COUNT for plain daily rules from centuries ago`, () => {
+  const span = utcDay(2026, 10, 9) - utcDay(1, 1, 1)
+  for (const interval of [1, 3]) {
+    const targetPeriods = Math.floor(span / interval)
+    const exactCount = targetPeriods + 1
+    const lastDate = new Date((utcDay(1, 1, 1) + targetPeriods * interval) * 86_400_000)
+      .toISOString()
+      .slice(0, 10)
+    const afterDate = new Date((utcDay(1, 1, 1) + targetPeriods * interval - 1) * 86_400_000)
+      .toISOString()
+      .slice(0, 10)
+    const start = utc(`0001-01-01`)
+    const after = new Date(`${afterDate}T12:00:00Z`)
+    const began = performance.now()
+    const hit = nextOccurrence(rule(`FREQ=DAILY;INTERVAL=${interval};COUNT=${exactCount}`), {
+      start,
+      after,
+    })
+    const miss = nextOccurrence(rule(`FREQ=DAILY;INTERVAL=${interval};COUNT=${exactCount - 1}`), {
+      start,
+      after,
+    })
+    assert(hit.success && miss.success)
+    assertEquals(label(hit.output), `${lastDate}T09:00:00Z`, `interval ${interval}`)
+    assertEquals(miss.output, null, `interval ${interval}`)
+    assert(
+      performance.now() - began < 500,
+      `interval ${interval} took ${performance.now() - began} ms`,
+    )
+  }
+})
+
+Deno.test(`nextOccurrence stops at exact COUNT for plain weekly rules from centuries ago`, () => {
+  // 0001-01-01 is Monday; 0001-01-06 is Saturday; 0001-01-07 is Sunday.
+  const cases = [
+    {
+      name: `BYDAY preceding start weekday in week 0`,
+      text: `FREQ=WEEKLY;BYDAY=MO,WE,FR`,
+      start: utc(`0001-01-03`), // Wednesday: MO is skipped in week 0 -> 2 in week 0
+      interval: 1,
+      weekStartDay: utcDay(1, 1, 1), // MO
+      firstWeekCount: 2, // WE, FR
+      perPeriod: 3,
+      weekOffsets: [0, 2, 4], // MO, WE, FR
+    },
+    {
+      name: `INTERVAL > 1 with BYDAY`,
+      text: `FREQ=WEEKLY;INTERVAL=3;BYDAY=TU,TH`,
+      start: utc(`0001-01-03`), // Wednesday: TU skipped in week 0 -> 1 in week 0
+      interval: 3,
+      weekStartDay: utcDay(1, 1, 1), // MO
+      firstWeekCount: 1, // TH
+      perPeriod: 2,
+      weekOffsets: [1, 3], // TU, TH
+    },
+    {
+      name: `WKST=SU starting on Saturday`,
+      text: `FREQ=WEEKLY;WKST=SU;BYDAY=MO,SA,SU`,
+      start: utc(`0001-01-06`), // Saturday: SU, MO skipped in week 0 -> 1 in week 0
+      interval: 1,
+      weekStartDay: utcDay(1, 1, 1) - 1, // Sunday 0000-12-31
+      firstWeekCount: 1, // SA
+      perPeriod: 3,
+      weekOffsets: [0, 1, 6], // SU, MO, SA
+    },
+    {
+      name: `WKST=SU starting on Sunday`,
+      text: `FREQ=WEEKLY;WKST=SU;BYDAY=MO,SA,SU`,
+      start: utc(`0001-01-07`), // Sunday: all 3 in week 0
+      interval: 1,
+      weekStartDay: utcDay(1, 1, 7), // Sunday 0001-01-07
+      firstWeekCount: 3, // SU, MO, SA
+      perPeriod: 3,
+      weekOffsets: [0, 1, 6], // SU, MO, SA
+    },
+  ]
+  const refDay = utcDay(2026, 10, 9)
+  for (const c of cases) {
+    const k = Math.floor((refDay - c.weekStartDay) / (7 * c.interval))
+    const lastDay = c.weekStartDay + 7 * c.interval * k + c.weekOffsets[0]!
+    const exactCount = c.firstWeekCount + (k - 1) * c.perPeriod + 1
+    const lastDate = new Date(lastDay * 86_400_000).toISOString().slice(0, 10)
+    const after = new Date((lastDay - 1) * 86_400_000 + 12 * 3_600_000)
+    const began = performance.now()
+    const hit = nextOccurrence(rule(`${c.text};COUNT=${exactCount}`), { start: c.start, after })
+    const miss = nextOccurrence(rule(`${c.text};COUNT=${exactCount - 1}`), {
+      start: c.start,
+      after,
+    })
+    assert(hit.success && miss.success, c.name)
+    assertEquals(label(hit.output), `${lastDate}T09:00:00Z`, c.name)
+    assertEquals(miss.output, null, c.name)
+    assert(performance.now() - began < 500, `${c.name} took ${performance.now() - began} ms`)
+  }
+})
+
+Deno.test(`nextOccurrence fails with SearchLimit for non-plain counted rules`, () => {
+  const cases: [string, IcalDateValue, string][] = [
+    [`FREQ=DAILY;BYMONTH=1;COUNT=1000000`, utc(`0001-01-01`), `2026-10-08T12:00:00Z`],
+    [`FREQ=MONTHLY;BYMONTHDAY=1;COUNT=1000000`, utc(`0001-01-01`), `9999-01-01T12:00:00Z`],
+  ]
+  for (const [text, start, after] of cases) {
+    const result = nextOccurrence(rule(text), { start, after: new Date(after) })
+    assert(!result.success, text)
+    assertEquals(result.error.code, RruleErrorCode.SearchLimit, text)
+  }
+})
+
+Deno.test(`nextOccurrence keeps exact last occurrence for normal COUNT rules`, () => {
+  const cases: [string, IcalDateValue, string, string][] = [
+    [`FREQ=DAILY;COUNT=5`, utc(`2026-01-01`), `2026-01-04T12:00:00Z`, `2026-01-05T09:00:00Z`],
+    [`FREQ=DAILY;COUNT=5`, utc(`2026-01-01`), `2026-01-05T09:00:00Z`, `none`],
+    [
+      `FREQ=WEEKLY;BYDAY=MO,WE;COUNT=3`,
+      utc(`2026-01-07`),
+      `2026-01-12T12:00:00Z`,
+      `2026-01-14T09:00:00Z`,
+    ],
+    [`FREQ=WEEKLY;BYDAY=MO,WE;COUNT=3`, utc(`2026-01-07`), `2026-01-14T09:00:00Z`, `none`],
+    [`FREQ=MONTHLY;COUNT=3`, utc(`2026-01-15`), `2026-02-15T12:00:00Z`, `2026-03-15T09:00:00Z`],
+    [`FREQ=MONTHLY;COUNT=3`, utc(`2026-01-15`), `2026-03-15T09:00:00Z`, `none`],
+    [`FREQ=YEARLY;COUNT=3`, utc(`2026-05-01`), `2027-05-01T12:00:00Z`, `2028-05-01T09:00:00Z`],
+    [`FREQ=YEARLY;COUNT=3`, utc(`2026-05-01`), `2028-05-01T09:00:00Z`, `none`],
+  ]
+  for (const [text, start, after, expected] of cases) {
+    const result = nextOccurrence(rule(text), { start, after: new Date(after) })
+    assert(result.success, text)
+    assertEquals(label(result.output), expected, `${text} after ${after}`)
+  }
 })
 
 Deno.test(`nextOccurrence reads a UTC start against a far-east zone without skipping a day`, () => {
@@ -707,7 +843,7 @@ Deno.test(`nextOccurrence reads a UTC start against a far-east zone without skip
 })
 
 Deno.test(`nextOccurrence skips ahead without changing the answer`, () => {
-  // A COUNT rule is walked from its start; the same rule without COUNT is jumped to `after`.
+  // With and without COUNT, every frequency produces the same occurrence after `after`.
   for (
     const text of [
       `FREQ=DAILY;INTERVAL=7`,
