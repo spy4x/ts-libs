@@ -130,6 +130,34 @@ Deno.test("scopes hits query to exact non-midnight range and keeps semantics", a
     [`"a\\\\" | filter level:warn`, `${window} ("a\\\\") | filter level:warn`],
     [`"#a" | filter level:warn`, `${window} ("#a") | filter level:warn`],
     ["error # comment\nwarn", `${window} (error # comment\nwarn)`],
+    [
+      "_time:[2026-12-25T00:00:00Z, 2026-12-25T01:00:00Z) level:error",
+      `${window} (_time:[2026-12-25T00:00:00Z, 2026-12-25T01:00:00Z) level:error)`,
+    ],
+    ["_time:[a, b) level:error", `${window} (_time:[a, b) level:error)`],
+    ["duration:range(1, 10]", `${window} (duration:range(1, 10])`],
+    ["_time:[a, b] level:error", `${window} (_time:[a, b] level:error)`],
+    [
+      "_time:[a, b) level:error | filter level:error",
+      `${window} (_time:[a, b) level:error) | filter level:error`,
+    ],
+    [
+      "duration:range(1, 10] | stats count()",
+      `${window} (duration:range(1, 10]) | stats count()`,
+    ],
+    [
+      "(_time:[a, b) OR duration:range(1, 10]) | filter level:error",
+      `${window} ((_time:[a, b) OR duration:range(1, 10])) | filter level:error`,
+    ],
+    [
+      "options(concurrency=2) _time:[a, b) level:error",
+      `options(concurrency=2) ${window} (_time:[a, b) level:error)`,
+    ],
+    ["options(a=[1, 2)) error", `options(a=[1, 2)) ${window} (error)`],
+    ["[a | b) level:error", `${window} ([a | b) level:error)`],
+    [`"[a" level:error`, `${window} ("[a" level:error)`],
+    [`']' level:error`, `${window} (']' level:error)`],
+    ["error # [unclosed", `${window} (error # [unclosed\n)`],
   ]
   for (const [query, expected] of cases) {
     const { calls, fetcher } = stub(() => recorded("victorialogs/hits-by-level.json"))
@@ -150,9 +178,17 @@ Deno.test("scopes hits query to exact non-midnight range and keeps semantics", a
   }
 })
 
-Deno.test("refuses queries with unbalanced parentheses, sending nothing", async () => {
+Deno.test("refuses queries with unbalanced parentheses or brackets, sending nothing", async () => {
   const { calls, fetcher } = stub(() => recorded("victorialogs/hits-by-level.json"))
-  const bad = ["error) OR (warn", "error)", "(error", "options(concurrency=2 error"]
+  const bad = [
+    "error) OR (warn",
+    "error)",
+    "(error",
+    "options(concurrency=2 error",
+    "_time:[a, b",
+    "a, b]",
+    "options(a=[1, 2 error",
+  ]
   for (const query of bad) {
     const read = await countVictoriaLogsHits({
       baseUrl: BASE,
@@ -164,6 +200,7 @@ Deno.test("refuses queries with unbalanced parentheses, sending nothing", async 
     })
     assert(!read.success, query)
     assertStringIncludes(read.error, "invalid options", query)
+    assertStringIncludes(read.error, "parentheses or brackets", query)
   }
   assertEquals(calls.length, 0)
 })
