@@ -188,6 +188,15 @@ const XMLNS_NS = "http://www.w3.org/2000/xmlns/"
  */
 const NC_NAME = /^[A-Za-z_\u00C0-\uFFFF][A-Za-z0-9_.\-\u00B7\u00C0-\uFFFF]*$/
 
+/** A namespace URI paired with a per-document numeric ID so attribute dedup keys stay short. */
+interface NamespaceBinding {
+  uri: string
+  id: number
+}
+
+const NO_NAMESPACE: NamespaceBinding = { uri: "", id: 0 }
+const XML_NAMESPACE: NamespaceBinding = { uri: XML_NS, id: 1 }
+
 /**
  * An open element and the namespaces it declares itself. Scopes are not copied: a prefix is
  * resolved by walking up the open elements, at most `maxDepth` of them, so the cost per name is
@@ -196,7 +205,7 @@ const NC_NAME = /^[A-Za-z_\u00C0-\uFFFF][A-Za-z0-9_.\-\u00B7\u00C0-\uFFFF]*$/
 interface OpenElement {
   qname: string
   element: XmlElement
-  declared: Map<string, string> | null
+  declared: Map<string, NamespaceBinding> | null
 }
 
 /** Split `prefix:local`, refusing anything that is not a valid qualified name. */
@@ -213,30 +222,30 @@ function splitQName(qname: string): [string, string] {
 /** The namespace bound to `prefix` ("" for the default) by `own` or the open elements. */
 function lookupPrefix(
   stack: OpenElement[],
-  own: Map<string, string> | null,
+  own: Map<string, NamespaceBinding> | null,
   prefix: string,
-): string | undefined {
+): NamespaceBinding | undefined {
   const mine = own?.get(prefix)
   if (mine !== undefined) return mine
   for (let i = stack.length - 1; i >= 0; i--) {
     const found = stack[i].declared?.get(prefix)
     if (found !== undefined) return found
   }
-  if (prefix === "xml") return XML_NS
-  return prefix === "" ? "" : undefined
+  if (prefix === "xml") return XML_NAMESPACE
+  return prefix === "" ? NO_NAMESPACE : undefined
 }
 
 function resolvePrefix(
   stack: OpenElement[],
-  own: Map<string, string> | null,
+  own: Map<string, NamespaceBinding> | null,
   prefix: string,
   qname: string,
-): string {
+): NamespaceBinding {
   const namespace = lookupPrefix(stack, own, prefix)
   if (namespace === undefined) {
     fail(XmlErrorCode.Malformed, `unbound prefix in "${clip(qname)}"`)
   }
-  return namespace as string
+  return namespace as NamespaceBinding
 }
 
 /** Refuse the declarations the Namespaces spec forbids: rebinding `xml` or `xmlns`. */
@@ -280,8 +289,19 @@ function tokenize(text: string, options: XmlParseOptions): XmlElement {
     fail(XmlErrorCode.TooLarge, `document is larger than ${maxBytes} bytes`)
   }
   const stack: OpenElement[] = []
+  const namespaceIds = new Map<string, number>([["", 0], [XML_NS, 1]])
+  let nextNamespaceId = 2
   let root: XmlElement | null = null
   let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0
+
+  const internNamespace = (uri: string): NamespaceBinding => {
+    let id = namespaceIds.get(uri)
+    if (id === undefined) {
+      id = nextNamespaceId++
+      namespaceIds.set(uri, id)
+    }
+    return { uri, id }
+  }
 
   const addText = (value: string) => {
     const top = stack.at(-1)
@@ -401,7 +421,7 @@ function tokenize(text: string, options: XmlParseOptions): XmlElement {
     if (stack.length >= maxDepth) {
       fail(XmlErrorCode.TooLarge, `elements nested deeper than ${maxDepth}`)
     }
-    let declared: Map<string, string> | null = null
+    let declared: Map<string, NamespaceBinding> | null = null
     const seen = new Set<string>()
     for (const [name, value] of rawAttributes) {
       if (seen.has(name)) {
@@ -412,11 +432,11 @@ function tokenize(text: string, options: XmlParseOptions): XmlElement {
       const declaredPrefix = name === "xmlns" ? "" : splitQName(name)[1]
       checkDeclaration(declaredPrefix, value)
       declared ??= new Map()
-      declared.set(declaredPrefix, value)
+      declared.set(declaredPrefix, internNamespace(value))
     }
     const [prefix, local] = splitQName(qname)
     const element: XmlElement = {
-      namespace: resolvePrefix(stack, declared, prefix, qname),
+      namespace: resolvePrefix(stack, declared, prefix, qname).uri,
       name: local,
       attributes: [],
       children: [],
@@ -425,14 +445,14 @@ function tokenize(text: string, options: XmlParseOptions): XmlElement {
     for (const [name, value] of rawAttributes) {
       if (name === "xmlns" || name.startsWith("xmlns:")) continue
       const [attributePrefix, attributeLocal] = splitQName(name)
-      const namespace = attributePrefix === ""
-        ? ""
+      const binding = attributePrefix === ""
+        ? NO_NAMESPACE
         : resolvePrefix(stack, declared, attributePrefix, name)
       // Two prefixes bound to one namespace still name the same attribute.
-      const key = `${namespace} ${attributeLocal}`
+      const key = `${binding.id} ${attributeLocal}`
       if (attributeNames.has(key)) fail(XmlErrorCode.Malformed, `duplicate attribute ${clip(name)}`)
       attributeNames.add(key)
-      element.attributes.push({ namespace, name: attributeLocal, value })
+      element.attributes.push({ namespace: binding.uri, name: attributeLocal, value })
     }
     const parent = stack.at(-1)
     if (parent === undefined) root = element
