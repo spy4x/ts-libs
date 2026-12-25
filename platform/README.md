@@ -62,7 +62,9 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/server/throttled-saver`](server/throttled-saver.ts): Throttled atomic JSON saver.
 - [`@spy4x/platform/signed-payload`](signed-payload.ts): Signed payload codec.
 - [`@spy4x/platform/tokens`](tokens.ts): Token primitives.
-- [`@spy4x/platform/universal/async`](universal/async.ts): `sleep`, `debounce` (cancelable, unref'd) and `backoffDelay` (a capped, jittered backoff delay).
+- [`@spy4x/platform/universal/async`](universal/async.ts): `sleep`, `debounce` (cancelable,
+  unref'd), `backoffDelay` (a capped, jittered backoff delay) and `runWithRetry` (a generic retry
+  loop).
 - [`@spy4x/platform/universal/axis`](universal/axis.ts): "Nice" axis scales for charts.
 - [`@spy4x/platform/universal/bounded-integer`](universal/bounded-integer.ts): Reading a whole number from a query string or another text, within bounds.
 - [`@spy4x/platform/universal/color`](universal/color.ts): Everything in `@spy4x/platform/universal/color-core`, plus `hexColor`, an arktype schema for a `#rrggbb` colour.
