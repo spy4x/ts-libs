@@ -277,6 +277,28 @@ describe("safeFetch", () => {
     )
   })
 
+  it("rejects a redirect with an oversized hostname without calling DNS", async () => {
+    const lookups: string[] = []
+    const resolver: DnsResolver = {
+      resolve(host: string) {
+        lookups.push(host)
+        return Promise.resolve(["93.184.216.34"])
+      },
+    }
+    const longHost = `${".".repeat(100_000)}a`
+    const { fetcher, getCalls } = fakeFetcher([
+      { url: "https://example.com/old", status: 302, location: `https://${longHost}/` },
+    ])
+    const error = await assertRejects(
+      () => safeFetch("https://example.com/old", { fetcher, resolver }),
+      UrlValidationError,
+      "Hostname is too long",
+    )
+    assertEquals(error.code, "invalid_hostname")
+    assertEquals(getCalls(), 1)
+    assertEquals(lookups, ["example.com"])
+  })
+
   it("rejects an initial URL that is not public", async () => {
     const { fetcher } = fakeFetcher([])
     await assertRejects(
