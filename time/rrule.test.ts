@@ -843,7 +843,7 @@ Deno.test(`nextOccurrence reads a UTC start against a far-east zone without skip
 })
 
 Deno.test(`nextOccurrence skips ahead without changing the answer`, () => {
-  // A COUNT rule is walked from its start; the same rule without COUNT is jumped to `after`.
+  // With and without COUNT, every frequency produces the same occurrence after `after`.
   for (
     const text of [
       `FREQ=DAILY;INTERVAL=7`,
