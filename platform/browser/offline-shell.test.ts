@@ -308,6 +308,19 @@ describe("install", () => {
     expect(s.cache().size).toBe(0)
   })
 
+  it("reads linked files from a shell page whose Content-Type case differs", async () => {
+    const s = setup()
+    s.net.responses.set(
+      "/",
+      () =>
+        new Response(`<script src="/assets/a.js"></script>`, {
+          headers: { "content-type": "TEXT/HTML" },
+        }),
+    )
+    await s.lifecycle("install")
+    expect([...s.cache().keys()].sort()).toEqual(["/", "/assets/a.js"])
+  })
+
   it("skips linked files when precacheLinkedFiles is off", async () => {
     const s = setup({ precacheLinkedFiles: false })
     s.net.responses.set(
@@ -462,6 +475,19 @@ describe("fetch", () => {
     const { response } = await s.request("/assets/app-1.js")
     expect(await response!.text()).toBe("cached")
     expect(s.net.calls).toEqual([])
+  })
+
+  it("replaces a cached text/html entry under /assets/ with the network response", async () => {
+    const s = setup()
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put(
+      "/assets/app.js",
+      new Response("<!doctype html>", { headers: { "content-type": "text/html" } }),
+    )
+    const { response } = await s.request("/assets/app.js")
+    expect(await response!.text()).toBe("net:/assets/app.js")
+    expect(s.net.calls).toEqual(["/assets/app.js"])
+    expect(await (await cache.match("/assets/app.js"))!.text()).toBe("net:/assets/app.js")
   })
 
   it("asks the network for a partial (Range) request, even for a cached /assets/ file", async () => {
