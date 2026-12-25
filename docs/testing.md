@@ -25,7 +25,9 @@ environment, and the date exports that set a time zone. The email tests no longe
 `platform/server`, `platform/universal`, `search`, `time` and `validation`, and three single files
 of `server` (`server/db/migrate-reader-runtime.test.ts`, `server/db/sqlite-runtime.test.ts`,
 `server/subscribers/file-store-runtime.test.ts`), on Node and on Bun, as CI's `runtimes`
-step does; `deno task test:runtimes node` or `bun` runs one. It needs `node` and `bun` on `PATH`,
+step does (the subscriber file test checks the custom-`fs` path and that the default file
+system throws at construction on Node and Bun); `deno task test:runtimes node` or `bun` runs
+one. It needs `node` and `bun` on `PATH`,
 at the versions that step pins. Each test file is bundled with `deno bundle`, and a small
 `Deno.test` built on `node:test` or `bun:test` runs it, while `globalThis.Deno` stays undefined,
 so the code takes its Node or Bun branch.
