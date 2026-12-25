@@ -2088,6 +2088,7 @@ describe("ClientTransport reconnect gate answering late", () => {
     harness.transport.resume()
     await drainMicrotasks()
     expect(answers.length).toBe(2)
+    expect(harness.clock.pendingTimers).toBe(1)
 
     // Passing the first gate's deadline (t+500) must not emit GateTimeoutError.
     await harness.clock.advance(100)
@@ -2104,6 +2105,8 @@ describe("ClientTransport reconnect gate answering late", () => {
 
     harness.transport.connect()
     await drainMicrotasks()
+    // Only heartbeat, healthy and handshake-ack timers; the abandoned gate timer is gone.
+    expect(harness.clock.pendingTimers).toBe(3)
 
     await harness.clock.advance(600)
     expect(harness.errors).toEqual([])
