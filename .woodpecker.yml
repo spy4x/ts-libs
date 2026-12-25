@@ -131,14 +131,19 @@ services:
           fi
           exec stalwart --config /etc/stalwart/config.json
 
+# On a pull request `check`, `runtimes` and `vips` run on GitHub instead
+# (`.github/workflows/checks.yml`, which `infra/scripts/github-checks.test.ts` keeps in step), so
+# their `when` leaves them out here. `main` and tag builds still run them, before anything publishes.
+#
 # Unit first, integration second, which is the order issue #74 asks for: format, lint, types
 # and the unit suite fail in seconds, the integration tier takes a container start-up to fail.
-# The three integration steps share no state, so they start together once `check` is green
+# The integration steps share no state, so they start together once `check` is green
 # (#962). Woodpecker runs the steps in stages: a step with no `depends_on` goes in the first
 # stage, a step goes in the stage after the last of its dependencies, and a stage starts only
 # when the whole stage before it has ended. So every step after `added-lines` names what it
 # waits for, and a slow or failing step in the first stage would hold back or skip `check`
-# (#1238).
+# (#1238). A dependency on a step that `when` left out is a config error unless it is
+# `optional`, so on a pull request the integration steps start at once.
 #
 # Every Deno step starts in a fresh container and downloads every dependency itself, and one
 # dropped connection fails it: tag build 2491 (v1.133.0) died in `integration-postgres-17` on
@@ -150,9 +155,12 @@ steps:
   # The diff `deno task lines:check` reads (#1066): the Deno image has no git, so this step writes
   # the change against its merge base with `main` to a file. The clone has no `main` ref, as in
   # `on-main`, so it fetches one. No merge base fails the step rather than checking nothing. On a
-  # push to `main` or a tag the base is the commit itself, and the diff is empty.
+  # push to `main` or a tag the base is the commit itself, and the diff is empty. On a pull request
+  # GitHub's `check` takes the diff with its own git.
   added-lines:
     image: alpine/git:2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c
+    when:
+      - event: [push, tag]
     commands:
       - mkdir -p .volumes
       - git fetch --no-tags --depth=2147483647 origin main
@@ -162,6 +170,8 @@ steps:
   check:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
     depends_on: [added-lines]
+    when:
+      - event: [push, tag]
     environment:
       LINE_WIDTH_DIFF: .volumes/added-lines.diff
     commands:
@@ -186,6 +196,8 @@ steps:
   runtimes:
     image: docker.io/library/node:26.13.0-bookworm@sha256:fa52d1669505e29b58c042875b1d65c229e0787a3610fd52869b22b68e480853
     depends_on: [added-lines]
+    when:
+      - event: [push, tag]
     commands:
       - |
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/deno.zip https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-unknown-linux-gnu.zip
@@ -204,14 +216,14 @@ steps:
   # It shares `check`'s stage for the same reason as `runtimes`.
   jsr-exists:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
-    depends_on: [added-lines]
+    depends_on: [{ name: added-lines, optional: true }]
     commands:
       - deno task install:retry
       - deno task jsr:exists
 
   integration:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
-    depends_on: [check]
+    depends_on: [{ name: check, optional: true }]
     environment:
       TS_LIBS_IT_POSTGRES_URL: postgres://integration-test-only:integration-test-only@postgres:5432/integration-test-only
       TS_LIBS_IT_S3_ENDPOINT: http://minio:9000
@@ -233,7 +245,7 @@ steps:
   # test that talks to Postgres runs on both versions and no list of them has to be kept.
   integration-postgres-18:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
-    depends_on: [check]
+    depends_on: [{ name: check, optional: true }]
     environment:
       TS_LIBS_IT_POSTGRES_URL: postgres://integration-test-only:integration-test-only@postgres-18:5432/integration-test-only
       TS_LIBS_IT_S3_ENDPOINT: http://minio:9000
@@ -257,6 +269,8 @@ steps:
   vips:
     image: antonshubin/ts-libs-ci:vips-deno2.9.7-2@sha256:72ab46b42057738014f758eff6cc109aa3cdfd0ea305870e6a87a7db75ec9458
     depends_on: [check]
+    when:
+      - event: [push, tag]
     commands:
       - deno task install:retry
       - deno task test:vips

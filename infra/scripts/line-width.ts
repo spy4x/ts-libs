@@ -7,8 +7,8 @@
  *
  * "Added" means the diff from the merge base with `origin/main` to the working tree, staged and
  * unstaged changes and files git does not track yet included. With `LINE_WIDTH_DIFF` set, the
- * script reads that unified diff file instead of running git: CI's Deno image has no git, so the
- * `added-lines` step writes the diff.
+ * script reads that unified diff file instead of running git: Woodpecker's Deno image has no git,
+ * so its `added-lines` step writes the diff.
  * No base and no diff file is a failure, never a pass.
  */
 
