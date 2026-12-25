@@ -28,13 +28,14 @@ Deno.test("asks for the status after a dropped connection before resending", asy
         `HTTP/1.1 ${status}\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
       ),
     )
+  let first: Deno.Conn | undefined
   const serving = (async () => {
     // The first connection answers the status question, then breaks during the part.
-    using first = await listener.accept()
+    first = await listener.accept()
     await readHead(first)
     await answer(first, "308 Resume Incomplete")
     await readHead(first)
-    first.close()
+    first[Symbol.dispose]()
     using second = await listener.accept()
     await readHead(second)
     await answer(second, "201 Created", JSON.stringify({ id: "video1" }))
@@ -53,6 +54,8 @@ Deno.test("asks for the status after a dropped connection before resending", asy
     assertEquals(result.success && result.output.id, "video1")
   } finally {
     listener.close()
+    // An upload that stops early leaves the first connection open, and the server waiting on it.
+    first?.[Symbol.dispose]()
     await serving.catch(() => undefined)
   }
 })
