@@ -143,8 +143,11 @@
  * `add` and `remove` for one address must not overlap, or a replayed confirm link can slip in between
  * the mark and the row: a Postgres adapter takes a row lock or an advisory lock on the address.
  *
- * **File store.** `createFileSubscriberStore({ path })` from `@spy4x/server/subscribers/file` keeps the
- * list in a JSON file and the unsubscribe marks in `<path>.unsubscribed`. Every change runs under an
+ * **File store.** `createFileSubscriberStore({ path })` from `@spy4x/server/subscribers/file` keeps
+ * the list in a JSON file and the unsubscribe marks in `<path>.unsubscribed`. With the default file
+ * system it is Deno-only: it requires advisory file locking and throws at construction on Node and
+ * Bun (or with `nodeFileSystem`) unless a custom `fs` with `lock()` is passed. Every change runs
+ * under an
  * in-process queue and `<path>.lock` (it retries `lockAttempts` times, `lockRetryMs` apart, then throws
  * `LockUnavailableError`), so two processes never lose a write; each write is a temp file and a
  * rename. A list that does not parse is never treated as empty: its first text is kept in

@@ -1,7 +1,7 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { withProperties } from "@integration-testing"
-import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
+import { nodeFileSystem, runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import { fakeFs } from "../../platform/server/_fake-fs.ts"
 import { createFileSendLog } from "./file-send-log.ts"
 import { describeSendLogContract } from "./send-log-contract.test.ts"
@@ -248,5 +248,18 @@ describe("createFileSendLog", () => {
       expect(await createFileSendLog({ path: PATH }).find("missing")).toBeUndefined()
     })
     expect(read).toEqual([PATH])
+  })
+
+  it("throws at construction when fs has no advisory file locking", async () => {
+    expect(() => createFileSendLog({ path: PATH, fs: nodeFileSystem })).toThrow(
+      /advisory file lock/,
+    )
+    await withProperties(globalThis, { Deno: undefined }, () => {
+      expect(() => createFileSendLog({ path: PATH })).toThrow(/advisory file lock/)
+      expect(() => createFileSendLog({ path: PATH, fs: runtimeFileSystem })).toThrow(
+        /advisory file lock/,
+      )
+      expect(() => createFileSendLog({ path: PATH, fs: fakeFs() })).not.toThrow()
+    })
   })
 })

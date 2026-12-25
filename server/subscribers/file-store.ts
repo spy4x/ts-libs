@@ -5,6 +5,7 @@ import { processId } from "@spy4x/platform/server/process"
 import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import type { FileSystemPort } from "@spy4x/platform/server/ports"
 import { sleep } from "@spy4x/platform/universal/async"
+import { assertLockSupported } from "./_assert-lock.ts"
 import type { SubscriptionCrypto } from "./crypto.ts"
 import type {
   AddSubscriberInput,
@@ -25,7 +26,7 @@ export interface FileSubscriberStoreOptions {
   /** The list, for example `data/subscribers.json`. `<path>.lock`, `<path>.invalid` and
    * `<path>.unsubscribed` sit next to it. */
   path: string
-  /** Defaults to the real filesystem. */
+  /** Defaults to the real filesystem (Deno-only; Node and Bun lack advisory file locking). */
   fs?: FileSystemPort
   /** Where a damaged file is reported. Defaults to `console`. */
   log?: { error(...args: unknown[]): void }
@@ -99,6 +100,10 @@ function copy(row: Subscriber): Subscriber {
  * unsubscribe has replaced it, the marks that could not be read (all of them, for text that does
  * not parse) stop being checked, so a replayed confirm link for those addresses gets in again.
  *
+ * With the default file system this store is Deno-only: it requires advisory file locking and
+ * throws at construction on Node and Bun (or when passed `nodeFileSystem`) unless a custom `fs`
+ * with `lock()` is passed.
+ *
  * The files stay compatible with antonshubin.com: its `subscribers.json` and `.unsubscribed` load
  * unchanged, and the store writes the same shape, plus `key` on rows that have one.
  */
@@ -106,6 +111,7 @@ export function createFileSubscriberStore(
   options: FileSubscriberStoreOptions,
 ): FileSubscriberStore {
   const fs = options.fs ?? runtimeFileSystem
+  assertLockSupported(fs, "createFileSubscriberStore")
   const log = options.log ?? console
   const path = options.path
   const marksPath = `${path}.unsubscribed`

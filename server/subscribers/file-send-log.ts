@@ -4,6 +4,7 @@ import { FileLock } from "@spy4x/platform/server/file-lock"
 import { processId } from "@spy4x/platform/server/process"
 import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import type { FileSystemPort } from "@spy4x/platform/server/ports"
+import { assertLockSupported } from "./_assert-lock.ts"
 import type { SendLog, SendLogEntry } from "./send-log.ts"
 
 /** Options for {@link createFileSendLog}. */
@@ -12,7 +13,8 @@ export interface FileSendLogOptions {
    * The send lock is the file `<path>.lock` beside it, and recipients recorded since the last
    * rewrite are appended to `<path>.journal`. */
   path: string
-  /** Defaults to the real disk; a test passes a fake. */
+  /** Defaults to the real disk (Deno-only; Node and Bun lack advisory file locking); a test
+   * passes a fake. */
   fs?: FileSystemPort
 }
 
@@ -68,11 +70,15 @@ function fromStored(row: StoredEntry): SendLogEntry {
  *   overwritten: its text is copied to `<path>.invalid` (the first copy stays), the call throws
  *   and the file stays for a person to repair. A corrupt log must stop a send, not allow a second
  *   one.
+ * - With the default file system this log is Deno-only: it requires advisory file locking and
+ *   throws at construction on Node and Bun (or when passed `nodeFileSystem`) unless a custom `fs`
+ *   with `lock()` is passed.
  */
 export function createFileSendLog(options: FileSendLogOptions): SendLog {
   const { path } = options
   const journal = `${path}.journal`
   const fs = options.fs ?? runtimeFileSystem
+  assertLockSupported(fs, "createFileSendLog")
   let sequence = 0
   let queue: Promise<unknown> = Promise.resolve()
   /** Issues this object has seen started, so `record` appends without reading the whole log. */
