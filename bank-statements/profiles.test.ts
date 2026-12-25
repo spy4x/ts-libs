@@ -426,6 +426,26 @@ describe("guessProfile", () => {
     expect(guessMissing.originalCurrency).toBeUndefined()
   })
 
+  it("ignores foreign non-amount columns such as exchange rate for originalAmount", () => {
+    const withRateAndAmount = rows(
+      "Date,Description,Amount,Foreign Exchange Rate,Original Amount,Original Currency",
+      "2026-01-15,Hotel,-110.00,1.10,-100.00,EUR",
+      "2026-01-16,Cafe,-5.50,1.10,-5.00,EUR",
+    )
+    const guess = guessProfile(withRateAndAmount, "USD")!
+    expect(guess.originalAmount).toBe(4)
+    expect(guess.originalCurrency).toBe(5)
+
+    const withRateOnly = rows(
+      "Date,Description,Amount,Foreign Exchange Rate,Original Currency",
+      "2026-01-15,Hotel,-110.00,1.10,EUR",
+      "2026-01-16,Cafe,-5.50,1.10,EUR",
+    )
+    const guessNoOrig = guessProfile(withRateOnly, "USD")!
+    expect(guessNoOrig.originalAmount).toBeUndefined()
+    expect(guessNoOrig.originalCurrency).toBeUndefined()
+  })
+
   it("takes a Refund column as the amount, never as the reference", () => {
     const source = rows(
       "Date,Description,Refund",

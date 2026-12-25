@@ -248,7 +248,9 @@ export function guessProfileAndDates(
   )
   const amountColumnSet = new Set(amountColumns)
   const originalAmountColumn = numeric.find((column) =>
-    !amountColumnSet.has(column) && ORIGINAL_HEADER.test(header[column])
+    !amountColumnSet.has(column) &&
+    HEADER_WORDS.amount.test(header[column]) &&
+    ORIGINAL_HEADER.test(header[column])
   )
   const originalCurrencyColumn = header.findIndex((name, column) =>
     column !== currencyColumn && ORIGINAL_HEADER.test(name) &&
