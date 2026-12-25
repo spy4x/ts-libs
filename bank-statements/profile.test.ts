@@ -1,6 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
-import { parseWithProfile, type StatementProfile } from "./profile.ts"
+import { csvRecords, parseWithProfile, type StatementProfile } from "./profile.ts"
 import { StatementError } from "./statement.ts"
 import { builtInProfiles } from "./profiles.ts"
 
@@ -89,5 +89,43 @@ describe("parseWithProfile header check", () => {
   it("reads a profile with no header names when the column count is right", () => {
     const pdfLike = { ...simple, fingerprint: { headers: [], columns: 2, delimiter: "," as const } }
     expect(parseWithProfile("x,y\n2024-01-01,1.00\n", pdfLike).rows).toHaveLength(1)
+  })
+})
+
+describe("csvRecords quoting", () => {
+  it("does not treat a quote inside an unquoted field as opening a quote", () => {
+    const source = `Date,Description,Amount\n2026-01-01,Monitor 27" LG,-100.00\n` +
+      `2026-01-02,Coffee,-5.00\n`
+    expect(csvRecords(source)).toEqual([
+      { line: 1, text: "Date,Description,Amount" },
+      { line: 2, text: `2026-01-01,Monitor 27" LG,-100.00` },
+      { line: 3, text: "2026-01-02,Coffee,-5.00" },
+    ])
+  })
+
+  it("keeps quoted multiline fields and escaped quotes for comma and semicolon", () => {
+    const comma = `Date,Description,Amount\n2026-01-01,"line 1\nline 2 ""27"" LG",-100.00\n` +
+      `2026-01-02,Coffee,-5.00\n`
+    expect(csvRecords(comma, 1, ",")).toEqual([
+      { line: 1, text: "Date,Description,Amount" },
+      { line: 2, text: `2026-01-01,"line 1\nline 2 ""27"" LG",-100.00` },
+      { line: 4, text: "2026-01-02,Coffee,-5.00" },
+    ])
+
+    const semicolon = `Date;Description;Amount\n2026-01-01;"line 1\nline 2 ""27"" LG";-100.00\n` +
+      `2026-01-02;Coffee;-5.00\n`
+    expect(csvRecords(semicolon, 1, ";")).toEqual([
+      { line: 1, text: "Date;Description;Amount" },
+      { line: 2, text: `2026-01-01;"line 1\nline 2 ""27"" LG";-100.00` },
+      { line: 4, text: "2026-01-02;Coffee;-5.00" },
+    ])
+  })
+
+  it("still emits a trailing record with an unclosed quote so callers report it", () => {
+    const source = `Date,Description\n2026-01-01,"unclosed`
+    expect(csvRecords(source)).toEqual([
+      { line: 1, text: "Date,Description" },
+      { line: 2, text: `2026-01-01,"unclosed` },
+    ])
   })
 })

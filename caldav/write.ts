@@ -152,6 +152,11 @@
  * space) stays `unreachable` like every 5xx: no question tells a full account from a proxy that is
  * out of space, and the write succeeds once room is made.
  *
+ * A redirect to another origin (`CrossOriginRedirect`) also stays `unreachable`, so a single
+ * sign-on proxy that redirects writes to its sign-in host does not drop queued edits or deletes.
+ * Trade-off: if the CalDAV server itself moved permanently to another origin, the queue stays
+ * blocked until the app shows the error.
+ *
  * ```ts
  * import { createCalDavClient } from "@spy4x/caldav"
  * import { createOutbox, type OutboxLock, type OutboxStore } from "@spy4x/realtime/outbox"
@@ -351,6 +356,7 @@ export function classifyCalDavError(error: CalDavError): CalDavSendFailure {
     case CalDavErrorCode.Network:
     case CalDavErrorCode.Timeout:
     case CalDavErrorCode.TooManyRedirects:
+    case CalDavErrorCode.CrossOriginRedirect:
       return { kind: "unreachable" }
     case CalDavErrorCode.Server: {
       // 401, 408, 429 and a 403 without a condition ask for a later try; any other 4xx is a

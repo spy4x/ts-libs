@@ -52,11 +52,14 @@
  * import { type ChangesAnswer, planChangesPage, type Tombstone } from "@spy4x/realtime/changes"
  *
  * // Read in one snapshot; `after` is the query parameter, parsed with `changesAfterSchema`.
+ * // `fullReadSince` is the `current` page 1 of a full read reported, omitted on page 1 and on
+ * // incremental pulls.
  * declare const after: number, current: number, oldest: number, boundary: number | null
+ * declare const fullReadSince: number | undefined
  * declare function readPage(through: number): { upserts: Record<string, unknown[]>; tombstones: Tombstone[] }
  *
  * function answer(): ChangesAnswer {
- *   const plan = planChangesPage({ after, current, oldest, boundary })
+ *   const plan = planChangesPage({ after, current, oldest, boundary, fullReadSince })
  *   if (plan.status === "too-old") return { status: "too-old", current }
  *   // read rows and tombstones with after < change_sequence <= plan.through
  *   const { upserts, tombstones } = readPage(plan.through)
@@ -80,7 +83,9 @@
  * - `oldest` is the lowest cursor the server can still answer: tombstones older than it were cut by a
  *   retention window. A cursor above `0` and below it, or above `current` (after a restore), is too
  *   old. `planChangesPage` always answers `after=0`, whatever `oldest` is: answer it with the live
- *   rows and no tombstones, since a device with no copy needs none.
+ *   rows and no tombstones, since a device with no copy needs none. A server that raises `oldest`
+ *   must pass `fullReadSince` on to `planChangesPage`: without it, page 2 of a full read (`after`
+ *   below `oldest`) is answered `too-old` and the full read can never finish.
  * - Answer only a member of the group, as its list reads do.
  *
  * ## The device
@@ -138,9 +143,11 @@
  *   the copy; the next pull brings it back from the server, where nothing was lost.
  * - A server restored from a backup whose sequence climbs back to a device's cursor with different
  *   rows is not detected: the device keeps the rows it held.
- * - `fetch` gets `{ full }` as its third argument: `true` on every page of a full read, `false` on
- *   an incremental pull. A server may answer a full read with fewer rows than the group holds (a
- *   window of the newest); the copy then holds that as its whole state.
+ * - `fetch` gets `{ full, fullReadSince }` as its third argument: `full` is `true` on every page
+ *   of a full read and `false` on an incremental pull; `fullReadSince` is the `current` page 1 of
+ *   the current full-read attempt reported, omitted on page 1 and on incremental pulls. A server
+ *   may answer a full read with fewer rows than the group holds (a window of the newest); the copy
+ *   then holds that as its whole state.
  * - `fetch` rejecting (a refusal, no network) rejects the pull. When the person may no longer read
  *   the group, `copy.drop(groupId)` removes its rows and cursor; `copy.clear()` at sign-out removes
  *   every copy and finishes the instance.
@@ -221,7 +228,7 @@ export const changesAfterSchema: Type<(In: string) => Out<number>> = type(/^(0|[
   .pipe((digits) => Number(digits))
   .to(sequence)
 
-/** What {@link planChangesPage} is given: three numbers the app reads in one snapshot. */
+/** What {@link planChangesPage} is given: the values the app reads in one snapshot. */
 export interface ChangesPagePlanInput {
   /** The cursor the device sent. */
   after: number
@@ -238,6 +245,13 @@ export interface ChangesPagePlanInput {
    * every kind and tombstone, in sequence order; `null` when there are at most `limit`.
    */
   boundary: number | null
+  /**
+   * The `current` that page 1 of this full read reported, omitted on page 1 and on incremental
+   * pulls. When set, `oldest` is checked against it instead of `after`, so a full read finishes
+   * even when `after < oldest` as long as `oldest <= fullReadSince`. A value above `current` is
+   * too old (the server was restored from an older backup).
+   */
+  fullReadSince?: number
 }
 
 /** What one page covers, or that the cursor cannot be answered. */
@@ -248,16 +262,25 @@ export type ChangesPagePlan =
 /**
  * Decides the window of one page: `(after, through]`. A page never splits one sequence, so its
  * cursor is exact; the price is that a sequence with more than `limit` changes (one large import)
- * comes on one page, whatever its size. A cursor above `0` and below `oldest`, or above `current` (the server was
- * restored from an older backup), is too old.
+ * comes on one page, whatever its size. A cursor above `0` and below `oldest` (checked against
+ * `fullReadSince` when set, so page 2+ of a full read finishes when `oldest <= fullReadSince`),
+ * above `current`, or with `fullReadSince` above `current` (the server was restored from an older
+ * backup), is too old.
  *
  * The app then reads every row and tombstone with `after < change_sequence <= through`, in the same
  * snapshot as `current` and `boundary` (a repeatable-read transaction), and answers
  * `{ status: "changes", after, through, current, more, upserts, tombstones }`.
  */
 export function planChangesPage(input: ChangesPagePlanInput): ChangesPagePlan {
-  const { after, current, oldest, boundary } = input
-  if ((after > 0 && after < oldest) || after > current) return { status: "too-old" }
+  const { after, current, oldest, boundary, fullReadSince } = input
+  const floor = fullReadSince ?? after
+  if (
+    (after > 0 && floor < oldest) ||
+    after > current ||
+    (fullReadSince !== undefined && fullReadSince > current)
+  ) {
+    return { status: "too-old" }
+  }
   if (boundary === null) return { status: "changes", through: current, more: false }
   const through = boundary - 1 > after ? boundary - 1 : boundary
   return { status: "changes", through, more: through < current }
@@ -419,11 +442,16 @@ export interface ChangesPullOptions<Rows> {
    * received, over REST or the socket. A refusal rejects, and reaches the caller of the pull.
    *
    * `read.full` is `true` on every page of a full read (no copy, cursor `0`, after `too-old`, and
-   * the one restart after a cut) and `false` on every page of an incremental pull. A server may
-   * answer a full read with fewer rows than the group holds (a window of the newest); the copy
-   * then holds that as its whole state.
+   * the one restart after a cut) and `false` on every page of an incremental pull.
+   * `read.fullReadSince` is the `current` page 1 of the current full-read attempt reported, omitted
+   * on page 1 and on incremental pulls. A server may answer a full read with fewer rows than the
+   * group holds (a window of the newest); the copy then holds that as its whole state.
    */
-  fetch(groupId: string, after: number, read: { full: boolean }): Promise<unknown>
+  fetch(
+    groupId: string,
+    after: number,
+    read: { full: boolean; fullReadSince?: number },
+  ): Promise<unknown>
   /**
    * Runs one pull at a time, so two pulls never apply pages out of order. Default: one lock for
    * this tab. Tabs that share the copy share a Web Lock (`createWebLock` of `./outbox`).
@@ -465,8 +493,10 @@ export function createChangesPull<Rows>(
     groupId: string,
     after: number,
     full: boolean,
+    fullReadSince?: number,
   ): Promise<ChangesApply<Rows> & ChangesPage> {
-    const answer = changesAnswerSchema.assert(await options.fetch(groupId, after, { full }))
+    const read = fullReadSince === undefined ? { full } : { full, fullReadSince }
+    const answer = changesAnswerSchema.assert(await options.fetch(groupId, after, read))
     if (answer.status === "too-old") throw new CursorTooOldSignal()
     if (
       answer.after !== after || answer.through < after || answer.through > answer.current ||
@@ -493,10 +523,12 @@ export function createChangesPull<Rows>(
     const rows = new Map(kinds.map((kind) => [kind, new Map<string, unknown>()]))
     let after = 0
     let pages = 0
+    let fullReadSince: number | undefined
     try {
       for (;;) {
-        const next = await page(groupId, after, true)
+        const next = await page(groupId, after, true, fullReadSince)
         pages++
+        if (fullReadSince === undefined) fullReadSince = next.current
         // Tombstones first, as in `apply`: a row among the upserts outlives its tombstone.
         for (const gone of next.tombstones) rows.get(gone.kind)!.delete(gone.id)
         for (const kind of kinds) {
