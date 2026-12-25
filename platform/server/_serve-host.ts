@@ -33,7 +33,7 @@ export interface BunServer {
 /** A socket of Bun's `websocket` handlers, as the Bun branch uses it. */
 export interface BunSocket {
   readonly data: BridgedSocket
-  send(data: string | ArrayBuffer | Uint8Array): unknown
+  send(data: string | ArrayBuffer | Uint8Array): number
   close(code?: number, reason?: string): void
   getBufferedAmount?(): number
 }
@@ -42,8 +42,11 @@ export interface BunSocket {
 export interface BunServeOptions {
   hostname: string
   port: number
+  idleTimeout: number
+  maxRequestBodySize: number
   fetch(request: Request, server: BunServer): Promise<Response | undefined>
   websocket: {
+    maxPayloadLength: number
     open(ws: BunSocket): void
     message(ws: BunSocket, message: string | Uint8Array): void
     close(ws: BunSocket, code: number, reason: string): void
@@ -57,7 +60,6 @@ export interface ServeHost {
       options: {
         hostname: string
         port: number
-        signal?: AbortSignal
         onListen?: (addr: { hostname: string; port: number }) => void
       },
       handler: ServeHandler,
@@ -145,8 +147,11 @@ export interface NodeModules {
   }
 }
 
-/** The largest message a Node socket accepts: 64 MiB, Deno's limit. */
+/** The largest WebSocket message accepted on Deno, Node and Bun: 64 MiB. */
 const MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+
+/** The largest HTTP request body Bun accepts before answering 413 or aborting: 128 MiB. */
+const BUN_MAX_REQUEST_BODY_BYTES = 128 * 1024 * 1024
 
 /**
  * How long a Node or Bun `shutdown()` waits for open connections to end before it drops them: 2
@@ -303,13 +308,15 @@ export function serveOver(host: ServeHost): typeof import("./serve.ts").serve {
   return async (handler, options) => {
     if (host.Deno) {
       const { hostname, port, signal, onListen } = options
+      // Deno's own `signal` option aborts in-flight requests and ignores an already-aborted signal,
+      // so route it through `stoppable` to call `server.shutdown()` instead.
       const server = host.Deno.serve({
         hostname,
         port,
-        ...(signal ? { signal } : {}),
         ...(onListen ? { onListen } : {}),
       }, handler)
-      return { finished: server.finished, shutdown: () => server.shutdown() }
+      const { shutdown } = stoppable(signal, () => server.shutdown())
+      return { finished: server.finished, shutdown }
     }
     if (host.Bun) return serveBun(host.Bun, handler, options)
     if (host.process && host.loadNode) return serveNode(await host.loadNode(), handler, options)
@@ -326,6 +333,8 @@ function serveBun(
   const server = bun.serve({
     hostname: options.hostname,
     port: options.port,
+    idleTimeout: 0,
+    maxRequestBodySize: BUN_MAX_REQUEST_BODY_BYTES,
     async fetch(request, server) {
       let socket: BridgedSocket | undefined
       upgraders.set(request, ({ protocol }) => {
@@ -345,10 +354,15 @@ function serveBun(
       return socket ? undefined : response
     },
     websocket: {
+      maxPayloadLength: MAX_MESSAGE_BYTES,
       open(ws) {
         open.add(ws.data)
         ws.data.opened({
-          send: (data) => void ws.send(data),
+          send: (data) => {
+            // Bun returns 0 both for empty payloads and when it drops a frame; only close on drops.
+            const size = typeof data === "string" ? data.length : data.byteLength
+            if (ws.send(data) === 0 && size > 0) ws.data.close(1011, "send buffer full")
+          },
           close: (code, reason) => ws.close(code, reason),
           bufferedAmount: () => ws.getBufferedAmount?.() ?? 0,
         })
@@ -390,9 +404,13 @@ function stoppable(signal: AbortSignal | undefined, stop: () => Promise<void>): 
   let stopping: Promise<void> | undefined
   let resolveFinished = () => {}
   const finished = new Promise<void>((resolve) => resolveFinished = resolve)
-  const shutdown = () => stopping ??= stop().then(resolveFinished)
+  const onAbort = () => void shutdown()
+  const shutdown = () => {
+    signal?.removeEventListener("abort", onAbort)
+    return stopping ??= stop().then(resolveFinished)
+  }
   if (signal?.aborted) void shutdown()
-  else signal?.addEventListener("abort", () => void shutdown(), { once: true })
+  else signal?.addEventListener("abort", onAbort, { once: true })
   return { finished, shutdown }
 }
 

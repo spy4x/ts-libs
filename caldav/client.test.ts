@@ -133,6 +133,138 @@ describe("credentials", () => {
     assertEquals(seen.length, 3)
   })
 
+  it("refuses a same-origin 303 redirect on PUT and DELETE without following it", async () => {
+    const answer = (request: Seen) =>
+      new URL(request.url).pathname === "/login"
+        ? new Response("<html>Sign in</html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html", ETag: `"login"` },
+        })
+        : redirect(303, "/login")
+
+    const calls: [string, (client: CalDavClient) => Promise<CalDavResult<unknown>>][] = [
+      ["PUT create", (c) => c.createObject(INBOX, ICS)],
+      ["PUT update", (c) => c.updateObject(TASK, ICS, `"1"`)],
+      ["DELETE", (c) => c.deleteObject(TASK, `"1"`)],
+    ]
+    for (const [label, run] of calls) {
+      const { client, seen } = setup(answer)
+      const error = failure(await run(client))
+      assertEquals(error.code, CalDavErrorCode.Server, label)
+      assertEquals(error.status, 303, label)
+      assertEquals(seen.length, 1, label)
+    }
+  })
+
+  it("refuses a same-origin 303 redirect on other non-GET methods", async () => {
+    const answer = (request: Seen) =>
+      new URL(request.url).pathname === "/login"
+        ? new Response("<html>Sign in</html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        })
+        : redirect(303, "/login")
+
+    const calls: [string, (client: CalDavClient) => Promise<CalDavResult<unknown>>][] = [
+      ["PROPFIND", (c) => c.listCalendars(HOME)],
+      ["REPORT", (c) => c.listObjects(INBOX, { component: "VTODO" })],
+      ["MKCALENDAR", (c) => c.makeCalendar(HOME, { displayName: "Work", components: ["VTODO"] })],
+      ["PROPPATCH", (c) => c.updateCalendar(INBOX, { displayName: "Work" })],
+    ]
+    for (const [label, run] of calls) {
+      const { client, seen } = setup(answer)
+      const error = failure(await run(client))
+      assertEquals(error.code, CalDavErrorCode.Server, label)
+      assertEquals(error.status, 303, label)
+      assertEquals(seen.length, 1, label)
+    }
+  })
+
+  it("still follows a same-origin 303 redirect on GET", async () => {
+    const moved = `${SERVER}/dav/cal/moved.ics`
+    const { client, seen } = setup((request) =>
+      request.url === moved
+        ? new Response(ICS, { status: 200, headers: { ETag: `"2"` } })
+        : redirect(303, "/dav/cal/moved.ics")
+    )
+    const obj = output(await client.getObject(TASK))
+    assertEquals(obj.data, ICS)
+    assertEquals(obj.etag, `"2"`)
+    assertEquals(seen.map((request) => [request.method, request.url]), [
+      ["GET", TASK],
+      ["GET", moved],
+    ])
+  })
+
+  it("still reports CrossOriginRedirect for a cross-origin 303 on PUT and DELETE", async () => {
+    const target = "https://sso.example.org/login"
+    const calls: [string, (client: CalDavClient) => Promise<CalDavResult<unknown>>][] = [
+      ["PUT create", (c) => c.createObject(INBOX, ICS)],
+      ["PUT update", (c) => c.updateObject(TASK, ICS, `"1"`)],
+      ["DELETE", (c) => c.deleteObject(TASK, `"1"`)],
+    ]
+    for (const [label, run] of calls) {
+      const { client, seen } = setup(() => redirect(303, target))
+      const error = failure(await run(client))
+      assertEquals(error.code, CalDavErrorCode.CrossOriginRedirect, label)
+      assertEquals(error.status, 303, label)
+      assertEquals(error.target, target, label)
+      assertEquals(seen.length, 1, label)
+    }
+  })
+
+  it("follows same-origin 301, 302, 307 and 308 redirects on PUT and DELETE", async () => {
+    const moved = `${SERVER}/dav/cal/moved.ics`
+    for (const status of [301, 302, 307, 308]) {
+      const put = setup((request) =>
+        request.url === moved
+          ? new Response(null, { status: 204, headers: { ETag: `"2"` } })
+          : redirect(status, "/dav/cal/moved.ics")
+      )
+      output(await put.client.updateObject(TASK, ICS, `"1"`))
+      assertEquals(put.seen.map((r) => [r.method, r.url]), [
+        ["PUT", TASK],
+        ["PUT", moved],
+      ], `PUT ${status}`)
+      assertEquals(put.seen[1].body, put.seen[0].body, `PUT body ${status}`)
+
+      const del = setup((request) =>
+        request.url === moved
+          ? new Response(null, { status: 204 })
+          : redirect(status, "/dav/cal/moved.ics")
+      )
+      output(await del.client.deleteObject(TASK, `"1"`))
+      assertEquals(del.seen.map((r) => [r.method, r.url]), [
+        ["DELETE", TASK],
+        ["DELETE", moved],
+      ], `DELETE ${status}`)
+    }
+  })
+
+  it("refuses a 303 after a 307 redirect on a write without following the 303", async () => {
+    const { client, seen } = setup((request) => {
+      const path = new URL(request.url).pathname
+      if (path === "/step2") return redirect(303, "/login")
+      if (path === "/login") return new Response("<html>Sign in</html>", { status: 200 })
+      return redirect(307, "/step2")
+    })
+    const error = failure(await client.updateObject(TASK, ICS, `"1"`))
+    assertEquals(error.code, CalDavErrorCode.Server)
+    assertEquals(error.status, 303)
+    assertEquals(seen.map((r) => new URL(r.url).pathname), [
+      new URL(TASK).pathname,
+      "/step2",
+    ])
+  })
+
+  it("reports Server (not TooManyRedirects) on DELETE 303 with maxRedirects 0", async () => {
+    const { client, seen } = setup(() => redirect(303, "/login"), { maxRedirects: 0 })
+    const error = failure(await client.deleteObject(TASK, `"1"`))
+    assertEquals(error.code, CalDavErrorCode.Server)
+    assertEquals(error.status, 303)
+    assertEquals(seen.length, 1)
+  })
+
   it("refuses a principal href on another origin without requesting it", async () => {
     const { client, seen } = setup(() =>
       multistatus(

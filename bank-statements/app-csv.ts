@@ -65,11 +65,11 @@ export interface AppCsvFormat {
  */
 export function readAppCsv(text: string, format: AppCsvFormat, limits: StatementLimits): AppCsv {
   checkTextSize(text, limits.maxBytes)
-  const records = csvRecords(text)
+  const delimiter = format.delimiter ?? headerDelimiter(firstNonBlankLine(text))
+  const records = csvRecords(text, 1, delimiter)
   if (records.length === 0) throw new StatementError("malformed", "the file has no header")
   checkRowCount(records.length - 1, limits.maxRows)
 
-  const delimiter = format.delimiter ?? headerDelimiter(records[0].text)
   const header = parseCsv(records[0].text, { delimiter })
   if (!header.ok) {
     throw new StatementError("malformed", `the header does not read: ${header.error.type}`)
@@ -103,6 +103,19 @@ export function readAppCsv(text: string, format: AppCsvFormat, limits: Statement
     })
   }
   return csv
+}
+
+/** The first non-blank line of `text`, without a trailing carriage return. */
+function firstNonBlankLine(text: string): string {
+  let start = 0
+  while (start < text.length) {
+    const end = text.indexOf("\n", start)
+    const line = (end === -1 ? text.slice(start) : text.slice(start, end)).replace(/\r$/, "")
+    if (line.trim() !== "") return line
+    if (end === -1) break
+    start = end + 1
+  }
+  return ""
 }
 
 /** `;` when the header holds more semicolons than commas, else `,`. */
@@ -305,8 +318,11 @@ export function detectDateOrder(texts: string[]): DateOrder {
  * currency has (two for EUR, none for JPY); otherwise it groups thousands.
  */
 export function readMoney(text: string, currency: string): Result<number, string> {
+  const normalized = text.replaceAll("\u2212", "-")
+  // Refuse scientific notation instead of dropping the `E` and merging the exponent into digits.
+  if (/\d[eE][+-]?\d/.test(normalized)) return err(`${quote(text)} is not an amount`)
   let kept = ""
-  for (const char of text) if ("0123456789.,-()".includes(char)) kept += char
+  for (const char of normalized) if ("0123456789.,-()".includes(char)) kept += char
   // A mark is kept only between digits, so the dot of `kr.` or `Fr.` goes with its symbol.
   let number = ""
   for (let at = 0; at < kept.length; at++) {
@@ -352,9 +368,10 @@ const PLAIN_NUMBER = /^-?\d{1,20}(?:\.\d{1,40}|,(?!\d{3}$)\d{1,40})?$/
  */
 export function readAmount(text: string, currency: string): Result<number, string> {
   if (!isCurrencyCode(currency)) return err(`unknown currency ${quote(currency)}`)
-  if (!PLAIN_NUMBER.test(text)) return readMoney(text, currency)
-  const negative = text.startsWith("-")
-  const [whole, fraction = ""] = text.slice(negative ? 1 : 0).split(/[.,]/)
+  const normalized = text.replaceAll("\u2212", "-")
+  if (!PLAIN_NUMBER.test(normalized)) return readMoney(text, currency)
+  const negative = normalized.startsWith("-")
+  const [whole, fraction = ""] = normalized.slice(negative ? 1 : 0).split(/[.,]/)
   const decimals = currencyDecimals(currency)
   const digits = whole + fraction.slice(0, decimals).padEnd(decimals, "0")
   let units = Number(digits)
