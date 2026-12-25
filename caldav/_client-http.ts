@@ -35,6 +35,9 @@ import {
 export const DEFAULT_TIMEOUT_MS = 30_000
 export const DEFAULT_MAX_REDIRECTS = 5
 export const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+export const ICS_TYPE = "text/calendar; charset=utf-8"
+export const XML_TYPE = "application/xml; charset=utf-8"
+
 const HTML_CONTENT_TYPES = new Set(["text/html", "application/xhtml+xml"])
 const HTML_BODY_START = /^<(?:!doctype\s+html\b|html(?:\s|>|\/|$))/i
 
@@ -51,8 +54,6 @@ function looksLikeHtmlBody(headers: Headers, text: string): boolean {
   if (type !== "" && type !== "text/plain") return false
   return HTML_BODY_START.test(text.trimStart().slice(0, 64))
 }
-export const ICS_TYPE = "text/calendar; charset=utf-8"
-export const XML_TYPE = "application/xml; charset=utf-8"
 
 /** A failure raised inside a call and turned into its result at the call's edge. */
 export class CallFailure extends Error {
@@ -289,10 +290,8 @@ export async function send(settings: Settings, call: Call, exchange: Exchange): 
     }
     // A sign-in proxy can answer a redirected request with a 200 HTML login page; reject it before
     // reading the body so it is never taken for a saved write or returned as iCalendar data.
-    if (
-      hop > 0 && response.status >= 200 && response.status < 300 &&
-      isHtmlContentType(response.headers)
-    ) {
+    // Limited to 200: servers such as Nextcloud answer a confirmed 201 create with `text/html`.
+    if (hop > 0 && response.status === 200 && isHtmlContentType(response.headers)) {
       await discard(response)
       fail(CalDavErrorCode.Server, "the server redirected to an HTML page", {
         status: response.status,
@@ -321,10 +320,7 @@ export async function send(settings: Settings, call: Call, exchange: Exchange): 
       }
       fail(CalDavErrorCode.Network, `reading the response failed: ${messageOf(cause)}`)
     }
-    if (
-      hop > 0 && response.status >= 200 && response.status < 300 &&
-      looksLikeHtmlBody(response.headers, text)
-    ) {
+    if (hop > 0 && response.status === 200 && looksLikeHtmlBody(response.headers, text)) {
       fail(CalDavErrorCode.Server, "the server redirected to an HTML page", {
         status: response.status,
       })

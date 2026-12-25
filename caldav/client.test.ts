@@ -379,6 +379,27 @@ describe("credentials", () => {
     }
   })
 
+  it("accepts a redirected 201 with an empty body and text/html header", async () => {
+    const moved = `${SERVER}/dav/cal/moved`
+    const calls: [string, (client: CalDavClient) => Promise<CalDavResult<unknown>>][] = [
+      ["PUT create", (c) => c.createObject(INBOX, ICS)],
+      ["PUT update", (c) => c.updateObject(TASK, ICS, `"1"`)],
+      ["MKCALENDAR", (c) => c.makeCalendar(HOME, { displayName: "Work", components: ["VTODO"] })],
+    ]
+    for (const [label, run] of calls) {
+      const { client, seen } = setup((request) =>
+        request.url === moved
+          ? new Response("", {
+            status: 201,
+            headers: { "Content-Type": "text/html; charset=UTF-8", ETag: `"2"` },
+          })
+          : redirect(307, "/dav/cal/moved")
+      )
+      output(await run(client))
+      assertEquals(seen.length, 2, label)
+    }
+  })
+
   it("refuses a principal href on another origin without requesting it", async () => {
     const { client, seen } = setup(() =>
       multistatus(
