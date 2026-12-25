@@ -264,6 +264,154 @@ describe("clientIp with trustedProxies", () => {
       "192.0.2.1",
     )
   })
+
+  describe("X-Forwarded-For right-to-left walk", () => {
+    const proxies = ["10.0.0.0/8", "104.16.0.0/13"]
+
+    it("returns the first untrusted hop from the right in all call forms", () => {
+      const req = request({ "x-forwarded-for": "203.0.113.9, 198.51.100.7" })
+      assertEquals(
+        clientIp(req, {
+          remoteAddr: "10.0.0.5",
+          trustedProxy: "x-forwarded-for",
+          trustedProxies: proxies,
+        }),
+        "198.51.100.7",
+      )
+      assertEquals(
+        clientIp(req, "10.0.0.5", "x-forwarded-for", { trustedProxies: proxies }),
+        "198.51.100.7",
+      )
+      assertEquals(
+        clientIp(req, "10.0.0.5", true, { trustedProxies: proxies }),
+        "198.51.100.7",
+      )
+    })
+
+    it("skips a chain of multiple trusted proxies from the right", () => {
+      const req = request({
+        "x-forwarded-for": "203.0.113.9, 198.51.100.7, 104.16.0.1, 10.0.0.1",
+      })
+      assertEquals(
+        clientIp(req, {
+          remoteAddr: "10.0.0.5",
+          trustedProxy: "x-forwarded-for",
+          trustedProxies: proxies,
+        }),
+        "198.51.100.7",
+      )
+    })
+
+    it("returns a single untrusted address in X-Forwarded-For", () => {
+      const req = request({ "x-forwarded-for": "198.51.100.7" })
+      assertEquals(
+        clientIp(req, {
+          remoteAddr: "10.0.0.5",
+          trustedProxy: "x-forwarded-for",
+          trustedProxies: proxies,
+        }),
+        "198.51.100.7",
+      )
+    })
+
+    it("falls back to remoteAddr when every hop in X-Forwarded-For is trusted", () => {
+      const req = request({ "x-forwarded-for": "10.0.0.1, 10.0.0.2" })
+      assertEquals(
+        clientIp(req, {
+          remoteAddr: "10.0.0.5",
+          trustedProxy: "x-forwarded-for",
+          trustedProxies: proxies,
+        }),
+        "10.0.0.5",
+      )
+    })
+
+    it(
+      "falls through to X-Real-IP then remoteAddr with trustedProxy true when all hops are trusted",
+      () => {
+        const withReal = request({
+          "x-forwarded-for": "10.0.0.1, 10.0.0.2",
+          "x-real-ip": "198.51.100.7",
+        })
+        assertEquals(
+          clientIp(withReal, "10.0.0.5", true, { trustedProxies: proxies }),
+          "198.51.100.7",
+        )
+        const withoutReal = request({ "x-forwarded-for": "10.0.0.1, 10.0.0.2" })
+        assertEquals(
+          clientIp(withoutReal, "10.0.0.5", true, { trustedProxies: proxies }),
+          "10.0.0.5",
+        )
+      },
+    )
+
+    it("stops and falls back to remoteAddr on a malformed hop on the trusted end", () => {
+      const req = request({ "x-forwarded-for": "203.0.113.9, not-an-ip, 10.0.0.1" })
+      assertEquals(
+        clientIp(req, {
+          remoteAddr: "10.0.0.5",
+          trustedProxy: "x-forwarded-for",
+          trustedProxies: proxies,
+        }),
+        "10.0.0.5",
+      )
+    })
+
+    it("stops and falls back to remoteAddr on an empty trailing hop", () => {
+      const req = request({ "x-forwarded-for": "203.0.113.9, " })
+      assertEquals(
+        clientIp(req, {
+          remoteAddr: "10.0.0.5",
+          trustedProxy: "x-forwarded-for",
+          trustedProxies: proxies,
+        }),
+        "10.0.0.5",
+      )
+    })
+
+    it("still returns the untrusted hop when an earlier hop on the left is malformed", () => {
+      const req = request({ "x-forwarded-for": "not-an-ip, 198.51.100.7" })
+      assertEquals(
+        clientIp(req, {
+          remoteAddr: "10.0.0.5",
+          trustedProxy: "x-forwarded-for",
+          trustedProxies: proxies,
+        }),
+        "198.51.100.7",
+      )
+    })
+
+    it("matches and normalizes IPv6 and IPv4-mapped IPv6 hops", () => {
+      const mapped = request({
+        "x-forwarded-for": "203.0.113.9, ::ffff:198.51.100.7, ::ffff:10.0.0.1",
+      })
+      assertEquals(
+        clientIp(mapped, {
+          remoteAddr: "10.0.0.5",
+          trustedProxy: "x-forwarded-for",
+          trustedProxies: proxies,
+        }),
+        "198.51.100.7",
+      )
+      const ipv6 = request({ "x-forwarded-for": "203.0.113.9, 2001:0DB8::1, 10.0.0.1" })
+      assertEquals(
+        clientIp(ipv6, {
+          remoteAddr: "10.0.0.5",
+          trustedProxy: "x-forwarded-for",
+          trustedProxies: proxies,
+        }),
+        "2001:db8::1",
+      )
+    })
+
+    it("keeps reading the first hop when trustedProxies is omitted", () => {
+      const req = request({ "x-forwarded-for": "203.0.113.9, 198.51.100.7" })
+      assertEquals(
+        clientIp(req, { remoteAddr: "10.0.0.5", trustedProxy: "x-forwarded-for" }),
+        "203.0.113.9",
+      )
+    })
+  })
 })
 
 describe("clientIp with an options object", () => {
