@@ -865,6 +865,177 @@ Deno.test("a transaction without an amount reads as 0, as Actual reads it", asyn
   assertEquals(history.entries.find((entry) => entry.sourceId === "t1")?.amount, 0)
 })
 
+/**
+ * A SQLite database of 65,536-byte pages with `sql`, where the leaf cell in `transactions` holding
+ * `marker` is pointed to `extra` more times in the page's cell pointer array.
+ */
+function aliasedTransactionsDb(sql: string, marker: string, extra: number): Uint8Array {
+  const db = new SQL.Database()
+  let file: Uint8Array
+  let rootPage: number
+  try {
+    db.run("PRAGMA page_size = 65536;" + SCHEMA + sql)
+    rootPage = Number(
+      db.exec("SELECT rootpage FROM sqlite_master WHERE name = 'transactions'")[0].values[0][0],
+    )
+    file = db.export()
+  } finally {
+    db.close()
+  }
+  const view = new DataView(file.buffer)
+  const rawPageSize = view.getUint16(16)
+  const pageSize = rawPageSize === 1 ? 65536 : rawPageSize
+  const pageStart = (rootPage - 1) * pageSize
+  if (file[pageStart] !== 0x0d) throw new Error(`transactions root page ${rootPage} is not a leaf`)
+  const cellCount = view.getUint16(pageStart + 3)
+  const rawContentStart = view.getUint16(pageStart + 5)
+  const contentStart = rawContentStart === 0 ? pageSize : rawContentStart
+  const needle = new TextEncoder().encode(marker)
+  let targetPtr = -1
+  for (let i = 0; i < cellCount; i++) {
+    const ptr = view.getUint16(pageStart + 8 + 2 * i)
+    const slice = file.subarray(pageStart + ptr, pageStart + Math.min(pageSize, ptr + 256))
+    for (let j = 0; j + needle.length <= slice.length; j++) {
+      if (needle.every((byte, k) => slice[j + k] === byte)) {
+        targetPtr = ptr
+        break
+      }
+    }
+    if (targetPtr !== -1) break
+  }
+  if (targetPtr === -1) throw new Error(`no cell holds ${marker}`)
+  const totalCells = cellCount + extra
+  if (8 + 2 * totalCells > contentStart) {
+    throw new Error(`not enough space on leaf page for ${totalCells} cells`)
+  }
+  view.setUint16(pageStart + 3, totalCells)
+  for (let i = 0; i < extra; i++) {
+    view.setUint16(pageStart + 8 + 2 * (cellCount + i), targetPtr)
+  }
+  return file
+}
+
+/** Current JS heap usage in bytes across Deno, Node and Bun. */
+function heapUsed(): number {
+  const runtime = globalThis as {
+    Deno?: { memoryUsage(): { heapUsed: number } }
+    process?: { memoryUsage(): { heapUsed: number } }
+  }
+  return runtime.Deno?.memoryUsage().heapUsed ?? runtime.process?.memoryUsage().heapUsed ?? 0
+}
+
+Deno.test("many rows sharing a 500k-char note become row errors without copying", async () => {
+  const file = aliasedTransactionsDb(
+    BUDGET + `UPDATE transactions SET notes = '${"n".repeat(500_000)}' WHERE id = 't1';`,
+    "nnnnnnnn",
+    199,
+  )
+  const zip = await zipOf([{ name: "db.sqlite", data: file }])
+  const before = heapUsed()
+  const history = await parseActualBudget(zip)
+  const heapDelta = heapUsed() - before
+  const noteErrors = history.rowErrors.filter(
+    (error) => error.reason === "a name or note is over 10000 characters",
+  )
+  assertEquals(noteErrors.length, 200)
+  assertEquals(
+    heapDelta < 25 * 1024 * 1024,
+    true,
+    `heapUsed grew by ${Math.round(heapDelta / 1024 / 1024)} MiB`,
+  )
+})
+
+Deno.test("many rows sharing a 10k-char note past MAX_TOTAL_TEXT are refused", async () => {
+  const file = aliasedTransactionsDb(
+    BUDGET + `UPDATE transactions SET notes = '${"m".repeat(10_000)}' WHERE id = 't1';`,
+    "mmmmmmmm",
+    3_400,
+  )
+  const zip = await zipOf([{ name: "db.sqlite", data: file }])
+  const error = await refused(zip, "too-large")
+  assertEquals(error.message, `budget text is over ${32 * 1024 * 1024} characters`)
+})
+
+Deno.test("an overlong non-name/note cell is refused", async () => {
+  const longId = "a".repeat(10_001)
+  const zip = exportOf(BUDGET + `UPDATE accounts SET id = '${longId}' WHERE id = 'a1';`)
+  const error = await refused(zip, "too-large")
+  assertEquals(error.message, "accounts holds a cell over 10000 characters")
+})
+
+Deno.test("an overlong or blob currency preference is ignored", async () => {
+  for (
+    const valueSql of [
+      `'${"U".repeat(100_000)}'`,
+      `X'${"55".repeat(100_000)}'`,
+    ]
+  ) {
+    const zip = await exportOf(
+      BUDGET.replace("'EUR'", valueSql),
+    )
+    await refused(zip, "unsupported")
+    const history = await parseActualBudget(zip, { currency: "USD" })
+    assertEquals(history.entries[0].currency, "USD")
+  }
+})
+
+Deno.test("huge blobs in notes, name, amount, date and tombstone read as empty/null", async () => {
+  const bigBlob = `zeroblob(100000)`
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      UPDATE accounts SET name = ${bigBlob}, tombstone = ${bigBlob} WHERE id = 'a2';
+      UPDATE transactions SET notes = ${bigBlob} WHERE id = 't2/1';
+      UPDATE transactions SET amount = ${bigBlob} WHERE id = 't1';
+      UPDATE transactions SET date = ${bigBlob} WHERE id = 't2/2';
+    `,
+    ),
+  )
+  assertEquals(history.accounts.map(({ name }) => name), ["Checking", ""])
+  assertEquals(history.entries.find(({ sourceId }) => sourceId === "t2/1")?.notes, undefined)
+  assertEquals(history.rowErrors, [
+    { line: 1, reason: `amount "" is not a whole number of hundredths` },
+    { line: 6, reason: `date "" is not YYYYMMDD` },
+  ])
+})
+
+Deno.test("overlong text in amount and date produces the truncated row error", async () => {
+  const longAmount = "a".repeat(200)
+  const longDate = "b".repeat(200)
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      UPDATE transactions SET amount = '${longAmount}' WHERE id = 't1';
+      UPDATE transactions SET date = '${longDate}' WHERE id = 't2/2';
+    `,
+    ),
+  )
+  assertEquals(history.rowErrors, [
+    { line: 1, reason: `amount "${"a".repeat(40)}…" is not a whole number of hundredths` },
+    { line: 6, reason: `date "${"b".repeat(40)}…" is not YYYYMMDD` },
+  ])
+})
+
+Deno.test("multi-byte UTF-8 notes respect the 10,000 UTF-16 code-unit boundary", async () => {
+  const bmp = "あ".repeat(10_000)
+  const emojiOk = "😀".repeat(5_000)
+  const emojiOver = "😀".repeat(5_001)
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      UPDATE transactions SET notes = '${bmp}' WHERE id = 't1';
+      UPDATE transactions SET notes = '${emojiOk}' WHERE id = 't2/1';
+      UPDATE transactions SET notes = '${emojiOver}' WHERE id = 't2/2';
+    `,
+    ),
+  )
+  assertEquals(history.entries.find(({ sourceId }) => sourceId === "t1")?.notes?.length, 10_000)
+  assertEquals(history.entries.find(({ sourceId }) => sourceId === "t2/1")?.notes?.length, 10_000)
+  assertEquals(history.rowErrors, [
+    { line: 4, reason: "a name or note is over 10000 characters" },
+  ])
+})
+
 Deno.test("the main entry imports no sql.js and no Actual Budget reader, and app-exports loads sql.js only when called", async () => {
   const seen = new Set<string>()
   const visit = async (url: URL) => {
