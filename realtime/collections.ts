@@ -382,6 +382,21 @@ export interface CollectionsOptions {
       reason: AbandonReason
     },
   ): void
+  /**
+   * Told when updating a collection's local `cache` (`put` or `remove`) throws or rejects after a
+   * send already succeeded on the server (or after a delete answered `not-found`), with the
+   * collection name and the entry. It runs under the lock, so it must not wait on the outbox or
+   * collections layer. The entry is still removed from the queue, `submit` still resolves `sent`,
+   * and later entries still go out. Defaults to `console.error`. When `onCacheError` itself
+   * throws or rejects, that is logged with `console.error` and the flush still goes on.
+   */
+  onCacheError?(
+    error: unknown,
+    failed: {
+      collection: string
+      entry: OutboxEntry<unknown, { version: number }>
+    },
+  ): void
 }
 
 /** Several collections behind one ordered flush. */
@@ -464,6 +479,7 @@ export function createCollections(options: CollectionsOptions): Collections {
   }
 
   function build(definition: AnyDefinition): Runtime {
+    const onCacheError = options.onCacheError
     const store = definition.store ?? createIndexedDbOutboxStore<unknown, { version: number }>({
       name: definition.database,
       indexedDB: options.indexedDB,
@@ -501,6 +517,8 @@ export function createCollections(options: CollectionsOptions): Collections {
       onError: options.onError &&
         ((error, abandoned) =>
           options.onError!(error, { collection: definition.name, ...abandoned })),
+      onCacheError: onCacheError &&
+        ((error, entry) => onCacheError(error, { collection: definition.name, entry })),
       flushQueues: flush,
     })
     outbox.subscribe(() => {

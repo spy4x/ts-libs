@@ -1450,3 +1450,144 @@ describe("collections in two tabs with a channel per collection", () => {
     }]])
   })
 })
+
+describe("collections when cache updates fail after a send", () => {
+  function setupWithCache(options: {
+    tagPut?: (tag: Tag) => Promise<void>
+    tagRemove?: (id: string) => Promise<void>
+    notePut?: (note: Note) => Promise<void>
+    noteRemove?: (id: string) => Promise<void>
+    collectionsOptions?: Partial<CollectionsOptions>
+  }) {
+    const server = fakeServer()
+    const stores = {
+      tags: createMemoryOutboxStore<TagPayload, Tag>(),
+      notes: createMemoryOutboxStore<NotePayload, Note>(),
+    }
+    const tagsDefinition: ReturnType<typeof tagDefinition> = {
+      ...tagDefinition({ store: stores.tags }),
+      cache: {
+        put: options.tagPut ?? (() => Promise.resolve()),
+        remove: options.tagRemove ?? (() => Promise.resolve()),
+      },
+    }
+    const notesDefinition: ReturnType<typeof noteDefinition> = {
+      ...noteDefinition({ store: stores.notes }),
+      cache: {
+        put: options.notePut ?? (() => Promise.resolve()),
+        remove: options.noteRemove ?? (() => Promise.resolve()),
+      },
+    }
+    const layerOptions: CollectionsOptions = {
+      collections: [tagsDefinition, notesDefinition],
+      calls: server.port,
+      canSend: () => !server.state.offline,
+      now: () => "2026-10-10T00:00:00.000Z",
+      ...options.collectionsOptions,
+    }
+    const layer = createCollections(layerOptions)
+    return {
+      server,
+      stores,
+      layer,
+      layerOptions,
+      tags: layer.get(tagsDefinition),
+      notes: layer.get(notesDefinition),
+    }
+  }
+
+  it("reports onCacheError with collection and entry on put and remove failures", async () => {
+    const tagPutBoom = new Error("tag put failed")
+    const tagRemoveBoom = new Error("tag remove failed")
+    const notePutBoom = new Error("note put failed")
+    const noteRemoveBoom = new Error("note remove failed")
+    const reported: { error: unknown; collection: string; entityId: string; kind: string }[] = []
+    const h = setupWithCache({
+      tagPut: () => Promise.reject(tagPutBoom),
+      tagRemove: () => Promise.reject(tagRemoveBoom),
+      notePut: () => Promise.reject(notePutBoom),
+      noteRemove: () => Promise.reject(noteRemoveBoom),
+      collectionsOptions: {
+        onCacheError: (error, { collection, entry }) =>
+          reported.push({ error, collection, entityId: entry.entityId, kind: entry.kind }),
+      },
+    })
+
+    const tagCreate = await h.tags.outbox.submit({
+      kind: "create",
+      entityId: "t1",
+      payload: { name: "Tag" },
+    })
+    const noteCreate = await h.notes.outbox.submit({
+      kind: "create",
+      entityId: "n1",
+      payload: note("One"),
+    })
+    const tagDelete = await h.tags.outbox.submit({
+      kind: "delete",
+      entityId: "t1",
+      payload: { name: "Tag" },
+      version: 1,
+    })
+    const noteDelete = await h.notes.outbox.submit({
+      kind: "delete",
+      entityId: "n1",
+      payload: note("One"),
+      version: 1,
+    })
+
+    expect(tagCreate.kind).toBe("sent")
+    expect(noteCreate.kind).toBe("sent")
+    expect(tagDelete.kind).toBe("sent")
+    expect(noteDelete.kind).toBe("sent")
+    expect(h.tags.outbox.entries()).toEqual([])
+    expect(h.notes.outbox.entries()).toEqual([])
+    expect(reported).toEqual([
+      { error: tagPutBoom, collection: "tags", entityId: "t1", kind: "create" },
+      { error: notePutBoom, collection: "notes", entityId: "n1", kind: "create" },
+      { error: tagRemoveBoom, collection: "tags", entityId: "t1", kind: "delete" },
+      { error: noteRemoveBoom, collection: "notes", entityId: "n1", kind: "delete" },
+    ])
+  })
+
+  it("keeps calling the original onCacheError after options.onCacheError is mutated", async () => {
+    const boom = new Error("put failed")
+    const reported: { error: unknown; collection: string; entityId: string }[] = []
+    const h = setupWithCache({
+      tagPut: () => Promise.reject(boom),
+      collectionsOptions: {
+        onCacheError: (error, { collection, entry }) =>
+          reported.push({ error, collection, entityId: entry.entityId }),
+      },
+    })
+
+    h.layerOptions.onCacheError = undefined
+
+    const outcome = await h.tags.outbox.submit({
+      kind: "create",
+      entityId: "t1",
+      payload: { name: "Tag" },
+    })
+    expect(outcome.kind).toBe("sent")
+    expect(h.tags.outbox.entries()).toEqual([])
+    expect(reported).toEqual([{ error: boom, collection: "tags", entityId: "t1" }])
+  })
+
+  it("falls back to console.error and continues when onCacheError is omitted", async () => {
+    const boom = new Error("disk full")
+    const h = setupWithCache({
+      tagPut: (tag) => (tag.id === "t1" ? Promise.reject(boom) : Promise.resolve()),
+    })
+
+    h.server.state.offline = true
+    await h.tags.outbox.submit({ kind: "create", entityId: "t1", payload: { name: "One" } })
+    await h.tags.outbox.submit({ kind: "create", entityId: "t2", payload: { name: "Two" } })
+    h.server.state.offline = false
+
+    const logged = await loggedErrors(() => h.layer.flush())
+
+    expect(h.server.calls.map((c) => c.payload.id)).toEqual(["t1", "t2"])
+    expect(h.tags.outbox.entries()).toEqual([])
+    expect(logged).toEqual([["realtime: an outbox cache update failed", boom]])
+  })
+})

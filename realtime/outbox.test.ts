@@ -3284,6 +3284,126 @@ describe("outbox when cache updates fail after a send", () => {
     expect(logged.length).toBe(1)
     expect(logged[0]?.[1]).toBe(listenerBoom)
   })
+
+  it("logs and continues when onCacheError rejects asynchronously", async () => {
+    const boom = new Error("cache failed")
+    const listenerBoom = new Error("async listener failed")
+    const h = cacheHarness({
+      put: (server) => (server.id === "n1" ? Promise.reject(boom) : Promise.resolve()),
+      onCacheError: () => Promise.reject(listenerBoom),
+    })
+    await h.store.putEntry({
+      key: "k1",
+      entityId: "n1",
+      kind: "update",
+      payload: text("First"),
+      baseVersion: 1,
+      attempted: false,
+      status: "pending",
+      queuedAt: "2026-10-03T00:00:00.000Z",
+    })
+    await h.store.putEntry({
+      key: "k2",
+      entityId: "n2",
+      kind: "update",
+      payload: text("Second"),
+      baseVersion: 1,
+      attempted: false,
+      status: "pending",
+      queuedAt: "2026-10-03T00:00:00.000Z",
+    })
+    const logged = await withConsoleErrors(async () => {
+      await h.outbox.flush()
+      await Promise.resolve()
+    })
+    expect(h.sent.map((s) => s.command.entityId)).toEqual(["n1", "n2"])
+    expect(await h.store.readOutbox()).toEqual([])
+    expect(logged.length).toBe(1)
+    expect(logged[0]?.[1]).toBe(listenerBoom)
+  })
+
+  it("clears sentVersions when a delete is refused as not-found", async () => {
+    const store: Store = createMemoryOutboxStore()
+    const baseLock = createPromiseLock()
+    let deferNext = false
+    let releaseDeferred: () => void = () => {}
+    const deferredGate = new Promise<void>((resolve) => (releaseDeferred = resolve))
+    const lock: OutboxLock = async <T>(work: () => Promise<T>): Promise<T> => {
+      if (deferNext) {
+        deferNext = false
+        await deferredGate
+      }
+      return await baseLock(work)
+    }
+
+    let firstSendStarted: () => void = () => {}
+    const sendStarted = new Promise<void>((resolve) => (firstSendStarted = resolve))
+    let releaseFirstSend: () => void = () => {}
+    const firstSendGate = new Promise<void>((resolve) => (releaseFirstSend = resolve))
+    const sent: Sent[] = []
+    let keys = 0
+
+    const outbox = createOutbox<Text, Item>({
+      store,
+      lock,
+      canSend: () => true,
+      newKey: () => `key-${++keys}`,
+      now: () => "2026-10-03T00:00:00.000Z",
+      classify,
+      async send(command, key) {
+        sent.push({ command, key })
+        if (command.kind === "update" && command.payload.title === "First") {
+          firstSendStarted()
+          await firstSendGate
+          return item(command.entityId, 2, "First")
+        }
+        if (command.kind === "delete") throw refused("NOTE_NOT_FOUND")
+        return item(command.entityId, command.baseVersion + 1, command.payload.title)
+      },
+      fetchServer: () => Promise.resolve(null),
+    })
+
+    const update1 = outbox.submit({
+      kind: "update",
+      entityId: "n",
+      payload: text("First"),
+      version: 1,
+    })
+    await sendStarted
+
+    await store.putEntry({
+      key: "k-del",
+      entityId: "n",
+      kind: "delete",
+      payload: text("Gone"),
+      baseVersion: 2,
+      attempted: false,
+      status: "pending",
+      queuedAt: "2026-10-03T00:00:00.000Z",
+    })
+
+    deferNext = true
+    const update2 = outbox.submit({
+      kind: "update",
+      entityId: "n",
+      payload: text("Second"),
+      version: 1,
+    })
+
+    releaseFirstSend()
+    expect((await update1).kind).toBe("sent")
+    await outbox.flush()
+    releaseDeferred()
+    await update2
+
+    expect(
+      sent.map((s) => [s.command.kind, s.command.payload.title, s.command.baseVersion]),
+    ).toEqual([
+      ["update", "First", 1],
+      ["delete", "Gone", 2],
+      ["update", "Second", 1],
+    ])
+  })
 })
 
 describeOutboxStoreContract("createMemoryOutboxStore", () => createMemoryOutboxStore())
