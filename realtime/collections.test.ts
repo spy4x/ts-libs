@@ -1709,4 +1709,277 @@ describe("applyQueued scaling and edge cases", () => {
       ])
     },
   )
+
+  it("removes all duplicate ids in base on delete, updates first, and keeps itemId O(N)", () => {
+    let calls = 0
+    const tags = makeLayer((tag) => {
+      calls++
+      return tag.id
+    })
+    const base: Tag[] = [
+      { id: "x", version: 1, name: "First X" },
+      { id: "y", version: 1, name: "Y" },
+      { id: "x", version: 2, name: "Second X" },
+    ]
+
+    const deleted = tags.applyQueued(base, [entry({ entityId: "x", kind: "delete" })])
+    expect(calls).toBe(3)
+    expect(deleted.map((t) => t.id)).toEqual(["y"])
+
+    const updated = tags.applyQueued(base, [
+      entry({ entityId: "x", kind: "update", payload: { name: "Updated X" } }),
+    ])
+    expect(updated.map((t) => [t.id, t.name])).toEqual([
+      ["x", "Updated X"],
+      ["y", "Y"],
+      ["x", "Second X"],
+    ])
+
+    const recreated = tags.applyQueued(base, [
+      entry({ entityId: "x", kind: "delete" }),
+      entry({
+        entityId: "x",
+        kind: "update",
+        ownCreate: true,
+        payload: { name: "New X" },
+      }),
+    ])
+    expect(recreated.map((t) => [t.id, t.name])).toEqual([
+      ["x", "New X"],
+      ["y", "Y"],
+    ])
+  })
+})
+
+describe("collections read scaling and cache invalidation", () => {
+  function countingStore<P, S>(inner = createMemoryOutboxStore<P, S>()) {
+    let reads = 0
+    return {
+      get reads() {
+        return reads
+      },
+      reset() {
+        reads = 0
+      },
+      store: {
+        readOutbox: () => {
+          reads++
+          return inner.readOutbox()
+        },
+        getEntry: inner.getEntry ? (seq: number) => inner.getEntry!(seq) : undefined,
+        putEntry: (entry: OutboxEntry<P, S>) => inner.putEntry(entry),
+        removeEntry: (seq: number) => inner.removeEntry(seq),
+      },
+    }
+  }
+
+  function makeParentChild(options?: {
+    parentStore?: ReturnType<typeof countingStore<TagPayload, Tag>>
+    childStore?: ReturnType<typeof countingStore<NotePayload, Note>>
+    onChildRef?: (
+      entry: OutboxEntry<NotePayload, Note>,
+    ) => { collection: string; entityId: string }[]
+    wrapCommand?: (
+      name: string,
+      payload: Record<string, unknown>,
+      opts: { idempotencyKey?: string } | undefined,
+      next: CallPort["command"],
+    ) => Promise<unknown>
+  }) {
+    const server = fakeServer()
+    const parentStore = options?.parentStore ?? countingStore<TagPayload, Tag>()
+    const childStore = options?.childStore ?? countingStore<NotePayload, Note>()
+    const tagsDef = tagDefinition({ store: parentStore.store })
+    const notesDef = defineCollection<NotePayload, Note>({
+      name: "notes",
+      database: "notes",
+      store: childStore.store,
+      toCall: (command) => ({
+        name: `note.${command.kind}`,
+        payload: { id: command.entityId, ...command.payload, version: command.baseVersion },
+      }),
+      toQuery: (entityId) => ({ name: "note.get", payload: { id: entityId } }),
+      entityFrom: (answer) => (answer as { note?: Note }).note,
+      classify,
+      messages: { version: "Conflict" },
+      itemId: (note) => note.id,
+      queuedItem: (e) => ({
+        id: e.entityId,
+        version: 0,
+        title: e.payload.title,
+        tagIds: e.payload.tagIds,
+        group: e.payload.group,
+      }),
+      applyEdit: (item, e) => ({ ...item, ...e.payload }),
+      dependencies: {
+        parents: ["tags"],
+        on: options?.onChildRef ??
+          ((e) => e.payload.tagIds.map((id) => ({ collection: "tags", entityId: id }))),
+        without: (payload, parent) =>
+          parent.collection === "tags"
+            ? { ...payload, tagIds: payload.tagIds.filter((id) => id !== parent.entityId) }
+            : payload,
+      },
+    })
+    const port: CallPort = options?.wrapCommand
+      ? {
+        command: (name, payload, opts) =>
+          options.wrapCommand!(name, payload as Record<string, unknown>, opts, server.port.command),
+        query: server.port.query,
+      }
+      : server.port
+    const layer = createCollections({
+      collections: [tagsDef, notesDef],
+      calls: port,
+      canSend: () => !server.state.offline,
+      lock: createPromiseLock(),
+    })
+    return {
+      server,
+      parentStore,
+      childStore,
+      layer,
+      tags: layer.get(tagsDef),
+      notes: layer.get(notesDef),
+    }
+  }
+
+  it(
+    "reads parent store O(1) times while flushing 5 or 50 child entries and 0 for unreferenced",
+    async () => {
+      const measure = async (count: number, withParentRefs: boolean) => {
+        const h = makeParentChild()
+        h.server.state.offline = true
+        for (let i = 0; i < count; i++) {
+          await h.notes.outbox.submit({
+            kind: "create",
+            entityId: `n-${i}`,
+            payload: {
+              title: `Note ${i}`,
+              tagIds: withParentRefs ? [`t-${i}`] : [],
+              group: "g",
+            },
+          })
+        }
+        h.parentStore.reset()
+        h.server.state.offline = false
+        await h.layer.flush()
+        expect(h.notes.outbox.entries()).toEqual([])
+        return h.parentStore.reads
+      }
+
+      expect(await measure(5, true)).toBe(2) // 1 parent flush reload + 1 cached child isReady
+      expect(await measure(50, true)).toBe(2)
+      expect(await measure(5, false)).toBe(1) // only parent flush reload; isReady did 0 reads
+    },
+  )
+
+  it("sees a parent entry added by another tab without a channel before child flush", async () => {
+    const sharedParentRaw = createMemoryOutboxStore<TagPayload, Tag>()
+    const tabA = makeParentChild({ parentStore: countingStore(sharedParentRaw) })
+    const tabB = makeParentChild({ parentStore: countingStore(sharedParentRaw) })
+    tabA.server.state.offline = true
+    tabB.server.state.offline = true
+
+    await tabB.tags.outbox.submit({ kind: "create", entityId: "t1", payload: { name: "Tag 1" } })
+    await tabA.notes.outbox.submit({
+      kind: "create",
+      entityId: "n1",
+      payload: { title: "Note 1", tagIds: ["t1"], group: "g" },
+    })
+
+    tabA.server.state.offline = false
+    await tabA.notes.outbox.flush()
+    expect(tabA.notes.outbox.entries().map((e) => e.entityId)).toEqual(["n1"])
+  })
+
+  it("invalidates cached parent snapshot when parent outbox changes mid-flush", async () => {
+    let parentSubmit: Promise<unknown> | undefined
+    const state: { h?: ReturnType<typeof makeParentChild> } = {}
+    const h = makeParentChild({
+      wrapCommand(name, payload, opts, next) {
+        if (name === "tag.create" && payload.id === "t-new") {
+          return Promise.reject(new ConnectionLostError("keep parent pending"))
+        }
+        if (name === "note.create" && payload.id === "n1" && !parentSubmit) {
+          // Queue a parent write on the shared lock so it runs right after n1 releases the lock,
+          // while notes.outbox.flush() is still active before checking n2.
+          parentSubmit = state.h!.tags.outbox.submit({
+            kind: "create",
+            entityId: "t-new",
+            payload: { name: "New" },
+          })
+        }
+        return next(name, payload, opts)
+      },
+    })
+    state.h = h
+    h.server.state.offline = true
+    await h.notes.outbox.submit({
+      kind: "create",
+      entityId: "n1",
+      payload: { title: "N1", tagIds: ["t0"], group: "g" },
+    })
+    await h.notes.outbox.submit({
+      kind: "create",
+      entityId: "n2",
+      payload: { title: "N2", tagIds: ["t-new"], group: "g" },
+    })
+
+    h.server.state.offline = false
+    await h.notes.outbox.flush()
+    await parentSubmit
+    expect(h.notes.outbox.entries().map((e) => e.entityId)).toEqual(["n2"])
+  })
+
+  it("throws when a child entry refers to an undeclared parent collection", async () => {
+    const h = makeParentChild({
+      onChildRef: () => [{ collection: "unknown", entityId: "u1" }],
+    })
+    h.server.state.offline = true
+    await h.notes.outbox.submit({
+      kind: "create",
+      entityId: "n1",
+      payload: { title: "N1", tagIds: [], group: "g" },
+    })
+    h.server.state.offline = false
+    await expect(h.notes.outbox.flush()).rejects.toThrow(
+      `Collection "notes" refers to "unknown", which is not one of its parents`,
+    )
+  })
+
+  it("reads store.readOutbox() O(1) times when flushing 5 or 50 conflicting entries", async () => {
+    const measure = async (count: number) => {
+      const store = countingStore<TagPayload, Tag>()
+      const server = fakeServer()
+      server.state.offline = true
+      const tagsDef = tagDefinition({ store: store.store })
+      const layer = createCollections({
+        collections: [tagsDef],
+        calls: server.port,
+        canSend: () => !server.state.offline,
+        lock: createPromiseLock(),
+      })
+      const tags = layer.get(tagsDef)
+      for (let i = 0; i < count; i++) {
+        server.state.tags.set(`t-${i}`, { id: `t-${i}`, version: 2, name: `Server ${i}` })
+        await tags.outbox.submit({
+          kind: "update",
+          entityId: `t-${i}`,
+          version: 1,
+          payload: { name: `Local ${i}` },
+        })
+      }
+      store.reset()
+      server.state.refuse = () => refusal(VERSION_CONFLICT)
+      server.state.offline = false
+      await tags.outbox.flush()
+      expect(tags.outbox.entries().length).toBe(count)
+      expect(tags.outbox.entries().every((e) => e.status === "conflict")).toBe(true)
+      return store.reads
+    }
+
+    expect(await measure(5)).toBe(1)
+    expect(await measure(50)).toBe(1)
+  })
 })

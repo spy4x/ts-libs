@@ -485,6 +485,23 @@ export function createCollections(options: CollectionsOptions): Collections {
       indexedDB: options.indexedDB,
     })
     const channel = options.channel?.(definition.name)
+    let activeFlushes = 0
+    const cachedParents = new Map<string, readonly AnyEntry[]>()
+    for (const parent of definition.dependencies?.parents ?? []) {
+      byName.get(parent)!.outbox.subscribe(() => {
+        cachedParents.delete(parent)
+      })
+    }
+    const readParent = async (parent: string): Promise<readonly AnyEntry[]> => {
+      if (activeFlushes > 0) {
+        const cached = cachedParents.get(parent)
+        if (cached) return cached
+        const loaded = await byName.get(parent)!.store.readOutbox()
+        if (activeFlushes > 0) cachedParents.set(parent, loaded)
+        return loaded
+      }
+      return await byName.get(parent)!.store.readOutbox()
+    }
     const outbox: Outbox<unknown, { version: number }> = createOutbox({
       store,
       lock,
@@ -502,7 +519,8 @@ export function createCollections(options: CollectionsOptions): Collections {
       },
       async fetchServer(entityId) {
         // The queue still holds the entry while the outbox asks; its payload says what to read.
-        const entry = (await store.readOutbox()).find((queued) => queued.entityId === entityId)
+        const entry = outbox.entries().find((queued) => queued.entityId === entityId) ??
+          (await store.readOutbox()).find((queued) => queued.entityId === entityId)
         if (!entry) return null
         const call = definition.toQuery(entityId, entry.payload)
         try {
@@ -512,7 +530,7 @@ export function createCollections(options: CollectionsOptions): Collections {
           throw error
         }
       },
-      ready: (entry) => isReady(definition, entry),
+      ready: (entry) => isReady(definition, entry, readParent),
       onAbandoned: (entry, reason) => removeReferences(definition.name, entry, reason),
       onError: options.onError &&
         ((error, abandoned) =>
@@ -524,6 +542,18 @@ export function createCollections(options: CollectionsOptions): Collections {
     outbox.subscribe(() => {
       for (const listener of [...listeners]) callListener(`a collections subscribe`, listener)
     })
+    const trackedOutbox: Outbox<unknown, { version: number }> = {
+      ...outbox,
+      async flush() {
+        activeFlushes++
+        try {
+          await outbox.flush()
+        } finally {
+          activeFlushes--
+          if (activeFlushes === 0) cachedParents.clear()
+        }
+      },
+    }
     const DELETED = Symbol("deleted")
     const applyQueued = (
       base: readonly unknown[],
@@ -533,9 +563,17 @@ export function createCollections(options: CollectionsOptions): Collections {
       const items: (unknown | typeof DELETED)[] = [...base]
       const prepended: (unknown | typeof DELETED)[] = []
       const indexById = new Map<string, number>()
+      let extraById: Map<string, number[]> | undefined
       for (let i = 0; i < base.length; i++) {
         const id = definition.itemId(base[i])
-        if (!indexById.has(id)) indexById.set(id, i)
+        if (!indexById.has(id)) {
+          indexById.set(id, i)
+        } else {
+          if (!extraById) extraById = new Map()
+          const extras = extraById.get(id)
+          if (extras) extras.push(i)
+          else extraById.set(id, [i])
+        }
       }
       for (const entry of entries) {
         if (scope !== undefined && definition.inScope && !definition.inScope(entry, scope)) continue
@@ -545,6 +583,11 @@ export function createCollections(options: CollectionsOptions): Collections {
             if (pos >= 0) items[pos] = DELETED
             else prepended[-pos - 1] = DELETED
             indexById.delete(entry.entityId)
+          }
+          const extras = extraById?.get(entry.entityId)
+          if (extras) {
+            for (const extraPos of extras) items[extraPos] = DELETED
+            extraById!.delete(entry.entityId)
           }
           continue
         }
@@ -573,11 +616,11 @@ export function createCollections(options: CollectionsOptions): Collections {
       name: definition.name,
       definition,
       store,
-      outbox,
+      outbox: trackedOutbox,
       channel,
       bound: {
         name: definition.name,
-        outbox,
+        outbox: trackedOutbox,
         store,
         applyQueued,
         overlay: async (base, scope) => applyQueued(base, await store.readOutbox(), scope),
@@ -599,7 +642,8 @@ export function createCollections(options: CollectionsOptions): Collections {
     for (const ref of dependencies.on(entry)) {
       if (!dependencies.parents.includes(ref.collection)) {
         throw new Error(
-          `Collection "${definition.name}" refers to "${ref.collection}", which is not one of its parents`,
+          `Collection "${definition.name}" refers to "${ref.collection}", ` +
+            `which is not one of its parents`,
         )
       }
       const parent = entriesOf(ref.collection).find((queued) => queued.entityId === ref.entityId)
@@ -608,11 +652,29 @@ export function createCollections(options: CollectionsOptions): Collections {
     return found
   }
 
-  /** Whether nothing a write refers to is still queued, read from the stores now. */
-  async function isReady(definition: AnyDefinition, entry: AnyEntry): Promise<boolean> {
+  /** Whether nothing a write refers to is still queued, reading only referenced parents. */
+  async function isReady(
+    definition: AnyDefinition,
+    entry: AnyEntry,
+    readParent: (parent: string) => Promise<readonly AnyEntry[]>,
+  ): Promise<boolean> {
+    const dependencies = definition.dependencies
+    if (!dependencies) return true
+    const refs = dependencies.on(entry)
+    if (refs.length === 0) return true
+    const needed = new Set<string>()
+    for (const ref of refs) {
+      if (!dependencies.parents.includes(ref.collection)) {
+        throw new Error(
+          `Collection "${definition.name}" refers to "${ref.collection}", ` +
+            `which is not one of its parents`,
+        )
+      }
+      needed.add(ref.collection)
+    }
     const stored = new Map<string, readonly AnyEntry[]>()
-    for (const parent of definition.dependencies?.parents ?? []) {
-      stored.set(parent, await byName.get(parent)!.store.readOutbox())
+    for (const parent of needed) {
+      stored.set(parent, await readParent(parent))
     }
     return blockersFrom(definition, entry, (collection) => stored.get(collection) ?? []).length ===
       0

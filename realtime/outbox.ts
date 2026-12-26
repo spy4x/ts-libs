@@ -807,7 +807,21 @@ export function createOutbox<P, S extends { version: number }>(
   /** Sends one entry. Resolves `false` when the queue must stop here. */
   async function sendOne(seq: number): Promise<boolean> {
     const entry = await find(seq)
-    if (!entry || entry.status !== "pending") return true
+    if (!entry) {
+      if (current.some((existing) => existing.seq === seq)) {
+        notify(current.filter((existing) => existing.seq !== seq))
+      }
+      return true
+    }
+    if (entry.status !== "pending") {
+      const at = current.findIndex((existing) => existing.seq === seq)
+      if (at !== -1 && (current[at].status !== entry.status || current[at].key !== entry.key)) {
+        const next = [...current]
+        next[at] = entry
+        notify(next)
+      }
+      return true
+    }
     if (!ports.canSend()) return false
     if (ports.ready && !await ports.ready(entry)) return true
     const watched = interactive.get(seq)
