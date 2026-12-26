@@ -146,6 +146,7 @@ export interface DataCache<T> {
 
 const ITEMS = "items"
 const BY_SCOPE = "byScope"
+const BY_POSITION = "byPosition"
 
 interface Row<T> {
   scope: string
@@ -165,11 +166,14 @@ interface ScopePlaces {
 export function createDataCache<T>(options: DataCacheOptions<T>): DataCache<T> {
   const open = createDatabaseOpener({
     name: options.name,
-    version: 1,
+    version: 2,
     indexedDB: options.indexedDB,
-    upgrade(db) {
-      const items = db.createObjectStore(ITEMS, { keyPath: ["scope", "id"] })
-      items.createIndex(BY_SCOPE, "scope")
+    upgrade(db, oldVersion, transaction) {
+      const items = oldVersion === 0
+        ? db.createObjectStore(ITEMS, { keyPath: ["scope", "id"] })
+        : transaction.objectStore(ITEMS)
+      if (oldVersion === 0) items.createIndex(BY_SCOPE, "scope")
+      items.createIndex(BY_POSITION, ["scope", "position"])
     },
   })
 
@@ -209,7 +213,28 @@ export function createDataCache<T>(options: DataCacheOptions<T>): DataCache<T> {
     for (const key of keys) items.delete(key)
   }
 
+  /** Seek past later scopes without requiring a global IDBKeyRange for an injected factory. */
+  async function nextPosition(store: IDBObjectStore, scope: string): Promise<number> {
+    const request = store.index(BY_POSITION).openKeyCursor(null, "prev")
+    let cursor = await idbRequest(request)
+    if (cursor && (cursor.key as [string, number])[0] > scope) {
+      cursor.continue([scope, Infinity])
+      cursor = await idbRequest(request)
+    }
+    const key = cursor?.key as [string, number] | undefined
+    return key?.[0] === scope ? key[1] + 1 : 0
+  }
+
   async function applyAll(store: IDBObjectStore, ops: readonly DataCacheOp<T>[]): Promise<void> {
+    if (ops.length === 1 && ops[0].op === "put") {
+      const { scope, item } = ops[0]
+      const id = options.getId(item)
+      const row = await idbRequest(store.get([scope, id])) as Row<T> | undefined
+      const position = row?.position ?? await nextPosition(store, scope)
+      store.put({ scope, id, position, item } satisfies Row<T>)
+      return
+    }
+
     const places = new Map<string, ScopePlaces>()
     // Only scopes that will be trimmed need their values as well as their positions.
     const trims = new Map<string, { items: Map<string, T>; remaining: number }>()
