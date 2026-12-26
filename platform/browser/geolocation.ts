@@ -23,6 +23,12 @@ export const GEOLOCATION_UNSUPPORTED = "Geolocation is not supported by this bro
 export const GEOLOCATION_FAILED = "Cannot get geolocation"
 
 /**
+ * Default timeout passed to `getCurrentPosition` by {@link requestGeolocation} when the caller
+ * does not set `options.timeout`, in milliseconds.
+ */
+export const DEFAULT_GEOLOCATION_TIMEOUT_MS = 10_000
+
+/**
  * Ask for the current position and report the result.
  *
  * The success callback receives the coordinates alone. Every failure — no `Geolocation` in this
@@ -34,11 +40,14 @@ export const GEOLOCATION_FAILED = "Cannot get geolocation"
  * @param onError Called with a readable failure message; a no-op by default.
  * @param geolocation The `Geolocation` to ask. `undefined` reads `navigator.geolocation`; `null`
  * means there is none, which is how a test or a server render states it.
+ * @param options Passed to `getCurrentPosition`; `timeout` defaults to
+ * {@link DEFAULT_GEOLOCATION_TIMEOUT_MS} so a stalled lookup reaches `onError`.
  */
 export function requestGeolocation(
   onLocation: (position: GeoCoordinates) => void,
   onError: (message: string) => void = () => {},
   geolocation?: Geolocation | null,
+  options?: PositionOptions,
 ): void {
   const port = geolocation === undefined
     ? (globalThis as { navigator?: { geolocation?: Geolocation } }).navigator?.geolocation
@@ -55,5 +64,9 @@ export function requestGeolocation(
         longitude: position.coords.longitude,
       }),
     () => onError(GEOLOCATION_FAILED),
+    {
+      ...options,
+      timeout: options?.timeout ?? DEFAULT_GEOLOCATION_TIMEOUT_MS,
+    },
   )
 }

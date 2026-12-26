@@ -141,5 +141,97 @@ describe("requestPersistentStorage", () => {
         else delete (globalThis as { localStorage?: unknown }).localStorage
       }
     })
+
+    function withMatchMedia(
+      impl: ((query: string) => { matches: boolean }) | undefined,
+      run: () => Promise<void>,
+    ): Promise<void> {
+      const original = Object.getOwnPropertyDescriptor(globalThis, "matchMedia")
+      try {
+        if (impl === undefined) delete (globalThis as { matchMedia?: unknown }).matchMedia
+        else Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: impl })
+        return run().finally(() => {
+          if (original) Object.defineProperty(globalThis, "matchMedia", original)
+          else delete (globalThis as { matchMedia?: unknown }).matchMedia
+        })
+      } catch (error) {
+        if (original) Object.defineProperty(globalThis, "matchMedia", original)
+        else delete (globalThis as { matchMedia?: unknown }).matchMedia
+        throw error
+      }
+    }
+
+    it("asks a second time once installed, and not a third time while installed", async () => {
+      const notes = memoryStorage()
+      const fake = storage(false, false)
+
+      await withMatchMedia(() => ({ matches: false }), async () => {
+        expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+        expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+        expect(fake.asked).toBe(1)
+        expect(notes.getItem(KEY)).toBe("1")
+      })
+
+      await withMatchMedia(
+        (query) => ({ matches: query === "(display-mode: standalone)" }),
+        async () => {
+          expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+          expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+          expect(fake.asked).toBe(2)
+          expect(notes.getItem(KEY)).toBe("standalone")
+        },
+      )
+    })
+
+    it("asks only once when first run installed, and not again in a browser tab", async () => {
+      const notes = memoryStorage()
+      const fake = storage(false, false)
+
+      await withMatchMedia(
+        (query) => ({ matches: query === "(display-mode: standalone)" }),
+        async () => {
+          expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+          expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+          expect(fake.asked).toBe(1)
+          expect(notes.getItem(KEY)).toBe("standalone")
+        },
+      )
+
+      await withMatchMedia(() => ({ matches: false }), async () => {
+        expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+        expect(fake.asked).toBe(1)
+        expect(notes.getItem(KEY)).toBe("standalone")
+      })
+    })
+
+    it(
+      "returns true without asking or rewriting when already persisted while installed",
+      async () => {
+        const notes = memoryStorage({ [KEY]: "1" })
+        const fake = storage(true, false)
+
+        await withMatchMedia(
+          (query) => ({ matches: query === "(display-mode: standalone)" }),
+          async () => {
+            expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(true)
+            expect(fake.asked).toBe(0)
+            expect(notes.getItem(KEY)).toBe("1")
+          },
+        )
+      },
+    )
+
+    it("treats a throwing matchMedia as not installed", async () => {
+      const notes = memoryStorage({ [KEY]: "1" })
+      const fake = storage(false, false)
+
+      await withMatchMedia(() => {
+        throw new Error("matchMedia failed")
+      }, async () => {
+        expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+        expect(fake.asked).toBe(0)
+        expect(notes.getItem(KEY)).toBe("1")
+      })
+    })
   })
 })
