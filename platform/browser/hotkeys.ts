@@ -195,15 +195,16 @@ export function parseHotkey(combo: string): Hotkey {
  *
  * A letter or a digit also matches by its physical key (`event.code`), but only when the key press
  * typed no Latin letter or digit. A bare or Shift-only letter shortcut matches by its physical key
- * only when the press typed one letter of a non-Latin script, such as Cyrillic, Greek or Hebrew:
- * punctuation on AZERTY (`,` on `KeyM`) or Dvorak, a Latin accented letter (`ä`), or a dead key
- * never fires a letter shortcut. A letter shortcut with Control, Command (`meta`), `mod` or Alt
- * (Option) keeps physical-key matching, so Option+K on a Mac and Ctrl+Q/W on Greek or Hebrew still
- * fire, and digits keep physical-key matching for AZERTY's top row. A key that types another Latin
- * letter is that letter, so on AZERTY the key that types `a` fires `"a"` and never `"q"`, and on
- * Dvorak the key that types `t` fires `"t"` and never `"k"`. A press made with AltGr never matches
- * by its physical key, because AltGr picks another character on purpose: on a German keyboard,
- * AltGr+Q types `@` and does not fire `"q"`.
+ * only when the press typed non-Latin letters or combining marks, such as Cyrillic, Thai, Hindi,
+ * Arabic, Greek or Hebrew: punctuation on AZERTY (`,` on `KeyM`) or Dvorak, a Latin accented
+ * letter (`ä`), or a dead key never fires such a shortcut. A letter shortcut with Control, Command
+ * (`meta`), `mod` or Alt (Option) keeps physical-key matching, so Option+K on a Mac (and `"alt+a"`
+ * on the key printed Q on a French Mac) and Ctrl+Q/W on Greek or Hebrew still fire; digits keep
+ * physical-key matching for AZERTY's top row. A key that types another Latin letter is that letter,
+ * so on AZERTY the key that types `a` fires `"a"` and never `"q"`, and on Dvorak the key that types
+ * `t` fires `"t"` and never `"k"`. A press made with AltGr never matches by its physical key,
+ * because AltGr picks another character on purpose: on a German keyboard, AltGr+Q types `@` and
+ * does not fire `"q"`.
  *
  * The symbols `[`, `]`, `,`, `.`, `/`, `;`, `'`, `` ` ``, `-` and `=` match by their physical key
  * too, but only when the press typed one letter of a non-Latin script, such as Cyrillic, Greek or
@@ -236,9 +237,11 @@ export function matchesHotkey(hotkey: Hotkey, event: HotkeyEvent, apple: boolean
   if (!apple && isAltGraphHeld(event)) return false
   const code = physicalCode(hotkey.key)
   if (code === undefined || event.code !== code) return false
-  const isNonLatinLetter = /^\p{L}$/u.test(typed) && !/\p{Script=Latin}/u.test(typed)
-  if (symbol) return isNonLatinLetter
-  if (/^[a-z]$/.test(hotkey.key)) return ctrl || meta || hotkey.alt || isNonLatinLetter
+  const isNonLatin = !/\p{Script=Latin}/u.test(typed)
+  if (symbol) return /^\p{L}$/u.test(typed) && isNonLatin
+  if (/^[a-z]$/.test(hotkey.key)) {
+    return ctrl || meta || hotkey.alt || (/^[\p{L}\p{M}]+$/u.test(typed) && isNonLatin)
+  }
   return true
 }
 

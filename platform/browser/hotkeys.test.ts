@@ -230,9 +230,13 @@ describe("matchesHotkey", () => {
     expect(fires("a", press("ä", { code: "KeyA" }))).toBe(false)
   })
 
-  it("fires a bare or Shift-only letter for a non-Latin letter by physical key", () => {
+  it("fires a bare or Shift-only letter for non-Latin text by physical key", () => {
     expect(fires("k", press("л", { code: "KeyK" }))).toBe(true)
     expect(fires("shift+k", press("Л", { shiftKey: true, code: "KeyK" }))).toBe(true)
+    // Thai tone mark (U+0E48), Hindi vowel sign (U+094B), and two-character Arabic ligature.
+    expect(fires("j", press("\u0E48", { code: "KeyJ" }))).toBe(true)
+    expect(fires("a", press("\u094B", { code: "KeyA" }))).toBe(true)
+    expect(fires("b", press("لا", { code: "KeyB" }))).toBe(true)
   })
 
   it("keeps physical-key matching for letter shortcuts with Control or Command", () => {
