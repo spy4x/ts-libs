@@ -68,13 +68,14 @@
  *   title: string
  * }
  * // canSend, send, fetchServer, classify, cache: as in `@spy4x/realtime/outbox`'s example
- * declare const ports: Omit<OutboxPorts<NotePayload, Note>, "store" | "lock">
+ * declare const ports: Omit<OutboxPorts<NotePayload, Note>, "store" | "lock" | "channel">
  * declare const userId: string
  *
  * const outbox = createOutbox<NotePayload, Note>({
  *   ...ports,
  *   store: createIndexedDbOutboxStore({ name: `outbox:${userId}` }),
  *   lock: createWebLock(navigator.locks, `outbox:${userId}`),
+ *   channel: new BroadcastChannel(`outbox:${userId}`), // close on sign-out
  * })
  * const cache = createDataCache<Note>({ name: `data:${userId}`, getId: (n) => n.id })
  *

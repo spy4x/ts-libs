@@ -154,5 +154,23 @@ export function describeOutboxStoreContract(name: string, open: OpenOutboxStore)
       await store.removeEntry(a.seq!)
       expect(await store.getEntry(a.seq!)).toBeUndefined()
     })
+
+    it("checks whether an entity is queued when hasEntity is implemented", async () => {
+      const store = open()
+      if (!store.hasEntity) return
+
+      expect(await store.hasEntity("a")).toBe(false)
+
+      const a = await store.putEntry(pendingEntry("a"))
+      expect(await store.hasEntity("a")).toBe(true)
+      expect(await store.hasEntity("b")).toBe(false)
+
+      await store.putEntry({ ...a, payload: { title: "edited" }, attempted: true })
+      expect(await store.hasEntity("a")).toBe(true)
+      expect(await store.hasEntity("b")).toBe(false)
+
+      await store.removeEntry(a.seq!)
+      expect(await store.hasEntity("a")).toBe(false)
+    })
   })
 }

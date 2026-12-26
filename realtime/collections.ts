@@ -502,7 +502,8 @@ export function createCollections(options: CollectionsOptions): Collections {
       },
       async fetchServer(entityId) {
         // The queue still holds the entry while the outbox asks; its payload says what to read.
-        const entry = (await store.readOutbox()).find((queued) => queued.entityId === entityId)
+        const entry = outbox.entries().find((queued) => queued.entityId === entityId) ??
+          (await store.readOutbox()).find((queued) => queued.entityId === entityId)
         if (!entry) return null
         const call = definition.toQuery(entityId, entry.payload)
         try {
@@ -533,9 +534,17 @@ export function createCollections(options: CollectionsOptions): Collections {
       const items: (unknown | typeof DELETED)[] = [...base]
       const prepended: (unknown | typeof DELETED)[] = []
       const indexById = new Map<string, number>()
+      let extraById: Map<string, number[]> | undefined
       for (let i = 0; i < base.length; i++) {
         const id = definition.itemId(base[i])
-        if (!indexById.has(id)) indexById.set(id, i)
+        if (!indexById.has(id)) {
+          indexById.set(id, i)
+        } else {
+          if (!extraById) extraById = new Map()
+          const extras = extraById.get(id)
+          if (extras) extras.push(i)
+          else extraById.set(id, [i])
+        }
       }
       for (const entry of entries) {
         if (scope !== undefined && definition.inScope && !definition.inScope(entry, scope)) continue
@@ -545,6 +554,11 @@ export function createCollections(options: CollectionsOptions): Collections {
             if (pos >= 0) items[pos] = DELETED
             else prepended[-pos - 1] = DELETED
             indexById.delete(entry.entityId)
+          }
+          const extras = extraById?.get(entry.entityId)
+          if (extras) {
+            for (const extraPos of extras) items[extraPos] = DELETED
+            extraById!.delete(entry.entityId)
           }
           continue
         }
@@ -599,7 +613,8 @@ export function createCollections(options: CollectionsOptions): Collections {
     for (const ref of dependencies.on(entry)) {
       if (!dependencies.parents.includes(ref.collection)) {
         throw new Error(
-          `Collection "${definition.name}" refers to "${ref.collection}", which is not one of its parents`,
+          `Collection "${definition.name}" refers to "${ref.collection}", ` +
+            `which is not one of its parents`,
         )
       }
       const parent = entriesOf(ref.collection).find((queued) => queued.entityId === ref.entityId)
@@ -608,14 +623,39 @@ export function createCollections(options: CollectionsOptions): Collections {
     return found
   }
 
-  /** Whether nothing a write refers to is still queued, read from the stores now. */
-  async function isReady(definition: AnyDefinition, entry: AnyEntry): Promise<boolean> {
-    const stored = new Map<string, readonly AnyEntry[]>()
-    for (const parent of definition.dependencies?.parents ?? []) {
-      stored.set(parent, await byName.get(parent)!.store.readOutbox())
+  /** Whether nothing a write refers to is still queued; checks each parent live under the lock. */
+  async function isReady(
+    definition: AnyDefinition,
+    entry: AnyEntry,
+  ): Promise<boolean> {
+    const dependencies = definition.dependencies
+    if (!dependencies) return true
+    const refs = dependencies.on(entry)
+    if (refs.length === 0) return true
+    for (const ref of refs) {
+      if (!dependencies.parents.includes(ref.collection)) {
+        throw new Error(
+          `Collection "${definition.name}" refers to "${ref.collection}", ` +
+            `which is not one of its parents`,
+        )
+      }
     }
-    return blockersFrom(definition, entry, (collection) => stored.get(collection) ?? []).length ===
-      0
+    let fallback: Map<string, readonly AnyEntry[]> | undefined
+    for (const ref of refs) {
+      const parentStore = byName.get(ref.collection)!.store
+      if (parentStore.hasEntity) {
+        if (await parentStore.hasEntity(ref.entityId)) return false
+      } else {
+        if (!fallback) fallback = new Map()
+        let entries = fallback.get(ref.collection)
+        if (!entries) {
+          entries = await parentStore.readOutbox()
+          fallback.set(ref.collection, entries)
+        }
+        if (entries.some((queued) => queued.entityId === ref.entityId)) return false
+      }
+    }
+    return true
   }
 
   /** Removes the reference to a create that left the queue unsent from every dependent entry. */

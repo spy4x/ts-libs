@@ -280,6 +280,8 @@ export interface OutboxStore<P, S> {
   removeEntry(seq: number): Promise<void>
   /** Reads the entry with that `seq`, or `undefined` when it is not there. */
   getEntry?(seq: number): Promise<OutboxEntry<P, S> | undefined>
+  /** Whether an entry for that `entityId` is in the store. */
+  hasEntity?(entityId: string): Promise<boolean>
 }
 
 /** Runs `work` while no other caller holds the queue. */
@@ -508,6 +510,9 @@ export function createMemoryOutboxStore<P, S>(): OutboxStore<P, S> {
     getEntry(seq) {
       const entry = outbox.find((existing) => existing.seq === seq)
       return Promise.resolve(entry ? structuredClone(entry) : undefined)
+    },
+    hasEntity(entityId) {
+      return Promise.resolve(outbox.some((entry) => entry.entityId === entityId))
     },
     putEntry(entry) {
       const saved = structuredClone({ ...entry, seq: entry.seq ?? nextSeq++ })
@@ -807,7 +812,21 @@ export function createOutbox<P, S extends { version: number }>(
   /** Sends one entry. Resolves `false` when the queue must stop here. */
   async function sendOne(seq: number): Promise<boolean> {
     const entry = await find(seq)
-    if (!entry || entry.status !== "pending") return true
+    if (!entry) {
+      if (current.some((existing) => existing.seq === seq)) {
+        notify(current.filter((existing) => existing.seq !== seq))
+      }
+      return true
+    }
+    if (entry.status !== "pending") {
+      const at = current.findIndex((existing) => existing.seq === seq)
+      if (at !== -1 && (current[at].status !== entry.status || current[at].key !== entry.key)) {
+        const next = [...current]
+        next[at] = entry
+        notify(next)
+      }
+      return true
+    }
     if (!ports.canSend()) return false
     if (ports.ready && !await ports.ready(entry)) return true
     const watched = interactive.get(seq)
