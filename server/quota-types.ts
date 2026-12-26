@@ -38,8 +38,8 @@ export enum QuotaErrorCode {
   /** `count` was not a bounded positive integer — refusing beats a corrupt or drained counter. */
   InvalidCount = 2,
   /**
-   * The policy is unusable (bad `limit`, bad `windowSeconds`, bad `name`, or a
-   * broken store port).
+   * The policy has an invalid `limit`, `sessions`, `name`, `windowSeconds` or
+   * `bypassWithOwnKey`, or the store port is incomplete.
    */
   InvalidPolicyLimit = 3,
   /**

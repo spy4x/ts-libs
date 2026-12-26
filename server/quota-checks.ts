@@ -44,24 +44,10 @@ export const policySchema = type({
   "sessions?": SESSIONS_SHAPE,
 })
 
-/**
- * Just the `limit` half of {@link policySchema}.
- *
- * A shape failure inside a whole-object message is only `"limit must be …"` or
- * `"windowSeconds must be …"`, and one arktype check cannot report which field
- * it disliked without its value-echoing text being surfaced. So the field is
- * identified by re-checking the `limit` alone, which is one boolean, and the
- * constant message then names the field the caller must fix. Kept separate and
- * module-level so the schema is parsed once, not per `createQuotaMeter` call.
- */
+/** Check each field separately to name the first error without echoing its value. */
 export const limitOnlySchema = type({ limit: "number.integer >= 0" })
 
-/**
- * Just the `sessions` half of {@link policySchema}, re-checked for the same
- * reason {@link limitOnlySchema} exists: so the constant message names the field
- * the caller has to fix without any arktype text — and its value — being
- * surfaced.
- */
+/** Check the optional sessions block in isolation. */
 export const sessionsOnlySchema = type({ "sessions?": SESSIONS_SHAPE })
 
 /**
@@ -69,6 +55,7 @@ export const sessionsOnlySchema = type({ "sessions?": SESSIONS_SHAPE })
  * message names the field without echoing any offending value.
  */
 export const nameOnlySchema = type({ "name?": NAME_SHAPE })
+const windowOnlySchema = policySchema.pick("windowSeconds")
 
 /**
  * The shape of one `reserve` or `release` unit-of-work count: an integer inside
@@ -106,9 +93,10 @@ export const recordCountSchema = type("1 <= number.integer <= 9007199254740991")
 export const POLICY_LIMIT_MESSAGE = "QuotaPolicy.limit must be a non-negative safe integer"
 /** A `name` that is not a non-empty trimmed single-line string, refused at construction. */
 export const POLICY_NAME_MESSAGE = "QuotaPolicy.name must be a non-empty trimmed string when set"
-/** A `windowSeconds` that is neither "lifetime" (0/undefined) nor a window. */
+/** A supplied window must be a positive safe integer. */
 export const POLICY_WINDOW_MESSAGE =
   "QuotaPolicy.windowSeconds must be a positive safe integer when set"
+const POLICY_BYPASS_MESSAGE = "QuotaPolicy.bypassWithOwnKey must be a boolean when set"
 /** A `sessions.poolLimit` that is not a counter, refused at construction. */
 export const POLICY_SESSION_POOL_MESSAGE =
   "QuotaPolicy.sessions.poolLimit must be a non-negative safe integer"
@@ -170,23 +158,13 @@ export function isStorePort(value: unknown): value is QuotaStore {
  * says it should be corrected to either "omit it" or a real period rather than
  * silently accepted as a lifetime budget.
  *
- * A policy that does not satisfy `arktype`'s {@link policySchema} is refused,
- * with the `limit` field checked separately (via {@link limitOnlySchema}) so the
- * constant message names the field to fix. A policy whose `windowSeconds` is bad
- * *only* reports the window string; when both fields are bad the window message
- * wins, which is acceptable because both constants name a real defect and
- * neither echoes a value.
+ * Report the first invalid field in order: `limit`, `sessions`, `name`,
+ * `windowSeconds`, then `bypassWithOwnKey`. Both of these last two fields reject
+ * an explicit `undefined`.
  *
- * A `sessions` block, when present, must carry a non-negative integer
- * `poolLimit`, re-checked through {@link sessionsOnlySchema} so its own constant
- * message names it. A `name`, when present, must be a non-empty trimmed
- * single-line string, re-checked through {@link nameOnlySchema}.
- *
- * @throws {QuotaError} `InvalidPolicyLimit` for a `limit` that is not a
- * non-negative safe integer, a `windowSeconds` that is set (present and not
- * `undefined`) but not a positive safe integer, a malformed `sessions` block, a
- * malformed `name`, or a store port missing `read`, `increment`, `reserve` or
- * `release`.
+ * @throws {QuotaError} `InvalidPolicyLimit` for an invalid policy (including a
+ * non-boolean `bypassWithOwnKey`) or a store missing `read`, `increment`,
+ * `reserve` or `release`.
  */
 export function assertQuotaConfig(policy: QuotaPolicy, store: unknown): void {
   // arktype, not a hand-rolled walk. The failure's own text is discarded on
@@ -203,7 +181,10 @@ export function assertQuotaConfig(policy: QuotaPolicy, store: unknown): void {
     if (!nameOnlySchema.allows(policy)) {
       throw new QuotaError(QuotaErrorCode.InvalidPolicyLimit, POLICY_NAME_MESSAGE)
     }
-    throw new QuotaError(QuotaErrorCode.InvalidPolicyLimit, POLICY_WINDOW_MESSAGE)
+    if (!windowOnlySchema.allows(policy)) {
+      throw new QuotaError(QuotaErrorCode.InvalidPolicyLimit, POLICY_WINDOW_MESSAGE)
+    }
+    throw new QuotaError(QuotaErrorCode.InvalidPolicyLimit, POLICY_BYPASS_MESSAGE)
   }
   if (!isStorePort(store)) {
     throw new QuotaError(QuotaErrorCode.InvalidPolicyLimit, STORE_PORT_MESSAGE)
