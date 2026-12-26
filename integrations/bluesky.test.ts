@@ -523,6 +523,54 @@ Deno.test("stops after maxPages and answers not found", async () => {
   assertEquals(calls.length, 2)
 })
 
+Deno.test("keeps paging past an empty feed page when a cursor is present", async () => {
+  const { calls, fetcher } = stub((n) =>
+    n === 1 ? json({ cursor: "c1", feed: [] }) : json({ feed: [item("c", carded(LINK))] })
+  )
+  const result = await findBlueskyPostByLink({ actor: DID, uri: LINK, fetch: fetcher })
+  assertEquals(result, {
+    success: true,
+    output: {
+      uri: `at://${DID}/app.bsky.feed.post/c`,
+      cid: "cid-c",
+      url: `https://bsky.app/profile/${DID}/post/c`,
+    },
+    error: "",
+  })
+  assertEquals(calls.length, 2)
+  assertEquals(
+    calls[1].url,
+    `https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=${
+      encodeURIComponent(DID)
+    }&limit=100&cursor=c1`,
+  )
+})
+
+Deno.test("stops on an empty feed page when cursor is absent or empty", async () => {
+  const absent = stub(() => json({ feed: [] }))
+  assertEquals(await findBlueskyPostByLink({ actor: DID, uri: LINK, fetch: absent.fetcher }), {
+    success: true,
+    output: null,
+    error: "",
+  })
+  assertEquals(absent.calls.length, 1)
+
+  const empty = stub(() => json({ cursor: "", feed: [] }))
+  assertEquals(await findBlueskyPostByLink({ actor: DID, uri: LINK, fetch: empty.fetcher }), {
+    success: true,
+    output: null,
+    error: "",
+  })
+  assertEquals(empty.calls.length, 1)
+})
+
+Deno.test("stops after maxPages of empty feed pages with cursors", async () => {
+  const { calls, fetcher } = stub(() => json({ cursor: "next", feed: [] }))
+  const result = await findBlueskyPostByLink({ actor: DID, uri: LINK, maxPages: 2, fetch: fetcher })
+  assertEquals(result, { success: true, output: null, error: "" })
+  assertEquals(calls.length, 2)
+})
+
 Deno.test("fails the lookup on a malformed page rather than answering not found", async () => {
   const { fetcher } = stub(() => json({ feed: [{ post: { uri: 1 } }] }))
   const result = await findBlueskyPostByLink({ actor: DID, uri: LINK, fetch: fetcher })
