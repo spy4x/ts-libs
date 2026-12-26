@@ -91,6 +91,9 @@ export type DataCacheOp<T> =
    * Keeps the `keep` highest-ranked items of the scope among those whose id `matches` (every item
    * when absent) and removes the others that match. Of equal ranks, the item placed earlier in the
    * scope goes first. It sees the steps before it in the batch.
+   * A negative keep removes all matches. A fractional keep rounds up. NaN ranks the matches
+   * but removes none. With timestamp ranks, excluding the new key protects it on this save
+   * even if the clock went backwards. On a later save its older timestamp goes first.
    */
   | {
     op: "trim"
@@ -208,6 +211,14 @@ export function createDataCache<T>(options: DataCacheOptions<T>): DataCache<T> {
 
   async function applyAll(store: IDBObjectStore, ops: readonly DataCacheOp<T>[]): Promise<void> {
     const places = new Map<string, ScopePlaces>()
+    // Only scopes that will be trimmed need their values as well as their positions.
+    const trims = new Map<string, { items: Map<string, T>; remaining: number }>()
+    for (const step of ops) {
+      if (step.op !== "trim") continue
+      const trim = trims.get(step.scope)
+      if (trim) trim.remaining++
+      else trims.set(step.scope, { items: new Map(), remaining: 1 })
+    }
     /** Reads a scope's places once per transaction, and keeps them current as steps apply. */
     async function placesOf(scope: string): Promise<ScopePlaces> {
       let found = places.get(scope)
@@ -216,51 +227,61 @@ export function createDataCache<T>(options: DataCacheOptions<T>): DataCache<T> {
         found = { positions: new Map(), next: 0 }
         for (const row of rows) {
           found.positions.set(row.id, row.position)
+          trims.get(scope)?.items.set(row.id, row.item)
           found.next = Math.max(found.next, row.position + 1)
         }
         places.set(scope, found)
       }
       return found
     }
-    const emptied = (scope: string) => places.set(scope, { positions: new Map(), next: 0 })
+    /** Snapshot once so later caller mutations cannot change the value seen by a trim. */
+    function put(scope: string, state: ScopePlaces, id: string, item: T) {
+      const position = state.positions.get(id) ?? state.next++
+      state.positions.set(id, position)
+      const items = trims.get(scope)?.items
+      if (items) {
+        item = structuredClone(item)
+        items.set(id, item)
+      }
+      store.put({ scope, id, position, item } satisfies Row<T>)
+    }
     for (const step of ops) {
       if (step.op === "put") {
         const id = options.getId(step.item)
-        const scope = await placesOf(step.scope)
-        const position = scope.positions.get(id) ?? scope.next++
-        scope.positions.set(id, position)
-        store.put({ scope: step.scope, id, position, item: step.item } satisfies Row<T>)
+        put(step.scope, await placesOf(step.scope), id, step.item)
       } else if (step.op === "delete") {
         store.delete([step.scope, step.id])
         places.get(step.scope)?.positions.delete(step.id)
-      } else if (step.op === "replace") {
+        trims.get(step.scope)?.items.delete(step.id)
+      } else if (step.op === "replace" || step.op === "clear") {
         await deleteScope(store, step.scope)
-        emptied(step.scope)
-        const scope = places.get(step.scope)!
-        for (const item of step.items) {
-          const id = options.getId(item)
-          const position = scope.positions.get(id) ?? scope.next++
-          scope.positions.set(id, position)
-          store.put({ scope: step.scope, id, position, item } satisfies Row<T>)
+        const scope = { positions: new Map<string, number>(), next: 0 }
+        places.set(step.scope, scope)
+        trims.get(step.scope)?.items.clear()
+        if (step.op === "replace") {
+          for (const item of step.items) put(step.scope, scope, options.getId(item), item)
         }
-      } else if (step.op === "trim") {
+      } else {
         const { positions } = await placesOf(step.scope)
+        const trim = trims.get(step.scope)!
+        // The last rank callback can consume the snapshots directly.
+        if (--trim.remaining === 0) trims.delete(step.scope)
         const matching = [...positions.keys()].filter((id) => step.matches?.(id) ?? true)
         const excess = matching.length - step.keep
         if (excess <= 0) continue
-        const matched = new Set(matching)
-        const rows = await idbRequest(store.index(BY_SCOPE).getAll(step.scope)) as Row<T>[]
-        const lowest = rows.filter((row) => matched.has(row.id))
-          .map((row) => ({ id: row.id, position: row.position, rank: step.rank(row.item) }))
+        const lowest = matching
+          .map((id) => {
+            const item = trim.items.get(id)!
+            const rank = step.rank(trim.remaining ? structuredClone(item) : item)
+            return { id, position: positions.get(id)!, rank }
+          })
           .sort((a, b) => a.rank - b.rank || a.position - b.position)
           .slice(0, excess)
         for (const { id } of lowest) {
           store.delete([step.scope, id])
           positions.delete(id)
+          trim.items.delete(id)
         }
-      } else {
-        await deleteScope(store, step.scope)
-        emptied(step.scope)
       }
     }
   }
