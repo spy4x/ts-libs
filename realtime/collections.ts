@@ -120,7 +120,7 @@
  *   conflict. It stays queued with its text safe, is not marked failed, and `waiting()` lists it;
  *   `onPerson` is true while the person must choose first. Other entries keep going.
  * - **A parent that will never exist.** When a queued create is withdrawn, dropped (created and
- *   deleted before any send) or discarded after a refusal, `without` removes the reference from the
+ *   deleted before an attempt) or discarded after refusal, `without` removes the reference from the
  *   queued entries that named it, and from the edits merged behind them. An entry that may already
  *   have been sent keeps its key and its `attempted` mark, so the outbox still treats the entity as
  *   possibly on the server. The removal runs just after the lock is released;
@@ -348,8 +348,8 @@ export interface CollectionsOptions {
   /** Carries every command and query. */
   calls: CallPort
   /**
-   * Whether a write may leave now: the calls port is reachable and the page is signed in as the
-   * queue's user. Supplied by the app.
+   * The outbox checks this before each write and conflict read. Return `true` only when the
+   * calls port is reachable and the page is signed in as the queue's user.
    */
   canSend(): boolean
   /** The one lock for every collection. Default: a lock for this tab only. */

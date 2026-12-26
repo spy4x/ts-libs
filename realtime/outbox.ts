@@ -113,9 +113,9 @@
  * other command has the field. `send` runs under the lock, so it must settle or time out.
  *
  * `submit` answers how the change ended: `sent` (with the server's entity), `queued` (it goes out
- * later), `dropped` (created and deleted before any send, deleted after the server refused the
- * create, or withdrawn before any send), `failed` or `conflict`. When a create and its delete cancel out, both submits answer
- * `dropped`, also when the create's submit was still waiting. A refusal of a
+ * later), `dropped` (created and deleted before any attempt, deleted after the server refused the
+ * create, or withdrawn before any attempt), `failed` or `conflict`. When a create and its delete
+ * cancel out, both submits answer `dropped`, even if the create was still waiting. A refusal of a
  * change that stands alone answers `failed` and queues nothing, because the person is looking at the
  * screen and the app shows the refusal itself. A change that joined a write still queued from earlier
  * (an edit made offline, then another made right after the connection came back) is never dropped
@@ -128,15 +128,16 @@
  * only the delete is taken back: the edit stays queued, with its key and its `attempted` flag as they
  * were, so a send that may already have happened is repeated idempotently. Each withdraw takes back
  * one more change (edit, edit, delete, then two withdraws leave the first edit queued), and a write
- * whose send was started is never taken back. Only the last 20 changes can be taken back: an entity
+ * marked `attempted` is never taken back. Only the last 20 changes can be taken back: an entity
  * edited offline more often keeps a bounded entry, and a withdraw past the 20th answers `false` (a
- * forgotten step whose send was started still counts as possibly on the server). Otherwise the entry
+ * forgotten step marked `attempted` still counts as possibly on the server). Otherwise the entry
  * is removed and never sent. It answers `false`, changing nothing, when there is nothing to take back or
- * it cannot be: the entry's send was already started (the server may have it, so only an online
- * restore is safe) or it is a conflict (use `keepMine` or `useTheirs`). A submit of a removed entry
- * still waiting (made without awaiting) answers `dropped`. A withdraw asked during a send
- * waits for it. A create that was deleted before any send leaves nothing queued, so there is nothing
- * to withdraw: submit the create again.
+ * it cannot be: the entry is marked `attempted` (the server may have it, so only an online
+ * restore is safe) or in conflict (use `keepMine` or `useTheirs`). Switching accounts while the
+ * outbox saves the attempt leaves the entry pending with `attempted: true`. Even though nothing was
+ * sent, `withdraw` returns `false`. The retry uses the same key. A submit of a removed entry still
+ * waiting (made without awaiting) answers `dropped`. A withdraw asked during a send waits for it.
+ * A create deleted before any attempt leaves nothing queued to withdraw. Submit the create again.
  *
  * @module
  */
@@ -169,7 +170,7 @@ export interface OutboxEntrySnapshot<P> {
   payload: P
   /** The version the write was based on before the edit was merged. */
   baseVersion: number
-  /** Whether a send had been started before the edit was merged. */
+  /** Whether the entry was marked `attempted` before the edit was merged. */
   attempted: boolean
   /** Whether the entry was an update of the person's own create before the edit was merged. */
   ownCreate?: boolean
@@ -244,7 +245,7 @@ export interface OutboxEntry<P, S> {
   payload: P
   /** The version the write was made on top of; `0` for a create. */
   baseVersion: number
-  /** Whether a send was started: its outcome may be unknown, so the key must not be reused. */
+  /** Set before the last `canSend` check. Retries keep the key in case the server has the write. */
   attempted: boolean
   /** `pending` while the write waits to be sent; `conflict` once the server refused it. */
   status: "pending" | "conflict"
@@ -350,7 +351,7 @@ export type Outcome<S> =
   /** It is saved on this device and goes out when the connection is back. */
   | { kind: "queued" }
   /**
-   * It never reached the server: created and deleted before any send, deleted after the server
+   * It never reached the server: created and deleted before any attempt, deleted after the server
    * refused the create, or taken back with `withdraw` while its submit was still waiting.
    */
   | { kind: "dropped" }
@@ -468,7 +469,7 @@ export interface OutboxChannel {
 /**
  * How a queued create left the queue unsent:
  * - `withdrawn`: the person took it back (`withdraw`);
- * - `dropped`: the entity was deleted before any send, so the two cancelled out;
+ * - `dropped`: the entity was deleted before any attempt, so the two cancelled out;
  * - `discarded`: the server refused it and the person chose the server's side (`useTheirs`) or
  *   deleted the entity while the server holds no such entity, or a change that stood alone was
  *   refused (`submit` answered `failed`). When the refusal carried the server's entity (the id is
@@ -554,9 +555,11 @@ export interface Outbox<P, S extends { version: number }> {
    * queued, as it was, key included. Each call takes back one more merged change. Otherwise the
    * entry is removed and will never be sent, and a `submit` of it still waiting (made without
    * awaiting) resolves `dropped`.
-   * Resolves `false`, changing nothing, when there is nothing to take back or it cannot be: the
-   * entry's send was started (its outcome may be unknown, so the server may have it) or it is a
-   * conflict (settle it with `keepMine` or `useTheirs`). A create that was deleted before any send
+   * Resolves `false` without changes if the entry is missing, marked `attempted`, in conflict
+   * (settle it with `keepMine` or `useTheirs`) or past the 20 retained undo steps.
+   * If the user switches accounts while the outbox saves the attempt, the entry stays pending
+   * with `attempted: true`. Undo still returns `false` even though no request went out. The outbox
+   * retries the unchanged write with the same key. A create deleted before any attempt
    * leaves nothing queued: submit the create again. The caller otherwise falls back to asking the
    * server, for example an online restore.
    */
