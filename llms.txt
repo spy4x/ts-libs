@@ -1,9 +1,9 @@
-# ts-libs 1.162.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.162.1: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.162.0 after the package>, e.g. jsr:@spy4x/net@1.162.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.162.1 after the package>, e.g. jsr:@spy4x/net@1.162.1/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -1190,7 +1190,7 @@ ParsedDsn	interface	@spy4x/platform/universal/error-reporter	Where a report goes
 ReportContext	interface	@spy4x/platform/universal/error-reporter	Extra facts one report may carry.
 createErrorReporter	function	@spy4x/platform/universal/error-reporter	Creates the reporter.
 parseDsn	function	@spy4x/platform/universal/error-reporter	The DSN's endpoint and key, or `null` when `dsn` is not a valid `https://key@host/project`.
-scrubCommand	function	@spy4x/platform/universal/error-reporter	A shell command with the secrets it may carry masked: everything scrubText masks, then what only a command says: `NAME=value` whose name holds a secret word, flags that name a secret (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of `sshpass` and the registry logins, and the secret `aws configure set` writes.
+scrubCommand	function	@spy4x/platform/universal/error-reporter	A shell command with secrets masked.
 scrubText	function	@spy4x/platform/universal/error-reporter	Free text with the secrets it may carry masked: query strings and fragments (`?<REDACTED>`, `#<REDACTED>`), `Bearer` values, and the value of anything named like a password, token, cookie or key.
 scrubUrl	function	@spy4x/platform/universal/error-reporter	`url` as origin and path, with credentials dropped and any query or fragment masked (`?<REDACTED>`, `#<REDACTED>`).
 @spy4x/platform/universal/errors	module	@spy4x/platform/universal/errors	The error vocabulary a store or a form reports with, the helpers that build it, and the `Result` used to return one.
