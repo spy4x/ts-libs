@@ -2629,7 +2629,7 @@ describe("clients with a secret", () => {
   })
 
   it("cannot use or revoke another such client's tokens", async () => {
-    const t = await setupApp()
+    const t = await setupApp({ scopes: ["tasks", "admin"] })
     const other = { client_id: "other-client", client_secret: "another invented secret" }
     t.registered.set(other.client_id, {
       clientId: other.client_id,
@@ -2638,10 +2638,33 @@ describe("clients with a secret", () => {
       secretHash: await sha256Hex(other.client_secret),
     })
     const tokens = await t.signedIn()
-    await expectInvalidGrant(await t.refresh(tokens.refresh_token, other))
+    const requests: Record<string, string>[] = [
+      {},
+      { resource: RESOURCE, scope: "tasks" },
+      { scope: "tasks admin" },
+      { resource: OTHER_RESOURCE },
+      { resource: OTHER_RESOURCE, scope: "tasks admin" },
+    ]
+    for (const request of requests) {
+      await expectInvalidGrant(await t.refresh(tokens.refresh_token, { ...other, ...request }))
+      expect((await t.refresh(tokens.refresh_token)).status).toBe(200)
+    }
+    const malformed = await t.refresh(tokens.refresh_token, { ...other, resource: "not a url" })
+    expect((await malformed.json()).error).toBe("invalid_target")
     expect((await t.revoke(tokens.refresh_token, other)).status).toBe(200)
     expect((await t.refresh(tokens.refresh_token)).status).toBe(200)
     await expectInvalidGrant(await t.redeem(await t.code(), other))
+  })
+
+  it("lets the owner correct a refresh resource or scope and retry", async () => {
+    const t = await setupApp({ scopes: ["tasks", "admin"] })
+    const tokens = await t.signedIn()
+    const target = await t.refresh(tokens.refresh_token, { resource: OTHER_RESOURCE })
+    expect((await target.json()).error).toBe("invalid_target")
+    expect((await t.refresh(tokens.refresh_token)).status).toBe(200)
+    const scope = await t.refresh(tokens.refresh_token, { scope: "tasks admin" })
+    expect((await scope.json()).error).toBe("invalid_scope")
+    expect((await t.refresh(tokens.refresh_token)).status).toBe(200)
   })
 
   it("refuses another client with a secret without spending the code", async () => {
