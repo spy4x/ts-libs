@@ -274,6 +274,22 @@ export function describeFileSystemContract(
       })
     })
 
+    it("writeStream cancels its source when opening the file fails", async () => {
+      await withFixture(open, async (fs, root) => {
+        let cancelled = false
+        const source = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([1]))
+          },
+          cancel() {
+            cancelled = true
+          },
+        })
+        await expect(fs.writeStream!(`${root}/missing/b.bin`, source)).rejects.toThrow()
+        expect(cancelled).toBe(true)
+      })
+    })
+
     it("makeTempDir creates a new empty folder in the parent, a different one each call", async () => {
       await withFixture(open, async (fs, root) => {
         const first = await fs.makeTempDir!(root)

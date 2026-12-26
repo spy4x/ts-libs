@@ -38,4 +38,37 @@ describe("writeChunks", () => {
     expect(error.message).toBe("write made no progress after 2 bytes")
     expect(handle.calls).toEqual([4, 2])
   })
+
+  it("cancels a ReadableStream source when file.write returns WriteZero", async () => {
+    let cancelled = false
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]))
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    const handle = cappedHandle(() => 0)
+    const error = await writeChunks(handle.file, source).catch((e) => e)
+    expect(error).toBeInstanceOf(Deno.errors.WriteZero)
+    expect(cancelled).toBe(true)
+  })
+
+  it("cancels a ReadableStream source when file.write rejects", async () => {
+    let cancelled = false
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]))
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    const file: ChunkWriter = {
+      write: () => Promise.reject(new Error("disk full")),
+    }
+    await expect(writeChunks(file, source)).rejects.toThrow("disk full")
+    expect(cancelled).toBe(true)
+  })
 })

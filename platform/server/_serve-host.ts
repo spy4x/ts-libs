@@ -256,8 +256,16 @@ export class BridgedSocket extends EventTarget implements ServerWebSocket {
   closed(code: number, reason: string): void {
     if (this.#state === 3) return
     this.#state = 3
-    this.dispatchEvent(new CloseEvent("close", { code, reason, wasClean: code !== 1006 }))
+    this.dispatchEvent(closeEvent(code, reason))
   }
+}
+
+/** A `CloseEvent`, or a plain `Event` with the same fields where it is missing (Node < 23). */
+function closeEvent(code: number, reason: string): Event {
+  const init = { code, reason, wasClean: code !== 1006 }
+  return typeof globalThis.CloseEvent === "function"
+    ? new CloseEvent("close", init)
+    : Object.assign(new Event("close"), init)
 }
 
 /** A copy of a binary frame as the `ArrayBuffer` a standard `WebSocket` hands out. */

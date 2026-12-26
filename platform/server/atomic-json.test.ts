@@ -2,7 +2,7 @@ import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 import { type } from "arktype"
 
-import { atomicWriteJson, readJsonFile, tempPathFor } from "./atomic-json.ts"
+import { atomicWriteJson, atomicWriteText, readJsonFile, tempPathFor } from "./atomic-json.ts"
 import { fakeFs } from "./_fake-fs.ts"
 import { isUuid } from "../universal/uuid.ts"
 
@@ -262,5 +262,73 @@ describe("atomicWriteJson with an options object", () => {
     )
     expect(withOptions).toEqual(positional)
     expect(withOptions.modes.get("/d/s.json")).toBe(0o600)
+  })
+})
+
+describe("atomicWriteText", () => {
+  it("writes the temp file, syncs it, renames over the target, and syncs its folder", async () => {
+    const fs = fakeFs()
+    const temp = await atomicWriteText(fs, { path: "/dir/note.txt", text: "hello", ...options })
+    expect(fs.files.get("/dir/note.txt")).toBe("hello")
+    expect(fs.files.has(temp)).toBe(false)
+    expect(temp.startsWith("/dir/note.txt.1234.0.")).toBe(true)
+    expect(fs.calls.map((call) => [call.op, call.path])).toEqual([
+      ["mkdirp", "/dir"],
+      ["writeText", temp],
+      ["sync", temp],
+      ["rename", temp],
+      ["sync", "/dir"],
+    ])
+  })
+
+  it("still writes and renames on a port that cannot sync", async () => {
+    const { sync: _, ...port } = fakeFs()
+    await atomicWriteText(port, { path: "/note.txt", text: "hello", ...options })
+    expect(port.files.get("/note.txt")).toBe("hello")
+    expect(port.calls.map((call) => call.op)).toEqual(["mkdirp", "writeText", "rename"])
+  })
+
+  it("creates parent directories and applies write.mode", async () => {
+    const fs = fakeFs()
+    await atomicWriteText(fs, {
+      path: "/deep/nested/note.txt",
+      text: "secret",
+      ...options,
+      write: { mode: 0o600 },
+    })
+    expect(fs.dirs.has("/deep/nested")).toBe(true)
+    expect(fs.modes.get("/deep/nested/note.txt")).toBe(0o600)
+    expect(fs.files.get("/deep/nested/note.txt")).toBe("secret")
+  })
+
+  it("removes the temp file and leaves the target untouched when writeText fails", async () => {
+    const fs = fakeFs({ "/note.txt": "old" })
+    const port = { ...fs, writeText: () => Promise.reject(new Error("write refused")) }
+    await expect(atomicWriteText(port, { path: "/note.txt", text: "new", ...options }))
+      .rejects.toThrow("write refused")
+    expect(fs.files.get("/note.txt")).toBe("old")
+    expect(fs.files.size).toBe(1)
+  })
+
+  it("removes the temp file and leaves the target untouched when sync fails", async () => {
+    const fs = fakeFs({ "/note.txt": "old" })
+    const port = { ...fs, sync: () => Promise.reject(new Error("sync refused")) }
+    await expect(atomicWriteText(port, { path: "/note.txt", text: "new", ...options }))
+      .rejects.toThrow("sync refused")
+    const written = fs.calls.find((call) => call.op === "writeText")?.path
+    expect(fs.calls.find((call) => call.op === "remove")?.path).toBe(written)
+    expect(fs.files.has(written as string)).toBe(false)
+    expect(fs.files.get("/note.txt")).toBe("old")
+  })
+
+  it("removes the temp file and leaves the target untouched when rename fails", async () => {
+    const fs = fakeFs({ "/note.txt": "old" })
+    const port = { ...fs, rename: () => Promise.reject(new Error("rename refused")) }
+    await expect(atomicWriteText(port, { path: "/note.txt", text: "new", ...options }))
+      .rejects.toThrow("rename refused")
+    const written = fs.calls.find((call) => call.op === "writeText")?.path
+    expect(fs.calls.find((call) => call.op === "remove")?.path).toBe(written)
+    expect(fs.files.has(written as string)).toBe(false)
+    expect(fs.files.get("/note.txt")).toBe("old")
   })
 })

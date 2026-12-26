@@ -91,6 +91,50 @@ export function tempPathFor(path: string, options: TempPathOptions): string {
   return `${path}.${options.pid}.${options.sequence}.${uuidV7()}.tmp`
 }
 
+/** Options of {@link atomicWriteText}. */
+export interface AtomicWriteTextOptions extends TempPathOptions {
+  /** The file to replace. */
+  path: string
+  /** The UTF-8 text to write to the temporary file before renaming it over `path`. */
+  text: string
+  /** Options for the write of the temporary file, such as its permission bits. */
+  write?: WriteTextOptions
+}
+
+/**
+ * Replace `path` with `text` atomically:
+ * `atomicWriteText(fs, { path, text, pid, sequence, write? })`.
+ *
+ * Write-temp-then-rename, with the temp removed if any step throws so a failed write does not
+ * leave litter next to the real file. Where the port has `sync`, the temp file is flushed to disk
+ * before the rename, so a crash cannot leave an empty file under the real name, and the folder
+ * after it, so a crash cannot bring back the old file. With `write.mode`, the temporary file is
+ * created with those bits masked by the process umask (as `open` does), and the rename carries
+ * them over to the file on every write.
+ *
+ * @returns the temp path that was renamed away.
+ */
+export async function atomicWriteText(
+  fs: FileSystemPort,
+  options: AtomicWriteTextOptions,
+): Promise<string> {
+  const { path, text, write, ...tempOptions } = options
+  const temp = tempPathFor(path, tempOptions)
+  try {
+    await fs.mkdirp(dirname(path))
+    await fs.writeText(temp, text, write)
+    // Without it, a crash soon after the rename can leave an empty file under the real name.
+    await fs.sync?.(temp)
+    await fs.rename(temp, path)
+    // Without it, a crash soon after the rename can bring the old document back on some disks.
+    await fs.sync?.(dirname(path))
+  } catch (error) {
+    await fs.remove(temp).catch(() => {})
+    throw error
+  }
+  return temp
+}
+
 /** Options of {@link atomicWriteJson}. */
 export interface AtomicWriteJsonOptions extends TempPathOptions {
   /** The document to replace. */
@@ -157,18 +201,10 @@ export async function atomicWriteJson(
       write: positionalWrite,
     }
     : pathOrOptions
-  const temp = tempPathFor(path, tempOptions)
-  try {
-    await fs.mkdirp(dirname(path))
-    await fs.writeText(temp, JSON.stringify(value, null, space), write)
-    // Without it, a crash soon after the rename can leave an empty file under the real name.
-    await fs.sync?.(temp)
-    await fs.rename(temp, path)
-    // Without it, a crash soon after the rename can bring the old document back on some disks.
-    await fs.sync?.(dirname(path))
-  } catch (error) {
-    await fs.remove(temp).catch(() => {})
-    throw error
-  }
-  return temp
+  return await atomicWriteText(fs, {
+    ...tempOptions,
+    path,
+    text: JSON.stringify(value, null, space),
+    write,
+  })
 }
