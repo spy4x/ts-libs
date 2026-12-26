@@ -1591,3 +1591,122 @@ describe("collections when cache updates fail after a send", () => {
     expect(logged).toEqual([["realtime: an outbox cache update failed", boom]])
   })
 })
+
+describe("applyQueued scaling and edge cases", () => {
+  function entry(
+    overrides:
+      & Partial<OutboxEntry<TagPayload, Tag>>
+      & Pick<OutboxEntry<TagPayload, Tag>, "entityId" | "kind">,
+  ): OutboxEntry<TagPayload, Tag> {
+    return {
+      key: `k-${overrides.entityId}-${overrides.kind}`,
+      payload: { name: overrides.entityId },
+      baseVersion: overrides.kind === "create" ? 0 : 1,
+      attempted: false,
+      status: "pending",
+      queuedAt: "2026-10-03T00:00:00.000Z",
+      ...overrides,
+    }
+  }
+
+  function makeLayer(itemId: (tag: Tag) => string = (tag) => tag.id) {
+    const server = fakeServer()
+    const def = defineCollection<TagPayload, Tag>({
+      name: "tags",
+      database: "tags",
+      store: createMemoryOutboxStore<TagPayload, Tag>(),
+      toCall: (command) => ({
+        name: `tag.${command.kind}`,
+        payload: { id: command.entityId, ...command.payload, version: command.baseVersion },
+      }),
+      toQuery: (entityId) => ({ name: "tag.get", payload: { id: entityId } }),
+      entityFrom: (answer) => (answer as { tag?: Tag }).tag,
+      classify,
+      messages: { version: "Conflict" },
+      itemId,
+      queuedItem: (e) => ({ id: e.entityId, version: 0, name: e.payload.name }),
+      applyEdit: (item, e) => ({ ...item, name: e.payload.name }),
+      inScope: (e, scope) => e.payload.name.startsWith(scope),
+    })
+    const layer = createCollections({
+      collections: [def],
+      calls: server.port,
+      canSend: () => false,
+      lock: createPromiseLock(),
+    })
+    return layer.get(def)
+  }
+
+  it("calls itemId once per base row regardless of queued edit count", () => {
+    let calls = 0
+    const tags = makeLayer((tag) => {
+      calls++
+      return tag.id
+    })
+    const base: Tag[] = Array.from({ length: 200 }, (_, i) => ({
+      id: `t-${i}`,
+      version: 1,
+      name: `Tag ${i}`,
+    }))
+    const entries: OutboxEntry<TagPayload, Tag>[] = []
+    for (let i = 0; i < 40; i++) {
+      entries.push(entry({ entityId: `new-${i}`, kind: "create", payload: { name: `New ${i}` } }))
+    }
+    for (let i = 0; i < 40; i++) {
+      entries.push(entry({ entityId: `t-${i}`, kind: "update", payload: { name: `Upd ${i}` } }))
+    }
+    for (let i = 40; i < 60; i++) {
+      entries.push(entry({ entityId: `t-${i}`, kind: "delete" }))
+    }
+
+    const result = tags.applyQueued(base, entries)
+
+    expect(calls).toBe(200)
+    expect(result.length).toBe(220)
+    expect(result[0]).toEqual({ id: "new-39", version: 0, name: "New 39" })
+    expect(result[39]).toEqual({ id: "new-0", version: 0, name: "New 0" })
+    expect(result[40]).toEqual({ id: "t-0", version: 1, name: "Upd 0" })
+    expect(result.some((t) => t.id === "t-40")).toBe(false)
+  })
+
+  it(
+    "handles create order, update, delete, re-create, missing update, scope, and empty inputs",
+    () => {
+      const tags = makeLayer()
+      const base: Tag[] = [
+        { id: "a", version: 1, name: "s:A" },
+        { id: "b", version: 1, name: "s:B" },
+        { id: "c", version: 1, name: "x:C" },
+      ]
+
+      expect(tags.applyQueued([], [])).toEqual([])
+      expect(tags.applyQueued(base, [])).toEqual(base)
+
+      const result = tags.applyQueued(base, [
+        entry({ entityId: "n1", kind: "create", payload: { name: "s:One" } }),
+        entry({ entityId: "n2", kind: "create", payload: { name: "s:Two" } }),
+        entry({ entityId: "n1", kind: "update", payload: { name: "s:One edited" } }),
+        entry({ entityId: "n3", kind: "create", payload: { name: "s:Three" } }),
+        entry({ entityId: "n3", kind: "delete", payload: { name: "s:Three" } }),
+        entry({ entityId: "b", kind: "delete", payload: { name: "s:B" } }),
+        entry({
+          entityId: "b",
+          kind: "update",
+          ownCreate: true,
+          payload: { name: "s:B recreated" },
+        }),
+        entry({ entityId: "missing", kind: "update", payload: { name: "s:Ignored" } }),
+        entry({ entityId: "missing-delete", kind: "delete", payload: { name: "s:Missing" } }),
+        entry({ entityId: "out", kind: "create", payload: { name: "x:Out of scope" } }),
+      ], "s:")
+
+      expect(result.map((t) => [t.id, t.name])).toEqual([
+        ["b", "s:B recreated"],
+        ["n2", "s:Two"],
+        ["n1", "s:One edited"],
+        ["a", "s:A"],
+        ["c", "x:C"],
+      ])
+    },
+  )
+})
