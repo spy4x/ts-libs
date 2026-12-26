@@ -127,7 +127,10 @@ export interface Rates {
   rates: ExchangeRate[]
   /** The asked quotes with no rate, in the order asked. */
   missing: string[]
-  /** Set by {@link withFallback}: the sources that failed and were skipped. */
+  /**
+   * Failures from sources that failed or answered in part; set by such a source and by
+   * {@link withFallback}.
+   */
   failures?: RatesError[]
 }
 
@@ -178,13 +181,16 @@ const checkAsk = (date: unknown, base: unknown, quotes: unknown): string[] | str
   return [...new Set(quotes as string[])]
 }
 
-const found = (rates: ExchangeRate[], quotes: readonly string[], base: string): RatesResult => {
+const found = (
+  rates: ExchangeRate[],
+  quotes: readonly string[],
+  base: string,
+  failures?: RatesError[],
+): RatesResult => {
   const covered = new Set(rates.map((rate) => otherSide(rate, base)))
-  return {
-    success: true,
-    output: { rates, missing: quotes.filter((quote) => !covered.has(quote)) },
-    error: null,
-  }
+  const output: Rates = { rates, missing: quotes.filter((quote) => !covered.has(quote)) }
+  if (failures !== undefined && failures.length > 0) output.failures = failures
+  return { success: true, output, error: null }
 }
 
 /** The currency `rate` prices against `base`, or `undefined` when `base` is on neither side. */
@@ -523,8 +529,11 @@ const coinGeckoErrorCode = (body: unknown): unknown => {
  * With a coin as `base`, one call gives its price in every quote CoinGecko lists. With a currency
  * as `base`, each coin among `quotes` takes a call, and its rate comes the other way round: `BTC`
  * buys `rate` `USD`. A quote that is not a coin, or a coin CoinGecko has no price for that day, is
- * listed as missing. Such a call asks at most 25 coins, so it cannot spend the plan's quota
- * unbounded; more fail with `invalid-request` before any request is sent.
+ * listed as missing. If a later coin request fails after at least one rate was read, it stops
+ * asking, returns the rates already read with the failed and remaining quotes in `missing`, and
+ * records the error in `output.failures`; if no rate was read yet, the call fails with that error.
+ * Such a call asks at most 25 coins, so it cannot spend the plan's quota unbounded; more fail with
+ * `invalid-request` before any request is sent.
  *
  * CoinGecko's terms ask for "Data provided by CoinGecko" next to its data on a paid plan, and for
  * stored prices to be refreshed within 24 hours and deleted when access ends.
@@ -607,7 +616,11 @@ export const createCoinGeckoRates = (options: CoinGeckoRatesOptions): ExchangeRa
         const coin = coinOf(quote)
         if (coin === undefined) continue
         const reply = await pricesOf(coin, date)
-        if ("success" in reply) return reply
+        if ("success" in reply) {
+          return !reply.success && rates.length > 0
+            ? found(rates, asked, base, [reply.error])
+            : reply
+        }
         const rate = priceIn(reply.prices, base)
         if (rate) rates.push({ base: quote, quote: base, rate, date, source: id })
       }
@@ -621,9 +634,9 @@ export const createCoinGeckoRates = (options: CoinGeckoRatesOptions): ExchangeRa
 
 /**
  * One source made of several: each is asked in turn for the quotes still missing, and the rates
- * are joined. A source that fails is skipped and listed in `output.failures`. The call fails only
- * when every source it asked failed, with the first source's error. Its id is the sources' ids
- * joined by `" > "`.
+ * are joined. A source that fails is skipped and listed in `output.failures`, and failures from a
+ * source that answered in part are kept there too. The call fails only when every source it asked
+ * failed, with the first source's error. Its id is the sources' ids joined by `" > "`.
  *
  * @example
  * ```ts
@@ -656,6 +669,7 @@ export const withFallback = (...sources: ExchangeRateSource[]): ExchangeRateSour
           continue
         }
         answered = true
+        if (result.output.failures !== undefined) failures.push(...result.output.failures)
         for (const rate of result.output.rates) {
           const quote = otherSide(rate, base)
           if (quote !== undefined && pending.includes(quote)) {

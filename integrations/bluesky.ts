@@ -1012,7 +1012,7 @@ export const findBlueskyPostByLink = async (
       if (ref === undefined) return failure("bluesky feed has a post with an invalid uri")
       return { success: true, output: ref, error: "" }
     }
-    if (parsed.cursor === undefined || parsed.feed.length === 0) break
+    if (!parsed.cursor) break
     cursor = parsed.cursor
   }
   return { success: true, output: null, error: "" }
