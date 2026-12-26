@@ -306,13 +306,16 @@ const PREFIXED_TOKEN = new RegExp(
 
 /** A value in a command: quoted, past escaped quotes, or else up to the next space. */
 const COMMAND_VALUE = String.raw`("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`
-// A suffix may join quoted and escaped pieces in one shell word. Consume prior masks whole
-// while stopping at unquoted separators and redirections.
+// A quote can surround the URL, the suffix, or just part of either. Keep an outer shell
+// quote before a word boundary. An ampersand before another query field belongs to the URL.
+const QUOTED_URL = String.raw`"${ADDRESS_SCHEME}(?:[^"\\]|\\[\s\S])*"|'${ADDRESS_SCHEME}[^']*'`
+const BARE_URL = String.raw`${ADDRESS_SCHEME}[^\s"';&|<>()]+`
+const QUOTED_PART = String
+  .raw`(?:(?<==)|(?!["'](?:[\s;&|<>()]|$)))(?:"(?:[^"\\]|\\[\s\S])*"?|'[^']*'?)`
 const SUFFIX_PART = String
-  .raw`(?:${MASK}|"(?:[^"\\]|\\[\s\S])*"?|'[^']*'?|\\[\s\S]|[^\s"'\\#;&|<>()])`
+  .raw`(?:${MASK}|&(?=[^\s=;&|<>()]+=)|${QUOTED_PART}|\\[\s\S]|[^\s"'\\;&|<>()])`
 const QUOTED_URL_SUFFIX = new RegExp(
-  String
-    .raw`((["'])${ADDRESS_SCHEME}[^\s"']+\2)(?:\?(${SUFFIX_PART}*))?(?:#((?:${SUFFIX_PART}|#)*))?`,
+  String.raw`(${QUOTED_URL}|${BARE_URL})((?:(?<=["'])|(?=["'][?#]))${SUFFIX_PART}+)?`,
   "gi",
 )
 /** Where a command word starts: the text's start, a space, a quote or a shell separator. */
@@ -386,7 +389,7 @@ const AWS_CONFIGURE_SECRET = new RegExp(
  * A shell command with secrets masked. Unlike {@link scrubText}, this preserves wildcard
  * character classes ending in a literal opening bracket and noncapturing word alternatives
  * between word boundaries. A quoted bare origin keeps its spelling if URL parsing only added
- * a slash. A query or fragment attached outside the closing quote is masked too.
+ * a slash. Queries and fragments stay masked across adjoining quoted and unquoted pieces.
  *
  * It also masks `NAME=value` whose name holds a secret word, flags that name a secret
  * (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of
@@ -402,11 +405,13 @@ const AWS_CONFIGURE_SECRET = new RegExp(
  */
 export function scrubCommand(command: string): string {
   return scrub(command, [], true)
-    .replace(
-      QUOTED_URL_SUFFIX,
-      (found, url, _quote, query, hash) =>
-        query || hash ? `${url}${query ? `?${MASK}` : ""}${hash ? `#${MASK}` : ""}` : found,
-    )
+    .replace(QUOTED_URL_SUFFIX, (found, url: string, suffix?: string) => {
+      if (!suffix) return found
+      const parts = /^["']?(?:\?([^#]*))?(?:#([\s\S]*))?$/.exec(suffix)
+      if (!parts) return /[?#]/.test(url) ? url : found
+      const [, query, hash] = parts
+      return query || hash ? `${url}${query ? `?${MASK}` : ""}${hash ? `#${MASK}` : ""}` : found
+    })
     .replace(
       SECRET_ASSIGNMENT,
       (found: string, start: string, name: string, value: string) =>

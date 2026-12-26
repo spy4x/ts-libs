@@ -1263,6 +1263,24 @@ describe("scrubCommand", () => {
     })
   }
 
+  for (
+    const [input, masked] of [
+      ['"https://example.com"?a=one&code=private&&echo', '"https://example.com"?<REDACTED>&&echo'],
+      ['"https://example.com""?code=private"', '"https://example.com"?<REDACTED>'],
+      ['https://example.com"?code=private"', "https://example.com/?<REDACTED>"],
+      ['"https://example.com?code="private', '"https://example.com/?<REDACTED>"'],
+      ['"https://example.com/a b"?code=private', '"https://example.com/a b"?<REDACTED>'],
+      [
+        `bash -c "curl 'https://example.com'?code=private" && echo`,
+        `bash -c "curl 'https://example.com'?<REDACTED>" && echo`,
+      ],
+    ]
+  ) {
+    it(`masks the whole query in ${input} and keeps the next word (#1707)`, () => {
+      expect(scrubCommand(`${input} next`)).toBe(`${masked} next`)
+    })
+  }
+
   it("masks a quoted suffix cut before its closing quote (#1707)", () => {
     expect(scrubCommand('"https://example.com"?code=\'unfinished -I')).toBe(
       '"https://example.com"?<REDACTED>',
