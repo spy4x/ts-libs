@@ -494,9 +494,17 @@ export function readText(property: IcalProperty): string {
   return icsUnescape(property.value)
 }
 
-/** Escape `text` as TEXT and set it with {@link setProperty}, keeping existing parameters. */
+/**
+ * Escape `text` as TEXT and set it with {@link setProperty}, keeping existing parameters except
+ * `ALTREP`, which is removed when the text value changes.
+ */
 export function writeText(component: IcalComponent, name: string, text: string): IcalProperty {
-  return setProperty(component, name, icsEscape(text))
+  const escaped = icsEscape(text)
+  const existing = getProperty(component, name)
+  if (existing && existing.value !== escaped) {
+    existing.params = existing.params.filter((param) => param.name.toUpperCase() !== "ALTREP")
+  }
+  return setProperty(component, name, escaped)
 }
 
 /** Split a raw list value on commas that are not escaped with a backslash. */

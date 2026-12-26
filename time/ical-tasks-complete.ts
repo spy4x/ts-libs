@@ -120,7 +120,9 @@ export interface CompleteTodoOptions {
    * The IANA zone of the person completing the task. It decides which day "the day it was
    * completed" is for a task that counts from completion ({@link RepeatFrom.Completion}) and whose
    * due date has no `TZID`. Without it such a task is refused with
-   * {@link CompleteTodoErrorCode.UnusableDate}; nothing else reads it.
+   * {@link CompleteTodoErrorCode.UnusableDate}. It is also used when moving absolute reminders
+   * for a repeating task whose due date has no `TZID`, so the reminder keeps its local time
+   * across clock changes.
    */
   timeZone?: string
 }
@@ -198,15 +200,43 @@ function lowerCount(rrule: string): string {
 }
 
 /** Shift absolute alarm triggers written in UTC, and drop the snooze. */
-function moveReminders(todo: IcalComponent, deltaMs: number) {
+function moveReminders(
+  todo: IcalComponent,
+  due: IcalDateValue | undefined,
+  newDue: IcalDateValue,
+  timeZone: string | undefined,
+) {
   removeProperty(todo, `X-MOZ-SNOOZE-TIME`)
+  if (!due) return
+  const tz = timeZone && isValidTimeZone(timeZone) ? timeZone : undefined
+  const dayDeltaMs = due.kind === IcalDateKind.Date && tz
+    ? parseIsoDate(newDue.date) - parseIsoDate(due.date)
+    : undefined
+  let deltaMs = 0
+  if (dayDeltaMs === undefined) {
+    const zone = due.kind === IcalDateKind.Floating && tz ? { zone: tz } : FLOATING
+    const from = resolveInstant(due, zone)
+    const to = resolveInstant(newDue, zone)
+    if (!from || !to) return
+    deltaMs = to.getTime() - from.getTime()
+  }
   for (const alarm of todo.components) {
     if (alarm.name.toUpperCase() !== `VALARM`) continue
     for (const trigger of getProperties(alarm, `TRIGGER`)) {
       if (getParameter(trigger, `VALUE`)?.values[0]?.toUpperCase() !== `DATE-TIME`) continue
       const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(trigger.value)
       if (!m) continue
-      const at = new Date(Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!, +m[6]!) + deltaMs)
+      const current = new Date(Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!, +m[6]!))
+      let at: Date | undefined
+      if (dayDeltaMs !== undefined && tz) {
+        const movedDate = addToDate(isoDateInTz(current, tz), dayDeltaMs)
+        if (!movedDate) continue
+        const time = `${hhmmInTz(current, tz)}:${m[6]!}`
+        at = resolveInstant({ kind: IcalDateKind.Floating, date: movedDate, time }, { zone: tz })
+      } else {
+        at = new Date(current.getTime() + deltaMs)
+      }
+      if (!at) continue
       // A reminder moved past 9999 has no `YYYY` to write: it keeps its old time.
       const year = at.getUTCFullYear()
       if (year < 0 || year > 9999) continue
@@ -348,10 +378,7 @@ export function completeTodo(
   const result = patchTodo(copy, patch, { now: options.now })
   if (!result.success) return rejected(result)
   // A task that had no due date has no old date to measure the move from: its reminders stay.
-  moveReminders(
-    findMaster(copy, `VTODO`)!,
-    before ? resolveInstant(newDue, FLOATING)!.getTime() - before.getTime() : 0,
-  )
+  moveReminders(findMaster(copy, `VTODO`)!, due, newDue, options.timeZone)
   commit(root, copy)
   return done({ kind: CompleteTodoKind.Advanced, todo: readTodo(root)! })
 }

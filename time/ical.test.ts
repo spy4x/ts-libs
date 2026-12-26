@@ -759,6 +759,47 @@ Deno.test("writeText keeps the property's parameters", async () => {
   assertEquals(getParameter(getProperty(event, "SUMMARY")!, "LANGUAGE")!.values, ["en-us"])
 })
 
+Deno.test("writeText drops ALTREP when text changes and keeps other parameters", () => {
+  const root = parse(
+    "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:1\r\n" +
+      'DESCRIPTION;ALTREP="https://example.com/old.html";LANGUAGE=en;X-NOTE=1:Old notes\r\n' +
+      "END:VTODO\r\nEND:VCALENDAR\r\n",
+  )
+  const todo = child(root, "VTODO")
+  writeText(todo, "DESCRIPTION", "New notes")
+  const description = getProperty(todo, "DESCRIPTION")!
+  assertEquals(getParameter(description, "ALTREP"), undefined)
+  assertEquals(getParameter(description, "LANGUAGE")!.values, ["en"])
+  assertEquals(getParameter(description, "X-NOTE")!.values, ["1"])
+  assertEquals(readText(description), "New notes")
+})
+
+Deno.test("writeText keeps ALTREP when the text value is unchanged", () => {
+  const root = parse(
+    "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:1\r\n" +
+      'DESCRIPTION;altrep="https://example.com/old.html";LANGUAGE=en:Old\\, notes\r\n' +
+      "END:VTODO\r\nEND:VCALENDAR\r\n",
+  )
+  const todo = child(root, "VTODO")
+  writeText(todo, "DESCRIPTION", "Old, notes")
+  const description = getProperty(todo, "DESCRIPTION")!
+  assertEquals(getParameter(description, "ALTREP")!.values, ["https://example.com/old.html"])
+  assertEquals(getParameter(description, "LANGUAGE")!.values, ["en"])
+})
+
+Deno.test("writeText drops lowercase altrep when text changes", () => {
+  const root = parse(
+    "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:1\r\n" +
+      'DESCRIPTION;altrep="https://example.com/old.html";LANGUAGE=en:Old notes\r\n' +
+      "END:VTODO\r\nEND:VCALENDAR\r\n",
+  )
+  const todo = child(root, "VTODO")
+  writeText(todo, "DESCRIPTION", "Updated notes")
+  const description = getProperty(todo, "DESCRIPTION")!
+  assertEquals(getParameter(description, "ALTREP"), undefined)
+  assertEquals(getParameter(description, "LANGUAGE")!.values, ["en"])
+})
+
 Deno.test("parseIcal refuses input over maxBytes and nesting over maxDepth", async () => {
   const text = await fixture("stalwart-tasksorg-date-due.ics")
   assertEquals(parseIcal(text, { maxBytes: 429 }).error?.code, IcalErrorCode.TooLarge)

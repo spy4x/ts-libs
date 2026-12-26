@@ -1383,3 +1383,210 @@ Deno.test("describeAlarmTrigger takes the trigger of a read alarm, which may be 
     undefined,
   ])
 })
+
+Deno.test("patchEvent shifts EXDATE and RECURRENCE-ID when DTSTART moves", async () => {
+  const text = await fixture("radicale-event-overrides.ics")
+  const root = parse(text)
+  const result = patchEvent(root, {
+    start: {
+      kind: IcalDateKind.Zoned,
+      date: "2026-10-05",
+      time: "11:00:00",
+      tzid: "Europe/Berlin",
+    },
+    end: { kind: IcalDateKind.Zoned, date: "2026-10-05", time: "11:30:00", tzid: "Europe/Berlin" },
+  }, { now: NOW })
+  assert(result.success, result.error?.message)
+  const out = serializeIcal(root)
+  assert(out.includes("EXDATE;TZID=Europe/Berlin:20261019T110000\r\n"), out)
+  assert(out.includes("RECURRENCE-ID;TZID=Europe/Berlin:20261012T110000\r\n"), out)
+  const override = out.slice(out.indexOf("RECURRENCE-ID"))
+  assert(override.includes("DTSTART;TZID=Europe/Berlin:20261012T140000\r\n"), override)
+  assert(override.includes("DTEND;TZID=Europe/Berlin:20261012T143000\r\n"), override)
+  assert(override.includes("SEQUENCE:3\r\nSUMMARY:Weekly sync (moved)\r\n"), override)
+})
+
+Deno.test("patchEvent shifts EXDATE lists, multiple lines and keeps RANGE", () => {
+  const text = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Test//EN",
+    "BEGIN:VEVENT",
+    "UID:ev-1",
+    "DTSTART:20261005T100000Z",
+    "DTEND:20261005T110000Z",
+    "EXDATE:20261012T100000Z,20261019T100000Z",
+    "EXDATE:20261026T100000Z",
+    "RRULE:FREQ=WEEKLY",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:ev-1",
+    "RECURRENCE-ID;RANGE=THISANDFUTURE:20261102T100000Z",
+    "DTSTART:20261102T150000Z",
+    "SUMMARY:Override",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:ev-other",
+    "RECURRENCE-ID:20261102T100000Z",
+    "DTSTART:20261102T150000Z",
+    "SUMMARY:Other",
+    "END:VEVENT",
+    "END:VCALENDAR",
+    "",
+  ].join("\r\n")
+  const root = parse(text)
+  const result = patchEvent(root, {
+    start: utc("2026-10-05", "11:00:00"),
+    end: utc("2026-10-05", "12:00:00"),
+  }, { now: NOW })
+  assert(result.success, result.error?.message)
+  const out = serializeIcal(root)
+  assert(out.includes("EXDATE:20261012T110000Z,20261019T110000Z\r\n"), out)
+  assert(out.includes("EXDATE:20261026T110000Z\r\n"), out)
+  assert(out.includes("RECURRENCE-ID;RANGE=THISANDFUTURE:20261102T110000Z\r\n"), out)
+  assert(out.includes("UID:ev-other\r\nRECURRENCE-ID:20261102T100000Z\r\n"), out)
+})
+
+Deno.test("patchEvent moving a date-only DTSTART shifts date-only EXDATE and RECURRENCE-ID", () => {
+  const text = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Test//EN",
+    "BEGIN:VEVENT",
+    "UID:allday-1",
+    "DTSTART;VALUE=DATE:20261005",
+    "EXDATE;VALUE=DATE:20261012,20261019",
+    "RRULE:FREQ=WEEKLY",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:allday-1",
+    "RECURRENCE-ID;VALUE=DATE:20261026",
+    "DTSTART;VALUE=DATE:20261027",
+    "END:VEVENT",
+    "END:VCALENDAR",
+    "",
+  ].join("\r\n")
+  const root = parse(text)
+  const result = patchEvent(root, { start: { kind: IcalDateKind.Date, date: "2026-10-07" } }, {
+    now: NOW,
+  })
+  assert(result.success, result.error?.message)
+  const out = serializeIcal(root)
+  assert(out.includes("EXDATE;VALUE=DATE:20261014,20261021\r\n"), out)
+  assert(out.includes("RECURRENCE-ID;VALUE=DATE:20261028\r\n"), out)
+})
+
+Deno.test("patchEvent with unchanged DTSTART leaves exceptions untouched", async () => {
+  const text = await fixture("radicale-event-overrides.ics")
+  const root = parse(text)
+  const result = patchEvent(root, {
+    start: {
+      kind: IcalDateKind.Zoned,
+      date: "2026-10-05",
+      time: "10:00:00",
+      tzid: "Europe/Berlin",
+    },
+  }, { now: NOW })
+  assert(result.success, result.error?.message)
+  const out = serializeIcal(root)
+  assert(out.includes("EXDATE;TZID=Europe/Berlin:20261019T100000\r\n"), out)
+  assert(out.includes("RECURRENCE-ID;TZID=Europe/Berlin:20261012T100000\r\n"), out)
+})
+
+Deno.test("patchEvent refuses clearing DTSTART or changing kind/TZID with exceptions", async () => {
+  const text = await fixture("radicale-event-overrides.ics")
+  const clear = patchEvent(parse(text), { start: null }, { now: NOW })
+  assertEquals(clear.error?.code, IcalErrorCode.InvalidValue)
+
+  const toUtc = patchEvent(parse(text), {
+    start: utc("2026-10-05", "11:00:00"),
+  }, { now: NOW })
+  assertEquals(toUtc.error?.code, IcalErrorCode.InvalidValue)
+
+  const root = parse(text)
+  const diffTz = patchEvent(root, {
+    start: { kind: IcalDateKind.Zoned, date: "2026-10-05", time: "11:00:00", tzid: "UTC" },
+  }, { now: NOW })
+  assertEquals(diffTz.error?.code, IcalErrorCode.InvalidValue)
+  assertEquals(serializeIcal(root), text)
+})
+
+Deno.test("patchEvent refuses malformed or mismatched EXDATE and out-of-range shifts", () => {
+  const badExdate = [
+    "BEGIN:VCALENDAR",
+    "BEGIN:VEVENT",
+    "UID:1",
+    "DTSTART:20261005T100000Z",
+    "EXDATE;VALUE=DATE:20261012",
+    "END:VEVENT",
+    "END:VCALENDAR",
+    "",
+  ].join("\r\n")
+  const root1 = parse(badExdate)
+  assertEquals(
+    patchEvent(root1, { start: utc("2026-10-05", "11:00:00") }, { now: NOW }).error?.code,
+    IcalErrorCode.InvalidValue,
+  )
+  assertEquals(serializeIcal(root1), badExdate)
+
+  const overflow = [
+    "BEGIN:VCALENDAR",
+    "BEGIN:VEVENT",
+    "UID:1",
+    "DTSTART;VALUE=DATE:99991230",
+    "EXDATE;VALUE=DATE:99991231",
+    "END:VEVENT",
+    "END:VCALENDAR",
+    "",
+  ].join("\r\n")
+  const root2 = parse(overflow)
+  assertEquals(
+    patchEvent(root2, { start: { kind: IcalDateKind.Date, date: "9999-12-31" } }, { now: NOW })
+      .error?.code,
+    IcalErrorCode.InvalidValue,
+  )
+  assertEquals(serializeIcal(root2), overflow)
+})
+
+Deno.test("patchEvent shifts a UTC EXDATE via master TZID across DST", async () => {
+  const text = (await fixture("radicale-event-overrides.ics"))
+    .replace(
+      "EXDATE;TZID=Europe/Berlin:20261019T100000",
+      "EXDATE:20261019T080000Z",
+    )
+  const root = parse(text)
+  // Move master from 2026-10-05 10:00 CEST to 2026-10-26 10:00 CET (+21 days wall clock).
+  // 2026-10-19T08:00:00Z is 10:00 CEST -> +21 days wall clock is 2026-11-09 10:00 CET = 09:00Z.
+  const result = patchEvent(root, {
+    start: {
+      kind: IcalDateKind.Zoned,
+      date: "2026-10-26",
+      time: "10:00:00",
+      tzid: "Europe/Berlin",
+    },
+    end: { kind: IcalDateKind.Zoned, date: "2026-10-26", time: "10:30:00", tzid: "Europe/Berlin" },
+  }, { now: NOW })
+  assert(result.success, result.error?.message)
+  assert(serializeIcal(root).includes("EXDATE:20261109T090000Z\r\n"), serializeIcal(root))
+})
+
+Deno.test("patchTodo editing description drops ALTREP and keeps LANGUAGE", () => {
+  const text = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Test//EN",
+    "BEGIN:VTODO",
+    "UID:1",
+    'DESCRIPTION;ALTREP="https://example.com/old.html";LANGUAGE=en:Old notes',
+    "END:VTODO",
+    "END:VCALENDAR",
+    "",
+  ].join("\r\n")
+  const root = parse(text)
+  const result = patchTodo(root, { description: "New notes" }, { now: NOW })
+  assert(result.success, result.error?.message)
+  const out = serializeIcal(root)
+  assert(!out.includes("ALTREP"), out)
+  assert(out.includes("LANGUAGE=en"), out)
+  assert(out.includes("New notes"), out)
+})
