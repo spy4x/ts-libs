@@ -508,7 +508,9 @@ describe("MemoryRateLimiter", () => {
     })
     for (let i = 0; i < 10; i++) limiter.check(`key-${i}`)
     advance(100)
-    for (let i = 0; i < 502; i++) limiter.check(`key-${i % 10}`)
+    for (let i = 0; i < 501; i++) limiter.check(`key-${i % 10}`)
+    assertEquals(sweeps, 0)
+    limiter.check("key-1")
     assertEquals(sweeps, 1)
   })
 
@@ -538,6 +540,7 @@ describe("MemoryRateLimiter", () => {
       if (i % 100 === 0) advance(1)
     }
     const perCheck = visited / checkCount
+    assertEquals(visited, keyCount)
     assertEquals(perCheck <= 2, true, `expected <= 2 entries/check, got ${perCheck}`)
   })
 

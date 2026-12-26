@@ -1,11 +1,12 @@
 /**
  * Throttled atomic JSON saver.
  *
- * A long-running job marks state dirty on every item; the saver coalesces those marks and writes
- * the whole document at most once per `flushIntervalMs` window (including after a failed write
- * attempt), so a 10k-item run performs tens of writes instead of thousands. Every write is atomic
- * (temp + rename) and every flush reports whether it actually wrote, which is what makes the
- * throttling assertable against a fake clock.
+ * A long-running job marks state dirty on every item; the saver coalesces those marks so
+ * `markDirty()` writes the whole document at most once per `flushIntervalMs` window (including
+ * after a failed attempt), while explicit `flush()` writes immediately and a mark arriving during a
+ * succeeding write runs one follow-up. So a 10k-item run performs tens of writes instead of
+ * thousands. Every write is atomic (temp + rename) and every flush reports whether it actually
+ * wrote, which is what makes the throttling assertable against a fake clock.
  *
  * Clock and timers are injected because a real `setTimeout` would make the tests depend on wall
  * time.
@@ -58,11 +59,16 @@ export interface ThrottledJsonSaverOptions {
   clock?: Clock
   /** Schedules the delayed write. Defaults to the host's timers. */
   timers?: UniversalTimerPort
-  /** Minimum milliseconds between write attempts. Defaults to 2000. */
+  /**
+   * Minimum milliseconds between write attempts triggered by `markDirty()` (including after a
+   * failed attempt). Explicit `flush()` writes immediately, and a mark arriving during a succeeding
+   * write runs one follow-up. Defaults to 2000.
+   */
   flushIntervalMs?: number
   /**
-   * @deprecated Kept for 1.x compatibility; writes are now gated solely by `flushIntervalMs`.
-   * Removed in 2.0.
+   * @deprecated Kept for 1.x compatibility; `markDirty()` writes are now gated solely by
+   * `flushIntervalMs` (explicit `flush()` writes immediately, and a mark arriving during a
+   * succeeding write runs one follow-up). Removed in 2.0.
    */
   flushBatchSize?: number
   /** Indentation for `JSON.stringify`. */
@@ -180,6 +186,8 @@ export class ThrottledJsonSaver {
     // this call reports on its own work.
     while (this.#inFlight && this.#saved < target) await this.#inFlight
     if (this.#saved >= target) return false
+    // A failing in-flight write may have armed a retry timer while this call waited.
+    this.#cancelTimer()
     const write = this.#write()
     this.#track(write)
     return await write
@@ -265,13 +273,13 @@ export class ThrottledJsonSaver {
     }
     // Capture the mark count with the snapshot: a mark landing while the write is in flight is
     // newer than this snapshot, so it keeps the saver dirty after the write lands.
-    const snapshot = this.#serialize()
     const covers = this.#marked
     try {
+      const snapshot = this.#serialize()
       await atomicWriteJson(this.#fs, this.#path, snapshot, options, this.#space)
     } finally {
-      // Record both successful and failed attempts so a failing disk is retried at most once per
-      // window instead of on every subsequent mark.
+      // Record both successful and failed attempts so a failing disk or serializer is retried at
+      // most once per window instead of on every subsequent mark.
       this.#lastAttemptAt = this.#clock.now()
     }
     this.#saved = covers

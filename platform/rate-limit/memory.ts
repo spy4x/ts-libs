@@ -416,7 +416,7 @@ export class MemoryRateLimiter {
   }
 
   /**
-   * Sweep at most once per `windowMs`, and force one after
+   * Sweep once `windowMs` has elapsed, and force one after
    * `Math.max(SWEEP_EVERY_CHECKS, buckets.size)` checks, so the amortised cost stays constant as
    * the map grows while a client sending one request per key still cannot outrun the sweep.
    */
