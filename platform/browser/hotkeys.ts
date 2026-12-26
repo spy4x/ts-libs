@@ -194,14 +194,16 @@ export function parseHotkey(combo: string): Hotkey {
  * platforms there is no AltGr: Control and Option held together are always a chord there.
  *
  * A letter or a digit also matches by its physical key (`event.code`), but only when the key press
- * typed no Latin letter or digit: `"mod+k"` still fires with a Cyrillic layout, and `"alt+k"` on a
- * Mac, where Option turns `k` into `˚`. A key that types another Latin letter is that letter, so on
- * AZERTY the key that types `a` fires `"a"` and never `"q"`, and on Dvorak the key that types `t`
- * fires `"t"` and never `"k"`. A modifier that turns the key into something other than a Latin
- * letter or digit, as Option on a Mac usually does, makes the combination follow the key's QWERTY
- * position instead: on a French Mac keyboard, `"alt+a"` fires on the key printed Q. A press made
- * with AltGr never matches by its physical key, because AltGr picks another character on purpose:
- * on a German keyboard, AltGr+Q types `@` and does not fire `"q"`.
+ * typed no Latin letter or digit. A bare or Shift-only letter shortcut matches by its physical key
+ * only when the press typed one letter of a non-Latin script, such as Cyrillic, Greek or Hebrew:
+ * punctuation on AZERTY (`,` on `KeyM`) or Dvorak, a Latin accented letter (`ä`), or a dead key
+ * never fires a letter shortcut. A letter shortcut with Control, Command (`meta`), `mod` or Alt
+ * (Option) keeps physical-key matching, so Option+K on a Mac and Ctrl+Q/W on Greek or Hebrew still
+ * fire, and digits keep physical-key matching for AZERTY's top row. A key that types another Latin
+ * letter is that letter, so on AZERTY the key that types `a` fires `"a"` and never `"q"`, and on
+ * Dvorak the key that types `t` fires `"t"` and never `"k"`. A press made with AltGr never matches
+ * by its physical key, because AltGr picks another character on purpose: on a German keyboard,
+ * AltGr+Q types `@` and does not fire `"q"`.
  *
  * The symbols `[`, `]`, `,`, `.`, `/`, `;`, `'`, `` ` ``, `-` and `=` match by their physical key
  * too, but only when the press typed one letter of a non-Latin script, such as Cyrillic, Greek or
@@ -234,7 +236,10 @@ export function matchesHotkey(hotkey: Hotkey, event: HotkeyEvent, apple: boolean
   if (!apple && isAltGraphHeld(event)) return false
   const code = physicalCode(hotkey.key)
   if (code === undefined || event.code !== code) return false
-  return !symbol || (/^\p{L}$/u.test(typed) && !/\p{Script=Latin}/u.test(typed))
+  const isNonLatinLetter = /^\p{L}$/u.test(typed) && !/\p{Script=Latin}/u.test(typed)
+  if (symbol) return isNonLatinLetter
+  if (/^[a-z]$/.test(hotkey.key)) return ctrl || meta || hotkey.alt || isNonLatinLetter
+  return true
 }
 
 /** `event.code` of each symbol key that matches by its physical key. */
@@ -406,7 +411,9 @@ interface Progress<Id> {
  * - **A key that is also the start of a sequence.** The shorter binding wins. If `g` and `g t` are
  *   both in the table, `g` fires at once and `g t` can never fire, because the matcher cannot know
  *   whether a second key will follow without delaying `g`. Give the sequence its own first key.
- *   When two bindings have the same keys, the earlier one in the table wins.
+ *   When two bindings have the same keys, the earlier one in the table wins. A binding matched by
+ *   the typed character takes priority over one matched only by its physical key, regardless of
+ *   table order, so `mod+,` wins over `mod+m` on AZERTY.
  * - **Ignored presses.** A press while typing ({@link isTypingTarget}), while composing, or when
  *   `ignore` returns `true` never matches, and it drops a waiting key. A lone modifier press
  *   (`Shift`, `Control`, `Alt`, `Meta`, `CapsLock` and the like) is skipped without dropping it,
@@ -429,10 +436,12 @@ export function createHotkeyMatcher<Id, Event extends HotkeySequenceEvent = Hotk
   })
   let waiting: { progress: Progress<Id>[]; at: number } | null = null
 
-  const step = (candidates: readonly Progress<Id>[], event: Event): Progress<Id>[] =>
-    candidates
-      .filter((p) => matchesHotkey(p.combos[p.matched], event, apple))
-      .map((p) => ({ ...p, matched: p.matched + 1 }))
+  const step = (candidates: readonly Progress<Id>[], event: Event): Progress<Id>[] => {
+    const matched = candidates.filter((p) => matchesHotkey(p.combos[p.matched], event, apple))
+    const typed = typeof event.key === "string" ? event.key.toLowerCase() : ""
+    const direct = matched.filter((p) => p.combos[p.matched].key === typed)
+    return (direct.length > 0 ? direct : matched).map((p) => ({ ...p, matched: p.matched + 1 }))
+  }
 
   return (event) => {
     if (

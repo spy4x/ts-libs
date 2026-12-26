@@ -214,6 +214,39 @@ describe("matchesHotkey", () => {
     expect(fires("alt+k", option, true)).toBe(true)
   })
 
+  it("never fires a bare or Shift-only letter for punctuation on AZERTY or Dvorak", () => {
+    // AZERTY: the key where QWERTY has M types "," and Shift+M types "?".
+    expect(fires("m", press(",", { code: "KeyM" }))).toBe(false)
+    expect(fires("shift+m", press("?", { shiftKey: true, code: "KeyM" }))).toBe(false)
+    // Dvorak: QWERTY Q, W, E, Z type "'", ",", ".", ";".
+    expect(fires("q", press("'", { code: "KeyQ" }))).toBe(false)
+    expect(fires("w", press(",", { code: "KeyW" }))).toBe(false)
+    expect(fires("e", press(".", { code: "KeyE" }))).toBe(false)
+    expect(fires("z", press(";", { code: "KeyZ" }))).toBe(false)
+  })
+
+  it("never fires a bare letter for a dead key or a Latin accented letter", () => {
+    expect(fires("m", press("Dead", { code: "KeyM" }))).toBe(false)
+    expect(fires("a", press("ä", { code: "KeyA" }))).toBe(false)
+  })
+
+  it("fires a bare or Shift-only letter for a non-Latin letter by physical key", () => {
+    expect(fires("k", press("л", { code: "KeyK" }))).toBe(true)
+    expect(fires("shift+k", press("Л", { shiftKey: true, code: "KeyK" }))).toBe(true)
+  })
+
+  it("keeps physical-key matching for letter shortcuts with Control or Command", () => {
+    expect(fires("mod+m", press(",", { ctrlKey: true, code: "KeyM" }))).toBe(true)
+    expect(fires("mod+m", press(",", { metaKey: true, code: "KeyM" }), true)).toBe(true)
+    // Greek/Hebrew: the key where QWERTY has Q types ";".
+    expect(fires("mod+q", press(";", { ctrlKey: true, code: "KeyQ" }))).toBe(true)
+  })
+
+  it("keeps physical-key matching for bare digits on AZERTY top row", () => {
+    expect(fires("1", press("&", { code: "Digit1" }))).toBe(true)
+    expect(fires("2", press("é", { code: "Digit2" }))).toBe(true)
+  })
+
   it("matches nothing for an event with no key", () => {
     const keyless = { ...press("k"), key: undefined } as unknown as HotkeyEvent
     expect(fires("k", keyless)).toBe(false)
@@ -427,6 +460,40 @@ describe("createHotkeyMatcher", () => {
     const match = createHotkeyMatcher([{ id: `k`, keys: [`mod+k`] }], { apple: true })
     expect(match(at(`k`, 0, { ctrlKey: true }))).toBeUndefined()
     expect(match(at(`k`, 1, { metaKey: true }))).toBe(`k`)
+  })
+
+  it("prefers a typed-character match over a physical-key match regardless of table order", () => {
+    const azertyComma = { ctrlKey: true, code: `KeyM` }
+    const mFirst = createHotkeyMatcher([
+      { id: `m`, keys: [`mod+m`] },
+      { id: `comma`, keys: [`mod+,`] },
+    ])
+    expect(mFirst(at(`,`, 0, azertyComma))).toBe(`comma`)
+
+    const commaFirst = createHotkeyMatcher([
+      { id: `comma`, keys: [`mod+,`] },
+      { id: `m`, keys: [`mod+m`] },
+    ])
+    expect(commaFirst(at(`,`, 0, azertyComma))).toBe(`comma`)
+
+    const apple = createHotkeyMatcher(
+      [
+        { id: `m`, keys: [`mod+m`] },
+        { id: `comma`, keys: [`mod+,`] },
+      ],
+      { apple: true },
+    )
+    expect(apple(at(`,`, 0, { metaKey: true, code: `KeyM` }))).toBe(`comma`)
+
+    const onlyM = createHotkeyMatcher([{ id: `m`, keys: [`mod+m`] }])
+    expect(onlyM(at(`,`, 0, azertyComma))).toBe(`m`)
+
+    const withSeq = createHotkeyMatcher([
+      { id: `single-m`, keys: [`mod+m`] },
+      { id: `seq-comma`, keys: [`mod+,`, `x`] },
+    ])
+    expect(withSeq(at(`,`, 0, azertyComma))).toBeUndefined()
+    expect(withSeq(at(`x`, 10))).toBe(`seq-comma`)
   })
 
   it("throws for a binding with no keys", () => {
