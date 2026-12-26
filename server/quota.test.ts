@@ -1689,7 +1689,7 @@ Deno.test("named quotas: createQuotaMeter rejects invalid policy.name", () => {
     123,
     null,
   ]
-  const expectedMessage = "QuotaPolicy.name must be a non-empty trimmed string when set"
+  const expectedMessage = "QuotaPolicy.name must be a non-empty trimmed single-line string when set"
   for (const name of invalidNames) {
     const thrown = assertThrows(
       () =>
