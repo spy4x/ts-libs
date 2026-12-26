@@ -393,11 +393,12 @@ export interface OutboxPorts<P, S extends { version: number }> {
   canSend(): boolean
   /**
    * Keeps the app's cache of server state in step with answers: `put` after a send returns the
-   * entity or after a conflict choice, `remove` after a delete.
+   * entity or after a conflict choice, `remove` after a delete or discarding a gone edit.
+   * The queued payload lets the cache scope removal when groups share an entity id.
    */
   cache?: {
     put(server: S): Promise<void>
-    remove(entityId: string): Promise<void>
+    remove(entityId: string, payload: P): Promise<void>
   }
   /** A fresh idempotency key. Defaults to `uuidV7`, a UUID version 7. */
   newKey?(): string
@@ -884,7 +885,7 @@ export function createOutbox<P, S extends { version: number }>(
       sendErrors.delete(sending.key)
       readErrors.delete(sending.key)
       if (sending.kind === "delete") {
-        await updateCache(sending, () => cache?.remove(sending.entityId))
+        await updateCache(sending, () => cache?.remove(sending.entityId, sending.payload))
       } else if (server) {
         await updateCache(sending, () => cache?.put(server))
       }
@@ -924,7 +925,7 @@ export function createOutbox<P, S extends { version: number }>(
   ): Promise<boolean> {
     if (!await unchanged(entry)) return true
     if (failure.kind === "not-found" && entry.kind === "delete") {
-      await updateCache(entry, () => cache?.remove(entry.entityId))
+      await updateCache(entry, () => cache?.remove(entry.entityId, entry.payload))
       await drop(entry.seq!)
       if (wants) settle(entry.seq!, { kind: "sent" })
       sentVersions.delete(entry.entityId)
@@ -1102,7 +1103,7 @@ export function createOutbox<P, S extends { version: number }>(
   async function takeTheirs(entry: Entry): Promise<void> {
     const server = entry.conflict?.server
     if (server) await cache?.put(server)
-    else if (entry.conflict?.reason === "gone") await cache?.remove(entry.entityId)
+    else if (entry.conflict?.reason === "gone") await cache?.remove(entry.entityId, entry.payload)
     await drop(entry.seq!)
     const created = entry.kind === "create" || (entry.kind === "update" && entry.ownCreate)
     if (created && !server) {
