@@ -40,8 +40,8 @@ export interface PresignRequest {
   method: "GET" | "PUT" | "POST" | "HEAD" | "DELETE"
   /**
    * Full endpoint origin, e.g. `https://s3.eu-central-1.amazonaws.com`, or
-   * `https://bucket.s3.eu-central-1.amazonaws.com` for virtual-hosted
-   * addressing. Its host is the single signed header.
+   * `https://bucket.s3.eu-central-1.amazonaws.com` for virtual-hosted addressing. Its host is the
+   * single signed header. Must have no path, query or fragment (`invalid_config`).
    */
   endpoint: string
   /**
@@ -111,9 +111,15 @@ export async function deriveSigningKey(
   return await hmacSha256(serviceKey, "aws4_request")
 }
 
+/** Replace everything up to the last `@` so embedded credentials never enter error messages. */
+function scrubEndpointUserinfo(endpoint: string): string {
+  return endpoint.replace(/^.*@/s, "<REDACTED>@")
+}
+
 /**
- * Parse and validate an S3 endpoint origin. Refuses unparseable URLs, non-HTTP(S) schemes, and any
- * path, query or fragment so callers never silently drop a prefix when signing or addressing.
+ * Parse and validate an S3 endpoint origin. Refuses unparseable URLs, embedded credentials
+ * (userinfo), non-HTTP(S) schemes, and any path, query or fragment so callers never silently drop
+ * a prefix or credentials when signing or addressing.
  */
 export function assertS3Endpoint(endpoint: string): URL {
   let url: URL
@@ -121,17 +127,26 @@ export function assertS3Endpoint(endpoint: string): URL {
     url = new URL(endpoint)
   } catch (error) {
     if (error instanceof TypeError) {
-      throw new StorageError("invalid_config", `Invalid endpoint URL: ${endpoint}`)
+      throw new StorageError(
+        "invalid_config",
+        `Invalid endpoint URL: ${scrubEndpointUserinfo(endpoint)}`,
+      )
     }
     throw error
   }
+  if (url.username !== "" || url.password !== "") {
+    throw new StorageError("invalid_config", "S3 endpoint must not include credentials")
+  }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new StorageError("invalid_config", `Endpoint must be http or https: ${endpoint}`)
+    throw new StorageError(
+      "invalid_config",
+      `Endpoint must be http or https: ${scrubEndpointUserinfo(endpoint)}`,
+    )
   }
   if (url.pathname !== "/" || url.search !== "" || url.hash !== "") {
     throw new StorageError(
       "invalid_config",
-      `S3 endpoint must not include a path, query or fragment: ${endpoint}`,
+      `S3 endpoint must not include a path, query or fragment: ${scrubEndpointUserinfo(endpoint)}`,
     )
   }
   return url
