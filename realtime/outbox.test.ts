@@ -855,6 +855,24 @@ describe("outbox after internal errors reading a conflict", () => {
     expect(sent.at(-1)).toBe("b")
   })
 
+  it("gives an edit replaced between flushes three failed reads of its own", async () => {
+    const { outbox, store } = await queued()
+    await outbox.flush()
+    const [entry] = await store.readOutbox()
+    const replacement = { entityId: "a", key: "new", payload: text("new") }
+    await store.putEntry({ ...entry, ...replacement })
+    for (let i = 0; i < 2; i++) {
+      await outbox.flush()
+      expect(outbox.entries()[0]).toMatchObject({ ...replacement, status: "pending" })
+    }
+    await outbox.flush()
+    expect(outbox.entries()[0]).toMatchObject({
+      ...replacement,
+      status: "conflict",
+      conflict: { reason: "rejected", message: "read failed" },
+    })
+  })
+
   it("preserves an edit replaced during a read and starts its count at zero", async () => {
     const { outbox, state, store } = await queued()
     await outbox.flush()
