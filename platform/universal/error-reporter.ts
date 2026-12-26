@@ -186,7 +186,8 @@ export function scrubUrl(url: string, redactPathAfter: string[] = []): string {
  * last `:`, which may start the value of a secret name (`postgres://host,password: …`). The scheme
  * may follow a `_` or a digit, as in `_postgres://…`.
  */
-const ADDRESS = /([a-z][a-z\d+.-]{0,30}:\/\/)[^\s"'<>)]*[^\s"'<>):]/gi
+const ADDRESS_SCHEME = String.raw`[a-z][a-z\d+.-]{0,30}://`
+const ADDRESS = new RegExp(String.raw`(${ADDRESS_SCHEME})[^\s"'<>)]*[^\s"'<>):]`, "gi")
 /**
  * Text up to its last character that may end an address or its host: the start of a path, query or
  * fragment, a separator between fields, a quote or a bracket.
@@ -305,6 +306,15 @@ const PREFIXED_TOKEN = new RegExp(
 
 /** A value in a command: quoted, past escaped quotes, or else up to the next space. */
 const COMMAND_VALUE = String.raw`("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`
+// A suffix may join quoted and escaped pieces in one shell word. Consume prior masks whole
+// while stopping at unquoted separators and redirections.
+const SUFFIX_PART = String
+  .raw`(?:${MASK}|"(?:[^"\\]|\\[\s\S])*"?|'[^']*'?|\\[\s\S]|[^\s"'\\#;&|<>()])`
+const QUOTED_URL_SUFFIX = new RegExp(
+  String
+    .raw`((["'])${ADDRESS_SCHEME}[^\s"']+\2)(?:\?(${SUFFIX_PART}*))?(?:#((?:${SUFFIX_PART}|#)*))?`,
+  "gi",
+)
 /** Where a command word starts: the text's start, a space, a quote or a shell separator. */
 const WORD_START = String.raw`(^|[\s;&|("'])`
 /** Words that make a name secret in a command, wider than `SECRET_NAME`: `KEY`, `PASS`, `AUTH`. */
@@ -376,7 +386,7 @@ const AWS_CONFIGURE_SECRET = new RegExp(
  * A shell command with secrets masked. Unlike {@link scrubText}, this preserves wildcard
  * character classes ending in a literal opening bracket and noncapturing word alternatives
  * between word boundaries. A quoted bare origin keeps its spelling if URL parsing only added
- * a slash.
+ * a slash. A query or fragment attached outside the closing quote is masked too.
  *
  * It also masks `NAME=value` whose name holds a secret word, flags that name a secret
  * (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of
@@ -392,6 +402,11 @@ const AWS_CONFIGURE_SECRET = new RegExp(
  */
 export function scrubCommand(command: string): string {
   return scrub(command, [], true)
+    .replace(
+      QUOTED_URL_SUFFIX,
+      (found, url, _quote, query, hash) =>
+        query || hash ? `${url}${query ? `?${MASK}` : ""}${hash ? `#${MASK}` : ""}` : found,
+    )
     .replace(
       SECRET_ASSIGNMENT,
       (found: string, start: string, name: string, value: string) =>

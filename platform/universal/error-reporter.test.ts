@@ -1234,6 +1234,54 @@ describe("secrets known by their shape", () => {
 })
 
 describe("scrubCommand", () => {
+  for (const quote of ["'", '"']) {
+    const origin = `${quote}https://example.com${quote}`
+    for (
+      const [suffix, masked] of [
+        ["?code=sample", "?<REDACTED>"],
+        ["#sample", "#<REDACTED>"],
+        ["?code=sample#part", "?<REDACTED>#<REDACTED>"],
+        ['?code="two words"\\&code=again#part', "?<REDACTED>#<REDACTED>"],
+        ["?token=sample", "?<REDACTED>"],
+        ["?code=<REDACTED>", "?<REDACTED>"],
+        ["?#part", "#<REDACTED>"],
+        ["?", "?"],
+        ["#", "#"],
+      ]
+    ) {
+      it(`masks ${origin}${suffix} and keeps the next argument (#1707)`, () => {
+        expect(scrubCommand(`curl ${origin}${suffix} -I`)).toBe(`curl ${origin}${masked} -I`)
+      })
+    }
+
+    it(`keeps separate suffixes and non-URLs beside ${origin} (#1707)`, () => {
+      const command = `echo ${origin} ?code=sample #part ${quote}file${quote}?code=sample`
+      expect(scrubCommand(command)).toBe(command)
+      expect(scrubText(`${origin}?code=sample`)).toBe(
+        `${quote}https://example.com/${quote}?code=sample`,
+      )
+    })
+  }
+
+  it("masks a quoted suffix cut before its closing quote (#1707)", () => {
+    expect(scrubCommand('"https://example.com"?code=\'unfinished -I')).toBe(
+      '"https://example.com"?<REDACTED>',
+    )
+  })
+
+  it("masks a fragment after a quoted URL with a masked query (#1707)", () => {
+    expect(scrubCommand('"https://example.com/a?code=one"#two')).toBe(
+      '"https://example.com/a?<REDACTED>"#<REDACTED>',
+    )
+  })
+
+  it("masks suffixes on quoted paths on both sides of a shell separator (#1707)", () => {
+    expect(scrubCommand('curl "https://example.com/a"?code=one;curl "https://example.com"#two'))
+      .toBe(
+        'curl "https://example.com/a"?<REDACTED>;curl "https://example.com"#<REDACTED>',
+      )
+  })
+
   for (
     const [name, command] of [
       ["a glob character class", "85:const GLOB = /[*?[]/"],
