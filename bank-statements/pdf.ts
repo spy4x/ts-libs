@@ -15,7 +15,8 @@
  * const check = verifyStatement(parsePdfStatement(lines.value, profile))
  * ```
  *
- * The file comes from a stranger. `maxBytes` (10 MiB) is checked before pdf.js sees it,
+ * Before pdf.js opens a file the reader checks `maxBytes` (10 MiB) and counts up to 4 MiB of
+ * inflated data across non-image streams with a direct Flate filter. It checks
  * `maxPages` (50) before any page's text is read, `maxCharacters` (1,000,000) as each page's text
  * streams in, and `maxLines` (100,000) caps the lines. `timeoutMs` (10 seconds) caps the whole
  * read, so a small file whose page inflates into hundreds of megabytes of drawing commands is

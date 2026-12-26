@@ -125,6 +125,62 @@ export const DEFAULT_MAX_CHARACTERS = 1_000_000
  */
 export const DEFAULT_TIMEOUT_MS = 10_000
 
+// pdf.js can build the whole page before yielding any text for maxCharacters to count.
+const MAX_INFLATED_BYTES = 4 * 1024 * 1024
+
+/**
+ * Count direct Flate streams before opening the file. This is a preflight, not a second PDF
+ * parser: indirect filters and other encodings still rely on the extraction limits. Latin-1
+ * keeps string offsets equal to byte offsets. Scan disjoint ranges even on broken input.
+ */
+async function oversizedStreams(
+  bytes: Uint8Array<ArrayBuffer>,
+  deadline: number,
+): Promise<boolean> {
+  const source = new TextDecoder("latin1").decode(bytes)
+  const header = />>\s*stream[ \t]*(?:\r\n?|\n)/g
+  let total = 0
+  let previous = 0
+  while (header.exec(source)) {
+    if (performance.now() >= deadline) break
+    const start = header.lastIndex
+    const marker = source.indexOf("endstream", start)
+    if (marker < 0) break
+    const objects = source.slice(previous, start)
+    const dictionary = objects.slice(objects.lastIndexOf("endobj") + 1)
+    previous = header.lastIndex = marker + "endstream".length
+    if (!/\/Filter\s*(?:\[\s*)?\/(?:FlateDecode|Fl)\b/.test(dictionary)) continue
+    if (/\/Subtype\s*\/Image\b/.test(dictionary)) continue
+
+    // A checksum can itself end in CR or LF. Only trust Length beside the marker.
+    const declared = start + Number(/\/Length\s+(\d+)/.exec(dictionary)?.[1])
+    let end = marker
+    if (source[end - 1] === "\n") end--
+    if (source[end - 1] === "\r") end--
+    if (declared >= end && declared <= marker) end = declared
+
+    // One compressed KiB can expand to about a MiB before the runtime yields any output.
+    let offset = start
+    const input = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      pull(controller) {
+        if (offset >= end) return controller.close()
+        controller.enqueue(bytes.subarray(offset, Math.min(offset + 1024, end)))
+        offset += 1024
+      },
+    }, { highWaterMark: 0 })
+    try {
+      for await (const chunk of input.pipeThrough(new DecompressionStream("deflate"))) {
+        total += chunk.length
+        if (total > MAX_INFLATED_BYTES) return true
+        if (performance.now() >= deadline) return false
+      }
+    } catch {
+      // Let pdf.js diagnose encrypted or malformed data.
+    }
+  }
+  return false
+}
+
 /** What a `"no-text-layer"` refusal says. */
 export const NO_TEXT_LAYER_MESSAGE =
   "This PDF is a scanned image. Download a CSV or a text PDF from your bank."
@@ -225,10 +281,18 @@ export async function readPdfLines(
     }
   }
   let document: PdfDocument | typeof LATE
-  // pdf.js takes ownership of the buffer it is given, so it gets a copy.
   let opening: Promise<PdfDocument>
   try {
-    opening = open(bytes.slice(), PDFJS_OPTIONS)
+    // pdf.js takes ownership of this copy. Check the same bytes that it will read.
+    const data = bytes.slice()
+    const oversized = await inTime(oversizedStreams(data, deadline))
+    if (oversized === LATE || oversized) {
+      clearTimeout(timer)
+      return oversized === LATE
+        ? tooSlow(timeoutMs)
+        : refuse("too-large", `The PDF streams expand past ${MAX_INFLATED_BYTES} bytes.`)
+    }
+    opening = open(data, PDFJS_OPTIONS)
     document = await inTime(opening)
   } catch (error) {
     clearTimeout(timer)

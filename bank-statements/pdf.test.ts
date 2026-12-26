@@ -144,6 +144,43 @@ const handPage = (words: string[]): PdfPage => ({
 })
 
 describe("extractPdfLines", () => {
+  // https://github.com/spy4x/ts-libs/issues/892: pdf.js builds text before yielding a chunk.
+  it("refuses compressed text over 4 MiB before opening the PDF, even across streams", async () => {
+    const compressed = new Blob(["(a) Tj\n".repeat(400_000)]).stream()
+      .pipeThrough(new CompressionStream("deflate"))
+    const data = await new Response(compressed).arrayBuffer()
+    const stream = (dictionary: string) =>
+      new Blob([
+        `<< /Length ${data.byteLength} ${dictionary} >>\r\nstream\r\n`,
+        data,
+        "\nendstream\n",
+      ])
+    const first = stream("/Filter/FlateDecode")
+    const second = stream("/Filter [\n/FlateDecode ]")
+    const { open, seen } = fakeOpener(1)
+    const single = await readPdfLines(await inflatingPdf(5), {}, open)
+    expect(single).toMatchObject({ ok: false, error: { code: "too-large" } })
+    for (const parts of [[first, second], [second, second], [first, first]]) {
+      const read = await readPdfLines(new Uint8Array(await new Blob(parts).arrayBuffer()), {}, open)
+      expect(read).toMatchObject({ ok: false, error: { code: "too-large" } })
+    }
+    expect(seen.opened).toBe(0)
+    const image = stream("/Subtype/Image /Filter/FlateDecode")
+    await readPdfLines(new Uint8Array(await new Blob([first, image]).arrayBuffer()), {}, open)
+    expect(seen.opened).toBe(1)
+  })
+
+  it("leaves broken Flate streams to the PDF parser", async () => {
+    const data = new TextEncoder().encode("<< /Filter/FlateDecode >>\nstream\nbad\nendstream")
+    let opened = false
+    const read = await readPdfLines(data, {}, () => {
+      opened = true
+      throw new Error("bad PDF")
+    })
+    expect(opened).toBe(true)
+    expect(read).toEqual(refusedAsMalformed)
+  })
+
   it("groups the text fixture's words into numbered lines, left to right, with their x", async () => {
     const read = await pages("statement.pdf")
     expect(read.map(({ page, lines }) => [page, lines.map((line) => line.line)])).toEqual([
@@ -384,15 +421,11 @@ describe("extractPdfLines", () => {
     }
   })
 
-  // https://github.com/spy4x/ts-libs/issues/1311: a small file whose one page-content stream
-  // inflates to hundreds of MiB of drawing operators, with no text, passed every other cap and held
-  // the CPU for minutes.
-  it("refuses a PDF whose page inflates to 100 MiB of drawing, and stops its work", async () => {
-    const file = await inflatingPdf(100)
+  // https://github.com/spy4x/ts-libs/issues/1311: reuse one stream below the inflation cap so
+  // only the deadline can stop the work.
+  it("stops a PDF that repeats 2 MiB of drawing on 50 pages at the deadline", async () => {
+    const file = await inflatingPdf(2, 50)
     expect(file.length).toBeLessThan(1024 * 1024)
-    // pdf.js inflates and parses the stream without ever yielding to a timer, so only a stopped
-    // read ends the work: read to the end, this page costs over 10 seconds of CPU, and one left
-    // running spends about a second of CPU in the next second.
     // Process CPU time, every thread counted; a test-only measurement, so a runtime call is fine.
     // `Deno.cpuUsage` has no type yet, and `node:process` would bring Node's types into every
     // file the type check reads.
