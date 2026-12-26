@@ -1346,3 +1346,76 @@ Deno.test("helpers another service built stay on that service inside begin", asy
   assertEquals(otherFake.topLevel, [`INSERT INTO "notes" "name" = $1 RETURNING *`, "cache set:5"])
   assertEquals(fake.inner, [])
 })
+
+Deno.test(
+  "sibling savepoints on the same clone run sequentially and isolate failures",
+  async () => {
+    const fake = createFakeSql({
+      answers: [[{ id: 1, name: "a" }], [{ id: 2, name: "b" }]],
+    })
+    const service = new DbServiceBase({ sql: fake.sql })
+    const cache = createLoggingCache(fake.topLevel)
+    const events: string[] = []
+    let releaseA!: () => void
+    let aStartResolve: () => void = () => {}
+    const aStarted = new Promise<void>((resolve) => {
+      aStartResolve = resolve
+    })
+    const aGate = new Promise<void>((resolve) => {
+      releaseA = resolve
+    })
+
+    await service.begin(async (tx) => {
+      const first = tx.begin(async (spA) => {
+        events.push("a:start")
+        aStartResolve()
+        await aGate
+        await spA.buildMethods<Note, { name: string }, { name: string }>("notes", cache)
+          .createOne({ data: { name: "a" } })
+        events.push("a:fail")
+        throw new Error("savepoint A failed")
+      })
+      const second = tx.begin(async (spB) => {
+        events.push("b:start")
+        await spB.buildMethods<Note, { name: string }, { name: string }>("notes", cache)
+          .createOne({ data: { name: "b" } })
+        events.push("b:end")
+        return "b-ok"
+      })
+      await aStarted
+      // Give B a microtask turn to attempt to start while A is still open.
+      await Promise.resolve()
+      releaseA()
+
+      const [outcomeA, outcomeB] = await Promise.allSettled([first, second])
+      assertEquals(outcomeA.status, "rejected")
+      assertEquals(outcomeB, { status: "fulfilled", value: "b-ok" })
+    })
+
+    assertEquals(events, ["a:start", "a:fail", "b:start", "b:end"])
+    assertEquals(fake.topLevel, ["BEGIN", "COMMIT", "cache set:2"])
+  },
+)
+
+Deno.test("a nested savepoint inside a sibling savepoint does not deadlock", async () => {
+  const fake = createFakeSql()
+  const service = new TestService({ sql: fake.sql })
+
+  const result = await service.begin(async (tx) => {
+    return await tx.begin(async (sp1) => {
+      return await sp1.begin(async (sp1a) => {
+        await sp1a.select(1)
+        return "nested-ok"
+      })
+    })
+  })
+
+  assertStrictEquals(result, "nested-ok")
+  assertEquals(fake.inner, [
+    "SAVEPOINT",
+    "SAVEPOINT",
+    "SELECT $1",
+    "RELEASE SAVEPOINT",
+    "RELEASE SAVEPOINT",
+  ])
+})

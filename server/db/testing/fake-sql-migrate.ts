@@ -112,6 +112,7 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
         return withValues(Promise.resolve([{ locked: !refused }]))
       }
       if (query.includes("pg_advisory_")) return withValues(Promise.resolve([]))
+      if (query === "RESET ALL") return withValues(Promise.resolve([]))
       return withValues(Promise.resolve(answers.shift() ?? []))
     }
     return Object.assign(
