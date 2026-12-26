@@ -192,6 +192,73 @@ describe("processImage", () => {
     assertEquals(vips.thumbnails().length, 0)
   })
 
+  it("refuses a tall image whose variant exceeds 16383px without decoding it", async () => {
+    const vips = fakeVips(header(1080, 20_000))
+    const result = await processImage("/in", "/out", { spawn: vips.spawn })
+    assertEquals(result, { success: false, error: ImageRefusal.TooLarge })
+    assertEquals(vips.thumbnails().length, 0)
+  })
+
+  it("accepts a variant exactly 16383px tall and refuses 16384px without decoding it", async () => {
+    const fits = fakeVips(header(100, 16_383))
+    const fitsResult = await processImage("/in", "/out", { widths: [100], spawn: fits.spawn })
+    assertEquals(fitsResult.success, true)
+
+    const tall = fakeVips(header(100, 16_384))
+    const tallResult = await processImage("/in", "/out", { widths: [100], spawn: tall.spawn })
+    assertEquals(tallResult, { success: false, error: ImageRefusal.TooLarge })
+    assertEquals(tall.thumbnails().length, 0)
+  })
+
+  it("checks rounded variant height against WebP's 16383px limit", async () => {
+    const fits = fakeVips(header(1000, 163_834))
+    const fitsResult = await processImage("/in", "/out", {
+      widths: [100],
+      maxPixels: 200_000_000,
+      spawn: fits.spawn,
+    })
+    assertEquals(fitsResult.success, true)
+
+    const tall = fakeVips(header(1000, 163_835))
+    const tallResult = await processImage("/in", "/out", {
+      widths: [100],
+      maxPixels: 200_000_000,
+      spawn: tall.spawn,
+    })
+    assertEquals(tallResult, { success: false, error: ImageRefusal.TooLarge })
+    assertEquals(tall.thumbnails().length, 0)
+  })
+
+  it("accepts a tall original when every variant shrinks within 16383px", async () => {
+    const vips = fakeVips(header(4000, 20_000))
+    const result = await processImage("/in", "/out", { spawn: vips.spawn })
+    assertEquals(result.success, true)
+  })
+
+  it("refuses a wide variant over 16383px without decoding it", async () => {
+    const vips = fakeVips(header(16_384, 100))
+    const result = await processImage("/in", "/out", { widths: [20_000], spawn: vips.spawn })
+    assertEquals(result, { success: false, error: ImageRefusal.TooLarge })
+    assertEquals(vips.thumbnails().length, 0)
+  })
+
+  it("accepts a wide original when every requested width is within 16383px", async () => {
+    const vips = fakeVips(header(20_000, 100))
+    const result = await processImage("/in", "/out", { spawn: vips.spawn })
+    assertEquals(result.success, true)
+  })
+
+  it("uses upright height for quarter-turned images against the 16383px limit", async () => {
+    const tallUpright = fakeVips(header(20_000, 1080, "jpegload", 6))
+    const tallResult = await processImage("/in", "/out", { spawn: tallUpright.spawn })
+    assertEquals(tallResult, { success: false, error: ImageRefusal.TooLarge })
+    assertEquals(tallUpright.thumbnails().length, 0)
+
+    const wideUpright = fakeVips(header(100, 20_000, "jpegload", 6))
+    const wideResult = await processImage("/in", "/out", { spawn: wideUpright.spawn })
+    assertEquals(wideResult.success, true)
+  })
+
   it("reads a JPEG as it is, never with libheif's limits lifted", async () => {
     const vips = fakeVips(header(1000, 750))
     const result = await processImage("/in", "/out", { widths: [480], spawn: vips.spawn })
