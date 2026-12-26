@@ -78,6 +78,7 @@ export {
   NO_TRANSACTION_SUFFIX,
   parseMigrationName,
   runMigrations,
+  type RunMigrationsOptions,
 } from "./migrate.ts"
 
 export {

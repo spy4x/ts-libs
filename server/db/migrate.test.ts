@@ -205,15 +205,30 @@ Deno.test("runMigrations skips what the history table already records", async ()
   ])
 })
 
-Deno.test("runMigrations recognises a history row recorded with the file extension", async () => {
-  const { driver } = recordingDriver(["0001_one.sql"])
-  const report = await runMigrations(driver, {
-    folder: "/migrations",
-    reader: memoryReader({ "0001_one.sql": "CREATE TABLE one (id INTEGER)" }),
-  })
+for (
+  const [scenario, history, files, pending, skipped, missing] of [
+    ["missing only", ["gone"], [], [], [], ["gone"]],
+    ["pending only", [], ["one.sql"], ["one"], [], []],
+    ["no changes", ["one"], ["one.sql"], [], ["one"], []],
+    ["legacy file name", ["one.sql"], ["one.sql"], [], ["one"], []],
+  ] as const
+) {
+  Deno.test(`beforeApply receives one plan with ${scenario}`, async () => {
+    const { driver } = recordingDriver([...history])
+    const plans: unknown[] = []
+    const report = await runMigrations(driver, {
+      folder: "/migrations",
+      reader: memoryReader(Object.fromEntries(files.map((file) => [file, "SELECT 1"]))),
+      beforeApply(plan) {
+        plans.push(plan)
+        return Promise.resolve()
+      },
+    })
 
-  assertEquals(report, { applied: [], skipped: ["0001_one"], missing: [] })
-})
+    assertEquals(plans, [{ pending, missing }])
+    assertEquals(report, { applied: [...pending], skipped: [...skipped], missing: [...missing] })
+  })
+}
 
 Deno.test("runMigrations ignores a file that is not a migration", async () => {
   const { driver, calls } = recordingDriver()
@@ -390,7 +405,7 @@ Deno.test("an applied migration that was edited afterwards stops the run", async
   assertEquals(calls.filter((call) => call.method.startsWith("apply")), [])
 })
 
-Deno.test("a run that is going to be refused applies nothing first", async () => {
+Deno.test("an edited migration prevents beforeApply and all file execution", async () => {
   // The checks used to run file by file as the run went, so a
   // pending file that sorted *before* an edited one was applied and only then did the run
   // stop — "the run was refused" did not mean "nothing was applied". Measured on 6bfa1e8:
@@ -409,6 +424,7 @@ Deno.test("a run that is going to be refused applies nothing first", async () =>
           "0000_early.sql": "CREATE TABLE early (id INTEGER)",
           "0001_a.sql": `${applied}, extra TEXT`,
         }),
+        beforeApply: () => Promise.reject(new Error("unexpected beforeApply")),
       }),
     MigrationEditedError,
   )
@@ -419,8 +435,7 @@ Deno.test("a run that is going to be refused applies nothing first", async () =>
 
 Deno.test("a history row with no file on disk is reported as missing", async () => {
   // An applied migration whose file was deleted used to be ignored, so the
-  // history and the folder disagreed with nobody told. It is reported rather than
-  // refused: squashing old migrations away is legitimate and there is no opt-out yet.
+  // history and the folder disagreed with nobody told. Squashing is allowed by default.
   const first = "CREATE TABLE one (id INTEGER)"
   const { driver } = recordingDriver([
     { name: "0001_gone", checksum: await checksumOf(first) },
@@ -442,7 +457,72 @@ Deno.test("a history row with no file on disk is reported as missing", async () 
   })
 })
 
-Deno.test("a renamed applied migration is refused instead of applied a second time", async () => {
+const mixedFiles = {
+  "0003_index.no_transaction.sql": "CREATE INDEX idx ON t (id)",
+  "0002_table.sql": "CREATE TABLE t (id INTEGER)",
+}
+
+Deno.test("beforeApply rejection releases the lock without applying either file", async () => {
+  const { driver, calls } = recordingDriver(["0001_gone"])
+  let held = false
+  driver.withLock = async <T>(run: () => Promise<T>) => {
+    held = true
+    try {
+      return await run()
+    } finally {
+      held = false
+    }
+  }
+  const refusal = new Error("missing migration")
+  const error = await assertRejects(() =>
+    runMigrations(driver, {
+      folder: "/migrations",
+      reader: memoryReader(mixedFiles),
+      beforeApply({ missing }) {
+        assertStrictEquals(held, true)
+        assertEquals(missing, ["0001_gone"])
+        return Promise.reject(refusal)
+      },
+    })
+  )
+
+  assertStrictEquals(error, refusal)
+  assertStrictEquals(held, false)
+  assertEquals(calls.map(({ method }) => method), ["createHistoryTable", "appliedMigrations"])
+})
+
+Deno.test("beforeApply finishes once before both modes and cannot change the plan", async () => {
+  const { driver, calls } = recordingDriver(["0001_gone", "0000_kept"])
+  const report = await runMigrations(driver, {
+    folder: "/migrations",
+    reader: memoryReader({ ...mixedFiles, "0000_kept.sql": "SELECT 1" }),
+    async beforeApply({ pending, missing }) {
+      assertEquals(pending, ["0002_table", "0003_index"])
+      assertEquals(missing, ["0001_gone"])
+      // A JavaScript caller can mutate the snapshots despite the readonly types.
+      Reflect.set(pending, "length", 0)
+      Reflect.set(missing, "length", 0)
+      await Promise.resolve()
+      calls.push({ method: "approved" })
+    },
+  })
+
+  assertEquals(calls.map(({ method }) => method), [
+    "withLock",
+    "createHistoryTable",
+    "appliedMigrations",
+    "approved",
+    "applyInTransaction",
+    "applyWithoutTransaction",
+  ])
+  assertEquals(report, {
+    applied: ["0002_table", "0003_index"],
+    skipped: ["0000_kept"],
+    missing: ["0001_gone"],
+  })
+})
+
+Deno.test("a renamed migration prevents beforeApply and all file execution", async () => {
   // The renamed file looked new, so its body ran again
   // against a database that already had it — measured: `INSERT INTO counter VALUES (1)`
   // ran twice and the history held both names.
@@ -455,6 +535,7 @@ Deno.test("a renamed applied migration is refused instead of applied a second ti
       runMigrations(driver, {
         folder: "/migrations",
         reader: memoryReader({ "0001_renamed.sql": body }),
+        beforeApply: () => Promise.reject(new Error("unexpected beforeApply")),
       }),
     MigrationRenamedError,
     "has the body of 0001_a",
