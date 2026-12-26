@@ -64,6 +64,8 @@
  *   there and no answer of ours could match.
  * - **Clock changes.** Occurrences keep the start's wall clock. A time a zone skips (spring forward)
  *   keeps its date and wall clock; a time it repeats (fall back) occurs once, at its first reading.
+ *   For a `TZID` defined only by a `VTIMEZONE` in the calendar file, pass the parsed calendar as
+ *   `root`; without `root`, an unknown `TZID` is refused with `RruleErrorCode.InvalidStart`.
  * - **Month end as RFC 5545 says.** `monthEnd: RruleMonthEnd.Skip` (in `nextOccurrence` and
  *   `occurrencesBetween`) turns the Tasks.org clipping off: monthly on day 31 then skips February,
  *   April and June. The default is `RruleMonthEnd.Clip`. `describeRrule` takes the same option, so
@@ -109,9 +111,15 @@
  * @module
  */
 
-import { IcalDateKind, type IcalDateValue, resolveInstant } from "./ical.ts"
+import {
+  type IcalComponent,
+  IcalDateKind,
+  type IcalDateValue,
+  type IcalResolveOptions,
+  resolveInstant,
+} from "./ical.ts"
 import { formatIsoDate, parseIsoDate } from "./date.ts"
-import { wallMs } from "./ical-timezone.ts"
+import { vtimezoneInstant, vtimezoneWallClock, wallMs } from "./ical-timezone.ts"
 import { isoDateInTz, isValidTimeZone } from "./tz.ts"
 import { WINDOWS_ZONES } from "./windows-zones.ts"
 import { dayLabel, localeFirstWeekday, monthLabels, weekdayLabels } from "./locale.ts"
@@ -657,6 +665,8 @@ interface SeriesOptions {
   start: IcalDateValue
   /** IANA zone that reads instants against date-only and floating values. Default `UTC`. */
   timeZone?: string
+  /** Calendar holding a `VTIMEZONE` for a zoned `start` whose `TZID` is not an IANA name. */
+  root?: IcalComponent
   /** How a plain monthly rule treats a month shorter than its day. Default {@link RruleMonthEnd.Clip}. */
   monthEnd?: RruleMonthEnd
 }
@@ -667,9 +677,10 @@ interface Series {
   make(date: string): IcalDateValue
   /** The instant of the occurrence on `date`, or `undefined` for a date-only start. */
   instant(date: string): number | undefined
-  /** `instant` cannot place a date-only start: such a search compares dates in `zone`. */
+  /** `instant` cannot place a date-only start: such a search compares dates in the zone. */
   dateOnly: boolean
-  zone: string
+  /** The `YYYY-MM-DD` date that `instant` reads in the series' zone, or `undefined`. */
+  dateInZone(instant: Date): string | undefined
   /**
    * Visit the occurrences in order, from a period safely before `refDays` (from period 0 for
    * non-plain counted rules), until `visit` returns true (`found`), the rule ends (`ended`), or
@@ -680,12 +691,6 @@ interface Series {
 
 function openSeries(rule: Rrule, options: SeriesOptions): RruleResult<Series> {
   const { start } = options
-  const named = start.kind === IcalDateKind.Zoned ? start.tzid : options.timeZone ?? `UTC`
-  // A Windows name (Outlook's `W. Europe Standard Time`) steps as its IANA zone, as
-  // `resolveInstant` reads it; the occurrences keep the name the start has.
-  const zone = start.kind === IcalDateKind.Zoned && named && Object.hasOwn(WINDOWS_ZONES, named)
-    ? WINDOWS_ZONES[named]
-    : named
   const dateOnly = start.kind === IcalDateKind.Date
   if (
     !Object.values(IcalDateKind).includes(start.kind) || !/^\d{4}-\d{2}-\d{2}$/.test(start.date) ||
@@ -694,12 +699,40 @@ function openSeries(rule: Rrule, options: SeriesOptions): RruleResult<Series> {
       : !/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(start.time ?? ``)) ||
     (start.kind === IcalDateKind.Zoned) !== (start.tzid !== undefined)
   ) return fail(RruleErrorCode.InvalidStart, `start is not a well-formed value`)
-  if (!zone || !isValidTimeZone(zone)) {
-    return fail(RruleErrorCode.InvalidStart, `unknown time zone or invalid instant`)
-  }
   const startDays = dayNumber(start.date)
   if (startDays === undefined || isoDate(startDays) === undefined) {
     return fail(RruleErrorCode.InvalidStart, `${start.date} is not a calendar date`)
+  }
+  let dateInZone: (instant: Date) => string | undefined
+  let resolveOpts: IcalResolveOptions
+  if (start.kind === IcalDateKind.Zoned) {
+    const tzid = start.tzid!
+    if (isValidTimeZone(tzid)) {
+      dateInZone = (d) => isoDateInTz(d, tzid)
+      resolveOpts = { zone: tzid }
+    } else if (
+      options.root && vtimezoneInstant(options.root, tzid, start.date, start.time!) !== undefined
+    ) {
+      const root = options.root
+      dateInZone = (d) => vtimezoneWallClock(root, tzid, d.getTime())?.date
+      resolveOpts = { root }
+    } else if (Object.hasOwn(WINDOWS_ZONES, tzid)) {
+      const zone = WINDOWS_ZONES[tzid]!
+      if (!isValidTimeZone(zone)) {
+        return fail(RruleErrorCode.InvalidStart, `unknown time zone or invalid instant`)
+      }
+      dateInZone = (d) => isoDateInTz(d, zone)
+      resolveOpts = { zone }
+    } else {
+      return fail(RruleErrorCode.InvalidStart, `unknown time zone or invalid instant`)
+    }
+  } else {
+    const zone = options.timeZone ?? `UTC`
+    if (!isValidTimeZone(zone)) {
+      return fail(RruleErrorCode.InvalidStart, `unknown time zone or invalid instant`)
+    }
+    dateInZone = (d) => isoDateInTz(d, zone)
+    resolveOpts = { zone }
   }
   const clip = (options.monthEnd ?? RruleMonthEnd.Clip) === RruleMonthEnd.Clip
 
@@ -717,7 +750,7 @@ function openSeries(rule: Rrule, options: SeriesOptions): RruleResult<Series> {
     if (until.kind === IcalDateKind.Utc) {
       // A zone shifts a wall date by under a day, so two days apart needs no zone maths.
       if (days + 2 <= untilDays) return true
-      const instant = resolveInstant(make(date), { zone })
+      const instant = resolveInstant(make(date), resolveOpts)
       const limit = resolveInstant(until)
       return instant !== undefined && limit !== undefined && instant <= limit
     }
@@ -726,9 +759,9 @@ function openSeries(rule: Rrule, options: SeriesOptions): RruleResult<Series> {
 
   return ok({
     make,
-    instant: (date) => dateOnly ? undefined : resolveInstant(make(date), { zone })?.getTime(),
+    instant: (date) => dateOnly ? undefined : resolveInstant(make(date), resolveOpts)?.getTime(),
     dateOnly,
-    zone,
+    dateInZone,
     walk(refDays, visit) {
       let { k, seen } = countedStart(rule, startDays, refDays, clip)
       for (let periods = 0; periods < SEARCH_LIMIT; periods++) {
@@ -763,6 +796,8 @@ export interface NextOccurrenceOptions {
   start: IcalDateValue
   /** IANA zone that reads `after` against date-only and floating values. Default `UTC`. */
   timeZone?: string
+  /** Calendar holding a `VTIMEZONE` for a zoned `start` whose `TZID` is not an IANA name. */
+  root?: IcalComponent
   /** How a plain monthly rule treats a month shorter than its day. Default {@link RruleMonthEnd.Clip}. */
   monthEnd?: RruleMonthEnd
 }
@@ -801,12 +836,12 @@ export function nextOccurrence(
     return fail(RruleErrorCode.InvalidStart, `unknown time zone or invalid instant`)
   }
   const series = opened.output
-  const afterDate = isoDateInTz(after, series.zone)
-  // `afterDate` is `after` read in `zone`, while a UTC or floating start's wall clock may lie up
+  const afterDate = series.dateInZone(after)
+  // `afterDate` is `after` read in the zone, while a UTC or floating start's wall clock may lie up
   // to a day away from that; two days back is certainly before `after` whatever the kind.
-  const afterDays = dayNumber(afterDate)
-  // `after` reads past 9999-12-31 in `zone`: no occurrence comes after it.
-  if (afterDays === undefined) return ok(null)
+  const afterDays = afterDate === undefined ? undefined : dayNumber(afterDate)
+  // `after` reads past 9999-12-31 in the zone: no occurrence comes after it.
+  if (afterDate === undefined || afterDays === undefined) return ok(null)
   const refDays = afterDays - 2
   let found: IcalDateValue | null = null
   const status = series.walk(refDays, (date, day) => {
@@ -833,6 +868,8 @@ export interface OccurrencesBetweenOptions {
   to: Date
   /** IANA zone that reads `from` and `to` against date-only and floating values. Default `UTC`. */
   timeZone?: string
+  /** Calendar holding a `VTIMEZONE` for a zoned `start` whose `TZID` is not an IANA name. */
+  root?: IcalComponent
   /** The most occurrences returned; past it the result is {@link RruleErrorCode.SearchLimit}. Default 1,000. */
   limit?: number
   /** How a plain monthly rule treats a month shorter than its day. Default {@link RruleMonthEnd.Clip}. */
@@ -870,13 +907,13 @@ export function occurrencesBetween(
   }
   if (to < from) return ok([])
   const series = opened.output
-  const fromDate = isoDateInTz(from, series.zone)
-  const toDate = isoDateInTz(to, series.zone)
-  const fromDays = dayNumber(fromDate)
-  // The range starts past 9999-12-31 in `zone`: nothing falls in it.
-  if (fromDays === undefined) return ok([])
-  const toDays = dayNumber(toDate) ?? LAST_DAY
-  // As in `nextOccurrence`: a wall date lies under a day from the instant read in `zone`.
+  const fromDate = series.dateInZone(from)
+  const toDate = series.dateInZone(to)
+  const fromDays = fromDate === undefined ? undefined : dayNumber(fromDate)
+  // The range starts past 9999-12-31 in the zone: nothing falls in it.
+  if (fromDate === undefined || fromDays === undefined) return ok([])
+  const toDays = (toDate === undefined ? undefined : dayNumber(toDate)) ?? LAST_DAY
+  // As in `nextOccurrence`: a wall date lies under a day from the instant read in the zone.
   const refDays = fromDays - 2
   const found: IcalDateValue[] = []
   let tooMany = false
@@ -884,7 +921,7 @@ export function occurrencesBetween(
     if (day < refDays) return false
     if (day > toDays + 2) return true
     if (series.dateOnly) {
-      if (date > toDate) return true
+      if (toDate !== undefined && date > toDate) return true
       if (date < fromDate) return false
     } else if (day < fromDays + 2 || day > toDays - 2) {
       // Only dates near either end need zone maths.

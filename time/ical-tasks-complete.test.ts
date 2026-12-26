@@ -464,3 +464,80 @@ Deno.test(`zoned due date keeps measuring its reminder move in its own zone`, ()
   // New York has not fallen back yet on 2026-10-26, so UTC delta stays 7 days.
   assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20261026T130000Z\r\n`), after)
 })
+
+function customZoneCalendar(lines: string[], rrule = `FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU`): string {
+  return [
+    `BEGIN:VCALENDAR`,
+    `VERSION:2.0`,
+    `PRODID:-//test//EN`,
+    `BEGIN:VTIMEZONE`,
+    `TZID:Custom/Office`,
+    `BEGIN:STANDARD`,
+    `DTSTART:19701025T030000`,
+    `RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU`,
+    `TZOFFSETFROM:+0200`,
+    `TZOFFSETTO:+0100`,
+    `END:STANDARD`,
+    `BEGIN:DAYLIGHT`,
+    `DTSTART:19700329T020000`,
+    `RRULE:${rrule}`,
+    `TZOFFSETFROM:+0100`,
+    `TZOFFSETTO:+0200`,
+    `END:DAYLIGHT`,
+    `END:VTIMEZONE`,
+    `BEGIN:VTODO`,
+    `UID:custom-tz-1`,
+    `DTSTAMP:20260320T080000Z`,
+    `SUMMARY:Weekly office check`,
+    `STATUS:NEEDS-ACTION`,
+    ...lines,
+    `END:VTODO`,
+    `END:VCALENDAR`,
+    ``,
+  ].join(`\r\n`)
+}
+
+Deno.test(`completing a weekly task in a VTIMEZONE-only zone shifts DTSTART and alarm`, () => {
+  // 2026-03-23 is +01:00 (09:00 local = 08:00Z); 2026-03-30 is +02:00 (09:00 local = 07:00Z).
+  // DTSTART is 1 hour before DUE; alarm is 2 hours before DUE (06:00Z -> 05:00Z).
+  const text = customZoneCalendar([
+    `DTSTART;TZID=Custom/Office:20260323T080000`,
+    `DUE;TZID=Custom/Office:20260323T090000`,
+    `RRULE:FREQ=WEEKLY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20260323T060000Z`,
+    `END:VALARM`,
+  ])
+  const { result, text: after } = complete(text, { now: NOW })
+  assert(result.success, result.error?.message)
+  assertEquals(result.output.kind, CompleteTodoKind.Advanced)
+  assert(after.includes(`\r\nDUE;TZID=Custom/Office:20260330T090000\r\n`), after)
+  assert(after.includes(`\r\nDTSTART;TZID=Custom/Office:20260330T080000\r\n`), after)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20260330T050000Z\r\n`), after)
+})
+
+Deno.test(`X-REPEAT-FROM:COMPLETION in a VTIMEZONE-only zone anchors in that zone`, () => {
+  const text = customZoneCalendar([
+    `DUE;TZID=Custom/Office:20260323T090000`,
+    `RRULE:FREQ=DAILY`,
+    `X-REPEAT-FROM:COMPLETION`,
+  ])
+  // 2026-10-25T23:30:00Z is already 2026-10-26 in Custom/Office (+01:00 after fall back).
+  const { result, text: after } = complete(text, { now: new Date(`2026-10-25T23:30:00.000Z`) })
+  assert(result.success, result.error?.message)
+  assertEquals(result.output.kind, CompleteTodoKind.Advanced)
+  assert(after.includes(`\r\nDUE;TZID=Custom/Office:20261027T090000\r\n`), after)
+})
+
+Deno.test(`a repeating task with an unusable VTIMEZONE is still refused with UnusableDate`, () => {
+  const text = customZoneCalendar(
+    [
+      `DUE;TZID=Custom/Office:20260323T090000`,
+      `RRULE:FREQ=WEEKLY`,
+    ],
+    `FREQ=MONTHLY;BYMONTHDAY=1`,
+  )
+  assertRefused(text, CompleteTodoErrorCode.UnusableDate)
+})

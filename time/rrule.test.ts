@@ -3,7 +3,7 @@
 // Tasks.org tasks (rule text only). Deterministic: explicit zones, no host clock.
 
 import { assert, assertEquals } from "@std/assert"
-import { IcalDateKind, type IcalDateValue, resolveInstant } from "./ical.ts"
+import { IcalDateKind, type IcalDateValue, parseIcal, resolveInstant } from "./ical.ts"
 import {
   describeRrule,
   formatRrule,
@@ -1314,4 +1314,148 @@ Deno.test(`weekly stepping deduplicates repeated byDay entries in a hand-constru
   const done = nextOccurrence(handBuilt, { start, after: new Date(`2026-03-09T09:00:00Z`) })
   assert(done.success)
   assertEquals(done.output, null)
+})
+
+function customZoneCalendar(tzid = `Custom/Office`, rrule = `FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU`) {
+  const parsed = parseIcal(
+    [
+      `BEGIN:VCALENDAR`,
+      `VERSION:2.0`,
+      `PRODID:-//test//EN`,
+      `BEGIN:VTIMEZONE`,
+      `TZID:${tzid}`,
+      `BEGIN:STANDARD`,
+      `DTSTART:19701025T030000`,
+      `RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU`,
+      `TZOFFSETFROM:+0200`,
+      `TZOFFSETTO:+0100`,
+      `END:STANDARD`,
+      `BEGIN:DAYLIGHT`,
+      `DTSTART:19700329T020000`,
+      `RRULE:${rrule}`,
+      `TZOFFSETFROM:+0100`,
+      `TZOFFSETTO:+0200`,
+      `END:DAYLIGHT`,
+      `END:VTIMEZONE`,
+      `END:VCALENDAR`,
+      ``,
+    ].join(`\r\n`),
+  )
+  if (!parsed.success) throw new Error(parsed.error.message)
+  return parsed.output
+}
+
+const customOffice = (date: string, time = `09:00:00`): IcalDateValue => ({
+  kind: IcalDateKind.Zoned,
+  date,
+  time,
+  tzid: `Custom/Office`,
+})
+
+Deno.test(`nextOccurrence with root repeats a VTIMEZONE-only zone across clock changes`, () => {
+  const root = customZoneCalendar()
+  // Spring forward: 2026-03-23 (+01:00) -> 2026-03-30 (+02:00).
+  const springBefore = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-30T06:59:59.999Z`),
+    root,
+  })
+  assert(springBefore.success, springBefore.error?.message)
+  assertEquals(label(springBefore.output), `2026-03-30T09:00:00[Custom/Office]`)
+
+  const springExact = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-30T07:00:00.000Z`),
+    root,
+  })
+  assert(springExact.success, springExact.error?.message)
+  assertEquals(label(springExact.output), `2026-04-06T09:00:00[Custom/Office]`)
+
+  // Fall back: 2026-10-19 (+02:00) -> 2026-10-26 (+01:00).
+  const fallBefore = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-10-19`),
+    after: new Date(`2026-10-26T07:59:59.999Z`),
+    root,
+  })
+  assert(fallBefore.success, fallBefore.error?.message)
+  assertEquals(label(fallBefore.output), `2026-10-26T09:00:00[Custom/Office]`)
+
+  const fallExact = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-10-19`),
+    after: new Date(`2026-10-26T08:00:00.000Z`),
+    root,
+  })
+  assert(fallExact.success, fallExact.error?.message)
+  assertEquals(label(fallExact.output), `2026-11-02T09:00:00[Custom/Office]`)
+})
+
+Deno.test(`nextOccurrence with root checks UTC UNTIL against the VTIMEZONE offset`, () => {
+  const root = customZoneCalendar()
+  // 2026-03-30 09:00 in Custom/Office (+02:00) is 07:00:00Z.
+  const included = nextOccurrence(rule(`FREQ=WEEKLY;UNTIL=20260330T070000Z`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-23T08:00:00.000Z`),
+    root,
+  })
+  assert(included.success, included.error?.message)
+  assertEquals(label(included.output), `2026-03-30T09:00:00[Custom/Office]`)
+
+  const excluded = nextOccurrence(rule(`FREQ=WEEKLY;UNTIL=20260330T065959Z`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-23T08:00:00.000Z`),
+    root,
+  })
+  assert(excluded.success, excluded.error?.message)
+  assertEquals(excluded.output, null)
+})
+
+Deno.test(`nextOccurrence with root returns null when after is past 9999-12-31`, () => {
+  const root = customZoneCalendar()
+  const result = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`+010000-01-01T00:00:00.000Z`),
+    root,
+  })
+  assert(result.success, result.error?.message)
+  assertEquals(result.output, null)
+})
+
+Deno.test(`nextOccurrence refuses a VTIMEZONE-only zone without root or if unusable`, () => {
+  const withoutRoot = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-23T08:00:00.000Z`),
+  })
+  assert(!withoutRoot.success)
+  assertEquals(withoutRoot.error.code, RruleErrorCode.InvalidStart)
+
+  const missing = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-23T08:00:00.000Z`),
+    root: customZoneCalendar(`Other/Zone`),
+  })
+  assert(!missing.success)
+  assertEquals(missing.error.code, RruleErrorCode.InvalidStart)
+
+  const unusable = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-23T08:00:00.000Z`),
+    root: customZoneCalendar(`Custom/Office`, `FREQ=MONTHLY;BYMONTHDAY=1`),
+  })
+  assert(!unusable.success)
+  assertEquals(unusable.error.code, RruleErrorCode.InvalidStart)
+})
+
+Deno.test(`nextOccurrence falls back to WINDOWS_ZONES if the VTIMEZONE is unusable`, () => {
+  const result = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: {
+      kind: IcalDateKind.Zoned,
+      date: `2026-03-23`,
+      time: `09:00:00`,
+      tzid: `W. Europe Standard Time`,
+    },
+    after: new Date(`2026-03-23T08:00:00.000Z`),
+    root: customZoneCalendar(`W. Europe Standard Time`, `FREQ=MONTHLY;BYMONTHDAY=1`),
+  })
+  assert(result.success, result.error?.message)
+  assertEquals(label(result.output), `2026-03-30T09:00:00[W. Europe Standard Time]`)
 })

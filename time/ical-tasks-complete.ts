@@ -61,6 +61,7 @@ import { formatIsoDate, parseIsoDate } from "./date.ts"
 import { formatIcsUtc } from "./ics-core.ts"
 import { nextOccurrence, parseRrule, type Rrule, RruleFreq } from "./rrule.ts"
 import { hhmmInTz, isoDateInTz, isValidTimeZone } from "./tz.ts"
+import { vtimezoneWallClock } from "./ical-timezone.ts"
 import { WINDOWS_ZONES } from "./windows-zones.ts"
 
 /** What {@link completeTodo} did. */
@@ -83,7 +84,7 @@ export enum CompleteTodoErrorCode {
   NoDueDate,
   /** The repeat rule is outside what this module reproduces (`part` names the rule part). */
   UnsupportedRule,
-  /** A date has no usable instant, such as a vendor TZID. */
+  /** A date has no usable instant, such as a vendor TZID with no usable `VTIMEZONE`. */
   UnusableDate,
   /** The edit itself was refused by the task helpers; `message` says why. */
   Rejected,
@@ -147,13 +148,27 @@ function rejected(result: IcalResult<unknown>) {
 }
 
 /**
- * The IANA wall-clock zone of a value, or `undefined` when it has none we can read. A Windows
- * name such as `W. Europe Standard Time` gives its IANA zone, as `resolveInstant` reads it.
+ * The wall clock `{ date, time }` of `instant` in `value`'s zone, or `undefined` when it has none
+ * we can read: an IANA zone, a `VTIMEZONE` in `root`, or a Windows zone name (in that order).
  */
-function zoneOf(value: IcalDateValue): string | undefined {
-  const named = value.kind === IcalDateKind.Zoned ? value.tzid : `UTC`
-  const zone = named && Object.hasOwn(WINDOWS_ZONES, named) ? WINDOWS_ZONES[named] : named
-  return zone && isValidTimeZone(zone) ? zone : undefined
+function wallClockIn(
+  value: IcalDateValue,
+  instant: Date,
+  root: IcalComponent,
+): { date: string; time: string } | undefined {
+  const seconds = String(instant.getUTCSeconds()).padStart(2, `0`)
+  const iana = (zone: string) => ({
+    date: isoDateInTz(instant, zone),
+    time: `${hhmmInTz(instant, zone)}:${seconds}`,
+  })
+  if (value.kind === IcalDateKind.Zoned && value.tzid) {
+    if (isValidTimeZone(value.tzid)) return iana(value.tzid)
+    const custom = vtimezoneWallClock(root, value.tzid, instant.getTime())
+    if (custom) return custom
+    const mapped = Object.hasOwn(WINDOWS_ZONES, value.tzid) ? WINDOWS_ZONES[value.tzid] : undefined
+    return mapped && isValidTimeZone(mapped) ? iana(mapped) : undefined
+  }
+  return iana(`UTC`)
 }
 
 /** `date` moved by `ms` (whole days), or `undefined` when that leaves the years 0000–9999. */
@@ -176,19 +191,22 @@ function shift(
   value: IcalDateValue,
   from: IcalDateValue,
   to: IcalDateValue,
+  root: IcalComponent,
 ): IcalDateValue | string {
   if (value.kind === IcalDateKind.Date) {
     const date = addToDate(value.date, parseIsoDate(to.date) - parseIsoDate(from.date))
     return date ? { ...value, date } : OUT_OF_RANGE
   }
-  const zone = zoneOf(value)
-  const a = resolveInstant(from, FLOATING)
-  const b = resolveInstant(to, FLOATING)
-  const v = resolveInstant(value, FLOATING)
-  if (!zone || !a || !b || !v) return `DTSTART has no usable time zone`
+  const opts = { zone: `UTC`, root }
+  const a = resolveInstant(from, opts)
+  const b = resolveInstant(to, opts)
+  const v = resolveInstant(value, opts)
+  if (!a || !b || !v) return `DTSTART has no usable time zone`
   const moved = new Date(v.getTime() + b.getTime() - a.getTime())
-  const seconds = String(moved.getUTCSeconds()).padStart(2, `0`)
-  return { ...value, date: isoDateInTz(moved, zone), time: `${hhmmInTz(moved, zone)}:${seconds}` }
+  const clock = wallClockIn(value, moved, root)
+  return clock
+    ? { ...value, date: clock.date, time: clock.time }
+    : `DTSTART has no usable time zone`
 }
 
 /** `COUNT` lowered by one in the rule text; every other part stays where it was. */
@@ -205,6 +223,7 @@ function moveReminders(
   due: IcalDateValue | undefined,
   newDue: IcalDateValue,
   timeZone: string | undefined,
+  root: IcalComponent,
 ) {
   removeProperty(todo, `X-MOZ-SNOOZE-TIME`)
   if (!due) return
@@ -214,9 +233,11 @@ function moveReminders(
     : undefined
   let deltaMs = 0
   if (dayDeltaMs === undefined) {
-    const zone = due.kind === IcalDateKind.Floating && tz ? { zone: tz } : FLOATING
-    const from = resolveInstant(due, zone)
-    const to = resolveInstant(newDue, zone)
+    const opts = due.kind === IcalDateKind.Floating && tz
+      ? { zone: tz, root }
+      : { zone: `UTC`, root }
+    const from = resolveInstant(due, opts)
+    const to = resolveInstant(newDue, opts)
     if (!from || !to) return
     deltaMs = to.getTime() - from.getTime()
   }
@@ -254,10 +275,11 @@ function completionAnchor(
   due: IcalDateValue | undefined,
   now: Date,
   timeZone: string | undefined,
+  root: IcalComponent,
 ): IcalDateValue | string {
   if (due?.kind === IcalDateKind.Zoned) {
-    const zone = zoneOf(due)
-    return zone ? { ...due, date: isoDateInTz(now, zone) } : `DUE has no usable time zone`
+    const clock = wallClockIn(due, now, root)
+    return clock ? { ...due, date: clock.date } : `DUE has no usable time zone`
   }
   if (!timeZone || !isValidTimeZone(timeZone)) {
     return `a task that repeats from completion needs the timeZone option to know the day`
@@ -342,24 +364,24 @@ export function completeTodo(
   if (!due && !(counted && takesDue)) {
     return refuse(CompleteTodoErrorCode.NoDueDate, `a repeating task needs a DUE date`)
   }
-  const before = due && resolveInstant(due, FLOATING)
+  const before = due && resolveInstant(due, { zone: `UTC`, root })
   if (due && !before) {
     return refuse(CompleteTodoErrorCode.UnusableDate, `DUE has no usable time zone`)
   }
   let from: [Rrule, IcalDateValue] | undefined = due && [rule, due]
   if (counted) {
-    const anchor = completionAnchor(due, options.now, options.timeZone)
+    const anchor = completionAnchor(due, options.now, options.timeZone, root)
     if (typeof anchor === `string`) return refuse(CompleteTodoErrorCode.UnusableDate, anchor)
     const restarted = fromCompletion(rule, anchor)
     if (typeof restarted === `string`) return refuse(CompleteTodoErrorCode.UnusableDate, restarted)
     from = restarted
   }
   const [series, start] = from!
-  const after = resolveInstant(start, FLOATING)
+  const after = resolveInstant(start, { zone: `UTC`, root })
   if (!after) {
     return refuse(CompleteTodoErrorCode.UnusableDate, `DUE has no usable time zone`)
   }
-  const next = nextOccurrence(series, { start, after })
+  const next = nextOccurrence(series, { start, after, root })
   if (!next.success) {
     return refuse(CompleteTodoErrorCode.UnusableDate, next.error.message)
   }
@@ -368,7 +390,7 @@ export function completeTodo(
   const newDue = next.output
   const patch: TodoPatch = { due: newDue }
   if (todo.start && due) {
-    const start = shift(todo.start, due, newDue)
+    const start = shift(todo.start, due, newDue, root)
     if (typeof start === `string`) return refuse(CompleteTodoErrorCode.UnusableDate, start)
     patch.start = start
   }
@@ -378,7 +400,7 @@ export function completeTodo(
   const result = patchTodo(copy, patch, { now: options.now })
   if (!result.success) return rejected(result)
   // A task that had no due date has no old date to measure the move from: its reminders stay.
-  moveReminders(findMaster(copy, `VTODO`)!, due, newDue, options.timeZone)
+  moveReminders(findMaster(copy, `VTODO`)!, due, newDue, options.timeZone, root)
   commit(root, copy)
   return done({ kind: CompleteTodoKind.Advanced, todo: readTodo(root)! })
 }
