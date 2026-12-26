@@ -79,8 +79,8 @@ export interface OutboxRepository {
     attemptCount?: number,
   ): Promise<void>
   /**
-   * Hands back claimed events the processor never tried, because the batch ran too
-   * close to the end of its lease. Undoes the attempt the claim counted and makes each
+   * Hands back claimed events the processor never tried because the worker stopped
+   * or the lease was nearly up. Undoes the attempt the claim counted and makes each
    * event available again at once. An event another worker has claimed since, or one
    * already processed, is left alone: the event's `attemptCount` is the claim it
    * belongs to.
@@ -195,8 +195,8 @@ export interface OutboxProcessorOptions {
    * It need not cover the whole batch. Before each event after the first,
    * `drainOnce` checks the time since it started the claim; when that time plus the
    * slowest publish seen so far in this batch would reach the lease, it stops and
-   * hands the untried events back through `OutboxRepository.release`. The first event
-   * of a batch is always tried, so a batch always makes progress.
+   * hands the untried events back through `OutboxRepository.release`. The lease check
+   * skips the first event so a batch can always make progress.
    *
    * That check predicts the next publish from the slowest one so far in the batch, so
    * it is a heuristic, not a guarantee. A publish slower than every earlier one in the
@@ -211,7 +211,7 @@ export interface OutboxProcessorOptions {
    * is never delivered twice because of the lease. Three things fall outside it: a
    * worker that crashes mid-publish (its lease still expires and the event is
    * delivered again), a publish that takes longer than `slowestPublishMs`, and the
-   * first event of a batch. That event is always tried, so the rule also assumes the
+   * first event of a batch. It bypasses the lease check, so the rule assumes the
    * claim returns within the lease minus `slowestPublishMs`.
    */
   leaseSeconds?: number
@@ -224,8 +224,8 @@ export interface OutboxProcessorOptions {
    * publish observed in the batch would reach the lease. So a publish no slower than
    * this value is never delivered twice because of the lease, whatever order the
    * publish times come in. The rule does not cover a worker that crashes mid-publish, a
-   * publish slower than this value, or the first event of a batch: that event is always
-   * tried, so the rule also assumes the claim returns within the lease minus this value.
+   * publish slower than this value, or the first event of a batch. It bypasses the
+   * lease check, so the rule assumes the claim returns within the lease minus this value.
    * A higher value stops batches earlier, so it needs a lease long enough to fit
    * several publishes of that length or a batch makes little progress.
    *
@@ -479,7 +479,12 @@ export class OutboxProcessor {
    * started near the end of the lease can still be delivered twice, without
    * `slowestPublishMs` or when it is slower than that value.
    */
-  async drainOnce(): Promise<DrainResult> {
+  drainOnce(): Promise<DrainResult> {
+    return this.#drainOnce()
+  }
+
+  /** A running worker can stop between events, including before the first publish. */
+  async #drainOnce(signal?: AbortSignal): Promise<DrainResult> {
     const startedAt = this.#now()
     const leaseMs = this.#leaseSeconds * 1000
     const events = await this.repository.claimBatch(
@@ -493,7 +498,7 @@ export class OutboxProcessor {
 
     for (const [index, event] of events.entries()) {
       const eventStartedAt = this.#now()
-      if (index > 0 && eventStartedAt - startedAt + slowestMs >= leaseMs) {
+      if (signal?.aborted || (index > 0 && eventStartedAt - startedAt + slowestMs >= leaseMs)) {
         await this.repository.release?.(events.slice(index))
         break
       }
@@ -624,7 +629,9 @@ export class OutboxProcessor {
 
   /**
    * Drains until aborted, waiting `idleDelayMs` only when a drain came back empty so a
-   * backlog is worked through without pausing between batches.
+   * backlog is worked through without pausing between batches. On abort, finishes
+   * the current attempt and hands back unstarted events if the repository supports
+   * `release`. Otherwise they stay leased until expiry.
    *
    * A failure in `repository.claimBatch`, `scheduleRetry`, `release`, `giveUp` or `findLost`
    * rejects this call and ends the loop; the caller must restart `run()` — it does not retry
@@ -635,7 +642,7 @@ export class OutboxProcessor {
    */
   async run(signal: AbortSignal, idleDelayMs = 1_000): Promise<void> {
     while (!signal.aborted) {
-      const result = await this.drainOnce()
+      const result = await this.#drainOnce(signal)
       if (signal.aborted || result.claimed > 0) continue
       await new Promise<void>((resolve) => {
         const timer = setTimeout(onDone, idleDelayMs)
