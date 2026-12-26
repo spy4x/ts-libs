@@ -10,11 +10,15 @@ import { describe, it } from "@std/testing/bdd"
 import postgres from "postgres"
 import { buildPostgresOptions, type Sql } from "../db/index.ts"
 import { postgresSettings, requireReachable, uniqueIdentifier } from "@integration-testing"
+import { renderLetter, UNSUBSCRIBE_PLACEHOLDER } from "@spy4x/email/letter"
+import type { EmailSender } from "@spy4x/email/sender"
+import { createSubscriptionCrypto } from "./crypto.ts"
 import {
   createPostgresSendLog,
   createPostgresSubscriberStore,
   SUBSCRIBERS_POSTGRES_SCHEMA,
 } from "./postgres.ts"
+import { sendIssue } from "./send.ts"
 import { describeSubscriberStoreContract } from "./store-contract.test.ts"
 import { describeSendLogContract } from "./send-log-contract.test.ts"
 
@@ -310,6 +314,97 @@ describe("createPostgresSendLog on a real server", () => {
       await expect(first!.release()).rejects.toThrow(`was lost`)
       await second!.release()
       expect(await log.lock(`post`)).toBeDefined()
+    } finally {
+      await close()
+    }
+  })
+
+  it("keeps its send lock across a sendIssue run longer than lockTtlMs", async () => {
+    const { sql, close } = await openSchema()
+    try {
+      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 400 })
+      const crypto = createSubscriptionCrypto({ secret: `fixture-secret-not-real-0123456789` })
+      const letter = renderLetter({
+        blocks: [{ html: `<p>Hi</p>`, text: `Hi` }],
+        footer: { reason: `You subscribed.`, unsubscribeLink: UNSUBSCRIBE_PLACEHOLDER },
+      })
+      const subscribers = await Promise.all(
+        [`one@example.com`, `two@example.com`, `three@example.com`].map(async (email) => ({
+          email,
+          key: await crypto.subscriberKey(email),
+          subscribedAt: new Date(NOW),
+        })),
+      )
+      const probes: boolean[] = []
+      const sender: EmailSender = {
+        async send(message) {
+          await pause(250)
+          probes.push((await log.lock(`post`)) === undefined)
+          return { ok: true, accepted: [message.to as string], duplicates: [] }
+        },
+      }
+      const result = await sendIssue({
+        issue: `post`,
+        subject: `Hi`,
+        letter,
+        subscribers,
+        crypto,
+        unsubscribeLink: (token) => `https://example.com/u?t=${token}`,
+        sender,
+        log: { info: () => {}, error: () => {} },
+        now: () => NOW,
+      }, log)
+      expect(result).toEqual({ status: `sent`, sent: 3, failed: 0, skipped: 0 })
+      expect(probes).toEqual([true, true, true])
+      const after = await log.lock(`post`)
+      expect(after).toBeDefined()
+      await after!.release()
+    } finally {
+      await close()
+    }
+  })
+
+  it("stops before the next recipient when another run takes the expired lock", async () => {
+    const { sql, close } = await openSchema()
+    try {
+      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 250 })
+      const crypto = createSubscriptionCrypto({ secret: `fixture-secret-not-real-0123456789` })
+      const letter = renderLetter({
+        blocks: [{ html: `<p>Hi</p>`, text: `Hi` }],
+        footer: { reason: `You subscribed.`, unsubscribeLink: UNSUBSCRIBE_PLACEHOLDER },
+      })
+      const subscribers = await Promise.all(
+        [`one@example.com`, `two@example.com`].map(async (email) => ({
+          email,
+          key: await crypto.subscriberKey(email),
+          subscribedAt: new Date(NOW),
+        })),
+      )
+      const sent: string[] = []
+      let secondLock: Awaited<ReturnType<typeof log.lock>>
+      const sender: EmailSender = {
+        async send(message) {
+          await pause(450)
+          secondLock = await log.lock(`post`)
+          sent.push(message.to as string)
+          return { ok: true, accepted: [message.to as string], duplicates: [] }
+        },
+      }
+      await expect(sendIssue({
+        issue: `post`,
+        subject: `Hi`,
+        letter,
+        subscribers,
+        crypto,
+        unsubscribeLink: (token) => `https://example.com/u?t=${token}`,
+        sender,
+        log: { info: () => {}, error: () => {} },
+        now: () => NOW,
+      }, log)).rejects.toThrow(`was lost`)
+      expect(secondLock).toBeDefined()
+      expect(sent).toEqual([`one@example.com`])
+      expect(await log.lock(`post`)).toBeUndefined()
+      await secondLock!.release()
     } finally {
       await close()
     }

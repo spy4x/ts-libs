@@ -54,6 +54,9 @@ export interface FinishSendInput {
 
 /** A held send lock. */
 export interface SendLock {
+  /** Extends the lock's time to live when the adapter uses one. Rejects when the lock was lost or
+   * is no longer held. */
+  renew?(): Promise<void>
   /** Frees the lock. Safe to call twice. Rejects when the adapter finds the lock was lost while
    * held (the Postgres log's lock outlived its time to live and another run took it), since that
    * run may then have sent too. */

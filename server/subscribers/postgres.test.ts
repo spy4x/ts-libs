@@ -65,8 +65,13 @@ describe("the Postgres subscriber store and send log options", () => {
  * DELETE with the row count `deleted` resolves to, and records every query it was given.
  */
 function lockRowPool(
-  { granted = true, deleted = () => Promise.resolve(1) }: {
+  {
+    granted = true,
+    updated = () => Promise.resolve(1),
+    deleted = () => Promise.resolve(1),
+  }: {
     granted?: boolean
+    updated?: () => Promise<number>
     deleted?: () => Promise<number>
   } = {},
 ) {
@@ -77,13 +82,18 @@ function lockRowPool(
     if (text.includes(`INSERT INTO subscriber_send_locks`)) {
       return Promise.resolve(granted ? [{ owner: values[2] }] : [])
     }
+    if (text.includes(`UPDATE subscriber_send_locks`)) {
+      return updated().then((count) => Object.assign([], { count }))
+    }
     if (text.includes(`DELETE FROM subscriber_send_locks`)) {
       return deleted().then((count) => Object.assign([], { count }))
     }
     return Promise.reject(new Error(`unexpected query: ${text}`))
   }) as unknown as Sql
   const deletes = () => queries.filter((query) => query.text.includes(`DELETE`)).length
-  return { sql, queries, deletes }
+  const updates = () =>
+    queries.filter((query) => query.text.includes(`UPDATE subscriber_send_locks`)).length
+  return { sql, queries, deletes, updates }
 }
 
 describe("createPostgresSendLog: the send lock", () => {
@@ -114,6 +124,47 @@ describe("createPostgresSendLog: the send lock", () => {
     expect(error).toBeInstanceOf(Error)
     expect((error as Error).message).toContain(`send lock for post could not be released`)
     expect((error as Error).cause).toBe(dropped)
+  })
+
+  it("renews the lock with the configured time to live and its owner", async () => {
+    const { sql, queries, updates } = lockRowPool()
+    const lock = await createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 90_000 }).lock(
+      `post`,
+    )
+    const owner = queries[0].values[2]
+    await lock!.renew!()
+    expect(updates()).toBe(1)
+    expect(queries[1].text).toContain(`UPDATE subscriber_send_locks`)
+    expect(queries[1].values).toEqual([90_000, `news`, `post`, owner])
+  })
+
+  it("rejects renew when another run took the lock and skips the DELETE on release", async () => {
+    const { sql, deletes } = lockRowPool({ updated: () => Promise.resolve(0) })
+    const lock = await createPostgresSendLog(sql, { listId: `news` }).lock(`post`)
+    await expect(lock!.renew!()).rejects.toThrow(`send lock for post was lost`)
+    await lock!.release()
+    expect(deletes()).toBe(0)
+  })
+
+  it("rejects renew after release without querying the database", async () => {
+    const { sql, queries } = lockRowPool()
+    const lock = await createPostgresSendLog(sql, { listId: `news` }).lock(`post`)
+    await lock!.release()
+    const countBefore = queries.length
+    await expect(lock!.renew!()).rejects.toThrow(`is no longer held`)
+    expect(queries.length).toBe(countBefore)
+  })
+
+  it("reports a renew whose query failed, keeps cause, and still releases", async () => {
+    const dropped = new Error(`write CONNECTION_CLOSED`)
+    const { sql, deletes } = lockRowPool({ updated: () => Promise.reject(dropped) })
+    const lock = await createPostgresSendLog(sql, { listId: `news` }).lock(`post`)
+    const error = await lock!.renew!().catch((caught: Error) => caught)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toContain(`send lock for post could not be renewed`)
+    expect((error as Error).cause).toBe(dropped)
+    await lock!.release()
+    expect(deletes()).toBe(1)
   })
 
   it("gives the lock a time to live of 10 minutes by default", async () => {
