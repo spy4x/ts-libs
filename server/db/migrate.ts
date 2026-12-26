@@ -37,8 +37,8 @@
  *  - **nothing is applied by a run that is going to be refused.** Every file is read,
  *    hashed and checked before the first apply, so a new file that sorts before an edited
  *    one does not land in the database on the way to the error.
- *  - **a history row with no file is reported**, as {@link MigrationReport.missing}. Not
- *    refused: squashing old migrations away is legitimate and there is no opt-out yet.
+ *  - **a history row with no file is reported** as {@link MigrationReport.missing}.
+ *    A caller can reject the run in `beforeApply` if it requires every file.
  *  - **a renamed migration is refused.** A pending file whose body is exactly what a
  *    missing row recorded is {@link MigrationRenamedError}; treated as new, its body
  *    would run a second time.
@@ -148,9 +148,9 @@
  * | an applied migration's file was deleted | reported in `MigrationReport.missing`, oldest row first                    |
  * | an applied migration's file was renamed | `MigrationRenamedError` instead of running its body a second time          |
  *
- * A deleted file is reported rather than refused, because squashing old migrations away is legitimate
- * and there is no opt-out for a refusal yet; a caller that wants a run to stop on one checks the
- * `missing` list itself. A rename is recognised by checksum, and only against a history row that has no
+ * Squashing old migrations is allowed by default. To refuse a deleted file, reject the run
+ * in `beforeApply` when `missing` has entries.
+ * A rename is recognised by checksum, and only against a history row that has no
  * file of its own — a pending file sharing its body with a migration whose file is still on disk is a
  * copy, not a rename, and two honestly identical bodies must still be allowed. A migration that really
  * is new and really does repeat a deleted one's body needs a body of its own; a comment naming what it
@@ -287,10 +287,7 @@ export interface MigrationReport {
   /**
    * Names in the history table that no file on disk accounts for, oldest row first.
    *
-   * A migration that was applied and then deleted is reported rather than
-   * refused, because squashing old migrations away is a legitimate thing to do and this
-   * library has no opt-out for it yet; a caller that wants a run to stop on one checks
-   * this list. It is also what the rename check is derived from.
+   * To check these names before any migration runs, use `beforeApply`.
    */
   missing: string[]
 }
@@ -413,6 +410,21 @@ export function parseMigrationName(fileName: string, extension = ".sql"): Migrat
 }
 
 /**
+ * Options for {@link runMigrations}.
+ */
+export interface RunMigrationsOptions extends DiscoverMigrationsOptions {
+  /**
+   * Awaited once under the lock after drift checks, even when nothing is pending.
+   * Receives snapshots of pending names in execution order and missing history names.
+   * Reject to stop the run before any file executes. The rejection propagates unchanged.
+   */
+  beforeApply?: (plan: {
+    readonly pending: readonly string[]
+    readonly missing: readonly string[]
+  }) => Promise<void>
+}
+
+/**
  * Apply every pending migration under `options.folder`, in sorted file-name order.
  *
  * The whole run happens inside {@link MigrationDriver.withLock}: the history table, the
@@ -436,7 +448,7 @@ export function parseMigrationName(fileName: string, extension = ".sql"): Migrat
  */
 export function runMigrations(
   driver: MigrationDriver,
-  options: DiscoverMigrationsOptions,
+  options: RunMigrationsOptions,
 ): Promise<MigrationReport> {
   return driver.withLock(() => applyPending(driver, options))
 }
@@ -462,7 +474,7 @@ interface PlannedMigration {
  */
 async function applyPending(
   driver: MigrationDriver,
-  options: DiscoverMigrationsOptions,
+  options: RunMigrationsOptions,
 ): Promise<MigrationReport> {
   const extension = options.extension ?? ".sql"
   const reader = options.reader ?? fileMigrationReader
@@ -497,6 +509,13 @@ async function applyPending(
 
   const missing = [...known.keys()].filter((name) => !accountedFor.has(name))
   refuseDrift(planned, known, missing)
+  if (options.beforeApply) {
+    await options.beforeApply({
+      pending: planned.filter((entry) => entry.recordedUnder === undefined)
+        .map((entry) => entry.migration.name),
+      missing: [...missing],
+    })
+  }
 
   const appliedNow: string[] = []
   const skipped: string[] = []
