@@ -1546,6 +1546,20 @@ Deno.test("patchEvent refuses malformed or mismatched EXDATE and out-of-range sh
     IcalErrorCode.InvalidValue,
   )
   assertEquals(serializeIcal(root2), overflow)
+
+  const root3 = parse(badExdate)
+  assertEquals(
+    patchEvent(root3, { start: { kind: IcalDateKind.Utc, date: "not-a-date", time: "11:00:00" } }, {
+      now: NOW,
+    }).error?.code,
+    IcalErrorCode.InvalidValue,
+  )
+  assertEquals(
+    patchEvent(root3, { start: { kind: IcalDateKind.Utc, date: "2026-10-05" } }, { now: NOW })
+      .error?.code,
+    IcalErrorCode.InvalidValue,
+  )
+  assertEquals(serializeIcal(root3), badExdate)
 })
 
 Deno.test("patchEvent shifts a UTC EXDATE via master TZID across DST", async () => {

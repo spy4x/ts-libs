@@ -541,7 +541,19 @@ function shiftRecurrences(
     ...overrides.map((component) => getProperty(component, "RECURRENCE-ID")!),
   ]
   const isDate = oldStart.kind === IcalDateKind.Date
-  const dayDeltaMs = isDate ? parseIsoDate(newStart.date) - parseIsoDate(oldStart.date) : 0
+  let newDateMs: number
+  try {
+    if (typeof newStart.date !== "string" || newStart.date < "0100") {
+      return fail(IcalErrorCode.InvalidValue, `invalid date ${JSON.stringify(newStart.date)}`)
+    }
+    newDateMs = parseIsoDate(newStart.date)
+  } catch {
+    return fail(IcalErrorCode.InvalidValue, `invalid date ${JSON.stringify(newStart.date)}`)
+  }
+  if (!isDate && !/^([01]\d|2[0-3]):([0-5]\d):([0-5]\d|60)$/.test(newStart.time ?? "")) {
+    return fail(IcalErrorCode.InvalidValue, `invalid time ${JSON.stringify(newStart.time)}`)
+  }
+  const dayDeltaMs = isDate ? newDateMs - parseIsoDate(oldStart.date) : 0
   const wallDeltaMs = isDate ? 0 : wallMs(newStart.date, newStart.time!) -
     wallMs(oldStart.date, oldStart.time!)
   for (const property of properties) {
