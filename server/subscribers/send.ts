@@ -3,7 +3,7 @@ import { fillUnsubscribe, type Letter } from "@spy4x/email/letter"
 import type { EmailSender } from "@spy4x/email/sender"
 import type { SubscriptionCrypto } from "./crypto.ts"
 import { redactAddress } from "./redact.ts"
-import type { SendLog, SendLogEntry } from "./send-log.ts"
+import type { SendLock, SendLog, SendLogEntry } from "./send-log.ts"
 import type { Subscriber } from "./store.ts"
 
 /** Where a send writes. Every line is free of addresses: a row is named by its number only. */
@@ -83,7 +83,8 @@ export type SendIssueResult =
  * is reached, stops, leaves the issue open and answers `partial`, so a job can end inside its lease
  * and re-queue the send.
  *
- * The whole run holds the log's send lock, and a second call that finds it held answers
+ * The whole run holds the log's send lock, renews it before each due mail and before closing the
+ * issue (when the adapter supports `renew`), and a second call that finds it held answers
  * `in-progress` instead of waiting. A link that cannot be built or parsed and a send that throws each cost
  * that one mail and count as failed; the run goes on. A row that is not a bare address is logged
  * and counted as skipped: no rerun can mail it, so it must not keep the issue open. A log write
@@ -91,19 +92,19 @@ export type SendIssueResult =
  *
  * The log names each row by its number and redacts the address from every relay error.
  *
- * It can also reject after every mail went out: releasing the lock rejects when the adapter finds
- * the lock was lost meanwhile. The marks are recorded by then, so retrying on that rejection mails
- * nobody twice as long as the log is intact; a caller that retries by sending the issue some other
- * way does send it twice. When the run throws and the release rejects too, it throws an
- * `AggregateError` whose `errors` are the run's error and then the release's, and whose `cause` is
- * the run's error; neither original error is changed.
+ * It can also reject while sending or after every mail went out: renewing or releasing the lock
+ * rejects when the adapter finds the lock was lost meanwhile. The marks are recorded by then, so
+ * retrying on that rejection mails nobody twice as long as the log is intact; a caller that retries
+ * by sending the issue some other way does send it twice. When the run throws and the release
+ * rejects too, it throws an `AggregateError` whose `errors` are the run's error and then the
+ * release's, and whose `cause` is the run's error; neither original error is changed.
  */
 export async function sendIssue(input: SendIssueInput, log: SendLog): Promise<SendIssueResult> {
   const lock = await log.lock(input.issue)
   if (lock === undefined) return { status: "in-progress" }
   let result: SendIssueResult
   try {
-    result = await sendLocked(input, log)
+    result = await sendLocked(input, log, lock)
   } catch (sendError) {
     await lock.release().catch((releaseError) => {
       throw new AggregateError(
@@ -118,7 +119,11 @@ export async function sendIssue(input: SendIssueInput, log: SendLog): Promise<Se
   return result
 }
 
-async function sendLocked(input: SendIssueInput, log: SendLog): Promise<SendIssueResult> {
+async function sendLocked(
+  input: SendIssueInput,
+  log: SendLog,
+  lock: SendLock,
+): Promise<SendIssueResult> {
   const { issue, crypto, subscribers } = input
   const out = input.log ?? console
   const now = input.now ?? Date.now
@@ -165,6 +170,7 @@ async function sendLocked(input: SendIssueInput, log: SendLog): Promise<SendIssu
       out.info(`  deadline reached, ${remaining} left for the next run`)
       return { status: "partial", sent, failed, skipped, remaining }
     }
+    await lock.renew?.()
     try {
       const link = input.unsubscribeLink(await crypto.unsubscribeToken(to, row.key))
       const { html, text } = fillUnsubscribe(input.letter, link)
@@ -196,6 +202,7 @@ async function sendLocked(input: SendIssueInput, log: SendLog): Promise<SendIssu
     recipients.add(marks[0])
   }
 
+  await lock.renew?.()
   await log.finish({ issue, failed, at: new Date(now()) })
   return { status: "sent", sent, failed, skipped }
 }

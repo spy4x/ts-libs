@@ -534,4 +534,107 @@ describe("sendIssue", () => {
     expect(result.status).toBe("already-sent")
     expect(relay.messages).toEqual([])
   })
+
+  it("renews the lock before each due mail and before finish, and skips at deadline", async () => {
+    const { log, input } = setup()
+    const events: string[] = []
+    const tracking: SendLog = {
+      ...log,
+      lock: async (issue) => {
+        const held = await log.lock(issue)
+        return held && {
+          renew: () => {
+            events.push("renew")
+            return Promise.resolve()
+          },
+          release: async () => {
+            events.push("release")
+            await held.release()
+          },
+        }
+      },
+      finish: async (fin) => {
+        events.push("finish")
+        await log.finish(fin)
+      },
+    }
+    const relay: EmailSender = {
+      send(message) {
+        events.push(`send:${message.to}`)
+        return Promise.resolve(accepted(message.to as string))
+      },
+    }
+    const notBare = { email: "Jane Doe <jane@example.com>", subscribedAt: new Date(NOW) }
+    const result = await sendIssue(
+      input([notBare, await row(ONE), await row(TWO)], { sender: relay }),
+      tracking,
+    )
+    expect(result).toEqual({ status: "sent", sent: 2, failed: 0, skipped: 1 })
+    expect(events).toEqual([
+      "renew",
+      `send:${ONE}`,
+      "renew",
+      `send:${TWO}`,
+      "renew",
+      "finish",
+      "release",
+    ])
+
+    events.length = 0
+    let clock = NOW
+    const tickingSender: EmailSender = {
+      send(message) {
+        events.push(`send:${message.to}`)
+        clock++
+        return Promise.resolve(accepted(message.to as string))
+      },
+    }
+    const partial = await sendIssue(
+      input([await row(ONE), await row(TWO), await row(THREE)], {
+        issue: "partial-post",
+        sender: tickingSender,
+        now: () => clock,
+        deadline: NOW + 1,
+      }),
+      tracking,
+    )
+    expect(partial.status).toBe("partial")
+    expect(events).toEqual(["renew", `send:${ONE}`, "release"])
+  })
+
+  it("stops before mailing the next recipient and skips finish when renew rejects", async () => {
+    const { log, input } = setup()
+    const relay = fakeSender()
+    let renewCalls = 0
+    let finishCalls = 0
+    let releaseCalls = 0
+    const losing: SendLog = {
+      ...log,
+      lock: async (issue) => {
+        const held = await log.lock(issue)
+        return held && {
+          renew: () => {
+            renewCalls++
+            return renewCalls === 2
+              ? Promise.reject(new Error("send lock lost"))
+              : Promise.resolve()
+          },
+          release: async () => {
+            releaseCalls++
+            await held.release()
+          },
+        }
+      },
+      finish: async (fin) => {
+        finishCalls++
+        await log.finish(fin)
+      },
+    }
+    await expect(
+      sendIssue(input([await row(ONE), await row(TWO)], { sender: relay.sender }), losing),
+    ).rejects.toThrow("send lock lost")
+    expect(relay.recipients()).toEqual([ONE])
+    expect(finishCalls).toBe(0)
+    expect(releaseCalls).toBe(1)
+  })
 })

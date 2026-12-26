@@ -101,10 +101,10 @@ function checkListId(options: PostgresSubscribersOptions): string {
 /** What the Postgres send log is created for. */
 export interface PostgresSendLogOptions extends PostgresSubscribersOptions {
   /**
-   * How long a send lock lives without a release, in milliseconds: a positive whole number,
-   * 600000 (10 minutes) by default. A holder that crashed frees the issue after it. Set it longer
-   * than the longest send run, such as above the span of `sendIssue`'s `deadline`: a run still
-   * sending when it runs out can have its lock taken by another run.
+   * How long a send lock lives without a release or renewal, in milliseconds: a positive whole
+   * number, 600000 (10 minutes) by default. A holder that crashed frees the issue after it.
+   * `sendIssue` renews the lock before each mail and before finishing, so a run only loses it
+   * if it stalls for longer than this time between two mails.
    */
   lockTtlMs?: number
 }
@@ -257,10 +257,11 @@ interface SendRow {
  *
  * `lock` claims the issue's row in `subscriber_send_locks` with a fresh owner id and an expiry of
  * `lockTtlMs` from now, by the database's clock, so workers with skewed clocks agree. It succeeds
- * when no row exists or the existing one has expired. `release` deletes the row only while it still
- * carries this lock's owner id. A crashed holder frees the issue once the time to live runs out. A
- * holder that outlived it can find that another run took the lock, so its `release` rejects with an
- * error that says the lock was lost and another run may have sent at the same time.
+ * when no row exists or the existing one has expired. `renew` extends `expires_at` only while the
+ * row still carries this lock's owner id, and `release` deletes it under the same condition. A
+ * crashed holder frees the issue once the time to live runs out. A holder that outlived it can find
+ * that another run took the lock, so its `renew` or `release` rejects with an error that says the
+ * lock was lost and another run may have sent at the same time.
  */
 export function createPostgresSendLog(
   sql: Sql,
@@ -304,6 +305,31 @@ export function createPostgresSendLog(
       if (rows.length === 0) return undefined
       let held = true
       return {
+        async renew() {
+          if (!held) throw new Error(`send lock for ${issue} is no longer held`)
+          let updated: { count: number }
+          try {
+            updated = await sql`
+              UPDATE subscriber_send_locks
+              SET expires_at = clock_timestamp()
+                + make_interval(secs => ${ttlMs}::double precision / 1000)
+              WHERE list_id = ${listId} AND issue = ${issue} AND owner = ${owner}
+            `
+          } catch (error) {
+            throw new Error(
+              `send lock for ${issue} could not be renewed; ` +
+                `it frees itself after its time to live`,
+              { cause: error },
+            )
+          }
+          if (updated.count === 0) {
+            held = false
+            throw new Error(
+              `send lock for ${issue} was lost while it was held, so another run may have sent ` +
+                `this issue at the same time: its time to live ran out and another run took it`,
+            )
+          }
+        },
         async release() {
           if (!held) return
           held = false

@@ -177,11 +177,12 @@
  *   address first, so a replayed confirm link racing an unsubscribe can never bring the address back.
  *   Other addresses do not wait for each other.
  * - When two unsubscribes of one address are recorded, the later time is kept.
- * - `lock` claims the issue's row in `subscriber_send_locks` in one statement, and `release`
- *   deletes it, so both work behind a transaction-mode pooler such as PgBouncer. The row expires
- *   after `lockTtlMs` (10 minutes by default; set it above the span of `sendIssue`'s `deadline`),
- *   by the database's clock, so a crashed holder frees the issue then. `lock` never waits for
- *   another holder.
+ * - `lock` claims the issue's row in `subscriber_send_locks` in one statement, `renew` extends
+ *   its expiry, and `release` deletes it, so all three work behind a transaction-mode pooler such
+ *   as PgBouncer. The row expires after `lockTtlMs` (10 minutes by default), by the database's
+ *   clock, so a crashed holder frees the issue then. `sendIssue` renews the lock before each mail
+ *   and before finishing, so it only expires if a run stalls longer than `lockTtlMs` between two
+ *   mails. `lock` never waits for another holder.
  * - Advisory locks belong to the whole database, so every `add` and `remove` key includes
  *   `current_schema()`: two apps in separate schemas of one database, even with the same list id,
  *   never block each other. The send locks are rows of each schema's own table, so they stay apart
