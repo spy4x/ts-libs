@@ -55,8 +55,9 @@ export interface OutboxRepository {
   claimBatch(limit: number, maxAttempts: number, leaseSeconds: number): Promise<OutboxEvent[]>
   /**
    * Marks the event done. With `repeat`, also writes the event's next run, in the same atomic
-   * step, so a crash can leave neither no next run nor two: a number is that many seconds from
-   * now, `{ at }` is that moment.
+   * step, so a crash can leave neither no next run nor two, unless another unprocessed event of
+   * the same kind and aggregate already waits: a number is that many seconds from now, `{ at }` is
+   * that moment.
    *
    * A repository written before `{ at }` existed takes only a number; it still works with every
    * processor option except `repeatCron`, the one that passes `{ at }`.
