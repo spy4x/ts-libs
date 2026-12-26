@@ -306,7 +306,7 @@ export async function cachedRead<T>(
       throw error
     }
     let savedAt = Date.now()
-    if (reads.saved > order) return { value, fresh: true, savedAt }
+    if (reads.saved >= order) return { value, fresh: true, savedAt }
     reads.saved = order
     try {
       savedAt = await cache.set(key, value)
@@ -445,6 +445,7 @@ export function createLocalReads(current: () => ReadCache | undefined): LocalRea
           if (copy) return copy
         }
         // An unreachable server is answered by the copy, so this is the server saying no.
+        answered = true
         if (painted) early?.(undefined)
         if (cache && isRefusal(refusal)) await dropCopy(cache, key)
         throw refusal
