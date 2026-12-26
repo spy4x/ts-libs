@@ -31,14 +31,14 @@ const FORBIDDEN: [RegExp, string][] = [
   // CSS `image-set("x.png" 1x)` loads an outside image without `url(`.
   [/image-set\(/i, "no image-set("],
   // `<set attributeName="href" to="https://…">` swaps in an outside file.
-  [/attributeName\s*=\s*["']?([^ \t\r\n<>/:"'=:]+:)?href/i, "no animated href"],
+  [/attributeName[ \t\r\n]*=[ \t\r\n]*["']?([^ \t\r\n<>/:"'=:]+:)?href/i, "no animated href"],
   [/@import/i, "no @import"],
   [/<([^ \t\r\n<>/:"'=:]+:)?meta\b/i, "no <meta"],
   // `<!DOCTYPE svg [<!ENTITY h "href">]>` lets `attributeName="&h;"` animate an `href`.
   [/<!DOCTYPE/i, "no <!DOCTYPE"],
   [
     new RegExp(
-      "xmlns(:[^ \\t\\r\\n<>/:\"'=:]+)?\\s*=\\s*" +
+      "xmlns(:[^ \\t\\r\\n<>/:\"'=:]+)?[ \\t\\r\\n]*=[ \\t\\r\\n]*" +
         "(?![\"']http://www\\.w3\\.org/(2000/svg|1999/xlink)[\"'])",
       "i",
     ),

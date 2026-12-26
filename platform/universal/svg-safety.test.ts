@@ -110,6 +110,8 @@ describe("unsafeSvgRule", () => {
       `${'attributeName="a:'.repeat(20_000)}x`,
       `<a${"b".repeat(20_000)}`,
       `xmlns:a${"b".repeat(20_000)}`,
+      `xmlns:a${"\u1680".repeat(20_000)}`,
+      `attributeName=${"\u1680".repeat(20_000)}`,
     ]
     const start = performance.now()
     for (const input of inputs) {
