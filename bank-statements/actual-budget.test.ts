@@ -1036,6 +1036,175 @@ Deno.test("multi-byte UTF-8 notes respect the 10,000 UTF-16 code-unit boundary",
   ])
 })
 
+Deno.test("two accounts of one name differ in entries and transfers", async () => {
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      INSERT INTO accounts (id, name, offbudget, sort_order, tombstone) VALUES
+        ('a4', 'Savings', 0, 2, 0);
+      INSERT INTO payees (id, name, transfer_acct, tombstone) VALUES
+        ('pt4', '', 'a4', 0);
+      INSERT INTO payee_mapping VALUES ('pt4', 'pt4');
+      INSERT INTO transactions
+        (id, isParent, isChild, acct, category, amount, description, notes, date, parent_id,
+         transferred_id, tombstone) VALUES
+        ('t10', 0, 0, 'a2', 'c1', -1000, 'p1', NULL, 20240305, NULL, NULL, 0),
+        ('t11', 0, 0, 'a4', 'c1', -2000, 'p1', NULL, 20240306, NULL, NULL, 0),
+        ('t12', 0, 0, 'a2', NULL, -5000, 'pt4', NULL, 20240307, NULL, 't13', 0),
+        ('t13', 0, 0, 'a4', NULL, 5000, 'pt1', NULL, 20240307, NULL, 't12', 0),
+        ('t14', 0, 0, 'a4', NULL, -3000, 'pt1', NULL, 20240308, NULL, 't15', 0),
+        ('t15', 0, 0, 'a2', NULL, 3000, 'pt4', NULL, 20240308, NULL, 't14', 0),
+        ('t16', 0, 0, 'a1', NULL, -4000, 'pt4', NULL, 20240309, NULL, NULL, 0);
+    `,
+    ),
+  )
+  assertEquals(history.rowErrors, [])
+  assertEquals(
+    history.accounts.map(({ name }) => name),
+    ["Checking", "Savings", "Savings (2)"],
+  )
+  const entry = (id: string) => history.entries.find(({ sourceId }) => sourceId === id)
+  assertEquals(entry("t10")?.account, "Savings")
+  assertEquals(entry("t11")?.account, "Savings (2)")
+  assertEquals(
+    [entry("t16")?.account, entry("t16")?.payee, entry("t16")?.description],
+    ["Checking", "Savings (2)", "Savings (2)"],
+  )
+  assertEquals(
+    history.transfers.filter(({ sourceId }) => sourceId === "t12" || sourceId === "t14").map(
+      ({ sourceId, from, to, amount }) => ({ sourceId, from, to, amount }),
+    ),
+    [
+      { sourceId: "t12", from: "Savings", to: "Savings (2)", amount: 5000 },
+      { sourceId: "t14", from: "Savings (2)", to: "Savings", amount: 3000 },
+    ],
+  )
+})
+
+Deno.test("three live accounts of one name get sequential suffixes", async () => {
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      INSERT INTO accounts (id, name, sort_order, tombstone) VALUES
+        ('a4', 'Savings', 2, 0),
+        ('a5', 'Savings', 2, 0);
+    `,
+    ),
+  )
+  assertEquals(
+    history.accounts.map(({ name }) => name),
+    ["Checking", "Savings", "Savings (2)", "Savings (3)"],
+  )
+})
+
+Deno.test("duplicate suffix skips a literal suffixed name sorted before or after", async () => {
+  for (const order of [0.5, 9]) {
+    const history = await parseActualBudget(
+      await exportOf(
+        BUDGET + `
+        INSERT INTO accounts (id, name, sort_order, tombstone) VALUES
+          ('a4', 'Savings', 2, 0),
+          ('a5', 'Savings (2)', ${order}, 0);
+        INSERT INTO transactions (id, acct, amount, description, date) VALUES
+          ('t10', 'a4', -100, 'p1', 20240305),
+          ('t11', 'a5', -200, 'p1', 20240306);
+      `,
+      ),
+    )
+    const expected = order < 2
+      ? ["Savings (2)", "Checking", "Savings", "Savings (3)"]
+      : ["Checking", "Savings", "Savings (3)", "Savings (2)"]
+    assertEquals(history.accounts.map(({ name }) => name), expected)
+    assertEquals(history.entries.find(({ sourceId }) => sourceId === "t10")?.account, "Savings (3)")
+    assertEquals(history.entries.find(({ sourceId }) => sourceId === "t11")?.account, "Savings (2)")
+  }
+})
+
+Deno.test("deleted accounts do not rename live accounts or reserve suffixes", async () => {
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      INSERT INTO accounts (id, name, sort_order, tombstone) VALUES
+        ('a0', 'Checking', 0, 1),
+        ('a4', 'Savings', 2, 0),
+        ('a5', 'Savings (2)', 3, 1);
+    `,
+    ),
+  )
+  assertEquals(
+    history.accounts.map(({ name }) => name),
+    ["Checking", "Savings", "Savings (2)"],
+  )
+})
+
+Deno.test("empty account names disambiguate with (2) and skip an existing (2)", async () => {
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      INSERT INTO accounts (id, name, sort_order, tombstone) VALUES
+        ('a4', '', 4, 0),
+        ('a5', NULL, 5, 0),
+        ('a6', '(2)', 6, 0);
+    `,
+    ),
+  )
+  assertEquals(
+    history.accounts.map(({ name }) => name),
+    ["Checking", "Savings", "", "(3)", "(2)"],
+  )
+})
+
+Deno.test("duplicate names at MAX_TEXT keep valid rows and overlong ones fail", async () => {
+  const atCap = "s".repeat(10_000)
+  const overCap = "o".repeat(10_001)
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      INSERT INTO accounts (id, name, sort_order, tombstone) VALUES
+        ('a4', '${atCap}', 4, 0),
+        ('a5', '${atCap}', 5, 0),
+        ('a6', '${overCap}', 6, 0),
+        ('a7', '${overCap}', 7, 0);
+      INSERT INTO transactions (id, acct, amount, description, date) VALUES
+        ('t10', 'a4', -100, 'p1', 20240305),
+        ('t11', 'a5', -200, 'p1', 20240306),
+        ('t12', 'a6', -300, 'p1', 20240307),
+        ('t13', 'a7', -400, 'p1', 20240308);
+    `,
+    ),
+  )
+  assertEquals(
+    history.accounts.map(({ name }) => name),
+    ["Checking", "Savings", atCap, `${atCap} (2)`],
+  )
+  assertEquals(history.entries.find(({ sourceId }) => sourceId === "t10")?.account, atCap)
+  assertEquals(history.entries.find(({ sourceId }) => sourceId === "t11")?.account, `${atCap} (2)`)
+  assertEquals(
+    history.rowErrors,
+    [
+      { line: 9, reason: "a name or note is over 10000 characters" },
+      { line: 10, reason: "a name or note is over 10000 characters" },
+    ],
+  )
+})
+
+Deno.test("two thousand accounts of one name parse sequentially in linear time", async () => {
+  const count = 2000
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      INSERT INTO accounts (id, name, sort_order, tombstone)
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${count - 1})
+        SELECT printf('dup%04d', i), 'Savings', 10 + i, 0 FROM n;
+    `,
+    ),
+  )
+  assertEquals(history.accounts.length, 1 + count)
+  assertEquals(history.accounts[1].name, "Savings")
+  assertEquals(history.accounts[2].name, "Savings (2)")
+  assertEquals(history.accounts[count].name, `Savings (${count})`)
+})
+
 Deno.test("the main entry imports no sql.js and no Actual Budget reader, and app-exports loads sql.js only when called", async () => {
   const seen = new Set<string>()
   const visit = async (url: URL) => {
