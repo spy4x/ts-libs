@@ -171,9 +171,9 @@ export function isStorePort(value: unknown): value is QuotaStore {
  * says it should be corrected to either "omit it" or a real period rather than
  * silently accepted as a lifetime budget.
  *
- * If a policy fails {@link policySchema}, the error names the first invalid
- * field in this order: `limit`, `sessions`, `name`, `windowSeconds`. The message
- * never echoes the value.
+ * If a policy fails {@link policySchema}, we recheck `limit`, `sessions` and
+ * `name` in order and report the first failure. If all three pass, we use the
+ * `windowSeconds` message, even for an invalid `bypassWithOwnKey`.
  *
  * A `sessions` block, when present, must carry a non-negative integer
  * `poolLimit`, re-checked through {@link sessionsOnlySchema} so its own constant
