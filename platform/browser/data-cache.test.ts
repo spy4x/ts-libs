@@ -340,3 +340,92 @@ describe("createDataCache", () => {
     await expect(cache.read("cal")).rejects.toThrow("storage is blocked")
   })
 })
+
+describe("DataCache.batch trim", () => {
+  /** Ranks a task by the number in its title. */
+  const byTitle = (t: Task) => Number(t.title)
+
+  it("keeps the highest ranked, counting the puts made earlier in the batch", async () => {
+    const cache = open()
+    await cache.replace("cal", [task("a", "3"), task("b", "1")])
+
+    await cache.batch([
+      { op: "put", scope: "cal", item: task("c", "4") },
+      { op: "put", scope: "cal", item: task("d", "2") },
+      { op: "trim", scope: "cal", keep: 2, rank: byTitle },
+    ])
+
+    expect(await cache.read("cal")).toEqual([task("a", "3"), task("c", "4")])
+  })
+
+  it("removes only items whose id matches, and leaves other scopes alone", async () => {
+    const cache = open()
+    await cache.replace("cal", [task("keep-a", "0"), task("x-1", "1"), task("x-2", "2")])
+    await cache.replace("other", [task("x-1", "1"), task("x-2", "2")])
+
+    await cache.batch([
+      { op: "trim", scope: "cal", keep: 1, rank: byTitle, matches: (id) => id.startsWith("x-") },
+    ])
+
+    expect(await cache.read("cal")).toEqual([task("keep-a", "0"), task("x-2", "2")])
+    expect(await cache.read("other")).toEqual([task("x-1", "1"), task("x-2", "2")])
+  })
+
+  it("removes the item placed earlier first when ranks are equal", async () => {
+    const cache = open()
+    await cache.replace("cal", [task("b", "1"), task("a", "1"), task("c", "1")])
+
+    await cache.batch([{ op: "trim", scope: "cal", keep: 2, rank: byTitle }])
+
+    expect(await cache.read("cal")).toEqual([task("a", "1"), task("c", "1")])
+  })
+
+  it("lets a later step of the batch put a removed item again, after the others", async () => {
+    const cache = open()
+    await cache.replace("cal", [task("a", "1"), task("b", "2")])
+
+    await cache.batch([
+      { op: "trim", scope: "cal", keep: 1, rank: byTitle },
+      { op: "put", scope: "cal", item: task("a", "3") },
+    ])
+
+    expect(await cache.read("cal")).toEqual([task("b", "2"), task("a", "3")])
+  })
+
+  it("removes every matching item when keep is 0", async () => {
+    const cache = open()
+    await cache.replace("cal", [task("a", "1"), task("b", "2")])
+
+    await cache.batch([{ op: "trim", scope: "cal", keep: 0, rank: byTitle }])
+
+    expect(await cache.read("cal")).toEqual([])
+  })
+
+  it("removes nothing and ranks nothing at or under keep", async () => {
+    const cache = open()
+    await cache.replace("cal", [task("a"), task("b")])
+    const rank = () => {
+      throw new Error("ranked")
+    }
+
+    await cache.batch([{ op: "trim", scope: "cal", keep: 2, rank }])
+    await cache.batch([{ op: "trim", scope: "cal", keep: 3, rank }])
+
+    expect(await cache.read("cal")).toEqual([task("a"), task("b")])
+  })
+
+  it("leaves the cache as it was when rank throws", async () => {
+    const cache = open()
+    await cache.replace("cal", [task("a"), task("b")])
+    const rank = () => {
+      throw new Error("no rank")
+    }
+
+    await expect(cache.batch([
+      { op: "put", scope: "cal", item: task("c") },
+      { op: "trim", scope: "cal", keep: 1, rank },
+    ])).rejects.toThrow("no rank")
+
+    expect(await cache.read("cal")).toEqual([task("a"), task("b")])
+  })
+})

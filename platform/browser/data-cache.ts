@@ -46,16 +46,19 @@
  *
  * Items read back in the order `replace` wrote them, so the server's order survives without the app
  * wrapping each item with a position. A single item `put` later follows the others; one put again
- * keeps its place. `batch(ops)` applies puts, deletes, replaces and clears across items and scopes in
- * one transaction, all or none: a sync answer ("these calendars, these changed objects, these
- * removed") lands without a reader seeing it half applied, and an item whose id cannot be read leaves
- * the cache as it was. A CalDAV sync store, for instance, keeps the calendar list in one scope and each
- * calendar's objects in a scope of their own; `replaceCalendars` is one `batch` that replaces the list
- * and `clear`s the scope of every calendar `scopes()` shows that the list no longer has. `clearAll()`
- * empties every scope and leaves the cache usable. At sign-out call `finish()`: it empties every
- * scope too, and from then on this instance stores nothing, so a server answer that was still on its
- * way cannot put the signed-out person's data back. A write on a finished cache does not open the
- * database either; a read still does. The next user gets a new cache. After
+ * keeps its place. `batch(ops)` applies puts, deletes, replaces, clears and trims across items and
+ * scopes in one transaction, all or none: a sync answer ("these calendars, these changed objects,
+ * these removed") lands without a reader seeing it half applied, and an item whose id cannot be
+ * read leaves the cache as it was. A `trim` step caps a scope:
+ * `{ op: "trim", scope, keep: 100, rank }` keeps the 100 items `rank` scores highest and removes
+ * the rest, and its `matches(id)` limits it to some ids. A CalDAV sync store, for instance, keeps
+ * the calendar list in one scope and each calendar's objects in a scope of their own;
+ * `replaceCalendars` is one `batch` that replaces the list and `clear`s the scope of every calendar
+ * `scopes()` shows that the list no longer has. `clearAll()` empties every scope and leaves the
+ * cache usable. At sign-out call `finish()`: it empties every scope too, and from then on this
+ * instance stores nothing, so a server answer that was still on its way cannot put the signed-out
+ * person's data back. A write on a finished cache does not open the database either; a read still
+ * does. The next user gets a new cache. After
  * `indexedDB.deleteDatabase(name)` at sign-out, stop whatever still holds the cache or an outbox
  * store: the next call on a store that is still referenced creates an empty database again.
  *
@@ -84,6 +87,18 @@ export type DataCacheOp<T> =
   | { op: "replace"; scope: string; items: readonly T[] }
   /** Removes every item of the scope. */
   | { op: "clear"; scope: string }
+  /**
+   * Keeps the `keep` highest-ranked items of the scope among those whose id `matches` (every item
+   * when absent) and removes the others that match. Of equal ranks, the item placed earlier in the
+   * scope goes first. It sees the steps before it in the batch.
+   */
+  | {
+    op: "trim"
+    scope: string
+    keep: number
+    rank(item: T): number
+    matches?(id: string): boolean
+  }
 
 /** The durable cache: see the module documentation. Items must be structured-cloneable. */
 export interface DataCache<T> {
@@ -227,6 +242,21 @@ export function createDataCache<T>(options: DataCacheOptions<T>): DataCache<T> {
           const position = scope.positions.get(id) ?? scope.next++
           scope.positions.set(id, position)
           store.put({ scope: step.scope, id, position, item } satisfies Row<T>)
+        }
+      } else if (step.op === "trim") {
+        const { positions } = await placesOf(step.scope)
+        const matching = [...positions.keys()].filter((id) => step.matches?.(id) ?? true)
+        const excess = matching.length - step.keep
+        if (excess <= 0) continue
+        const matched = new Set(matching)
+        const rows = await idbRequest(store.index(BY_SCOPE).getAll(step.scope)) as Row<T>[]
+        const lowest = rows.filter((row) => matched.has(row.id))
+          .map((row) => ({ id: row.id, position: row.position, rank: step.rank(row.item) }))
+          .sort((a, b) => a.rank - b.rank || a.position - b.position)
+          .slice(0, excess)
+        for (const { id } of lowest) {
+          store.delete([step.scope, id])
+          positions.delete(id)
         }
       } else {
         await deleteScope(store, step.scope)
