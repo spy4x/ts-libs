@@ -315,11 +315,14 @@ function dayPhrase(cron: CronSchedule): string | undefined {
     : `${monthDays} if it is a ${list(cron.daysOfWeek, (day) => WEEKDAY_LABELS[day], orFormat)}`
 }
 
-/** The step of `0, n, 2n, …` covering the whole field, or `undefined` when the values are not. */
+/**
+ * The step of `0, n, 2n, …` dividing `size` evenly across the whole field, or `undefined` when
+ * the values are not.
+ */
 function evenStep(values: readonly number[], size: number): number | undefined {
   if (values.length < 2 || values[0] !== 0) return undefined
   const step = values[1]
-  if (values.length !== Math.ceil(size / step)) return undefined
+  if (step < 1 || size % step !== 0 || values.length !== size / step) return undefined
   return values.every((value, index) => value === index * step) ? step : undefined
 }
 

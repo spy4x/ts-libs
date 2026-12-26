@@ -160,3 +160,38 @@ Deno.test(`describeCron labels common schedules`, () => {
   ]
   for (const [expression, label] of cases) assertEquals(describeCron(expression), label, expression)
 })
+
+Deno.test(`describeCron lists minutes when a step does not divide the hour evenly`, () => {
+  const cases: [string, string][] = [
+    [`*/40 * * * *`, `Every hour at minutes 0 and 40`],
+    [`*/45 * * * *`, `Every hour at minutes 0 and 45`],
+    [`*/25 * * * *`, `Every hour at minutes 0, 25 and 50`],
+    [`*/7 * * * *`, `Every hour at minutes 0, 7, 14, 21, 28, 35, 42, 49 and 56`],
+    [`*/59 * * * *`, `Every hour at minutes 0 and 59`],
+    [`0,40 * * * *`, `Every hour at minutes 0 and 40`],
+    [`*/40 9-17 * * *`, `Every hour at minutes 0 and 40 during hours 09 to 17 UTC`],
+    [`*/40 * * * MON`, `Every hour at minutes 0 and 40, every Monday`],
+    [`*/40 * * 1 *`, `Every hour at minutes 0 and 40, every day in January`],
+    [`*/40 9,10,11 * * *`, `Every day at 09:00, 09:40, 10:00, 10:40, 11:00 and 11:40 UTC`],
+  ]
+  for (const [expression, label] of cases) assertEquals(describeCron(expression), label, expression)
+})
+
+Deno.test(`describeCron keeps dividing steps and rejects non-uniform or incomplete lists`, () => {
+  const cases: [string, string][] = [
+    [`*/1 * * * *`, `Every minute`],
+    [`*/2 * * * *`, `Every 2 minutes`],
+    [`*/5 * * * *`, `Every 5 minutes`],
+    [`*/20 * * * *`, `Every 20 minutes`],
+    [`5/15 * * * *`, `Every hour at minutes 5, 20, 35 and 50`],
+    [`0,15,30 * * * *`, `Every hour at minutes 0, 15 and 30`],
+    [`0,15,30,46 * * * *`, `Every hour at minutes 0, 15, 30 and 46`],
+    [`*/60 * * * *`, `Every hour at minute 0`],
+  ]
+  for (const [expression, label] of cases) assertEquals(describeCron(expression), label, expression)
+})
+
+Deno.test(`describeCron ignores a hand-made schedule with a non-positive minute step`, () => {
+  const schedule = { ...parseCron(`* * * * *`), minutes: [0, 0] }
+  assertEquals(describeCron(schedule), `Every hour at minutes 0 and 0`)
+})
