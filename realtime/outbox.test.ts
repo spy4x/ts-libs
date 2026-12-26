@@ -71,14 +71,17 @@ interface Sent {
 /** A cache of server state that records what the outbox told it. */
 function fakeCache() {
   const items = new Map<string, Item>()
+  const removed: { id: string; payload: Text }[] = []
   return {
     items,
+    removed,
     port: {
       put: (server: Item) => {
         items.set(server.id, server)
         return Promise.resolve()
       },
-      remove: (id: string) => {
+      remove: (id: string, payload: Text) => {
+        removed.push({ id, payload })
         items.delete(id)
         return Promise.resolve()
       },
@@ -665,6 +668,7 @@ describe("outbox when the server answers", () => {
     })
     expect(outcome).toEqual({ kind: "sent", server: undefined })
     expect(cache.items.has("n")).toBe(false)
+    expect(cache.removed).toEqual([{ id: "n", payload: text("n") }])
   })
 
   for (const code of REFUSALS) {
@@ -1239,6 +1243,7 @@ describe("outbox conflicts found after a reconnect", () => {
     await h.outbox.flush()
     await h.outbox.useTheirs(h.outbox.entries()[0])
     expect(h.cache.items.has("n")).toBe(false)
+    expect(h.cache.removed).toEqual([{ id: "n", payload: text("Mine") }])
     expect(h.outbox.entries()).toEqual([])
   })
 
@@ -1251,6 +1256,7 @@ describe("outbox conflicts found after a reconnect", () => {
     }
     h.state.online = true
     await h.outbox.flush()
+    expect(h.cache.removed).toEqual([{ id: "n", payload: text("T") }])
     expect(h.outbox.entries()).toEqual([])
   })
 

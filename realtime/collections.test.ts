@@ -1618,12 +1618,12 @@ describe("collections in two tabs with a channel per collection", () => {
   })
 })
 
-describe("collections when cache updates fail after a send", () => {
+describe("collection cache updates", () => {
   function setupWithCache(options: {
     tagPut?: (tag: Tag) => Promise<void>
     tagRemove?: (id: string) => Promise<void>
     notePut?: (note: Note) => Promise<void>
-    noteRemove?: (id: string) => Promise<void>
+    noteRemove?: NonNullable<ReturnType<typeof noteDefinition>["cache"]>["remove"]
     collectionsOptions?: Partial<CollectionsOptions>
   }) {
     const server = fakeServer()
@@ -1662,6 +1662,29 @@ describe("collections when cache updates fail after a send", () => {
       notes: layer.get(notesDefinition),
     }
   }
+
+  it("discarding a gone edit keeps the same id cached in another group", async () => {
+    const cached = new Set(["a/n", "b/n"])
+    const h = setupWithCache({
+      noteRemove: (id, payload) => {
+        expect(payload).toBeDefined()
+        cached.delete(`${payload.group}/${id}`)
+        return Promise.resolve()
+      },
+    })
+    h.server.state.offline = true
+    await h.notes.outbox.submit({
+      kind: "update",
+      entityId: "n",
+      payload: note("Mine", [], "a"),
+      version: 1,
+    })
+    h.server.state.refuse = () => refusal("NOT_FOUND")
+    h.server.state.offline = false
+    await h.notes.outbox.flush()
+    await h.notes.outbox.useTheirs(h.notes.outbox.entries()[0])
+    expect([...cached]).toEqual(["b/n"])
+  })
 
   it("reports onCacheError with collection and entry on put and remove failures", async () => {
     const tagPutBoom = new Error("tag put failed")

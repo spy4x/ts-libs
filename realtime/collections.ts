@@ -168,6 +168,7 @@ import {
   type OutboxEntry,
   type OutboxEntrySnapshot,
   type OutboxLock,
+  type OutboxPorts,
   type OutboxStore,
   type SendFailure,
 } from "./outbox.ts"
@@ -213,11 +214,8 @@ export interface CollectionDefinition<P, S extends { version: number }, Item = S
   classify(error: unknown): SendFailure
   /** The wording of a conflict. Business wording belongs here, not in the library. */
   messages?: { version?: string; gone?: string; rejected?: string }
-  /** Keeps the app's copy of server state in step with answers. */
-  cache?: {
-    put(server: S): Promise<void>
-    remove(entityId: string): Promise<void>
-  }
+  /** Keeps server state in sync. Removal receives the queued payload to identify the group. */
+  cache?: OutboxPorts<P, S>["cache"]
   /** The id of a row in a list. */
   itemId(item: Item): string
   /**
