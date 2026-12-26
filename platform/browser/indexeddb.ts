@@ -84,11 +84,13 @@ export function idbRequest<T>(request: IDBRequest<T>): Promise<T> {
   })
 }
 
-/** Resolves when a transaction has committed, rejects when it aborts or fails. */
+/** Resolves when a transaction has committed, rejects when it aborts. */
 export function idbTransactionDone(transaction: IDBTransaction): Promise<void> {
   const done = new Promise<void>((resolve, reject) => {
     transaction.oncomplete = () => resolve()
-    transaction.onerror = () => reject(transaction.error)
+    // Reject in `onabort` rather than `onerror`: a bubbling request error fires `onerror` before
+    // the transaction aborts, while `transaction.error` is still `null`, and a caller that calls
+    // `preventDefault()` on the request error lets the transaction commit.
     transaction.onabort = () => reject(transaction.error ?? new Error(`Transaction aborted`))
   })
   // A caller that awaits a failed request first never reaches `done`: do not report it unhandled.

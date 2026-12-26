@@ -119,4 +119,33 @@ describe("idbTransactionDone", () => {
     await expect(idbRequest(store.add("y", 1))).rejects.toThrow()
     await new Promise((resolve) => setTimeout(resolve, 20))
   })
+
+  it("rejects with the request error when a fire-and-forget write fails", async () => {
+    const db = await opener(new IDBFactory(), 1)()
+    const transaction = db.transaction("a", "readwrite")
+    const done = idbTransactionDone(transaction)
+    const store = transaction.objectStore("a")
+    store.add("x", 1)
+    store.add("y", 1)
+
+    const error = await done.then(
+      () => undefined,
+      (cause: unknown) => cause,
+    )
+    expect(error).not.toBeNull()
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).name).toBe("ConstraintError")
+  })
+
+  it("resolves when a failing request is handled with preventDefault", async () => {
+    const db = await opener(new IDBFactory(), 1)()
+    const transaction = db.transaction("a", "readwrite")
+    const done = idbTransactionDone(transaction)
+    const store = transaction.objectStore("a")
+    store.add("x", 1)
+    const duplicate = store.add("y", 1)
+    duplicate.onerror = (event) => event.preventDefault()
+
+    await expect(done).resolves.toBeUndefined()
+  })
 })
