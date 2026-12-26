@@ -156,6 +156,9 @@
     // Fails when a workspace member does not exist on JSR yet, with the link to create it (#914).
     // CI runs it on every PR and tag, so a new package fails its own PR, not the tag build.
     "jsr:exists": "deno run --allow-read --allow-net=jsr.io infra/scripts/jsr-packages.ts exists",
+    // Fails when any workspace member's version differs from the release tag (#1546), before
+    // `publish` runs.
+    "jsr:versions": "deno run --allow-read infra/scripts/jsr-packages.ts versions",
     // Fails when a `*_POSTGRES_*` SQL export changed since the last release
     // (`infra/postgres-schemas.json`) and `CHANGELOG.md` has no "Upgrade" line naming it under
     // `## Unreleased` (#1432). Only `release:bump` writes the snapshot. See

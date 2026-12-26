@@ -1,7 +1,13 @@
 import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
-import { type Deps, runExists, runPublished } from "./jsr-packages.ts"
+import {
+  type Deps,
+  runCheckVersions,
+  runExists,
+  runPublished,
+  workspacePackageVersions,
+} from "./jsr-packages.ts"
 
 type Answer = Response | Error
 
@@ -55,6 +61,38 @@ const ntfyEnv = (key: string) =>
   })[key]
 const NTFY = "https://ntfy.example.com/releases"
 
+/**
+ * Returns a `fetch` stub that never responds on its own: it rejects immediately with an error if
+ * no `AbortSignal` is passed (so tests fail fast instead of hanging), and otherwise rejects when
+ * the signal fires `abort`.
+ */
+function hangingFetch(onCall?: (signal: AbortSignal, attempt: number) => Response | undefined) {
+  let calls = 0
+  const signals: AbortSignal[] = []
+  const stub: typeof fetch = (_input, init) => {
+    calls++
+    const signal = init?.signal
+    if (!signal) {
+      return Promise.reject(new Error("expected AbortSignal on fetch"))
+    }
+    signals.push(signal)
+    const response = onCall?.(signal, calls)
+    if (response) return Promise.resolve(response)
+    return new Promise((_resolve, reject) => {
+      if (signal.aborted) {
+        reject(signal.reason ?? new DOMException("Aborted", "AbortError"))
+        return
+      }
+      signal.addEventListener(
+        "abort",
+        () => reject(signal.reason ?? new DOMException("Aborted", "AbortError")),
+        { once: true },
+      )
+    })
+  }
+  return { stub, signals, getCalls: () => calls }
+}
+
 describe("runExists", () => {
   it("passes when JSR knows every package", async () => {
     const { deps, lines } = fakeDeps({ net: [meta("1.0.0")], time: [meta("1.0.0")] })
@@ -88,6 +126,40 @@ describe("runExists", () => {
     expect(await runExists(["net"], deps)).toBe(1)
     expect(calls.length).toBe(3)
     expect(lines).toEqual(["Could not reach JSR for @spy4x/net after 3 attempts: HTTP 500"])
+  })
+
+  it("retries a hanging JSR request with a timeout and reports it unreachable", async () => {
+    const hang = hangingFetch()
+    const lines: string[] = []
+    const deps: Deps = {
+      fetch: hang.stub,
+      sleep: () => Promise.resolve(),
+      now: () => 0,
+      log: (line) => lines.push(line),
+      requestTimeoutMs: 20,
+    }
+    expect(await runExists(["net"], deps)).toBe(1)
+    expect(hang.getCalls()).toBe(3)
+    expect(hang.signals).toHaveLength(3)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/^Could not reach JSR for @spy4x\/net after 3 attempts: /)
+  })
+
+  it("gives each retry attempt a fresh non-aborted signal", async () => {
+    const hang = hangingFetch((_signal, attempt) => (attempt === 2 ? meta("1.0.0") : undefined))
+    const lines: string[] = []
+    const deps: Deps = {
+      fetch: hang.stub,
+      sleep: () => Promise.resolve(),
+      now: () => 0,
+      log: (line) => lines.push(line),
+      requestTimeoutMs: 20,
+    }
+    expect(await runExists(["net"], deps)).toBe(0)
+    expect(hang.getCalls()).toBe(2)
+    expect(hang.signals[0].aborted).toBe(true)
+    expect(hang.signals[1].aborted).toBe(false)
+    expect(hang.signals[0]).not.toBe(hang.signals[1])
   })
 })
 
@@ -158,5 +230,107 @@ describe("runPublished", () => {
     expect(lines).toContain(
       "Not on JSR at 1.1.0: @spy4x/html, @spy4x/array, @spy4x/nul, @spy4x/text",
     )
+  })
+
+  it("counts a hanging JSR request as missing and aborts a hanging ntfy request", async () => {
+    const jsrHang = hangingFetch()
+    const ntfyHang = hangingFetch()
+    const lines: string[] = []
+    let clock = 0
+    const deps: Deps = {
+      fetch: (input, init) =>
+        String(input) === NTFY ? ntfyHang.stub(input, init) : jsrHang.stub(input, init),
+      sleep: (ms) => {
+        clock += ms
+        return Promise.resolve()
+      },
+      now: () => clock,
+      log: (line) => lines.push(line),
+      requestTimeoutMs: 20,
+    }
+    expect(await runPublished(["net"], "1.1.0", deps, ntfyEnv, { intervalMs: 20, timeoutMs: 0 }))
+      .toBe(1)
+    expect(jsrHang.getCalls()).toBe(3)
+    expect(ntfyHang.getCalls()).toBe(1)
+    expect(lines).toContain("Not on JSR at 1.1.0: @spy4x/net")
+    expect(lines.some((line) => line.startsWith("Warning: the ntfy notification failed:"))).toBe(
+      true,
+    )
+    expect(ntfyHang.signals).toHaveLength(1)
+    expect(ntfyHang.signals[0].aborted).toBe(true)
+  })
+})
+
+describe("runCheckVersions", () => {
+  it("passes when every package matches a tag with a v prefix", () => {
+    const lines: string[] = []
+    const pkgs = [{ name: "net", version: "1.2.3" }, { name: "time", version: "1.2.3" }]
+    expect(runCheckVersions(pkgs, "v1.2.3", (line) => lines.push(line))).toBe(0)
+    expect(lines).toEqual(["All 2 packages match 1.2.3."])
+  })
+
+  it("passes when every package matches a tag without a v prefix", () => {
+    const lines: string[] = []
+    const pkgs = [{ name: "net", version: "1.2.3" }]
+    expect(runCheckVersions(pkgs, "1.2.3", (line) => lines.push(line))).toBe(0)
+    expect(lines).toEqual(["All 1 packages match 1.2.3."])
+  })
+
+  it("fails naming the package that differs from the tag", () => {
+    const lines: string[] = []
+    const pkgs = [{ name: "net", version: "1.2.3" }, { name: "time", version: "1.2.2" }]
+    expect(runCheckVersions(pkgs, "v1.2.3", (line) => lines.push(line))).toBe(1)
+    expect(lines).toEqual([
+      "@spy4x/time is at version 1.2.2, expected 1.2.3 from tag v1.2.3.",
+    ])
+  })
+
+  it("fails naming every package that differs when multiple differ", () => {
+    const lines: string[] = []
+    const pkgs = [
+      { name: "net", version: "1.2.0" },
+      { name: "time", version: "1.2.3" },
+      { name: "caldav", version: "1.2.1" },
+    ]
+    expect(runCheckVersions(pkgs, "v1.2.3", (line) => lines.push(line))).toBe(1)
+    expect(lines).toEqual([
+      "@spy4x/net is at version 1.2.0, expected 1.2.3 from tag v1.2.3.",
+      "@spy4x/caldav is at version 1.2.1, expected 1.2.3 from tag v1.2.3.",
+    ])
+  })
+
+  it("fails naming a package whose version is missing", () => {
+    const lines: string[] = []
+    const pkgs = [{ name: "net", version: undefined }]
+    expect(runCheckVersions(pkgs, "v1.2.3", (line) => lines.push(line))).toBe(1)
+    expect(lines).toEqual([
+      "@spy4x/net is at version missing, expected 1.2.3 from tag v1.2.3.",
+    ])
+  })
+
+  it("fails on empty, bare v, or double-v tags", () => {
+    const pkgs = [{ name: "net", version: "1.0.0" }]
+    for (const tag of ["", "v", "vv1.0.0"]) {
+      const lines: string[] = []
+      expect(runCheckVersions(pkgs, tag, (line) => lines.push(line))).toBe(1)
+      expect(lines.length).toBeGreaterThan(0)
+    }
+  })
+
+  it("fails when no workspace packages are given", () => {
+    const lines: string[] = []
+    expect(runCheckVersions([], "v1.0.0", (line) => lines.push(line))).toBe(1)
+    expect(lines).toEqual(["No workspace packages found."])
+  })
+})
+
+describe("workspacePackageVersions", () => {
+  it("reads names and string versions from the repository workspace", async () => {
+    const packages = await workspacePackageVersions(".")
+    expect(packages.length).toBeGreaterThan(0)
+    for (const pkg of packages) {
+      expect(pkg.name.length).toBeGreaterThan(0)
+      expect(typeof pkg.version).toBe("string")
+    }
   })
 })
