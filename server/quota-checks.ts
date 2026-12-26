@@ -7,6 +7,8 @@
 import { type } from "arktype"
 import { QuotaError, QuotaErrorCode, type QuotaPolicy, type QuotaStore } from "./quota-types.ts"
 
+const LIMIT_SHAPE = "0 <= number.integer <= 9007199254740991"
+
 /**
  * `sessions`, as configuration writes it.
  *
@@ -16,7 +18,7 @@ import { QuotaError, QuotaErrorCode, type QuotaPolicy, type QuotaStore } from ".
  * and failing that at construction would be a trap rather than a guard. Both
  * spellings mean the same thing — session principals are not metered here.
  */
-export const SESSIONS_SHAPE = ["undefined", "|", { poolLimit: "number.integer >= 0" }] as const
+export const SESSIONS_SHAPE = ["undefined", "|", { poolLimit: LIMIT_SHAPE }] as const
 
 /**
  * `name`, as configuration writes it: omitted/`undefined`, or a non-empty
@@ -38,8 +40,8 @@ export const NAME_SHAPE = ["undefined", "|", /^\S(?:[^\r\n]*\S)?$/] as const
  */
 export const policySchema = type({
   "name?": NAME_SHAPE,
-  limit: "number.integer >= 0",
-  "windowSeconds?": "number.integer > 0",
+  limit: LIMIT_SHAPE,
+  "windowSeconds?": "1 <= number.integer <= 9007199254740991",
   "bypassWithOwnKey?": "boolean",
   "sessions?": SESSIONS_SHAPE,
 })
@@ -54,7 +56,7 @@ export const policySchema = type({
  * constant message then names the field the caller must fix. Kept separate and
  * module-level so the schema is parsed once, not per `createQuotaMeter` call.
  */
-export const limitOnlySchema = type({ limit: "number.integer >= 0" })
+export const limitOnlySchema = type({ limit: LIMIT_SHAPE })
 
 /**
  * Just the `sessions` half of {@link policySchema}, re-checked for the same
@@ -107,7 +109,7 @@ export const POLICY_LIMIT_MESSAGE = "QuotaPolicy.limit must be a non-negative sa
 /** A `name` that is not a non-empty trimmed single-line string, refused at construction. */
 export const POLICY_NAME_MESSAGE =
   "QuotaPolicy.name must be a non-empty trimmed single-line string when set"
-/** A `windowSeconds` that is neither "lifetime" (0/undefined) nor a window. */
+/** An explicit `windowSeconds` must be a positive safe integer. */
 export const POLICY_WINDOW_MESSAGE =
   "QuotaPolicy.windowSeconds must be a positive safe integer when set"
 /** A `sessions.poolLimit` that is not a counter, refused at construction. */
@@ -175,7 +177,7 @@ export function isStorePort(value: unknown): value is QuotaStore {
  * `name` in order and report the first failure. If all three pass, we use the
  * `windowSeconds` message, even for an invalid `bypassWithOwnKey`.
  *
- * A `sessions` block, when present, must carry a non-negative integer
+ * A `sessions` block, when present, must carry a non-negative safe integer
  * `poolLimit`, re-checked through {@link sessionsOnlySchema} so its own constant
  * message names it. A `name`, when present, must be a non-empty trimmed
  * single-line string, re-checked through {@link nameOnlySchema}.
