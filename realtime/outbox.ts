@@ -91,8 +91,8 @@
  * - **Every tab sees the queue.** With a `channel` (a `BroadcastChannel` the app opens per user and
  *   closes on sign-out), a write in one tab makes the others reload, so a conflict settled in one
  *   tab leaves every tab's screen. Without one, a tab hears only its own writes.
- * - **Never as someone else.** `canSend()` is checked before every entry; a queue is not sent while
- *   the page is signed in as another user.
+ * - **Never as someone else.** `canSend()` is checked before each write and conflict read so the
+ *   queue stays on the device while the page is signed in as another user.
  * - **Conflicts wait for a person.** A stale, gone or refused write is marked, never applied over
  *   the other side; `keepMine(entry)` sends it again on the server's version (only for a stale
  *   write: a gone or refused one has no server version), `useTheirs(entry)` drops it. Both take the
@@ -385,9 +385,8 @@ export interface OutboxPorts<P, S extends { version: number }> {
   /** See {@link OutboxLock}. */
   lock: OutboxLock
   /**
-   * Whether a write may start now: the connection is open and the page is signed in as the
-   * queue's user. A write is not started while it is not: nothing left the device, and a queue
-   * must never be sent as someone else.
+   * Whether a write or conflict read may start now: the connection is open and the page is
+   * signed in as the queue's user.
    */
   canSend(): boolean
   /**
@@ -828,7 +827,10 @@ export function createOutbox<P, S extends { version: number }>(
       return true
     }
     if (!ports.canSend()) return false
-    if (ports.ready && !await ports.ready(entry)) return true
+    if (ports.ready) {
+      if (!await ports.ready(entry)) return true
+      if (!ports.canSend()) return false
+    }
     const watched = interactive.get(seq)
     const wants = watched !== undefined
     // An edit merged in after the submit (another tab) also counts as more than the watched write.
@@ -837,6 +839,7 @@ export function createOutbox<P, S extends { version: number }>(
     try {
       // Saved before the send: a page closed mid-send must not repeat it under a new key.
       const sending = await save({ ...entry, attempted: true })
+      if (!ports.canSend()) return false
       const ownCreates = sending.kind === "delete" || sending.ownCreate
         ? startedCreates(sending)
         : []
@@ -940,6 +943,7 @@ export function createOutbox<P, S extends { version: number }>(
     const stale = failure.kind === "version" ||
       (failure.kind === "already-exists" && entry.kind === "create")
     if (stale || failure.kind === "not-found") {
+      if (!ports.canSend()) return false
       try {
         server = await ports.fetchServer(entry.entityId)
         reason = server ? "version" : "gone"

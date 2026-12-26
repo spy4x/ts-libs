@@ -107,7 +107,8 @@ export const recordCountSchema = type("1 <= number.integer <= 9007199254740991")
 /** A `limit` that is not a counter at all, refused at construction. */
 export const POLICY_LIMIT_MESSAGE = "QuotaPolicy.limit must be a non-negative safe integer"
 /** A `name` that is not a non-empty trimmed single-line string, refused at construction. */
-export const POLICY_NAME_MESSAGE = "QuotaPolicy.name must be a non-empty trimmed string when set"
+export const POLICY_NAME_MESSAGE =
+  "QuotaPolicy.name must be a non-empty trimmed single-line string when set"
 /** An explicit `windowSeconds` must be a positive safe integer. */
 export const POLICY_WINDOW_MESSAGE =
   "QuotaPolicy.windowSeconds must be a positive safe integer when set"
@@ -172,12 +173,9 @@ export function isStorePort(value: unknown): value is QuotaStore {
  * says it should be corrected to either "omit it" or a real period rather than
  * silently accepted as a lifetime budget.
  *
- * A policy that does not satisfy `arktype`'s {@link policySchema} is refused,
- * with the `limit` field checked separately (via {@link limitOnlySchema}) so the
- * constant message names the field to fix. A policy whose `windowSeconds` is bad
- * *only* reports the window string; when both fields are bad the window message
- * wins, which is acceptable because both constants name a real defect and
- * neither echoes a value.
+ * If a policy fails {@link policySchema}, we recheck `limit`, `sessions` and
+ * `name` in order and report the first failure. If all three pass, we use the
+ * `windowSeconds` message, even for an invalid `bypassWithOwnKey`.
  *
  * A `sessions` block, when present, must carry a non-negative safe integer
  * `poolLimit`, re-checked through {@link sessionsOnlySchema} so its own constant

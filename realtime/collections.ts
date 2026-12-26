@@ -501,10 +501,8 @@ export function createCollections(options: CollectionsOptions): Collections {
         return command.kind === "delete" ? undefined : definition.entityFrom(answer)
       },
       async fetchServer(entityId) {
-        // The queue still holds the entry while the outbox asks; its payload says what to read.
-        const entry = outbox.entries().find((queued) => queued.entityId === entityId) ??
-          (await store.readOutbox()).find((queued) => queued.entityId === entityId)
-        if (!entry) return null
+        // The outbox saved the attempt and still holds the lock. Don't yield after canSend().
+        const entry = outbox.entries().find((queued) => queued.entityId === entityId)!
         const call = definition.toQuery(entityId, entry.payload)
         try {
           return definition.entityFrom(await calls.query(call.name, call.payload)) ?? null

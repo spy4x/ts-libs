@@ -1062,10 +1062,14 @@ export function createAuthorizationServer(
       const refused = await clientRefusal(c, params, refreshToken)
       if (refused !== undefined) return refused
       const key = await sha256Hex(refreshToken)
-      // A wrong resource or scope is a client mistake, not a theft signal: refuse it before the
-      // token is spent, so the next correct request is not taken for reuse.
       const current = await store.findRefreshToken(key)
       if (current === undefined) return tokenError(c, "invalid_grant", "unknown refresh token")
+      const confidential = isConfidential(refreshToken)
+      if (confidential && current.clientId !== clientId) {
+        return tokenError(c, "invalid_grant", "refresh token was issued to another client")
+      }
+      // A wrong resource or scope is a client mistake, not a theft signal: refuse it before the
+      // token is spent, so the next correct request is not taken for reuse.
       if (current.usedAt === undefined) {
         if (resource !== undefined && resource !== current.resource) {
           return tokenError(c, "invalid_target", "refresh token was issued for another resource")
@@ -1075,7 +1079,7 @@ export function createAuthorizationServer(
         }
       }
       // A client with a secret keeps its refresh token: the token is useless without the secret.
-      const record = isConfidential(refreshToken) ? current : await store.consumeRefreshToken(key)
+      const record = confidential ? current : await store.consumeRefreshToken(key)
       if (record === undefined) return tokenError(c, "invalid_grant", "unknown refresh token")
       if (record.usedAt !== undefined) {
         await store.revokeGrant(record.grantId, clock.now() + revokeTtl)

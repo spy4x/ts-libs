@@ -238,7 +238,7 @@
  */
 
 import { formatIsoDate, parseIsoDate } from "./date.ts"
-import { formatterCache } from "./formatter-cache.ts"
+import { FORMATTER_CACHE_LIMIT, formatterCache } from "./formatter-cache.ts"
 
 /**
  * The `Intl` option sets this module uses, without the zone. Frozen so a caller
@@ -325,6 +325,8 @@ function requiredPart(
   return part.value
 }
 
+const zoneValidity = new Map<string, boolean>()
+
 /**
  * True when `tz` is a zone this runtime's tzdata knows.
  *
@@ -336,12 +338,19 @@ function requiredPart(
  */
 export function isValidTimeZone(tz: string): boolean {
   if (typeof tz !== "string") return false
+  const cached = zoneValidity.get(tz)
+  if (cached !== undefined) return cached
+  let valid = true
   try {
     new Intl.DateTimeFormat("en", { timeZone: tz })
-    return true
   } catch {
-    return false
+    valid = false
   }
+  // A rejected name can span a whole calendar document. Bound retained key length too.
+  if (tz.length > 128) return valid
+  if (zoneValidity.size >= FORMATTER_CACHE_LIMIT) zoneValidity.clear()
+  zoneValidity.set(tz, valid)
+  return valid
 }
 
 /**
