@@ -407,6 +407,9 @@
  *     const person = await sessionPerson(c) // confirmOwner just saw it
  *     const group = form.get("group")
  *     if (person === undefined || group === null) return c.text("Pick a group.", 400)
+ *     // The form field comes from the request, not just the rendered options, so check membership.
+ *     const groups = await groupsOf(person)
+ *     if (!groups.includes(group)) return c.text("Unknown group.", 403)
  *     return await saveGrantRow(person, group)
  *   },
  * })
