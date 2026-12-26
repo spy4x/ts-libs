@@ -438,12 +438,15 @@ describe("pairTransferLegs", () => {
   it("pairs 65 same-currency legs of distinct amounts reversed and after 64 unmatched legs", () => {
     const reversed: TransferLeg[] = []
     for (let i = 0; i < 65; i++) reversed.push(makeLeg(i + 2, "A", -(1000 + i), "EUR"))
-    for (let i = 64; i >= 0; i--) reversed.push(makeLeg(132 - i, "B", 1000 + i, "EUR"))
+    for (let i = 64; i >= 0; i--) reversed.push(makeLeg(132 - i, `B${i}`, 1000 + i, "EUR"))
 
     const reversedCollector = collectHistory([])
     pairTransferLegs(reversed, reversedCollector)
     expect(reversedCollector.history.transfers).toHaveLength(65)
     expect(reversedCollector.history.entries).toHaveLength(0)
+    expect(reversedCollector.history.transfers.every((t) => t.to === `B${t.amount - 1000}`)).toBe(
+      true,
+    )
 
     const afterUnmatched: TransferLeg[] = []
     for (let i = 0; i < 64; i++) afterUnmatched.push(makeLeg(i + 2, "A", -(1000 + i), "EUR"))
