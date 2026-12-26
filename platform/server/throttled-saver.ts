@@ -1,8 +1,10 @@
 /**
  * Throttled atomic JSON saver.
  *
- * A long-running job marks state dirty on every item; the saver coalesces those marks and writes
- * the whole document at most once per window, so a 10k-item run performs tens of writes instead of
+ * A long-running job marks state dirty on every item; the saver coalesces those marks so
+ * `markDirty()` writes the whole document at most once per `flushIntervalMs` window (including
+ * after a failed attempt), while explicit `flush()` writes immediately and a mark arriving during a
+ * succeeding write runs one follow-up. So a 10k-item run performs tens of writes instead of
  * thousands. Every write is atomic (temp + rename) and every flush reports whether it actually
  * wrote, which is what makes the throttling assertable against a fake clock.
  *
@@ -57,9 +59,17 @@ export interface ThrottledJsonSaverOptions {
   clock?: Clock
   /** Schedules the delayed write. Defaults to the host's timers. */
   timers?: UniversalTimerPort
-  /** Minimum milliseconds between writes. Defaults to 2000. */
+  /**
+   * Minimum milliseconds between write attempts triggered by `markDirty()` (including after a
+   * failed attempt). Explicit `flush()` writes immediately, and a mark arriving during a succeeding
+   * write runs one follow-up. Defaults to 2000.
+   */
   flushIntervalMs?: number
-  /** Flush immediately once this many marks accumulate. Defaults to 25. */
+  /**
+   * @deprecated Kept for 1.x compatibility; `markDirty()` writes are now gated solely by
+   * `flushIntervalMs` (explicit `flush()` writes immediately, and a mark arriving during a
+   * succeeding write runs one follow-up). Removed in 2.0.
+   */
   flushBatchSize?: number
   /** Indentation for `JSON.stringify`. */
   space?: number
@@ -74,9 +84,10 @@ export interface ThrottledJsonSaverOptions {
 /**
  * Coalescing writer for one JSON document.
  *
- * {@link markDirty} never throws and never returns a promise: when a write is due it writes
- * inline, otherwise it arms a timer for the end of the window. {@link flush} is the deterministic
- * exit point — a caller finishing a run must `await saver.flush()` so the last marks are not lost.
+ * {@link markDirty} never throws and never returns a promise: when at least `flushIntervalMs` has
+ * passed since the last write attempt it writes inline, otherwise it arms a timer for the end of
+ * the window. {@link flush} is the deterministic exit point — a caller finishing a run must
+ * `await saver.flush()` so the last marks are not lost.
  */
 export class ThrottledJsonSaver {
   readonly #fs: FileSystemPort
@@ -89,14 +100,12 @@ export class ThrottledJsonSaver {
   readonly #nextSequence: (() => number) | null
   readonly #space: number
   readonly #flushIntervalMs: number
-  readonly #flushBatchSize: number
 
   /** Bumped by every mark. The state is dirty until a write of the newest mark has landed. */
   #marked = 0
   /** The mark count captured by the newest write that reached disk. */
   #saved = 0
-  #batchCount = 0
-  #lastWriteAt = 0
+  #lastAttemptAt = 0
   #timer: ReturnType<UniversalTimerPort["set"]> | null = null
   #writes = 0
   #sequence = 0
@@ -122,10 +131,9 @@ export class ThrottledJsonSaver {
     this.#nextSequence = options.nextSequence ?? null
     this.#space = options.space ?? 2
     this.#flushIntervalMs = options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS
-    this.#flushBatchSize = options.flushBatchSize ?? 25
     // No write has happened yet, so the window opens at construction rather than at epoch 0 —
     // otherwise the first mark would always look overdue.
-    this.#lastWriteAt = this.#clock.now()
+    this.#lastAttemptAt = this.#clock.now()
   }
 
   /** Number of completed writes. The throttling assertion hook. */
@@ -139,26 +147,19 @@ export class ThrottledJsonSaver {
   }
 
   /**
-   * Record a change. Writes inline when the batch size or the window is reached. When a write is
-   * already in flight, one follow-up write of the newest state runs as soon as it finishes.
+   * Record a change. Writes inline once `flushIntervalMs` has passed since the last write attempt;
+   * otherwise arms a timer for the remainder of the window. When a write is already in flight, one
+   * follow-up write of the newest state runs once it succeeds, or waits for the next window if it
+   * fails.
    */
   markDirty(): void {
     this.#marked++
-    this.#batchCount++
     const now = this.#clock.now()
-    if (
-      this.#batchCount >= this.#flushBatchSize ||
-      now - this.#lastWriteAt >= this.#flushIntervalMs
-    ) {
+    if (now - this.#lastAttemptAt >= this.#flushIntervalMs) {
       this.#writeDetached()
       return
     }
-    if (this.#timer !== null) return
-    this.#timer = this.#timers.set(() => {
-      this.#timer = null
-      if (!this.dirty) return
-      this.#writeDetached()
-    }, this.#flushIntervalMs - (now - this.#lastWriteAt))
+    this.#armTimer(now)
   }
 
   /**
@@ -185,6 +186,8 @@ export class ThrottledJsonSaver {
     // this call reports on its own work.
     while (this.#inFlight && this.#saved < target) await this.#inFlight
     if (this.#saved >= target) return false
+    // A failing in-flight write may have armed a retry timer while this call waited.
+    this.#cancelTimer()
     const write = this.#write()
     this.#track(write)
     return await write
@@ -194,6 +197,16 @@ export class ThrottledJsonSaver {
   dispose(): void {
     this.#cancelTimer()
     this.#followUp = false
+  }
+
+  #armTimer(now: number): void {
+    if (this.#timer !== null) return
+    const delay = Math.max(0, this.#flushIntervalMs - (now - this.#lastAttemptAt))
+    this.#timer = this.#timers.set(() => {
+      this.#timer = null
+      if (!this.dirty) return
+      this.#writeDetached()
+    }, delay)
   }
 
   #cancelTimer(): void {
@@ -208,7 +221,15 @@ export class ThrottledJsonSaver {
       this.#followUp = true
       return
     }
-    this.#track(this.#write().catch((error) => this.#reportFlushError(error)))
+    this.#track(
+      this.#write().then(
+        () => true,
+        (error) => {
+          this.#reportFlushError(error)
+          return false
+        },
+      ),
+    )
   }
 
   /**
@@ -225,14 +246,22 @@ export class ThrottledJsonSaver {
     }
   }
 
-  /** Record `write` as the one in flight, and start the follow-up a mark asked for once it ends. */
-  #track(write: Promise<unknown>): void {
-    const settled: Promise<void> = write.then(noop, noop).then(() => {
+  /**
+   * Record `write` as the one in flight. If a mark asked for a follow-up while it ran, start it
+   * immediately on success or wait for the next window after a failure.
+   */
+  #track(write: Promise<boolean>): void {
+    const settled: Promise<void> = write.then(
+      (ok) => ok,
+      () => false,
+    ).then((ok) => {
       if (this.#inFlight !== settled) return
       this.#inFlight = null
       if (!this.#followUp) return
       this.#followUp = false
-      if (this.dirty) this.#writeDetached()
+      if (!this.dirty) return
+      if (ok) this.#writeDetached()
+      else this.#armTimer(this.#clock.now())
     })
     this.#inFlight = settled
   }
@@ -244,23 +273,17 @@ export class ThrottledJsonSaver {
     }
     // Capture the mark count with the snapshot: a mark landing while the write is in flight is
     // newer than this snapshot, so it keeps the saver dirty after the write lands.
-    const snapshot = this.#serialize()
     const covers = this.#marked
-    const markedDuringWindow = this.#batchCount
-    this.#batchCount = 0
     try {
+      const snapshot = this.#serialize()
       await atomicWriteJson(this.#fs, this.#path, snapshot, options, this.#space)
-    } catch (error) {
-      // The write failed, so the state on disk is still the OLD document and `#saved` is unchanged:
-      // the saver stays dirty, so a caller's `flush()` still writes the change.
-      this.#batchCount += markedDuringWindow
-      throw error
+    } finally {
+      // Record both successful and failed attempts so a failing disk or serializer is retried at
+      // most once per window instead of on every subsequent mark.
+      this.#lastAttemptAt = this.#clock.now()
     }
     this.#saved = covers
-    this.#lastWriteAt = this.#clock.now()
     this.#writes++
     return true
   }
 }
-
-function noop(): void {}

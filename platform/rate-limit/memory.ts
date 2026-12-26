@@ -40,8 +40,9 @@
  * So a bucket that ever recorded an event is retained for `windowMs + idleMs`, and the idle grace
  * alone only retires a bucket that has no events left (every recorded event already outside its
  * window). The sweep runs when `windowMs` has elapsed since the last one, or every
- * `SWEEP_EVERY_CHECKS` (512) checks, whichever comes first — so a client that sends one request per key
- * cannot outrun it.
+ * `Math.max(SWEEP_EVERY_CHECKS, buckets.size)` checks, whichever comes first — so a client that
+ * sends one request per key cannot outrun it, while a large map pays at most constant amortised
+ * sweep cost per check instead of walking every bucket every 512 requests.
  *
  * **Memory envelope.** At the defaults (`windowMs` 60 s, `idleMs` 600 s) a bucket lives 660 s, so
  * steady-state retention is `request_rate × (windowMs + idleMs)` keys — about 660k keys at 1,000 req/s.
@@ -122,7 +123,7 @@ export const systemClock: Clock = (): number => systemNow()
 /** How long a bucket survives after it stops being active. */
 export const DEFAULT_IDLE_MS = 10 * 60_000
 
-/** How many requests may arrive between two sweeps before one is forced. */
+/** Minimum checks between forced sweeps; larger maps wait until checks reach `buckets.size`. */
 export const SWEEP_EVERY_CHECKS = 512
 
 /** Which identity a limiter buckets on. Finite set, so `enum` starting at 1. */
@@ -415,14 +416,15 @@ export class MemoryRateLimiter {
   }
 
   /**
-   * Sweep at most once per `windowMs`, and force one after {@link SWEEP_EVERY_CHECKS} checks, so
-   * the cost is amortised and a fingerprinting client that sends one request per key still cannot
-   * outrun it.
+   * Sweep once `windowMs` has elapsed, and force one after
+   * `Math.max(SWEEP_EVERY_CHECKS, buckets.size)` checks, so the amortised cost stays constant as
+   * the map grows while a client sending one request per key still cannot outrun the sweep.
    */
   private maybeSweep(now: number): void {
     this.checksSinceSweep += 1
     const due = now - this.lastSweepAt >= this.windowMs
-    if (!due && this.checksSinceSweep < SWEEP_EVERY_CHECKS) return
+    const threshold = Math.max(SWEEP_EVERY_CHECKS, this.buckets.size)
+    if (!due && this.checksSinceSweep < threshold) return
     this.sweep(now)
   }
 }
