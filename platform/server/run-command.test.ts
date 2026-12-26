@@ -757,9 +757,10 @@ describe("nodeSpawner", () => {
     expect(calls[0].options.signal).toBeUndefined()
   })
 
-  it("reports the spawn error when stdout and stderr are null", async () => {
+  it("rejects with the spawn error when pipes are null", async () => {
     let unhandledError: unknown
     const listeners: Record<string, ((...args: unknown[]) => void)[]> = {}
+    const order: string[] = []
     const node: NodeChildProcess = {
       signals: { SIGTERM: 15, SIGKILL: 9 },
       spawn() {
@@ -773,22 +774,26 @@ describe("nodeSpawner", () => {
         })
         return {
           pid: undefined,
-          stdout: null,
-          stderr: null,
+          get stdout() {
+            order.push("stdout")
+            return null
+          },
+          get stderr() {
+            order.push("stderr")
+            return null
+          },
           on(event: string, listener: (...args: never[]) => void) {
+            if (event === "error") order.push("error")
             ;(listeners[event] ??= []).push(listener as (...args: unknown[]) => void)
           },
         } as ReturnType<NodeChildProcess["spawn"]>
       },
     }
     const spawn = nodeSpawner(() => Promise.resolve(node))
-    const result = await runCommand(["tool"], { spawn })
+    await expect(spawn("tool", { args: [], stdout: "piped", stderr: "piped" }).output()).rejects
+      .toThrow("spawn tool EMFILE")
     expect(unhandledError).toBeUndefined()
-    expect(result).toMatchObject({
-      success: false,
-      code: -1,
-      error: "spawn tool EMFILE",
-    })
+    expect(order[0]).toBe("error")
   })
 
   it("handles undefined stdout and stderr, including abort cutShort", async () => {

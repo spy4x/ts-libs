@@ -3,14 +3,18 @@ import { describe, it } from "@std/testing/bdd"
 import { IDBFactory } from "npm:fake-indexeddb@6.2.5"
 import { createDatabaseOpener, idbRequest, idbTransactionDone } from "./indexeddb.ts"
 
-function opener(indexedDB: IDBFactory, version: number) {
+function opener(
+  indexedDB: IDBFactory,
+  version: number,
+  upgrade: (db: IDBDatabase) => void = (db) => {
+    if (!db.objectStoreNames.contains("a")) db.createObjectStore("a")
+  },
+) {
   return createDatabaseOpener({
     name: "db",
     version,
     indexedDB: indexedDB as unknown as globalThis.IDBFactory,
-    upgrade: (db) => {
-      if (!db.objectStoreNames.contains("a")) db.createObjectStore("a")
-    },
+    upgrade,
   })
 }
 
@@ -121,14 +125,9 @@ describe("idbTransactionDone", () => {
   })
 
   it("rejects with the request error when a fire-and-forget put fails", async () => {
-    const db = await createDatabaseOpener({
-      name: "unique-db",
-      version: 1,
-      indexedDB: new IDBFactory() as unknown as globalThis.IDBFactory,
-      upgrade: (db) => {
-        const store = db.createObjectStore("a", { keyPath: "id" })
-        store.createIndex("byTag", "tag", { unique: true })
-      },
+    const db = await opener(new IDBFactory(), 1, (database) => {
+      const store = database.createObjectStore("a", { keyPath: "id" })
+      store.createIndex("byTag", "tag", { unique: true })
     })()
     const transaction = db.transaction("a", "readwrite")
     const done = idbTransactionDone(transaction)
