@@ -21,23 +21,27 @@
 
 /** What an SVG served from a site's own origin must not hold, with the rule's name. */
 const FORBIDDEN: [RegExp, string][] = [
-  [/<([^\s<>/:"'=:]+:)?script/i, "no <script"],
+  [/<([^ \t\r\n<>/:"'=:]+:)?script/i, "no <script"],
   [/[\s"'/:]on[a-z]+\s*=/i, "no on… event attribute"],
-  [/<([^\s<>/:"'=:]+:)?foreignObject/i, "no <foreignObject"],
-  [/<([^\s<>/:"'=:]+:)?image/i, "no <image"],
+  [/<([^ \t\r\n<>/:"'=:]+:)?foreignObject/i, "no <foreignObject"],
+  [/<([^ \t\r\n<>/:"'=:]+:)?image/i, "no <image"],
   [/javascript:/i, "no javascript:"],
   [/href\s*=(?!\s*["']?#)/i, "no href that does not start with #"],
   [/url\((?!\s*["']?#)/i, "no url( that does not point to #…"],
   // CSS `image-set("x.png" 1x)` loads an outside image without `url(`.
   [/image-set\(/i, "no image-set("],
   // `<set attributeName="href" to="https://…">` swaps in an outside file.
-  [/attributeName\s*=\s*["']?([^\s<>/:"'=:]+:)?href/i, "no animated href"],
+  [/attributeName\s*=\s*["']?([^ \t\r\n<>/:"'=:]+:)?href/i, "no animated href"],
   [/@import/i, "no @import"],
-  [/<([^\s<>/:"'=:]+:)?meta\b/i, "no <meta"],
+  [/<([^ \t\r\n<>/:"'=:]+:)?meta\b/i, "no <meta"],
   // `<!DOCTYPE svg [<!ENTITY h "href">]>` lets `attributeName="&h;"` animate an `href`.
   [/<!DOCTYPE/i, "no <!DOCTYPE"],
   [
-    /xmlns(:[^\s<>/:"'=:]+)?\s*=\s*(?!["']http:\/\/www\.w3\.org\/(2000\/svg|1999\/xlink)["'])/i,
+    new RegExp(
+      "xmlns(:[^ \\t\\r\\n<>/:\"'=:]+)?\\s*=\\s*" +
+        "(?![\"']http://www\\.w3\\.org/(2000/svg|1999/xlink)[\"'])",
+      "i",
+    ),
     "no xmlns but the SVG and xlink namespaces",
   ],
   [/&#/, "no &# character reference"],

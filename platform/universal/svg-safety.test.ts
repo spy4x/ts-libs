@@ -11,6 +11,11 @@ describe("unsafeSvgRule", () => {
       "<é:script>alert(1)</é:script></svg>",
       "no <script",
     ],
+    [
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:\u1680="http://www.w3.org/2000/svg">' +
+      "<\u1680:script>alert(1)</\u1680:script></svg>",
+      "no <script",
+    ],
     ['<svg><rect onclick="alert(1)"/></svg>', "no on… event attribute"],
     ['<svg><rect/onload ="alert(1)"/></svg>', "no on… event attribute"],
     ["<svg><foreignObject/></svg>", "no <foreignObject"],
@@ -19,10 +24,20 @@ describe("unsafeSvgRule", () => {
       "<é:foreignObject/></svg>",
       "no <foreignObject",
     ],
+    [
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:\u1680="http://www.w3.org/2000/svg">' +
+      "<\u1680:foreignObject/></svg>",
+      "no <foreignObject",
+    ],
     ['<svg><image width="1"/></svg>', "no <image"],
     [
       '<svg xmlns="http://www.w3.org/2000/svg" xmlns:é="http://www.w3.org/2000/svg">' +
       '<é:image width="1"/></svg>',
+      "no <image",
+    ],
+    [
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:\u1680="http://www.w3.org/2000/svg">' +
+      '<\u1680:image width="1"/></svg>',
       "no <image",
     ],
     ['<svg><a href="javascript:alert(1)"/></svg>', "no javascript:"],
@@ -32,11 +47,17 @@ describe("unsafeSvgRule", () => {
     ['<svg><style>a{fill:image-set("x.png" 1x)}</style></svg>', "no image-set("],
     ['<svg><use><set attributeName="xlink:href" to="x.svg#a"/></use></svg>', "no animated href"],
     ['<svg><use><set attributeName="é:href" to="x.svg#a"/></use></svg>', "no animated href"],
+    ['<svg><use><set attributeName="\u1680:href" to="x.svg#a"/></use></svg>', "no animated href"],
     ["<svg><style>@import 'x.css';</style></svg>", "no @import"],
     ["<svg><meta/></svg>", "no <meta"],
     [
       '<svg xmlns="http://www.w3.org/2000/svg" xmlns:é="http://www.w3.org/2000/svg">' +
       "<é:meta/></svg>",
+      "no <meta",
+    ],
+    [
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:\u1680="http://www.w3.org/2000/svg">' +
+      "<\u1680:meta/></svg>",
       "no <meta",
     ],
     [
@@ -47,6 +68,14 @@ describe("unsafeSvgRule", () => {
     ['<svg xmlns:h="http://www.w3.org/1999/xhtml"/>', "no xmlns but the SVG and xlink namespaces"],
     [
       '<svg xmlns="http://www.w3.org/2000/svg" xmlns:é="http://www.w3.org/1999/xhtml"/>',
+      "no xmlns but the SVG and xlink namespaces",
+    ],
+    [
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:\u1680="http://www.w3.org/1999/xhtml"/>',
+      "no xmlns but the SVG and xlink namespaces",
+    ],
+    [
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:a\u1680b="http://www.w3.org/1999/xhtml"/>',
       "no xmlns but the SVG and xlink namespaces",
     ],
     ["<svg><desc>&#60;</desc></svg>", "no &# character reference"],
@@ -79,6 +108,8 @@ describe("unsafeSvgRule", () => {
       `${"xmlns:".repeat(20_000)}="http://www.w3.org/2000/svg"`,
       `${"<a:".repeat(20_000)}x`,
       `${'attributeName="a:'.repeat(20_000)}x`,
+      `<a${"b".repeat(20_000)}`,
+      `xmlns:a${"b".repeat(20_000)}`,
     ]
     const start = performance.now()
     for (const input of inputs) {
