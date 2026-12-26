@@ -1881,12 +1881,13 @@ describe("collections read scaling and cache invalidation", () => {
     tabA.server.state.offline = true
     tabB.server.state.offline = true
 
-    await tabB.tags.outbox.submit({ kind: "create", entityId: "t1", payload: { name: "Tag 1" } })
     await tabA.notes.outbox.submit({
       kind: "create",
       entityId: "n1",
       payload: { title: "Note 1", tagIds: ["t1"], group: "g" },
     })
+    await tabB.tags.outbox.submit({ kind: "create", entityId: "t1", payload: { name: "Tag 1" } })
+    expect(tabA.tags.outbox.entries()).toEqual([])
 
     tabA.server.state.offline = false
     await tabA.notes.outbox.flush()
