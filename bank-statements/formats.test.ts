@@ -271,6 +271,17 @@ describe("parseQif", () => {
     expect(statement.datePatterns).toBeUndefined()
   })
 
+  it("uses the caller's date pattern even when malformed or blank dates are present", () => {
+    const source = "!Type:Bank\nD05/03/2026\nT-4.50\n^\nDbad\nT-1.00\n^\nT-2.00\n^\n"
+    const statement = parseQif(source, { currency: "GBP", datePattern: "DD/MM/YYYY" })
+    expect(statement.rows.map((row) => row.date)).toEqual(["2026-03-05"])
+    expect(statement.rowErrors).toEqual([
+      { line: 5, reason: `date "bad" is not DD/MM/YYYY` },
+      { line: 8, reason: `date "" is not DD/MM/YYYY` },
+    ])
+    expect(statement.datePatterns).toBeUndefined()
+  })
+
   it("refuses an unknown currency as a StatementError", () => {
     expect(() => parseQif("!Type:Bank\n", { currency: "XYZ" })).toThrow(StatementError)
   })
@@ -492,6 +503,22 @@ describe("parseCamt053", () => {
     expect(statement.rows.map(({ amount, payee }) => ({ amount, payee }))).toEqual([
       { amount: -30000, payee: undefined },
     ])
+  })
+
+  it("reads an entry with an empty NtryDtls element as one row without a payee", () => {
+    const statement = parseCamt053(batch())
+    expect(statement.rowErrors).toEqual([])
+    expect(statement.rows).toEqual([
+      {
+        line: 7,
+        date: "2026-01-05",
+        amount: -30000,
+        currency: "EUR",
+        memo: "Batch payment",
+        reference: "BATCH-1",
+      },
+    ])
+    expect(statement.rows[0].payee).toBeUndefined()
   })
 
   it("splits transactions spread across multiple NtryDtls blocks", () => {
