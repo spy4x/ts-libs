@@ -6,6 +6,7 @@
  */
 
 import {
+  getProperties,
   getProperty,
   IcalComponent,
   IcalDateKind,
@@ -16,8 +17,11 @@ import {
   resolveInstant,
   setProperty,
 } from "./ical.ts"
+import { formatIsoDate, parseIsoDate } from "./date.ts"
 import { icsEscape } from "./ics-core.ts"
 import { isRfcDuration } from "./ical-duration.ts"
+import { hhmmInTz, isoDateInTz, isValidTimeZone } from "./tz.ts"
+import { WINDOWS_ZONES } from "./windows-zones.ts"
 import {
   type CalendarEvent,
   type EventPatch,
@@ -296,10 +300,14 @@ export function patchTodo(
 
 /**
  * Patch the first VEVENT of `root` in place and return the event as it now reads. Changes only
- * the patched fields plus DTSTAMP, LAST-MODIFIED and SEQUENCE (+1); recurrence overrides are
- * untouched. Refusals are those of {@link patchTodo}, with DTEND in place of DUE, plus a start or
- * end that leaves DTEND before DTSTART and a negative `duration`; a reminder
- * counted from the end has its date while the event keeps DTEND, or DTSTART with DURATION.
+ * the patched fields plus DTSTAMP, LAST-MODIFIED and SEQUENCE (+1). When `start` moves, `EXDATE`
+ * values on the master and `RECURRENCE-ID` values on matching override VEVENTs shift by the same
+ * delta (keeping all parameters and leaving the override's own fields untouched). Clearing
+ * `start`, changing its kind or TZID, or shifting an invalid or out-of-range exception/override
+ * is refused with {@link IcalErrorCode.InvalidValue}. Other refusals are those of
+ * {@link patchTodo}, with DTEND in place of DUE, plus a start or end that leaves DTEND before
+ * DTSTART and a negative `duration`; a reminder counted from the end has its date while the
+ * event keeps DTEND, or DTSTART with DURATION.
  */
 export function patchEvent(
   root: IcalComponent,
@@ -350,10 +358,15 @@ function applyEvent(
   ])
   if (mismatch) return mismatch as IcalResult<never>
   const anchors = anchorsOf(event)
+  const oldStart = dateOf(event, "DTSTART")
   return firstFailure(
     () => writeOptionalText(event, "SUMMARY", patch.summary),
     () => writeOptionalText(event, "DESCRIPTION", patch.description),
     () => writeOptionalText(event, "LOCATION", patch.location),
+    () =>
+      patch.start !== undefined && !sameDate(oldStart, patch.start)
+        ? shiftRecurrences(event, root, oldStart, patch.start)
+        : undefined,
     () => writeOptionalDate(event, root, "DTSTART", patch.start),
     () => writeOptionalDate(event, root, "DTEND", patch.end),
     () => patch.start || patch.end ? endBeforeStart(event, root) : undefined,
@@ -374,6 +387,193 @@ function applyEvent(
     () => orphanedAlarm(event, anchors),
     () => stamp(event, root, now, !fresh),
   )
+}
+
+/** Split a property value on commas that are not escaped with a backslash. */
+function splitList(value: string): string[] {
+  const parts: string[] = []
+  let start = 0
+  for (let index = 0; index < value.length; index++) {
+    if (value[index] === "\\") index++
+    else if (value[index] === ",") {
+      parts.push(value.slice(start, index))
+      start = index + 1
+    }
+  }
+  parts.push(value.slice(start))
+  return parts
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0")
+}
+
+function pad4(n: number): string {
+  return String(n).padStart(4, "0")
+}
+
+function wallMs(date: string, time: string): number {
+  return Date.UTC(
+    Number(date.slice(0, 4)),
+    Number(date.slice(5, 7)) - 1,
+    Number(date.slice(8, 10)),
+    Number(time.slice(0, 2)),
+    Number(time.slice(3, 5)),
+    Number(time.slice(6, 8)),
+  )
+}
+
+function formatIcsDateTime(at: Date, suffix: string): string {
+  return `${pad4(at.getUTCFullYear())}${pad2(at.getUTCMonth() + 1)}${pad2(at.getUTCDate())}T` +
+    `${pad2(at.getUTCHours())}${pad2(at.getUTCMinutes())}${pad2(at.getUTCSeconds())}${suffix}`
+}
+
+function zoneName(tzid: string): string | undefined {
+  const zone = Object.hasOwn(WINDOWS_ZONES, tzid) ? WINDOWS_ZONES[tzid] : tzid
+  return zone && isValidTimeZone(zone) ? zone : undefined
+}
+
+function shiftDateItem(raw: string, dayDeltaMs: number): string | undefined {
+  const match = /^(\d{4})(\d{2})(\d{2})$/.exec(raw)
+  if (!match) return undefined
+  try {
+    const iso = formatIsoDate(
+      parseIsoDate(`${match[1]}-${match[2]}-${match[3]}`) + dayDeltaMs,
+    )
+    if (iso < "0100-01-01" || iso > "9999-12-31") return undefined
+    return iso.replaceAll("-", "")
+  } catch {
+    return undefined
+  }
+}
+
+function shiftDateTimeItem(
+  raw: string,
+  oldStart: IcalDateValue,
+  wallDeltaMs: number,
+): string | undefined {
+  const match = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/.exec(raw)
+  if (!match) return undefined
+  const [, year, month, day, hour, minute, second, zulu] = match
+  if (Number(hour) > 23 || Number(minute) > 59 || Number(second) > 60) return undefined
+  const iso = `${year}-${month}-${day}`
+  if (iso < "0100-01-01") return undefined
+  try {
+    parseIsoDate(iso)
+  } catch {
+    return undefined
+  }
+  const baseMs = Date.UTC(
+    Number(year),
+    Number(month) - 1,
+    Number(day),
+    Number(hour),
+    Number(minute),
+    Number(second),
+  )
+  if (zulu === "Z" && oldStart.kind === IcalDateKind.Zoned) {
+    const zone = oldStart.tzid ? zoneName(oldStart.tzid) : undefined
+    if (!zone) return undefined
+    const instant = new Date(baseMs)
+    const localDate = isoDateInTz(instant, zone)
+    const localTime = `${hhmmInTz(instant, zone)}:${second}`
+    const shiftedWall = new Date(wallMs(localDate, localTime) + wallDeltaMs)
+    const shiftedYear = shiftedWall.getUTCFullYear()
+    if (shiftedYear < 100 || shiftedYear > 9999) return undefined
+    const shiftedDate = `${pad4(shiftedYear)}-${pad2(shiftedWall.getUTCMonth() + 1)}-` +
+      pad2(shiftedWall.getUTCDate())
+    const shiftedTime = `${pad2(shiftedWall.getUTCHours())}:` +
+      `${pad2(shiftedWall.getUTCMinutes())}:${pad2(shiftedWall.getUTCSeconds())}`
+    const moved = resolveInstant(
+      { kind: IcalDateKind.Floating, date: shiftedDate, time: shiftedTime },
+      { zone },
+    )
+    if (!moved) return undefined
+    const movedYear = moved.getUTCFullYear()
+    if (movedYear < 100 || movedYear > 9999) return undefined
+    return formatIcsDateTime(moved, "Z")
+  }
+  const shifted = new Date(baseMs + wallDeltaMs)
+  const shiftedYear = shifted.getUTCFullYear()
+  if (shiftedYear < 100 || shiftedYear > 9999) return undefined
+  return formatIcsDateTime(shifted, zulu!)
+}
+
+/**
+ * Shift `EXDATE` on `event` and `RECURRENCE-ID` on matching override `VEVENT`s when `DTSTART`
+ * moves. Parameters and every other line of an override stay untouched.
+ */
+function shiftRecurrences(
+  event: IcalComponent,
+  root: IcalComponent,
+  oldStart: IcalDateValue | undefined,
+  newStart: IcalDateValue | null,
+): IcalResult<never> | undefined {
+  const exdates = getProperties(event, "EXDATE")
+  const masterUid = getProperty(event, "UID")?.value
+  const overrides = root.components.filter((component) =>
+    component !== event &&
+    component.name.toUpperCase() === "VEVENT" &&
+    getProperty(component, "RECURRENCE-ID") !== undefined &&
+    (masterUid === undefined || getProperty(component, "UID")?.value === masterUid)
+  )
+  if (exdates.length === 0 && overrides.length === 0) return undefined
+  if (newStart === null) {
+    return fail(
+      IcalErrorCode.InvalidValue,
+      "cannot clear DTSTART while EXDATE or recurrence overrides exist",
+    )
+  }
+  if (!oldStart) {
+    return fail(
+      IcalErrorCode.InvalidValue,
+      "cannot shift EXDATE or recurrence overrides without an existing DTSTART",
+    )
+  }
+  if (oldStart.kind !== newStart.kind || oldStart.tzid !== newStart.tzid) {
+    return fail(
+      IcalErrorCode.InvalidValue,
+      "cannot change DTSTART kind or TZID while EXDATE or recurrence overrides exist",
+    )
+  }
+  const properties = [
+    ...exdates,
+    ...overrides.map((component) => getProperty(component, "RECURRENCE-ID")!),
+  ]
+  const isDate = oldStart.kind === IcalDateKind.Date
+  let newDateMs: number
+  try {
+    if (typeof newStart.date !== "string" || newStart.date < "0100") {
+      return fail(IcalErrorCode.InvalidValue, `invalid date ${JSON.stringify(newStart.date)}`)
+    }
+    newDateMs = parseIsoDate(newStart.date)
+  } catch {
+    return fail(IcalErrorCode.InvalidValue, `invalid date ${JSON.stringify(newStart.date)}`)
+  }
+  if (!isDate && !/^([01]\d|2[0-3]):([0-5]\d):([0-5]\d|60)$/.test(newStart.time ?? "")) {
+    return fail(IcalErrorCode.InvalidValue, `invalid time ${JSON.stringify(newStart.time)}`)
+  }
+  const dayDeltaMs = isDate ? newDateMs - parseIsoDate(oldStart.date) : 0
+  const wallDeltaMs = isDate ? 0 : wallMs(newStart.date, newStart.time!) -
+    wallMs(oldStart.date, oldStart.time!)
+  for (const property of properties) {
+    const items = splitList(property.value)
+    const shifted: string[] = []
+    for (const item of items) {
+      const next = isDate
+        ? shiftDateItem(item, dayDeltaMs)
+        : shiftDateTimeItem(item, oldStart, wallDeltaMs)
+      if (next === undefined) {
+        return fail(
+          IcalErrorCode.InvalidValue,
+          `cannot shift ${property.name} value ${JSON.stringify(item)}`,
+        )
+      }
+      shifted.push(next)
+    }
+    property.value = shifted.join(",")
+  }
+  return undefined
 }
 
 /**

@@ -361,3 +361,106 @@ Deno.test(`an absolute reminder that would move past the year 9999 keeps its tim
   assert(result.success, result.error?.message)
   assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:99991231T120000Z\r\n`), after)
 })
+
+Deno.test(`date-only weekly task across fall-back DST keeps reminder at local 09:00`, () => {
+  // 2026-10-19 is CEST (+02:00): 07:00Z = 09:00 local.
+  // 2026-10-26 is CET (+01:00): 08:00Z = 09:00 local.
+  const text = vtodo(
+    `DUE;VALUE=DATE:20261019`,
+    `RRULE:FREQ=WEEKLY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20261019T070000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text, { now: NOW, timeZone: `Europe/Berlin` })
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;VALUE=DATE:20261026\r\n`), after)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20261026T080000Z\r\n`), after)
+})
+
+Deno.test(`date-only task landing on fall-back DST Sunday keeps reminder at local 09:00`, () => {
+  // 2026-10-24 is CEST (+02:00): 07:00Z = 09:00 local.
+  // 2026-10-25 is the DST transition day (CET after 03:00): 08:00Z = 09:00 local.
+  const text = vtodo(
+    `DUE;VALUE=DATE:20261024`,
+    `RRULE:FREQ=DAILY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20261024T070000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text, { now: NOW, timeZone: `Europe/Berlin` })
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;VALUE=DATE:20261025\r\n`), after)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20261025T080000Z\r\n`), after)
+})
+
+Deno.test(`date-only weekly task across spring-forward DST keeps reminder at local 09:00`, () => {
+  // 2026-03-23 is CET (+01:00): 08:00Z = 09:00 local.
+  // 2026-03-30 is CEST (+02:00): 07:00Z = 09:00 local.
+  const text = vtodo(
+    `DUE;VALUE=DATE:20260323`,
+    `RRULE:FREQ=WEEKLY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20260323T080000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text, { now: NOW, timeZone: `Europe/Berlin` })
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;VALUE=DATE:20260330\r\n`), after)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20260330T070000Z\r\n`), after)
+})
+
+Deno.test(`a floating due time across fall-back DST uses timeZone for its reminder move`, () => {
+  const text = vtodo(
+    `DUE:20261019T090000`,
+    `RRULE:FREQ=WEEKLY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20261019T070000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text, { now: NOW, timeZone: `Europe/Berlin` })
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE:20261026T090000\r\n`), after)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20261026T080000Z\r\n`), after)
+})
+
+Deno.test(`a date-only weekly task without timeZone keeps the UTC reminder move`, () => {
+  const text = vtodo(
+    `DUE;VALUE=DATE:20261019`,
+    `RRULE:FREQ=WEEKLY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20261019T070000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text, { now: NOW })
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;VALUE=DATE:20261026\r\n`), after)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20261026T070000Z\r\n`), after)
+})
+
+Deno.test(`zoned due date keeps measuring its reminder move in its own zone`, () => {
+  const text = vtodo(
+    `DUE;TZID=America/New_York:20261019T090000`,
+    `RRULE:FREQ=WEEKLY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20261019T130000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text, { now: NOW, timeZone: `Europe/Berlin` })
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;TZID=America/New_York:20261026T090000\r\n`), after)
+  // New York has not fallen back yet on 2026-10-26, so UTC delta stays 7 days.
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20261026T130000Z\r\n`), after)
+})
