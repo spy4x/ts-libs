@@ -44,7 +44,7 @@ export const policySchema = type({
   "sessions?": SESSIONS_SHAPE,
 })
 
-/** Check each field separately to name the first error without echoing its value. */
+/** Check the limit alone to name a bad limit without echoing its value. */
 export const limitOnlySchema = type({ limit: "number.integer >= 0" })
 
 /** Check the optional sessions block in isolation. */
@@ -93,7 +93,7 @@ export const recordCountSchema = type("1 <= number.integer <= 9007199254740991")
 export const POLICY_LIMIT_MESSAGE = "QuotaPolicy.limit must be a non-negative safe integer"
 /** A `name` that is not a non-empty trimmed single-line string, refused at construction. */
 export const POLICY_NAME_MESSAGE = "QuotaPolicy.name must be a non-empty trimmed string when set"
-/** A supplied window must be a positive safe integer. */
+/** A supplied window must be a positive integer. */
 export const POLICY_WINDOW_MESSAGE =
   "QuotaPolicy.windowSeconds must be a positive safe integer when set"
 const POLICY_BYPASS_MESSAGE = "QuotaPolicy.bypassWithOwnKey must be a boolean when set"
