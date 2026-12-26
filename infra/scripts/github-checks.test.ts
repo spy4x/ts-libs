@@ -260,4 +260,11 @@ describe(".woodpecker.yml beside the GitHub workflow", () => {
     const before = [...waitsFor("publish")]
     for (const name of MOVED) expect(before).toContain(name)
   })
+
+  it("publishes only after tag-version checks the tag against package versions", () => {
+    expect([...waitsFor("publish")]).toContain("tag-version")
+    const step = woodpecker.steps["tag-version"]
+    expect(step?.when).toEqual({ event: "tag", ref: "refs/tags/v*" })
+    expect(step?.commands).toContain('deno task jsr:versions "$${CI_COMMIT_TAG}"')
+  })
 })

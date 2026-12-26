@@ -1,10 +1,12 @@
 /**
  * Checks the workspace packages against JSR (#914). Tags v1.119.0 to v1.122.0 never reached JSR
  * because a new package had never been created there, and only the tag build's `deno publish`
- * said so. Two modes:
+ * said so. Three modes:
  *
  * - `exists`: fails when a workspace member is unknown to JSR, so the PR that adds it fails, not a
  *   later tag build.
+ * - `versions <tag>`: before a tag build's `publish` step, fails when any workspace member's
+ *   `deno.json` version differs from `<tag>` (with one leading `v` stripped).
  * - `published <version>`: after a tag build's `publish` step, fails and notifies the owner through
  *   ntfy when a member does not list `<version>` on JSR within about five minutes.
  */
@@ -12,6 +14,7 @@ import { workspaceDirs } from "./contract.ts"
 
 const SCOPE = "@spy4x"
 const ATTEMPTS = 3
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 
 /** What the checks need from the outside world, injected so tests run without network or sleep. */
 export interface Deps {
@@ -20,6 +23,8 @@ export interface Deps {
   /** Milliseconds since the epoch, like `Date.now`. */
   now: () => number
   log: (line: string) => void
+  /** Per-request timeout for JSR and ntfy HTTP calls. Defaults to 15 seconds. */
+  requestTimeoutMs?: number
 }
 
 /** One package's `meta.json` lookup: found with its version keys, missing (404) or unreachable. */
@@ -38,7 +43,9 @@ export async function fetchMeta(name: string, deps: Deps): Promise<MetaResult> {
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     if (attempt > 1) await deps.sleep(attempt * 1000)
     try {
-      const response = await deps.fetch(`https://jsr.io/${SCOPE}/${name}/meta.json`)
+      const response = await deps.fetch(`https://jsr.io/${SCOPE}/${name}/meta.json`, {
+        signal: AbortSignal.timeout(deps.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
+      })
       if (response.status === 404) {
         await response.body?.cancel()
         return { kind: "missing" }
@@ -146,6 +153,7 @@ export async function runPublished(
       method: "POST",
       headers: { authorization: `Bearer ${token}`, title: `ts-libs v${version}: not on JSR` },
       body: pipeline ? `${list}\n${pipeline}` : list,
+      signal: AbortSignal.timeout(deps.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
     })
     await response.body?.cancel()
     if (!response.ok) {
@@ -157,17 +165,64 @@ export async function runPublished(
   return 1
 }
 
-/** The JSR package names (without `@spy4x/`) of the workspace members at `root`. */
-export async function workspacePackages(root = "."): Promise<string[]> {
-  const names: string[] = []
+/** A workspace member's JSR name (without `@spy4x/`) and its `deno.json` version. */
+export interface PackageVersion {
+  name: string
+  version: string | undefined
+}
+
+/**
+ * `versions` mode: fails when the tag (with one leading `v` stripped) differs from any workspace
+ * member's version, naming every package that differs.
+ */
+export function runCheckVersions(
+  packages: PackageVersion[],
+  tag: string,
+  log: (line: string) => void,
+): number {
+  const expected = tag.startsWith("v") ? tag.slice(1) : tag
+  if (!expected) {
+    log(`Tag "${tag}" has no version.`)
+    return 1
+  }
+  if (packages.length === 0) {
+    log("No workspace packages found.")
+    return 1
+  }
+  const mismatched = packages.filter((pkg) => pkg.version !== expected)
+  if (mismatched.length > 0) {
+    for (const pkg of mismatched) {
+      log(
+        `${SCOPE}/${pkg.name} is at version ${pkg.version ?? "missing"}, ` +
+          `expected ${expected} from tag ${tag}.`,
+      )
+    }
+    return 1
+  }
+  log(`All ${packages.length} packages match ${expected}.`)
+  return 0
+}
+
+/** The JSR package names (without `@spy4x/`) and versions of the workspace members at `root`. */
+export async function workspacePackageVersions(root = "."): Promise<PackageVersion[]> {
+  const packages: PackageVersion[] = []
   for (const dir of workspaceDirs(await Deno.readTextFile(`${root}/deno.jsonc`))) {
-    const name = JSON.parse(await Deno.readTextFile(`${root}/${dir}/deno.json`)).name
+    const config = JSON.parse(await Deno.readTextFile(`${root}/${dir}/deno.json`))
+    const name = config.name
     if (typeof name !== "string" || !name.startsWith(`${SCOPE}/`)) {
       throw new Error(`${dir}/deno.json: name must start with ${SCOPE}/, got ${name}`)
     }
-    names.push(name.slice(SCOPE.length + 1))
+    packages.push({
+      name: name.slice(SCOPE.length + 1),
+      version: typeof config.version === "string" ? config.version : undefined,
+    })
   }
-  return names
+  return packages
+}
+
+/** The JSR package names (without `@spy4x/`) of the workspace members at `root`. */
+export async function workspacePackages(root = "."): Promise<string[]> {
+  return (await workspacePackageVersions(root)).map((pkg) => pkg.name)
 }
 
 if (import.meta.main) {
@@ -177,11 +232,14 @@ if (import.meta.main) {
     now: Date.now,
     log: console.log,
   }
-  const [mode, version] = Deno.args
+  const [mode, arg] = Deno.args
+  if (mode === "versions" && Deno.args.length >= 2) {
+    Deno.exit(runCheckVersions(await workspacePackageVersions(), arg, console.log))
+  }
   const names = await workspacePackages()
   if (mode === "exists") Deno.exit(await runExists(names, deps))
-  if (mode === "published" && version) {
-    Deno.exit(await runPublished(names, version, deps, (key) => Deno.env.get(key)))
+  if (mode === "published" && arg) {
+    Deno.exit(await runPublished(names, arg, deps, (key) => Deno.env.get(key)))
   }
-  throw new Error("usage: jsr-packages.ts exists | published <version>")
+  throw new Error("usage: jsr-packages.ts exists | versions <tag> | published <version>")
 }
