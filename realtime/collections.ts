@@ -438,17 +438,16 @@ function sameRef(a: EntityRef, b: EntityRef): boolean {
   return a.collection === b.collection && a.entityId === b.entityId
 }
 
-/** The chain of merged edits with `change` applied to every payload. */
+/** The chain of merged edits with `change` computing each snapshot's payload. */
 function mapChain<P>(
   snapshot: OutboxEntrySnapshot<P> | undefined,
-  change: (payload: P) => P,
+  change: (snapshot: OutboxEntrySnapshot<P>) => P,
 ): OutboxEntrySnapshot<P> | undefined {
   if (!snapshot) return undefined
-  return {
-    ...snapshot,
-    payload: change(snapshot.payload),
-    before: mapChain(snapshot.before, change),
-  }
+  const payload = change(snapshot)
+  const before = mapChain(snapshot.before, change)
+  if (payload === snapshot.payload && before === snapshot.before) return snapshot
+  return { ...snapshot, payload, before }
 }
 
 /** Puts the collections behind one flush. See the module documentation. */
@@ -668,16 +667,21 @@ export function createCollections(options: CollectionsOptions): Collections {
     for (const runtime of runtimes) {
       const dependencies = runtime.definition.dependencies
       if (!dependencies?.parents.includes(collection)) continue
+      const clean = (entry: AnyEntry) =>
+        dependencies.on(entry).some((ref) => sameRef(ref, parent))
+          ? dependencies.without(entry.payload, parent)
+          : entry.payload
       const changed: EntityRef[] = []
       await lock(async () => {
         for (const queued of await runtime.store.readOutbox()) {
-          if (!dependencies.on(queued).some((ref) => sameRef(ref, parent))) continue
-          const payload = dependencies.without(queued.payload, parent)
-          if (payload === queued.payload) continue
+          const payload = clean(queued)
+          // Undo can restore a reference that the latest edit already removed.
+          const before = mapChain(queued.before, (snapshot) => clean({ ...queued, ...snapshot }))
+          if (payload === queued.payload && before === queued.before) continue
           await runtime.store.putEntry({
             ...queued,
             payload,
-            before: mapChain(queued.before, (p) => dependencies.without(p, parent)),
+            before,
             // `key` and `attempted` stay: a send of this entry may have reached the server, and the
             // outbox must go on treating the entity as possibly there (a delete is queued, a
             // withdraw refused). The server ignores ids it does not know, so a repeat of the old
