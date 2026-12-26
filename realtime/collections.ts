@@ -273,10 +273,9 @@ export interface ErrorCodes {
  * one of `codes` is that kind of refusal; any other refusal is `rejected` with its message.
  *
  * Two answers are exceptions. A write answered `unauthorized` stays pending (`unreachable`) unless
- * `codes.unauthorized` is `"rejected"`, so unsent work is not lost when a session ends. A write
- * answered `internal` stays pending too, marked `serverError`: an unexpected server error says
- * little about the write, but the outbox files it as `rejected` after three such answers in a row,
- * so one write the server always fails cannot block the queue for good.
+ * `codes.unauthorized` is `"rejected"`, so unsent work is not lost when a session ends.
+ * An `internal` answer is marked `serverError`. After three such answers to the same send or
+ * three to its conflict read, the outbox files the edit as `rejected` and sends the next.
  */
 export function classifyByCode(codes: ErrorCodes): (error: unknown) => SendFailure {
   return (error) => {
