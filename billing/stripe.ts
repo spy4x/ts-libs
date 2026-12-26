@@ -30,7 +30,7 @@
 
 import { type } from "arktype"
 import type { Result } from "@spy4x/platform/universal/result"
-import { readBoundedJson } from "@spy4x/net/bounded-body"
+import { PayloadTooLargeError, readBoundedJson } from "@spy4x/net/bounded-body"
 import { type CombinedSignatureHeader, verifyWebhookRequest } from "@spy4x/integrations/webhooks"
 import {
   type BalanceCredit,
@@ -114,6 +114,11 @@ export interface StripeBillingOptions {
 const API = "https://api.stripe.com/v1"
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
 const MAX_RESPONSE_BYTES = 256 * 1024
+/**
+ * Ceiling for a 100-invoice page from `readFirstPayment`: 100 expanded invoices of realistic size
+ * (~3.5 KB each) exceed `MAX_RESPONSE_BYTES`.
+ */
+const MAX_INVOICES_RESPONSE_BYTES = 2 * 1024 * 1024
 /** Metadata key that carries {@link CheckoutRequest.reference} onto the subscription. */
 const REFERENCE_KEY = "reference"
 /** Session metadata key that carries {@link PurchaseCheckoutRequest.productId} to the event. */
@@ -681,13 +686,14 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
 
   /**
    * Sends one request to Stripe and returns its JSON body, or the failure: no answer, an error
-   * status (with Stripe's own message), or a 2xx body that is not JSON.
+   * status (with Stripe's own message), or a 2xx body that is not JSON or exceeds `maxBytes`.
    */
   const send = async (
     method: "GET" | "POST" | "DELETE",
     path: string,
     form: URLSearchParams | undefined,
     idempotencyKey: string | undefined,
+    maxBytes = MAX_RESPONSE_BYTES,
   ): Promise<Result<unknown, BillingError>> => {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${secretKey}`,
@@ -715,10 +721,17 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     }
     let body: unknown
     try {
-      body = await readBoundedJson(response, { maxBytes: MAX_RESPONSE_BYTES, timeoutMs: 5_000 })
-    } catch {
-      body = undefined
+      body = await readBoundedJson(response, { maxBytes, timeoutMs: 5_000 })
+    } catch (cause) {
       await response.body?.cancel().catch(() => undefined)
+      if (cause instanceof PayloadTooLargeError && response.ok) {
+        return failure(
+          "malformed_response",
+          `Stripe's answer exceeded ${maxBytes} bytes`,
+          response.status,
+        )
+      }
+      body = undefined
     }
     if (!response.ok) {
       const stripeMessage = (body as { error?: { message?: unknown } } | undefined)?.error?.message
@@ -1127,7 +1140,13 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         query.set("limit", String(FIRST_PAYMENT_PAGE_SIZE))
         query.append("expand[]", "data.payments")
         if (startingAfter !== undefined) query.set("starting_after", startingAfter)
-        const answer = await send("GET", `/invoices?${query}`, undefined, undefined)
+        const answer = await send(
+          "GET",
+          `/invoices?${query}`,
+          undefined,
+          undefined,
+          MAX_INVOICES_RESPONSE_BYTES,
+        )
         if (!answer.ok) return answer
         const invoices = stripePaidInvoicesSchema(answer.value)
         if (invoices instanceof type.errors) {
