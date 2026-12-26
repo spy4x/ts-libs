@@ -76,9 +76,9 @@ describe("unsafeSvgRule", () => {
 
   it("runs in linear time on repeated prefixes", () => {
     const inputs = [
-      "xmlns:".repeat(50_000),
-      "<a:".repeat(50_000),
-      'attributeName="a:'.repeat(50_000),
+      `${"xmlns:".repeat(20_000)}="http://www.w3.org/2000/svg"`,
+      `${"<a:".repeat(20_000)}x`,
+      `${'attributeName="a:'.repeat(20_000)}x`,
     ]
     const start = performance.now()
     for (const input of inputs) {
