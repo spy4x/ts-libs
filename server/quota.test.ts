@@ -726,6 +726,48 @@ Deno.test("createQuotaMeter: rejects a missing or half-wired store port", async 
   }
 })
 
+Deno.test("createQuotaMeter: reports bypassWithOwnKey after other fields and before store", () => {
+  const flag = { limit: 1, bypassWithOwnKey: "false" }
+  const window = { ...flag, windowSeconds: 0 }
+  const name = { ...window, name: "" }
+  const sessions = { ...name, sessions: { poolLimit: -1 } }
+  const flagMessage = "QuotaPolicy.bypassWithOwnKey must be a boolean when set"
+  const cases: Array<[unknown, string]> = [
+    [flag, flagMessage],
+    [{ ...flag, windowSeconds: 60, bypassWithOwnKey: 1 }, flagMessage],
+    [{ limit: 1, bypassWithOwnKey: undefined }, flagMessage],
+    [window, "QuotaPolicy.windowSeconds must be a positive safe integer when set"],
+    [name, "QuotaPolicy.name must be a non-empty trimmed single-line string when set"],
+    [sessions, "QuotaPolicy.sessions.poolLimit must be a non-negative safe integer"],
+    [{ ...sessions, limit: -1 }, "QuotaPolicy.limit must be a non-negative safe integer"],
+    [{ limit: 1 }, "QuotaStore must provide read, increment, reserve and release functions"],
+  ]
+  for (const [policy, message] of cases) {
+    const thrown = assertThrows(
+      () =>
+        createQuotaMeter({
+          policy: policy as QuotaPolicy,
+          store: {} as QuotaStore,
+          meteredResourceAvailable: true,
+        }),
+      QuotaError,
+    )
+    assertEquals(thrown.code, QuotaErrorCode.InvalidPolicyLimit)
+    assertEquals(thrown.message, message)
+  }
+})
+
+Deno.test("createQuotaMeter: accepts boolean or omitted bypassWithOwnKey", () => {
+  const policies = [
+    { limit: 1 },
+    { limit: 1, bypassWithOwnKey: true },
+    { limit: 1, bypassWithOwnKey: false },
+  ]
+  for (const policy of policies) {
+    createQuotaMeter({ policy, store: inMemoryStore(), meteredResourceAvailable: true })
+  }
+})
+
 Deno.test("QuotaError: carries a typed code and a constant message", async () => {
   const thrown = assertThrows(
     () =>
