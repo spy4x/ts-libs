@@ -7,6 +7,8 @@
 import { type } from "arktype"
 import { QuotaError, QuotaErrorCode, type QuotaPolicy, type QuotaStore } from "./quota-types.ts"
 
+const LIMIT_SHAPE = "0 <= number.integer <= 9007199254740991"
+
 /**
  * `sessions`, as configuration writes it.
  *
@@ -16,7 +18,7 @@ import { QuotaError, QuotaErrorCode, type QuotaPolicy, type QuotaStore } from ".
  * and failing that at construction would be a trap rather than a guard. Both
  * spellings mean the same thing — session principals are not metered here.
  */
-export const SESSIONS_SHAPE = ["undefined", "|", { poolLimit: "number.integer >= 0" }] as const
+export const SESSIONS_SHAPE = ["undefined", "|", { poolLimit: LIMIT_SHAPE }] as const
 
 /**
  * `name`, as configuration writes it: omitted/`undefined`, or a non-empty
@@ -38,14 +40,14 @@ export const NAME_SHAPE = ["undefined", "|", /^\S(?:[^\r\n]*\S)?$/] as const
  */
 export const policySchema = type({
   "name?": NAME_SHAPE,
-  limit: "number.integer >= 0",
-  "windowSeconds?": "number.integer > 0",
+  limit: LIMIT_SHAPE,
+  "windowSeconds?": "1 <= number.integer <= 9007199254740991",
   "bypassWithOwnKey?": "boolean",
   "sessions?": SESSIONS_SHAPE,
 })
 
 /** Check the limit alone to name a bad limit without echoing its value. */
-export const limitOnlySchema = type({ limit: "number.integer >= 0" })
+export const limitOnlySchema = type({ limit: LIMIT_SHAPE })
 
 /** Check the optional sessions block in isolation. */
 export const sessionsOnlySchema = type({ "sessions?": SESSIONS_SHAPE })
@@ -94,7 +96,7 @@ export const POLICY_LIMIT_MESSAGE = "QuotaPolicy.limit must be a non-negative sa
 /** A `name` that is not a non-empty trimmed single-line string, refused at construction. */
 export const POLICY_NAME_MESSAGE =
   "QuotaPolicy.name must be a non-empty trimmed single-line string when set"
-/** A supplied window must be a positive integer. */
+/** A supplied window must be a positive safe integer. */
 export const POLICY_WINDOW_MESSAGE =
   "QuotaPolicy.windowSeconds must be a positive safe integer when set"
 const POLICY_BYPASS_MESSAGE = "QuotaPolicy.bypassWithOwnKey must be a boolean when set"
