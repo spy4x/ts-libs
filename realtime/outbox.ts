@@ -280,6 +280,8 @@ export interface OutboxStore<P, S> {
   removeEntry(seq: number): Promise<void>
   /** Reads the entry with that `seq`, or `undefined` when it is not there. */
   getEntry?(seq: number): Promise<OutboxEntry<P, S> | undefined>
+  /** Whether an entry for that `entityId` is in the store. */
+  hasEntity?(entityId: string): Promise<boolean>
 }
 
 /** Runs `work` while no other caller holds the queue. */
@@ -508,6 +510,9 @@ export function createMemoryOutboxStore<P, S>(): OutboxStore<P, S> {
     getEntry(seq) {
       const entry = outbox.find((existing) => existing.seq === seq)
       return Promise.resolve(entry ? structuredClone(entry) : undefined)
+    },
+    hasEntity(entityId) {
+      return Promise.resolve(outbox.some((entry) => entry.entityId === entityId))
     },
     putEntry(entry) {
       const saved = structuredClone({ ...entry, seq: entry.seq ?? nextSeq++ })

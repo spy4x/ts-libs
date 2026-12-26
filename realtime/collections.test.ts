@@ -18,8 +18,10 @@ import {
   createMemoryOutboxStore,
   createPromiseLock,
   type Outbox,
+  type OutboxChannel,
   type OutboxEntry,
   type OutboxLock,
+  type OutboxStore,
 } from "./outbox.ts"
 import { channelPair, type FakeChannel } from "./testing.ts"
 
@@ -1751,9 +1753,25 @@ describe("applyQueued scaling and edge cases", () => {
   })
 })
 
-describe("collections read scaling and cache invalidation", () => {
-  function countingStore<P, S>(inner = createMemoryOutboxStore<P, S>()) {
+describe("collections read scaling and live parent checks", () => {
+  function countingStore<P, S>(
+    inner = createMemoryOutboxStore<P, S>(),
+    options?: { withoutHasEntity?: boolean },
+  ) {
     let reads = 0
+    const hasEntity = !options?.withoutHasEntity && inner.hasEntity
+      ? (entityId: string) => inner.hasEntity!(entityId)
+      : undefined
+    const store: OutboxStore<P, S> = {
+      readOutbox: () => {
+        reads++
+        return inner.readOutbox()
+      },
+      getEntry: inner.getEntry ? (seq: number) => inner.getEntry!(seq) : undefined,
+      hasEntity,
+      putEntry: (entry: OutboxEntry<P, S>) => inner.putEntry(entry),
+      removeEntry: (seq: number) => inner.removeEntry(seq),
+    }
     return {
       get reads() {
         return reads
@@ -1761,21 +1779,15 @@ describe("collections read scaling and cache invalidation", () => {
       reset() {
         reads = 0
       },
-      store: {
-        readOutbox: () => {
-          reads++
-          return inner.readOutbox()
-        },
-        getEntry: inner.getEntry ? (seq: number) => inner.getEntry!(seq) : undefined,
-        putEntry: (entry: OutboxEntry<P, S>) => inner.putEntry(entry),
-        removeEntry: (seq: number) => inner.removeEntry(seq),
-      },
+      store,
     }
   }
 
   function makeParentChild(options?: {
     parentStore?: ReturnType<typeof countingStore<TagPayload, Tag>>
     childStore?: ReturnType<typeof countingStore<NotePayload, Note>>
+    lock?: OutboxLock
+    channel?: (collection: string) => OutboxChannel
     onChildRef?: (
       entry: OutboxEntry<NotePayload, Note>,
     ) => { collection: string; entityId: string }[]
@@ -1832,7 +1844,8 @@ describe("collections read scaling and cache invalidation", () => {
       collections: [tagsDef, notesDef],
       calls: port,
       canSend: () => !server.state.offline,
-      lock: createPromiseLock(),
+      lock: options?.lock ?? createPromiseLock(),
+      channel: options?.channel,
     })
     return {
       server,
@@ -1868,9 +1881,36 @@ describe("collections read scaling and cache invalidation", () => {
         return h.parentStore.reads
       }
 
-      expect(await measure(5, true)).toBe(2) // 1 parent flush reload + 1 cached child isReady
-      expect(await measure(50, true)).toBe(2)
-      expect(await measure(5, false)).toBe(1) // only parent flush reload; isReady did 0 reads
+      expect(await measure(5, true)).toBe(1) // only parent flush reload; hasEntity skips full read
+      expect(await measure(50, true)).toBe(1)
+      expect(await measure(5, false)).toBe(1)
+    },
+  )
+
+  it(
+    "falls back to readOutbox when the parent store does not implement hasEntity",
+    async () => {
+      const parentRaw = createMemoryOutboxStore<TagPayload, Tag>()
+      const h = makeParentChild({
+        parentStore: countingStore(parentRaw, { withoutHasEntity: true }),
+      })
+      h.server.state.offline = true
+      await h.tags.outbox.submit({ kind: "create", entityId: "t1", payload: { name: "Tag 1" } })
+      await h.notes.outbox.submit({
+        kind: "create",
+        entityId: "n1",
+        payload: { title: "N1", tagIds: ["t1"], group: "g" },
+      })
+
+      h.parentStore.reset()
+      h.server.state.offline = false
+      await h.notes.outbox.flush()
+      expect(h.parentStore.reads).toBe(1)
+      expect(h.notes.outbox.entries().map((e) => e.entityId)).toEqual(["n1"])
+
+      await h.layer.flush()
+      expect(h.tags.outbox.entries()).toEqual([])
+      expect(h.notes.outbox.entries()).toEqual([])
     },
   )
 
@@ -1894,44 +1934,172 @@ describe("collections read scaling and cache invalidation", () => {
     expect(tabA.notes.outbox.entries().map((e) => e.entityId)).toEqual(["n1"])
   })
 
-  it("invalidates cached parent snapshot when parent outbox changes mid-flush", async () => {
-    let parentSubmit: Promise<unknown> | undefined
-    const state: { h?: ReturnType<typeof makeParentChild> } = {}
-    const h = makeParentChild({
-      wrapCommand(name, payload, opts, next) {
-        if (name === "tag.create" && payload.id === "t-new") {
-          return Promise.reject(new ConnectionLostError("keep parent pending"))
-        }
-        if (name === "note.create" && payload.id === "n1" && !parentSubmit) {
-          // Queue a parent write on the shared lock so it runs right after n1 releases the lock,
-          // while notes.outbox.flush() is still active before checking n2.
-          parentSubmit = state.h!.tags.outbox.submit({
-            kind: "create",
-            entityId: "t-new",
-            payload: { name: "New" },
-          })
-        }
-        return next(name, payload, opts)
-      },
-    })
-    state.h = h
-    h.server.state.offline = true
-    await h.notes.outbox.submit({
-      kind: "create",
-      entityId: "n1",
-      payload: { title: "N1", tagIds: ["t0"], group: "g" },
-    })
-    await h.notes.outbox.submit({
-      kind: "create",
-      entityId: "n2",
-      payload: { title: "N2", tagIds: ["t-new"], group: "g" },
-    })
+  it(
+    "holds back n2 when another tab queues its parent t2 mid-flush without a channel",
+    async () => {
+      const sharedParentRaw = createMemoryOutboxStore<TagPayload, Tag>()
+      const sharedChildRaw = createMemoryOutboxStore<NotePayload, Note>()
+      const lock = createPromiseLock()
+      let tabBSubmit: Promise<unknown> | undefined
+      const state: { tabB?: ReturnType<typeof makeParentChild> } = {}
 
-    h.server.state.offline = false
-    await h.notes.outbox.flush()
-    await parentSubmit
-    expect(h.notes.outbox.entries().map((e) => e.entityId)).toEqual(["n2"])
-  })
+      const tabA = makeParentChild({
+        parentStore: countingStore(sharedParentRaw),
+        childStore: countingStore(sharedChildRaw),
+        lock,
+        wrapCommand(name, payload, opts, next) {
+          if (name === "note.create" && payload.id === "n1" && !tabBSubmit) {
+            tabBSubmit = state.tabB!.tags.outbox.submit({
+              kind: "create",
+              entityId: "t2",
+              payload: { name: "Tag 2" },
+            })
+          }
+          return next(name, payload, opts)
+        },
+      })
+      const tabB = makeParentChild({
+        parentStore: countingStore(sharedParentRaw),
+        childStore: countingStore(sharedChildRaw),
+        lock,
+      })
+      state.tabB = tabB
+
+      tabA.server.state.offline = true
+      tabB.server.state.offline = true
+      await tabA.notes.outbox.submit({
+        kind: "create",
+        entityId: "n1",
+        payload: { title: "N1", tagIds: ["t0"], group: "g" },
+      })
+      await tabA.notes.outbox.submit({
+        kind: "create",
+        entityId: "n2",
+        payload: { title: "N2", tagIds: ["t2"], group: "g" },
+      })
+
+      tabA.server.state.offline = false
+      await tabA.notes.outbox.flush()
+      await tabBSubmit
+      expect(tabA.notes.outbox.entries().map((e) => e.entityId)).toEqual(["n2"])
+    },
+  )
+
+  it(
+    "holds back n2 when another tab queues its parent t2 mid-flush with a BroadcastChannel",
+    async () => {
+      const sharedParentRaw = createMemoryOutboxStore<TagPayload, Tag>()
+      const sharedChildRaw = createMemoryOutboxStore<NotePayload, Note>()
+      const lock = createPromiseLock()
+      const pairs = new Map<string, [FakeChannel, FakeChannel]>()
+      const pair = (name: string) => {
+        if (!pairs.has(name)) pairs.set(name, channelPair())
+        return pairs.get(name)!
+      }
+      let tabBSubmit: Promise<unknown> | undefined
+      const state: { tabB?: ReturnType<typeof makeParentChild> } = {}
+
+      const tabA = makeParentChild({
+        parentStore: countingStore(sharedParentRaw),
+        childStore: countingStore(sharedChildRaw),
+        lock,
+        channel: (name) => pair(name)[0],
+        wrapCommand(name, payload, opts, next) {
+          if (name === "note.create" && payload.id === "n1" && !tabBSubmit) {
+            tabBSubmit = state.tabB!.tags.outbox.submit({
+              kind: "create",
+              entityId: "t2",
+              payload: { name: "Tag 2" },
+            })
+          }
+          return next(name, payload, opts)
+        },
+      })
+      const tabB = makeParentChild({
+        parentStore: countingStore(sharedParentRaw),
+        childStore: countingStore(sharedChildRaw),
+        lock,
+        channel: (name) => pair(name)[1],
+      })
+      state.tabB = tabB
+
+      tabA.server.state.offline = true
+      tabB.server.state.offline = true
+      await tabA.notes.outbox.submit({
+        kind: "create",
+        entityId: "n1",
+        payload: { title: "N1", tagIds: ["t0"], group: "g" },
+      })
+      await tabA.notes.outbox.submit({
+        kind: "create",
+        entityId: "n2",
+        payload: { title: "N2", tagIds: ["t2"], group: "g" },
+      })
+
+      tabA.server.state.offline = false
+      await tabA.notes.outbox.flush()
+      await tabBSubmit
+      expect(tabA.notes.outbox.entries().map((e) => e.entityId)).toEqual(["n2"])
+    },
+  )
+
+  it(
+    "holds back n2 on an overlapping second flush started after another tab queues t2",
+    async () => {
+      const sharedParentRaw = createMemoryOutboxStore<TagPayload, Tag>()
+      const sharedChildRaw = createMemoryOutboxStore<NotePayload, Note>()
+      const lock = createPromiseLock()
+      let tabBSubmit: Promise<unknown> | undefined
+      let overlappingFlush: Promise<unknown> | undefined
+      const state: {
+        tabA?: ReturnType<typeof makeParentChild>
+        tabB?: ReturnType<typeof makeParentChild>
+      } = {}
+
+      const tabA = makeParentChild({
+        parentStore: countingStore(sharedParentRaw),
+        childStore: countingStore(sharedChildRaw),
+        lock,
+        wrapCommand(name, payload, opts, next) {
+          if (name === "note.create" && payload.id === "n1" && !tabBSubmit) {
+            tabBSubmit = state.tabB!.tags.outbox.submit({
+              kind: "create",
+              entityId: "t2",
+              payload: { name: "Tag 2" },
+            })
+            overlappingFlush = state.tabA!.notes.outbox.flush()
+          }
+          return next(name, payload, opts)
+        },
+      })
+      const tabB = makeParentChild({
+        parentStore: countingStore(sharedParentRaw),
+        childStore: countingStore(sharedChildRaw),
+        lock,
+      })
+      state.tabA = tabA
+      state.tabB = tabB
+
+      tabA.server.state.offline = true
+      tabB.server.state.offline = true
+      await tabA.notes.outbox.submit({
+        kind: "create",
+        entityId: "n1",
+        payload: { title: "N1", tagIds: ["t0"], group: "g" },
+      })
+      await tabA.notes.outbox.submit({
+        kind: "create",
+        entityId: "n2",
+        payload: { title: "N2", tagIds: ["t2"], group: "g" },
+      })
+
+      tabA.server.state.offline = false
+      await tabA.notes.outbox.flush()
+      await tabBSubmit
+      await overlappingFlush
+      expect(tabA.notes.outbox.entries().map((e) => e.entityId)).toEqual(["n2"])
+    },
+  )
 
   it("throws when a child entry refers to an undeclared parent collection", async () => {
     const h = makeParentChild({

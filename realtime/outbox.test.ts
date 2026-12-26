@@ -3672,11 +3672,12 @@ describe("outbox read scaling and cross-tab visibility", () => {
       },
       removeEntry: (seq) => inner.removeEntry(seq),
     }
+    let keys = 0
     const outbox = createOutbox<Text, Item>({
       store,
       lock: createPromiseLock(),
       canSend: () => false,
-      newKey: () => `k-${Math.random()}`,
+      newKey: () => `k-${++keys}`,
       now: () => "2026-10-03T00:00:00.000Z",
       classify,
       send: () => Promise.resolve(undefined),
