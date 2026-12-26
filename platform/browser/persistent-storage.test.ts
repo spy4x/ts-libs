@@ -1,5 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import type { KeyValueStore } from "../universal/key-value-store.ts"
 import { memoryStorage } from "./storage.ts"
 import { type PersistentStorageManager, requestPersistentStorage } from "./persistent-storage.ts"
@@ -143,22 +144,10 @@ describe("requestPersistentStorage", () => {
     })
 
     function withMatchMedia(
-      impl: ((query: string) => { matches: boolean }) | undefined,
+      impl: (query: string) => { matches: boolean },
       run: () => Promise<void>,
     ): Promise<void> {
-      const original = Object.getOwnPropertyDescriptor(globalThis, "matchMedia")
-      try {
-        if (impl === undefined) delete (globalThis as { matchMedia?: unknown }).matchMedia
-        else Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: impl })
-        return run().finally(() => {
-          if (original) Object.defineProperty(globalThis, "matchMedia", original)
-          else delete (globalThis as { matchMedia?: unknown }).matchMedia
-        })
-      } catch (error) {
-        if (original) Object.defineProperty(globalThis, "matchMedia", original)
-        else delete (globalThis as { matchMedia?: unknown }).matchMedia
-        throw error
-      }
+      return withProperties(globalThis as { matchMedia?: typeof impl }, { matchMedia: impl }, run)
     }
 
     it("asks a second time once installed, and not a third time while installed", async () => {
@@ -221,15 +210,15 @@ describe("requestPersistentStorage", () => {
       },
     )
 
-    it("treats a throwing matchMedia as not installed", async () => {
-      const notes = memoryStorage({ [KEY]: "1" })
+    it("asks once and records a tab visit when matchMedia throws", async () => {
+      const notes = memoryStorage()
       const fake = storage(false, false)
 
       await withMatchMedia(() => {
         throw new Error("matchMedia failed")
       }, async () => {
         expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
-        expect(fake.asked).toBe(0)
+        expect(fake.asked).toBe(1)
         expect(notes.getItem(KEY)).toBe("1")
       })
     })

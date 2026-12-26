@@ -30,7 +30,8 @@ export interface LoadRuntimeConfigOptions<S extends Type> {
   fetcher?: typeof fetch
   /**
    * Maximum time to wait for the response before aborting and returning `defaults`, in
-   * milliseconds. Defaults to {@link DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS}.
+   * milliseconds. Must be finite and non-negative.
+   * Defaults to {@link DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS}.
    */
   timeoutMs?: number
   /** Returned (and a warning logged) when the file cannot be read or fails the schema. */
