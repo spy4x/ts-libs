@@ -4,6 +4,7 @@ import {
   collectHistory,
   pairTransferLegs,
   readAmount,
+  readAppCsv,
   readMoney,
   type TransferLeg,
 } from "./app-csv.ts"
@@ -32,6 +33,9 @@ describe("readAmount", () => {
     expect(readAmount("1.5E7", "EUR").ok).toBe(false)
     expect(readAmount("1.5e-7", "EUR").ok).toBe(false)
     expect(readAmount("1.5E\u22127", "EUR").ok).toBe(false)
+    expect(readAmount("1.e7", "EUR").ok).toBe(false)
+    expect(readAmount("1,e7", "EUR").ok).toBe(false)
+    expect(readAmount("1.E+7", "EUR").ok).toBe(false)
   })
 })
 
@@ -46,7 +50,24 @@ describe("readMoney", () => {
 
   it("refuses scientific notation", () => {
     for (
-      const value of ["1.5E7", "1.5e7", "1E7", "1.5E+7", "1.5e-7", "1.5E\u22127", "-1.5e2", "1,5E7"]
+      const value of [
+        "1.5E7",
+        "1.5e7",
+        "1E7",
+        "1.5E+7",
+        "1.5e-7",
+        "1.5E\u22127",
+        "-1.5e2",
+        "1,5E7",
+        "1.e7",
+        "1,e7",
+        "1.E+7",
+        "1.e-7",
+        "1.E\u22127",
+        "-1.e7",
+        "1,E+7",
+        "1,e-7",
+      ]
     ) {
       expect(readMoney(value, "EUR").ok).toBe(false)
     }
@@ -54,6 +75,7 @@ describe("readMoney", () => {
 
   it("still reads amounts beside currency codes containing E", () => {
     expect(readMoney("5.00 EUR", "EUR")).toEqual({ ok: true, value: 500 })
+    expect(readMoney("5.EUR", "EUR")).toEqual({ ok: true, value: 500 })
     expect(readMoney("EUR 5.00", "EUR")).toEqual({ ok: true, value: 500 })
     expect(readMoney("5EUR", "EUR")).toEqual({ ok: true, value: 500 })
   })
@@ -61,6 +83,31 @@ describe("readMoney", () => {
   it("keeps empty string as zero and refuses a bare Unicode minus", () => {
     expect(readMoney("", "EUR")).toEqual({ ok: true, value: 0 })
     expect(readMoney("\u2212", "EUR").ok).toBe(false)
+  })
+})
+
+describe("readAppCsv", () => {
+  const format = { app: "test", required: ["date", "amount"] }
+
+  it("reports a stray quote in a semicolon-delimited row and still reads the next row", () => {
+    const source = `Date;Description;Amount\n2026-01-01;Monitor 27" LG;-100.00\n` +
+      `2026-01-02;Coffee;-5.00\n`
+    const csv = readAppCsv(source, format, {})
+    expect(csv.rowErrors).toEqual([{ line: 2, reason: "csv: malformed" }])
+    expect(csv.rows).toHaveLength(1)
+    expect(csv.rows[0].line).toBe(3)
+    expect(csv.rows[0].cell("description")).toBe("Coffee")
+    expect(csv.rows[0].cell("amount")).toBe("-5.00")
+  })
+
+  it("detects semicolon after leading blank lines and preserves line numbers", () => {
+    const source = "\n\nDate;Amount\n2026-01-01;-5.00\n"
+    const csv = readAppCsv(source, format, {})
+    expect(csv.rowErrors).toEqual([])
+    expect(csv.rows).toHaveLength(1)
+    expect(csv.rows[0].line).toBe(4)
+    expect(csv.rows[0].cell("date")).toBe("2026-01-01")
+    expect(csv.rows[0].cell("amount")).toBe("-5.00")
   })
 })
 
