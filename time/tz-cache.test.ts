@@ -36,6 +36,11 @@ Deno.test("zone validation probes each spelling once until a miss clears the ful
     expect(probes).toBe(FORMATTER_CACHE_LIMIT + 2)
     expect(isValidTimeZone("Europe/Berlin")).toBe(true)
     expect(probes).toBe(FORMATTER_CACHE_LIMIT + 2)
+    const before = probes
+    for (const length of [128, 128, 129, 129]) {
+      expect(isValidTimeZone("x".repeat(length))).toBe(false)
+    }
+    expect(probes).toBe(before + 3)
   } finally {
     Intl.DateTimeFormat = original
   }

@@ -346,6 +346,8 @@ export function isValidTimeZone(tz: string): boolean {
   } catch {
     valid = false
   }
+  // A rejected name can span a whole calendar document. Bound retained key length too.
+  if (tz.length > 128) return valid
   if (zoneValidity.size >= FORMATTER_CACHE_LIMIT) zoneValidity.clear()
   zoneValidity.set(tz, valid)
   return valid
