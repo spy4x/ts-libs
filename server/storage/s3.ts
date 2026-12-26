@@ -149,7 +149,10 @@ export interface S3StorageConfig {
   secretAccessKey: string
   /** The session token of temporary credentials, when there is one. */
   sessionToken?: string
-  /** Custom endpoint, e.g. `http://127.0.0.1:9000` for MinIO. */
+  /**
+   * Custom endpoint, e.g. `http://127.0.0.1:9000` for MinIO. Must be an HTTP(S) origin with no
+   * path, query or fragment (passing one throws `StorageError` with `invalid_config`).
+   */
   endpoint?: string
   /** Force `endpoint/bucket/key` addressing instead of `bucket.endpoint/key`. */
   forcePathStyle?: boolean
