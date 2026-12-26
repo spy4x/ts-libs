@@ -444,11 +444,10 @@ function mapChain<P>(
   change: (payload: P) => P,
 ): OutboxEntrySnapshot<P> | undefined {
   if (!snapshot) return undefined
-  return {
-    ...snapshot,
-    payload: change(snapshot.payload),
-    before: mapChain(snapshot.before, change),
-  }
+  const payload = change(snapshot.payload)
+  const before = mapChain(snapshot.before, change)
+  if (payload === snapshot.payload && before === snapshot.before) return snapshot
+  return { ...snapshot, payload, before }
 }
 
 /** Puts the collections behind one flush. See the module documentation. */
@@ -671,13 +670,16 @@ export function createCollections(options: CollectionsOptions): Collections {
       const changed: EntityRef[] = []
       await lock(async () => {
         for (const queued of await runtime.store.readOutbox()) {
-          if (!dependencies.on(queued).some((ref) => sameRef(ref, parent))) continue
-          const payload = dependencies.without(queued.payload, parent)
-          if (payload === queued.payload) continue
+          const payload = dependencies.on(queued).some((ref) => sameRef(ref, parent))
+            ? dependencies.without(queued.payload, parent)
+            : queued.payload
+          // Undo can restore a reference that the latest edit already removed.
+          const before = mapChain(queued.before, (p) => dependencies.without(p, parent))
+          if (payload === queued.payload && before === queued.before) continue
           await runtime.store.putEntry({
             ...queued,
             payload,
-            before: mapChain(queued.before, (p) => dependencies.without(p, parent)),
+            before,
             // `key` and `attempted` stay: a send of this entry may have reached the server, and the
             // outbox must go on treating the entity as possibly there (a delete is queued, a
             // withdraw refused). The server ignores ids it does not know, so a repeat of the old

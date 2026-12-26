@@ -23,7 +23,7 @@ import {
   type OutboxLock,
   type OutboxStore,
 } from "./outbox.ts"
-import { channelPair, type FakeChannel } from "./testing.ts"
+import { channelPair, FakeChannel } from "./testing.ts"
 
 // Two fake aggregates. A "tag" is the parent; a "note" is the child and names tags by id.
 
@@ -761,6 +761,107 @@ describe(`a parent that will never exist`, () => {
     expect(h.queuedNotes()).toEqual([[`n1`, []]])
   })
 
+  it("undo cannot restore a withdrawn tag omitted by the latest edit", async () => {
+    const h = await queued()
+    await h.notes.outbox.submit({
+      kind: "update",
+      entityId: "n1",
+      payload: note("Edited"),
+      version: 0,
+    })
+    await h.tags.outbox.withdraw("t-new")
+    await h.notes.outbox.withdraw("n1")
+
+    expect(h.queuedNotes()).toEqual([["n1", ["t-old"]], ["n2", ["t-old"]]])
+  })
+
+  it("cleans two notes but leaves the delete payload alone", async () => {
+    const h = await queued()
+    await h.notes.outbox.submit({
+      kind: "update",
+      entityId: "n3",
+      payload: note("Earlier", ["t-new"]),
+      version: 2,
+    })
+    const payload = note("Deleted", ["t-new"])
+    await h.notes.outbox.submit({ kind: "delete", entityId: "n3", payload, version: 2 })
+    await h.tags.outbox.withdraw("t-new")
+
+    expect(h.notes.outbox.entries().find((entry) => entry.entityId === "n3")).toMatchObject({
+      kind: "delete",
+      payload,
+      before: { payload: note("Earlier"), baseVersion: 2 },
+    })
+    expect(h.removed.map((event) => event.children.map((child) => child.entityId))).toEqual([
+      ["n1", "n3"],
+    ])
+  })
+
+  it("sends a clean create after reopening IndexedDB and undoing two edits", async () => {
+    const indexedDB = new IDBFactory() as unknown as IDBFactory
+    const server = fakeServer()
+    server.state.offline = true
+    const tags = tagDefinition()
+    const notes = noteDefinition()
+    const events: ReferenceRemoved[] = []
+    const channel = new FakeChannel()
+    const options = {
+      collections: [tags, notes],
+      indexedDB,
+      calls: server.port,
+      canSend: () => !server.state.offline,
+      onReferenceRemoved: (event: ReferenceRemoved) => events.push(event),
+    }
+    const layer = createCollections({
+      ...options,
+      channel: (name) => name === "notes" ? channel : new FakeChannel(),
+    })
+    const outbox = layer.get(notes).outbox
+    await layer.get(tags).outbox.submit({
+      kind: "create",
+      entityId: "t-new",
+      payload: { name: "Tag" },
+    })
+    await outbox.submit({
+      kind: "create",
+      entityId: "n1",
+      payload: note("Original", ["t-new", "t-old"], "g2"),
+    })
+    for (const title of ["Middle", "Latest"]) {
+      await outbox.submit({ kind: "update", entityId: "n1", payload: note(title), version: 0 })
+    }
+    const [entry] = outbox.entries()
+    const posted = channel.posted
+    await layer.get(tags).outbox.withdraw("t-new")
+    channel.close()
+
+    const reopened = createCollections(options)
+    await reopened.reload()
+    const restored = reopened.get(notes).outbox
+    await restored.withdraw("n1")
+    await restored.withdraw("n1")
+    server.state.offline = false
+    await reopened.flush()
+
+    expect(server.calls).toEqual([{
+      name: "note.create",
+      payload: { id: "n1", ...note("Original", ["t-old"], "g2"), version: 0 },
+      key: entry.before!.before!.key,
+    }])
+    expect(channel.posted).toBe(posted + 1)
+    expect(events.map((event) => event.children)).toEqual([[{
+      collection: "notes",
+      entityId: "n1",
+    }]])
+    expect(outbox.entries()).toEqual([{
+      ...entry,
+      before: {
+        ...entry.before,
+        before: { ...entry.before!.before, payload: note("Original", ["t-old"], "g2") },
+      },
+    }])
+  })
+
   it(`leaves a note that does not name the tag untouched`, async () => {
     const h = setup()
     h.server.state.offline = true
@@ -821,11 +922,24 @@ describe(`a parent that will never exist, for an adapter that keeps the referenc
       entityId: `n1`,
       payload: note(`One`, [`t-new`]),
     })
+    await layer.get(stubborn).outbox.submit({
+      kind: "update",
+      entityId: "n1",
+      payload: note("Edited", ["t-new"]),
+      version: 0,
+    })
     const before = await stores.notes.readOutbox()
+    let writes = 0
+    const put = stores.notes.putEntry
+    stores.notes.putEntry = (entry) => {
+      writes++
+      return put(entry)
+    }
 
     await layer.get(tagsDefinition).outbox.withdraw(`t-new`)
 
     expect(removed).toEqual([])
+    expect(writes).toBe(0)
     expect(await stores.notes.readOutbox()).toEqual(before)
   })
 })
