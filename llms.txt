@@ -1,9 +1,9 @@
-# ts-libs 1.160.1: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.161.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.160.1 after the package>, e.g. jsr:@spy4x/net@1.160.1/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.161.0 after the package>, e.g. jsr:@spy4x/net@1.161.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -1619,7 +1619,7 @@ expectNoPayload	function	@spy4x/realtime/operations	Refuses a payload on a reque
 isBoundToUser	function	@spy4x/realtime/operations	Whether a call is bound to the authenticated user.
 parsePayload	function	@spy4x/realtime/operations	Checks a request payload with an arktype schema and returns the parsed value.
 @spy4x/realtime/outbox	module	@spy4x/realtime/outbox	An offline outbox for client commands: an ordered queue of writes made while the connection was down, sent later with idempotency keys.
-AbandonReason	type	@spy4x/realtime/outbox	How a queued create left the queue unsent: - `withdrawn`: the person took it back (`withdraw`); - `dropped`: the entity was deleted before any send, so the two cancelled out; - `discarded`: the server refused it and the person chose the server's side (`useTheirs`) or deleted the entity while the server holds no such entity, or a change that stood alone was refused (`submit` answered `failed`).
+AbandonReason	type	@spy4x/realtime/outbox	How a queued create left the queue unsent: - `withdrawn`: the person took it back (`withdraw`); - `dropped`: the entity was deleted before any attempt, so the two cancelled out; - `discarded`: the server refused it and the person chose the server's side (`useTheirs`) or deleted the entity while the server holds no such entity, or a change that stood alone was refused (`submit` answered `failed`).
 Change	type	@spy4x/realtime/outbox	What a person did to an entity.
 ConflictReason	type	@spy4x/realtime/outbox	Why a write stopped the queue for its entity and now waits for a person: - `version`: the entity changed on the server since this write was based on it; - `gone`: the entity was deleted on the server; - `rejected`: the server refused the write (for example the role no longer allows it).
 ConflictRef	interface	@spy4x/realtime/outbox	The conflict a person was shown: an OutboxEntry from `entries()` fits.
