@@ -21,6 +21,7 @@ import type { PasswordHasher } from "../sign-in/password.ts"
 import { APPROVAL_CODE_SHAPE } from "./approval-code.ts"
 import { type ClientMetadataSource, createClientMetadataFetcher } from "./client-metadata.ts"
 import {
+  type ApprovalCodeRecord,
   type CodeRecord,
   type OAuthStore,
   OAuthStoreContentionError,
@@ -226,7 +227,8 @@ export interface AuthorizationServerOptions {
    * every token and the grant record, kept through refresh rotation, and returned as
    * `VerifiedAccessToken.subject`. A `Response` is sent as it is, without the consent page's
    * headers, issues no code and keeps the consent usable, so the app can show its page again with
-   * an error. Any page returned here must set `Content-Security-Policy` with
+   * an error. It also keeps an unexpired one-time approval code usable with its original expiry.
+   * Any page returned here must set `Content-Security-Policy` with
    * `frame-ancestors 'none'` itself so another site cannot frame the approval button. A throw, or
    * an empty string, issues no code and spends the consent, and the request fails as a server
    * error.
@@ -703,9 +705,16 @@ export function createAuthorizationServer(
     return errorPage(c, "locked_out")
   }
 
+  /** A one-time approval code taken from the store, kept so a refusal response can restore it. */
+  interface TakenApprovalCode {
+    key: string
+    record: ApprovalCodeRecord
+  }
+
   /**
-   * Why an approval's password is refused, or `undefined` when none is needed or it is right. A
-   * number is how many milliseconds passwords stay locked out; the hasher did not run.
+   * Why an approval's password is refused, or the taken approval code when one was accepted (an
+   * empty object when no password is needed or the owner password matched). A number is how many
+   * milliseconds passwords stay locked out; the hasher did not run.
    *
    * An attempt is counted, for its address and for the server, before the hasher runs, and
    * uncounted when the password is right. The store counts atomically, so parallel guesses cannot
@@ -714,16 +723,22 @@ export function createAuthorizationServer(
   async function passwordRefusal(
     c: Context,
     password: string | undefined,
-  ): Promise<{ status: 400 | 403; message: string } | number | undefined> {
-    if (ownerPassword === undefined) return undefined
-    if (password === undefined) return { status: 400, message: "Enter the owner password." }
-    if (await approvalCodeAccepted(password)) return undefined
+  ): Promise<
+    | { refusal: { status: 400 | 403; message: string } | number }
+    | { approvalCode?: TakenApprovalCode }
+  > {
+    if (ownerPassword === undefined) return {}
+    if (password === undefined) {
+      return { refusal: { status: 400, message: "Enter the owner password." } }
+    }
+    const approvalCode = await takeApprovalCode(password)
+    if (approvalCode !== undefined) return { approvalCode }
     const at = clock.now()
     const address = await sha256Hex(`address ${ownerPassword.clientAddress?.(c) ?? ""}`)
     let addressTaken = false
     try {
       const addressLocked = await store.takeAttempt(address, at, maxFailures, failureWindow)
-      if (addressLocked > 0) return addressLocked
+      if (addressLocked > 0) return { refusal: addressLocked }
       addressTaken = true
       const totalLocked = await store.takeAttempt(
         TOTAL_ATTEMPTS,
@@ -733,7 +748,7 @@ export function createAuthorizationServer(
       )
       if (totalLocked > 0) {
         await releaseAttempt(address, at)
-        return totalLocked
+        return { refusal: totalLocked }
       }
     } catch (error) {
       // The store gave up, as `KvOAuthStore` does when a burst of guesses keeps rewriting the
@@ -741,25 +756,28 @@ export function createAuthorizationServer(
       // Any other error is a failure, so it surfaces.
       if (!(error instanceof OAuthStoreContentionError)) throw error
       if (addressTaken) await releaseAttempt(address, at)
-      return STORE_BUSY_MS
+      return { refusal: STORE_BUSY_MS }
     }
     const check = await ownerPassword.hasher.verify(password, ownerPassword.hash)
-    if (!check.valid) return { status: 403, message: "Wrong password. Try again." }
+    if (!check.valid) return { refusal: { status: 403, message: "Wrong password. Try again." } }
     await releaseAttempt(address, at)
     await releaseAttempt(TOTAL_ATTEMPTS, at)
-    return undefined
+    return {}
   }
 
   /**
-   * Spends a one-time approval code (`createApprovalCode`) typed in place of the password. True
-   * when it was one and has not expired. Only a value shaped like a code reaches the store, so a
-   * fast digest of the owner password never does. The store keys codes by their digest, so the
-   * lookup compares digests, never the code, and its timing tells a guesser nothing about a code.
+   * Spends a one-time approval code (`createApprovalCode`) typed in place of the password. Returns
+   * its digest key and record when it was valid and unexpired, so a `Response` from
+   * `approveSubject` can put it back with its original expiry. Only a value shaped like a code
+   * reaches the store, so a fast digest of the owner password never does. The store keys codes by
+   * their digest, so the lookup compares digests, never the code, and its timing tells a guesser
+   * nothing about a code.
    */
-  async function approvalCodeAccepted(typed: string): Promise<boolean> {
-    if (!APPROVAL_CODE_SHAPE.test(typed)) return false
-    const record = await store.takeApprovalCode(await sha256Hex(typed))
-    return record !== undefined && record.expiresAt > clock.now()
+  async function takeApprovalCode(typed: string): Promise<TakenApprovalCode | undefined> {
+    if (!APPROVAL_CODE_SHAPE.test(typed)) return undefined
+    const key = await sha256Hex(typed)
+    const record = await store.takeApprovalCode(key)
+    return record !== undefined && record.expiresAt > clock.now() ? { key, record } : undefined
   }
 
   /**
@@ -875,15 +893,17 @@ export function createAuthorizationServer(
       await store.savePending(pendingKey, pending)
       return errorPage(c, "not_owner")
     }
+    let approvalCode: TakenApprovalCode | undefined
     if (decision === "approve") {
       // Taking the consent first keeps it single-use while the password is checked, and gives the
       // page its details to show again. A refused password puts it back, so the owner can retry.
-      const refusal = await passwordRefusal(c, params.get(OWNER_PASSWORD_FIELD))
-      if (refusal !== undefined) {
+      const check = await passwordRefusal(c, params.get(OWNER_PASSWORD_FIELD))
+      if ("refusal" in check) {
         await store.savePending(pendingKey, pending)
-        if (typeof refusal === "number") return lockedOut(c, refusal)
-        return consentPage(c, consentId, pending, refusal)
+        if (typeof check.refusal === "number") return lockedOut(c, check.refusal)
+        return consentPage(c, consentId, pending, check.refusal)
       }
+      approvalCode = check.approvalCode
     }
     let subject: string | undefined
     if (decision === "approve" && options.approveSubject !== undefined) {
@@ -893,8 +913,12 @@ export function createAuthorizationServer(
       const answer = await options.approveSubject(c, consentDetails(consentId, pending), form)
       if (answer instanceof Response) {
         // The app refused this approval, perhaps for a field it asks for: like a refused password,
-        // the consent goes back, so the same page can be submitted again.
+        // the consent goes back, so the same page can be submitted again. An unexpired approval
+        // code goes back too, with its original expiry.
         await store.savePending(pendingKey, pending)
+        if (approvalCode !== undefined && approvalCode.record.expiresAt > clock.now()) {
+          await store.saveApprovalCode(approvalCode.key, approvalCode.record)
+        }
         return answer
       }
       if (typeof answer !== "string" || answer === "") {

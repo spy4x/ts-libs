@@ -1727,6 +1727,137 @@ describe("createAuthorizationServer", () => {
       expect(form.get("access")).toBe("read")
       expect(form.has(OWNER_PASSWORD_FIELD)).toBe(false)
     })
+
+    it("keeps an approval code across approveSubject Responses, then spends it once", async () => {
+      const answers: (string | Response)[] = [
+        new Response("Pick a group.", { status: 422 }),
+        new Response("Pick an allowed group.", { status: 422 }),
+        "s1",
+      ]
+      const t = withSubject(() => answers.shift()!, {
+        ownerPassword: { ...ownerPassword, maxFailures: 1, windowMs: 60_000 },
+      })
+      const { code } = await createApprovalCode(t.store, { clock: t.clock, ttlMs: 60_000 })
+      const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      const approval = { consent_id: id, decision: "approve", [OWNER_PASSWORD_FIELD]: code }
+      const first = await t.postConsent(approval)
+      expect(first.status).toBe(422)
+      expect(await first.text()).toBe("Pick a group.")
+      const second = await t.postConsent(approval)
+      expect(second.status).toBe(422)
+      expect(await second.text()).toBe("Pick an allowed group.")
+      expect(t.codes).toEqual([])
+      const approved = await t.postConsent(approval)
+      expect(approved.status).toBe(302)
+      expect(new URL(approved.headers.get("location")!).searchParams.has("code")).toBe(true)
+      expect(t.codes.map((record) => record.subject)).toEqual(["s1"])
+      const next = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      const reused = await t.postConsent({
+        consent_id: next,
+        decision: "approve",
+        [OWNER_PASSWORD_FIELD]: code,
+      })
+      expect(reused.status).toBe(403)
+    })
+
+    it("keeps the original expiry of an approval code restored after a Response", async () => {
+      const answers: (string | Response)[] = [
+        new Response("Pick a group.", { status: 422 }),
+        new Response("Still wrong.", { status: 422 }),
+        "s1",
+      ]
+      const t = withSubject(() => answers.shift()!, { ownerPassword })
+      const { code } = await createApprovalCode(t.store, { clock: t.clock, ttlMs: 60_000 })
+      const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      t.advance(30_000)
+      const approval = { consent_id: id, decision: "approve", [OWNER_PASSWORD_FIELD]: code }
+      expect((await t.postConsent(approval)).status).toBe(422)
+      t.advance(29_999)
+      expect((await t.postConsent(approval)).status).toBe(422)
+      t.advance(1)
+      expect((await t.postConsent(approval)).status).toBe(403)
+    })
+
+    it("does not restore an approval code that expires while approveSubject runs", async () => {
+      const saved: string[] = []
+      const t = setup({
+        ownerPassword,
+        approveSubject: () => {
+          t.advance(60_000)
+          return new Response("Pick a group.", { status: 422 })
+        },
+      })
+      const { code } = await createApprovalCode(t.store, { clock: t.clock, ttlMs: 60_000 })
+      const saveApprovalCode = t.store.saveApprovalCode.bind(t.store)
+      t.store.saveApprovalCode = (key, record) => {
+        saved.push(key)
+        return saveApprovalCode(key, record)
+      }
+      const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      const approval = { consent_id: id, decision: "approve", [OWNER_PASSWORD_FIELD]: code }
+      expect((await t.postConsent(approval)).status).toBe(422)
+      expect(saved).toEqual([])
+      expect((await t.postConsent(approval)).status).toBe(403)
+    })
+
+    it("does not restore an approval code when approveSubject throws or is empty", async () => {
+      for (
+        const outcome of [
+          () => {
+            throw new Error("the grant row could not be written")
+          },
+          () => "",
+        ]
+      ) {
+        const saved: string[] = []
+        const t = withSubject(outcome, { ownerPassword })
+        const { code } = await createApprovalCode(t.store, { clock: t.clock, ttlMs: 60_000 })
+        const saveApprovalCode = t.store.saveApprovalCode.bind(t.store)
+        t.store.saveApprovalCode = (key, record) => {
+          saved.push(key)
+          return saveApprovalCode(key, record)
+        }
+        const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+        let failed!: Response
+        await loggedErrors(async () => {
+          failed = await t.postConsent({
+            consent_id: id,
+            decision: "approve",
+            [OWNER_PASSWORD_FIELD]: code,
+          })
+        })
+        expect(failed.status).toBe(500)
+        expect(saved).toEqual([])
+        const next = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+        expect(
+          (await t.postConsent({
+            consent_id: next,
+            decision: "approve",
+            [OWNER_PASSWORD_FIELD]: code,
+          })).status,
+        ).toBe(403)
+      }
+    })
+
+    it("does not save an approval code when approveSubject responds for a password", async () => {
+      const saved: string[] = []
+      const answers: (string | Response)[] = [new Response("Pick a group.", { status: 422 }), "s1"]
+      const t = withSubject(() => answers.shift()!, { ownerPassword })
+      const saveApprovalCode = t.store.saveApprovalCode.bind(t.store)
+      t.store.saveApprovalCode = (key, record) => {
+        saved.push(key)
+        return saveApprovalCode(key, record)
+      }
+      const id = await t.consentId(await t.getAuthorize(await t.authorizeParams()))
+      const approval = {
+        consent_id: id,
+        decision: "approve",
+        [OWNER_PASSWORD_FIELD]: OWNER_PASSWORD,
+      }
+      expect((await t.postConsent(approval)).status).toBe(422)
+      expect(saved).toEqual([])
+      expect((await t.postConsent(approval)).status).toBe(302)
+    })
   })
 
   describe("lets confirmOwner answer for itself", () => {

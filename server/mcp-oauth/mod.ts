@@ -362,7 +362,8 @@
  * returning to the full `/authorize` URL on `GET` and to the app's own page on the approval `POST`
  * (whose URL has no query). `approveSubject` runs on an approval, after every other check, and
  * returns the grant's subject, an opaque string such as the id of a row the app just wrote, or a
- * `Response` that refuses the approval and keeps the consent usable. It reads the app's own fields,
+ * `Response` that refuses the approval and keeps the consent usable (along with an unexpired
+ * one-time approval code, at its original expiry). It reads the app's own fields,
  * which `renderConsent` adds to the page, from `form`. A `Response` returned from either hook is
  * sent without the consent page's headers, so any page it renders must set
  * `Content-Security-Policy` with `frame-ancestors 'none'` itself. The guard returns the subject as
