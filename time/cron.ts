@@ -322,7 +322,7 @@ function dayPhrase(cron: CronSchedule): string | undefined {
 function evenStep(values: readonly number[], size: number): number | undefined {
   if (values.length < 2 || values[0] !== 0) return undefined
   const step = values[1]
-  if (step < 1 || size % step !== 0 || values.length !== size / step) return undefined
+  if (size % step !== 0 || values.length !== size / step) return undefined
   return values.every((value, index) => value === index * step) ? step : undefined
 }
 

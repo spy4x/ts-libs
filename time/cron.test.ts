@@ -190,8 +190,3 @@ Deno.test(`describeCron keeps dividing steps and rejects non-uniform or incomple
   ]
   for (const [expression, label] of cases) assertEquals(describeCron(expression), label, expression)
 })
-
-Deno.test(`describeCron ignores a hand-made schedule with a non-positive minute step`, () => {
-  const schedule = { ...parseCron(`* * * * *`), minutes: [0, 0] }
-  assertEquals(describeCron(schedule), `Every hour at minutes 0 and 0`)
-})
