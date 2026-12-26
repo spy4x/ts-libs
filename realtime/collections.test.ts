@@ -334,6 +334,33 @@ describe(`collections sent through one ordered flush`, () => {
     expect(server.names()).toEqual([`tag.create`, `note.create`])
   })
 
+  it("skips the conflict query when the user changes during a refused write", async () => {
+    const { server, tags, layer, stores } = setup()
+    server.state.offline = true
+    await tags.outbox.submit({
+      kind: "update",
+      entityId: "t1",
+      payload: { name: "Mine" },
+      version: 2,
+    })
+    server.state.offline = false
+    server.state.refuse = () => {
+      server.state.offline = true
+      return refusal(VERSION_CONFLICT)
+    }
+    let queries = 0
+    server.port.query = () => {
+      queries++
+      return Promise.resolve({ tag: { id: "t1", name: "Theirs", version: 3 } })
+    }
+    await layer.flush()
+    expect(server.names()).toEqual(["tag.update"])
+    expect(queries).toBe(0)
+    expect((await stores.tags.readOutbox()).map((e) => [e.key, e.status])).toEqual([
+      ["key-1", "pending"],
+    ])
+  })
+
   it(`files a stale write as a conflict when the read of the server's copy is forbidden`, async () => {
     const { server, tags, layer } = setup()
     server.state.offline = true

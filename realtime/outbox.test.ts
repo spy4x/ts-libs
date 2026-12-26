@@ -86,7 +86,7 @@ function fakeCache() {
 }
 
 /** An outbox over a memory store whose server is a function the test replaces. */
-function harness() {
+function harness(ready?: () => Promise<boolean>) {
   const store: Store = createMemoryOutboxStore()
   const cache = fakeCache()
   const sent: Sent[] = []
@@ -105,6 +105,7 @@ function harness() {
     store,
     lock: createPromiseLock(),
     canSend: () => state.online,
+    ready,
     newKey: () => `key-${++keys}`,
     now: () => "2026-10-03T00:00:00.000Z",
     cache: cache.port,
@@ -271,6 +272,37 @@ describe("outbox as the wrong user", () => {
     state.server = () => item("a")
     await outbox.flush()
     expect(sent.map((s) => s.key)).toEqual(["key-1"])
+  })
+
+  it("leaves a write unattempted when the user changes during readiness", async () => {
+    const { outbox, state, sent } = harness(async () => {
+      await Promise.resolve()
+      state.online = false
+      return true
+    })
+    const result = await outbox.submit({ kind: "create", entityId: "n", payload: text("N") })
+    expect(sent).toEqual([])
+    expect(result.kind).toBe("queued")
+    expect(outbox.entries()[0].attempted).toBe(false)
+  })
+
+  it("resumes once with the same key when the user changes while saving the attempt", async () => {
+    const { outbox, state, sent, store } = harness()
+    const unsubscribe = outbox.subscribe(([entry]) => {
+      if (entry?.attempted) state.online = false
+    })
+    const result = await outbox.submit({ kind: "create", entityId: "n", payload: text("N") })
+    unsubscribe()
+    expect(sent).toEqual([])
+    expect(result.kind).toBe("queued")
+    expect((await store.readOutbox()).map((e) => [e.key, e.status])).toEqual([
+      ["key-1", "pending"],
+    ])
+    state.online = true
+    await outbox.flush()
+    await outbox.flush()
+    expect(sent.map((s) => s.key)).toEqual(["key-1"])
+    expect(await store.readOutbox()).toEqual([])
   })
 
   it("stops in the middle of the queue when the user changes after a send", async () => {
