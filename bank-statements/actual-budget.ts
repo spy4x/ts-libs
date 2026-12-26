@@ -172,7 +172,9 @@ function loadSqlJs() {
 
 /**
  * Read Actual Budget's `Export data` zip. Every account is an asset account, since Actual marks no
- * debt; closed and off-budget accounts are listed too. Every category is listed, with its group.
+ * debt; closed and off-budget accounts are listed too. Repeated live account names get a ` (2)`
+ * suffix (or `(2)` when empty), skipping any name already taken, so entries and transfers tell
+ * them apart. Every category is listed, with its group.
  * Each transaction becomes an entry on its account, its payee as both `payee` and `description`;
  * the parent of a split is left out and its parts are entries sharing `groupId`, the parent's id.
  * The two sides of a transfer become one transfer, from the account the money left. A transfer
@@ -348,12 +350,37 @@ function readBudget(
   }
 
   const textBudget = { remaining: MAX_TOTAL_TEXT }
-  const accounts = new Map<string, string>()
-  for (const [id, name, tombstone] of readTable(db, "accounts", maxRows, textBudget)) {
+  const accountRows = readTable(db, "accounts", maxRows, textBudget)
+  const reserved = new Set<string>()
+  for (const [, name, tombstone] of accountRows) {
     if (tombstone === 1) continue
-    accounts.set(text(id), text(name))
-    if (text(name).length > MAX_TEXT) continue
-    const account: HistoryAccount = { name: text(name), kind: "asset", currency }
+    const rawName = text(name)
+    if (rawName.length <= MAX_TEXT) reserved.add(rawName)
+  }
+  const used = new Set<string>()
+  const nextSuffix = new Map<string, number>()
+  const disambiguatedName = (base: string, n: number) => (base ? `${base} (${n})` : `(${n})`)
+  const accounts = new Map<string, string>()
+  for (const [id, name, tombstone] of accountRows) {
+    if (tombstone === 1) continue
+    const rawName = text(name)
+    if (rawName.length > MAX_TEXT) {
+      accounts.set(text(id), OVERLONG)
+      continue
+    }
+    let uniqueName = rawName
+    if (used.has(rawName)) {
+      let n = nextSuffix.get(rawName) ?? 2
+      uniqueName = disambiguatedName(rawName, n)
+      while (used.has(uniqueName) || reserved.has(uniqueName)) {
+        n++
+        uniqueName = disambiguatedName(rawName, n)
+      }
+      nextSuffix.set(rawName, n + 1)
+    }
+    used.add(uniqueName)
+    accounts.set(text(id), uniqueName)
+    const account: HistoryAccount = { name: uniqueName, kind: "asset", currency }
     history.accounts.push(account)
   }
 
@@ -458,11 +485,12 @@ function readBudget(
     const other = row.transfer ? byId.get(row.transfer) : undefined
     const otherAccount = other?.transfer === row.id ? accounts.get(other.account) : undefined
     // A transfer whose other side is gone is paid to the account its payee stands for.
-    const payeeName = payee?.transferAccount
-      ? accounts.get(payee.transferAccount) ?? payee.name
-      : payee?.name ?? ""
-    const texts = [account, otherAccount ?? "", payeeName, row.notes, category?.name ?? ""]
-    if (texts.some((value) => value.length > MAX_TEXT)) {
+    const payeeAccount = payee?.transferAccount ? accounts.get(payee.transferAccount) : undefined
+    const payeeName = payeeAccount ?? payee?.name ?? ""
+    const overlong = account === OVERLONG || otherAccount === OVERLONG ||
+      (payeeAccount !== undefined ? payeeAccount === OVERLONG : payeeName.length > MAX_TEXT) ||
+      row.notes.length > MAX_TEXT || (category?.name ?? "").length > MAX_TEXT
+    if (overlong) {
       fail(`a name or note is over ${MAX_TEXT} characters`)
       continue
     }
