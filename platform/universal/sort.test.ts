@@ -113,6 +113,44 @@ describe("sortRows", () => {
       .toEqual(["alpha", "Alpha"])
   })
 
+  it("sorts text cells without calling localeCompare or constructing Intl.Collator", () => {
+    const items = [{ name: "item 10" }, { name: "Item 2" }, { name: "item 1" }]
+    const rule = [{ key: "name", direction: "asc" } as SortRule<"name">]
+    const originalLocaleCompare = String.prototype.localeCompare
+    const OriginalCollator = Intl.Collator
+    let localeCompareCalls = 0
+    let collatorConstructions = 0
+
+    String.prototype.localeCompare = function (
+      this: string,
+      ...args: Parameters<string["localeCompare"]>
+    ) {
+      localeCompareCalls++
+      return originalLocaleCompare.apply(this, args)
+    }
+    const CountingCollator = new Proxy(OriginalCollator, {
+      construct(target, args, newTarget) {
+        collatorConstructions++
+        return Reflect.construct(target, args, newTarget)
+      },
+      apply(target, thisArg, args) {
+        collatorConstructions++
+        return Reflect.apply(target, thisArg, args)
+      },
+    })
+    Intl.Collator = CountingCollator
+
+    try {
+      const sorted = sortRows(items, rule).map((item) => item.name)
+      expect(sorted).toEqual(["item 1", "Item 2", "item 10"])
+      expect(localeCompareCalls).toBe(0)
+      expect(collatorConstructions).toBe(0)
+    } finally {
+      String.prototype.localeCompare = originalLocaleCompare
+      Intl.Collator = OriginalCollator
+    }
+  })
+
   it("is stable for rows that tie", () => {
     const tied: Row[] = [
       { name: "first", views: 1, likes: 0 },
