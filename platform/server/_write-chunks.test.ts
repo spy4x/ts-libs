@@ -2,6 +2,7 @@ import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 
 import { type ChunkWriter, writeChunks } from "./_write-chunks.ts"
+import { isFsError } from "./runtime-fs.ts"
 
 /** A handle that lands at most `cap` bytes per write, as a nearly full disk can. */
 function cappedHandle(cap: (data: Uint8Array) => number) {
@@ -51,7 +52,7 @@ describe("writeChunks", () => {
     })
     const handle = cappedHandle(() => 0)
     const error = await writeChunks(handle.file, source).catch((e) => e)
-    expect(error).toBeInstanceOf(Deno.errors.WriteZero)
+    expect(isFsError(error, "WriteZero")).toBe(true)
     expect(cancelled).toBe(true)
   })
 
