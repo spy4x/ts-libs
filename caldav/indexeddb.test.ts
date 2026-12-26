@@ -6,7 +6,13 @@ import {
   createIndexedDbCalDavCache,
   IndexedDbUnavailableError,
 } from "./indexeddb.ts"
-import type { StoredCalendar, SyncObject } from "./sync.ts"
+import {
+  type CalDavSyncStore,
+  type CalDavSyncTransport,
+  createCalDavSync,
+  type StoredCalendar,
+  type SyncObject,
+} from "./sync.ts"
 
 function freshFactory(): IDBFactory {
   return new IDBFactory()
@@ -24,14 +30,60 @@ const object = (href: string, etag: string | null = `"1"`): SyncObject => ({
 })
 
 describe(`createIndexedDbCalDavCache`, () => {
-  it(`returns the calendars it was given, and only those after a replace`, async () => {
+  it(`returns the calendars it was given, and only those after a replace (#1558)`, async () => {
     const cache = createIndexedDbCalDavCache({ indexedDB: freshFactory() })
-    await cache.replaceCalendars([calendar(`/a/`), calendar(`/b/`)])
-    await cache.replaceCalendars([calendar(`/b/`, `m2`), calendar(`/c/`)])
+    await cache.replaceCalendars([
+      calendar(`/a/`),
+      { href: `/b/`, changeMarker: `c1`, syncedMarker: `m1`, completedLoaded: true },
+    ])
+    await cache.replaceCalendars([
+      { href: `/b/`, changeMarker: `c2`, syncedMarker: `m2`, completedLoaded: false },
+      calendar(`/c/`, `m3`),
+    ])
 
-    const hrefs = (await cache.listCalendars()).map((c) => c.href).sort()
-    expect(hrefs).toEqual([`/b/`, `/c/`])
-    expect((await cache.listCalendars()).find((c) => c.href === `/b/`)?.syncedMarker).toBe(`m2`)
+    const all = await cache.listCalendars()
+    expect(all.map((c) => c.href).sort()).toEqual([`/b/`, `/c/`])
+    expect(all.find((c) => c.href === `/b/`)).toEqual({
+      href: `/b/`,
+      changeMarker: `c2`,
+      syncedMarker: `m1`,
+      completedLoaded: true,
+    })
+    expect(all.find((c) => c.href === `/c/`)).toEqual(calendar(`/c/`, `m3`))
+  })
+
+  it(`preserves syncedMarker and completedLoaded on metadata update (#1558)`, async () => {
+    const cache = createIndexedDbCalDavCache({ indexedDB: freshFactory() })
+    await cache.replaceCalendars([
+      { href: `/a/`, changeMarker: `c1`, syncedMarker: undefined, completedLoaded: true },
+      { href: `/b/`, changeMarker: `c1`, syncedMarker: `m1`, completedLoaded: false },
+    ])
+
+    await cache.replaceCalendars([
+      { href: `/a/`, changeMarker: `c2`, syncedMarker: `stale`, completedLoaded: false },
+      { href: `/b/`, changeMarker: `c2`, syncedMarker: `stale`, completedLoaded: true },
+      { href: `/c/`, changeMarker: `c1`, syncedMarker: `new`, completedLoaded: false },
+    ])
+
+    const byHref = new Map((await cache.listCalendars()).map((c) => [c.href, c]))
+    expect(byHref.get(`/a/`)).toEqual({
+      href: `/a/`,
+      changeMarker: `c2`,
+      syncedMarker: undefined,
+      completedLoaded: true,
+    })
+    expect(byHref.get(`/b/`)).toEqual({
+      href: `/b/`,
+      changeMarker: `c2`,
+      syncedMarker: `m1`,
+      completedLoaded: false,
+    })
+    expect(byHref.get(`/c/`)).toEqual({
+      href: `/c/`,
+      changeMarker: `c1`,
+      syncedMarker: `new`,
+      completedLoaded: false,
+    })
   })
 
   it(`drops the objects of a calendar the server no longer lists, and keeps the others`, async () => {
@@ -214,5 +266,83 @@ describe(`createIndexedDbCalDavCache`, () => {
     const cache = createIndexedDbCalDavCache({ indexedDB: refusing })
 
     await expect(cache.listObjects()).rejects.toBeInstanceOf(IndexedDbUnavailableError)
+  })
+
+  it(`does not skip a calendar when another tab writes mid-refresh (#1558)`, async () => {
+    const indexedDB = freshFactory()
+    const tab1Cache = createIndexedDbCalDavCache({ indexedDB })
+    const tab2Cache = createIndexedDbCalDavCache({ indexedDB })
+    // Start with the calendar already synced at m2.
+    await tab1Cache.applyChanges(
+      { href: `/a/`, changeMarker: `m2`, syncedMarker: `m2`, completedLoaded: false },
+      { upsert: [object(`/a/new`, `"2"`)], remove: [] },
+    )
+
+    let raced = false
+    const racingStore: CalDavSyncStore = {
+      listCalendars: () => tab1Cache.listCalendars(),
+      listVersions: (href) => tab1Cache.listVersions(href),
+      applyChanges: (cal, changes) => tab1Cache.applyChanges(cal, changes),
+      async replaceCalendars(calendars) {
+        if (!raced) {
+          raced = true
+          // Between listCalendars and replaceCalendars, tab 2 writes an older snapshot.
+          await tab2Cache.applyChanges(
+            { href: `/a/`, changeMarker: `m1`, syncedMarker: `m1`, completedLoaded: true },
+            { upsert: [object(`/a/old`, `"1"`)], remove: [`/a/new`] },
+          )
+        }
+        await tab1Cache.replaceCalendars(calendars)
+      },
+    }
+    const transport: CalDavSyncTransport = {
+      listCalendars: () =>
+        Promise.resolve({ ok: true, data: [{ href: `/a/`, changeMarker: `m2` }] }),
+      listObjects: () => Promise.resolve({ ok: true, data: [object(`/a/new`, `"2"`)] }),
+    }
+
+    await createCalDavSync(transport, racingStore).refresh()
+
+    const [stored] = await tab1Cache.listCalendars()
+    expect(stored).toEqual({
+      href: `/a/`,
+      changeMarker: `m2`,
+      syncedMarker: `m2`,
+      completedLoaded: true,
+    })
+    expect((await tab1Cache.listObjects(`/a/`)).map((o) => o.href)).toEqual([`/a/new`])
+  })
+
+  it(`syncs calendar 2 when fromSyncObject throws on calendar 1 (#1558)`, async () => {
+    const cache = createIndexedDbCalDavCache<StoredCalendar, CachedObject & SyncObject>({
+      indexedDB: freshFactory(),
+      fromSyncObject: (o, calendarHref) => {
+        if (o.href === `/a/bad`) throw new Error(`bad ics in /a/bad`)
+        return { ...o, calendarHref }
+      },
+    })
+    const transport: CalDavSyncTransport = {
+      listCalendars: () =>
+        Promise.resolve({
+          ok: true,
+          data: [
+            { href: `/a/`, changeMarker: `m1` },
+            { href: `/b/`, changeMarker: `m1` },
+          ],
+        }),
+      listObjects: (cal) =>
+        Promise.resolve({
+          ok: true,
+          data: cal.href === `/a/` ? [object(`/a/bad`, `"1"`)] : [object(`/b/ok`, `"1"`)],
+        }),
+    }
+
+    await expect(createCalDavSync(transport, cache).refresh()).rejects.toThrow(`bad ics in /a/bad`)
+
+    const byHref = new Map((await cache.listCalendars()).map((c) => [c.href, c]))
+    expect(byHref.get(`/a/`)?.syncedMarker).toBeUndefined()
+    expect(await cache.listObjects(`/a/`)).toEqual([])
+    expect(byHref.get(`/b/`)?.syncedMarker).toBe(`m1`)
+    expect((await cache.listObjects(`/b/`)).map((o) => o.href)).toEqual([`/b/ok`])
   })
 })

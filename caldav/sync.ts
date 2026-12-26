@@ -220,11 +220,25 @@ export function createCalDavSync<C extends SyncCalendar>(
       completedLoaded: before.get(calendar.href)?.completedLoaded ?? false,
     }))
     await store.replaceCalendars(next)
-    for (const calendar of next) {
+    const after = new Map((await store.listCalendars()).map((c) => [c.href, c]))
+    let hasError = false
+    let firstError: unknown
+    for (const entry of next) {
+      const calendar = after.get(entry.href) ?? entry
       const unchanged = calendar.changeMarker !== undefined &&
         calendar.changeMarker === calendar.syncedMarker
       if (unchanged) continue
-      const result = await syncObjects(calendar, calendar.completedLoaded)
+      let result
+      try {
+        result = await syncObjects(calendar, calendar.completedLoaded)
+      } catch (error) {
+        outcome.failed.push(calendar.href)
+        if (!hasError) {
+          hasError = true
+          firstError = error
+        }
+        continue
+      }
       if (result.ok) {
         outcome.written += result.written
         outcome.removed += result.removed
@@ -235,6 +249,7 @@ export function createCalDavSync<C extends SyncCalendar>(
       // No answer at all: the rest would fail the same way.
       if (result.offline) break
     }
+    if (hasError) throw firstError
     return outcome
   }
 
