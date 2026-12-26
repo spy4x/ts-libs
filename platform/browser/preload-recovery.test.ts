@@ -36,7 +36,7 @@ class Tab extends EventTarget {
 
 const recovery = ["spy4x:preload-recovery=1", "reload"]
 
-Deno.test("a safe online tab marks the retry before reloading and leaves the error observable", () => {
+Deno.test("a safe tab marks the retry before reloading and leaves the error observable", () => {
   const tab = new Tab()
   installPreloadRecovery(() => true, tab)
   tab.fail()
