@@ -265,6 +265,6 @@ describe(".woodpecker.yml beside the GitHub workflow", () => {
     expect([...waitsFor("publish")]).toContain("tag-version")
     const step = woodpecker.steps["tag-version"]
     expect(step?.when).toEqual({ event: "tag", ref: "refs/tags/v*" })
-    expect(step?.commands.some((cmd) => cmd.includes("deno task jsr:versions"))).toBe(true)
+    expect(step?.commands).toContain('deno task jsr:versions "$${CI_COMMIT_TAG}"')
   })
 })

@@ -1,7 +1,7 @@
 /**
  * Checks the workspace packages against JSR (#914). Tags v1.119.0 to v1.122.0 never reached JSR
  * because a new package had never been created there, and only the tag build's `deno publish`
- * said so. Two modes:
+ * said so. Three modes:
  *
  * - `exists`: fails when a workspace member is unknown to JSR, so the PR that adds it fails, not a
  *   later tag build.

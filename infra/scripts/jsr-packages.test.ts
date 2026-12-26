@@ -146,7 +146,11 @@ describe("runExists", () => {
   })
 
   it("gives each retry attempt a fresh non-aborted signal", async () => {
-    const hang = hangingFetch((_signal, attempt) => (attempt === 2 ? meta("1.0.0") : undefined))
+    const abortedAtCall: boolean[] = []
+    const hang = hangingFetch((signal, attempt) => {
+      abortedAtCall.push(signal.aborted)
+      return attempt === 2 ? meta("1.0.0") : undefined
+    })
     const lines: string[] = []
     const deps: Deps = {
       fetch: hang.stub,
@@ -157,8 +161,8 @@ describe("runExists", () => {
     }
     expect(await runExists(["net"], deps)).toBe(0)
     expect(hang.getCalls()).toBe(2)
+    expect(abortedAtCall).toEqual([false, false])
     expect(hang.signals[0].aborted).toBe(true)
-    expect(hang.signals[1].aborted).toBe(false)
     expect(hang.signals[0]).not.toBe(hang.signals[1])
   })
 })
