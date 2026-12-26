@@ -209,8 +209,7 @@ export async function securityHeaderList(
   if (
     hsts !== undefined &&
     hsts !== false &&
-    // deno-lint-ignore no-control-regex
-    (typeof hsts !== `string` || hsts.trim() === `` || /[\x00-\x1f\x7f]/.test(hsts))
+    (typeof hsts !== `string` || hsts.trim() === `` || /[^\x20-\x7e]/.test(hsts))
   ) {
     throw new Error(
       `strictTransportSecurity must be false or a non-empty value without control characters`,
