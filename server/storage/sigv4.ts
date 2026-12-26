@@ -111,9 +111,9 @@ export async function deriveSigningKey(
   return await hmacSha256(serviceKey, "aws4_request")
 }
 
-/** Replace any `//userinfo@` before the first path separator so credentials never enter errors. */
+/** Replace everything up to the last `@` so embedded credentials never enter error messages. */
 function scrubEndpointUserinfo(endpoint: string): string {
-  return endpoint.replace(/(\/\/)[^/\s]*@/, "$1<REDACTED>@")
+  return endpoint.replace(/^.*@/s, "<REDACTED>@")
 }
 
 /**

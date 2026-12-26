@@ -196,6 +196,12 @@ describe("SigV4 signing", () => {
       ["ftp://u:secret@s3.example.com", ["u:", "secret"]],
       ["https://u:secret@s3.example.com:badport", ["u:", "secret"]],
       ["https://u:p@ss@s3.example.com:badport", ["u:", "p@ss"]],
+      ["https://u:sec/ret@s3.example.com", ["u:", "sec", "ret"]],
+      ["https://u:1/secret@s3.example.com", ["u:", "secret"]],
+      ["https://AKID:wJalr/K7MD@s3.example.com:9000", ["AKID", "wJalr", "K7MD"]],
+      ["u:secret@s3.example.com", ["u:", "secret"]],
+      ["https:/u:secret@s3.example.com:bad", ["u:", "secret"]],
+      ["https://u:sec ret@s3.example.com:bad", ["u:", "sec ret"]],
     ]
     for (const [endpoint, secrets] of cases) {
       const error = await assertRejects(
@@ -1120,6 +1126,12 @@ describe("S3Storage endpoint validation", () => {
       ["ftp://u:secret@s3.example.com", ["u:", "secret"]],
       ["https://u:secret@s3.example.com:badport", ["u:", "secret"]],
       ["https://u:p@ss@s3.example.com:badport", ["u:", "p@ss"]],
+      ["https://u:sec/ret@s3.example.com", ["u:", "sec", "ret"]],
+      ["https://u:1/secret@s3.example.com", ["u:", "secret"]],
+      ["https://AKID:wJalr/K7MD@s3.example.com:9000", ["AKID", "wJalr", "K7MD"]],
+      ["u:secret@s3.example.com", ["u:", "secret"]],
+      ["https:/u:secret@s3.example.com:bad", ["u:", "secret"]],
+      ["https://u:sec ret@s3.example.com:bad", ["u:", "sec ret"]],
     ]
     for (const [endpoint, secrets] of cases) {
       const error = assertThrows(
