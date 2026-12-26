@@ -395,6 +395,10 @@ export class PostgresMigrationDriver implements MigrationDriver {
    * With `postgres@4.2.0` the caller sees a rejection: the unlock sent after the failed
    * statement fails with the driver's `CONNECTION_CLOSED`, and that error is the one
    * thrown, in place of the server's own.
+   *
+   * `RESET ALL` runs after unlocking and before releasing the reserved connection, so
+   * session settings changed by a migration do not leak onto later queries on that pooled
+   * connection.
    */
   async withLock<T>(run: () => Promise<T>): Promise<T> {
     // Before the first `await`, so two runs started together cannot both pass it.
@@ -424,6 +428,7 @@ export class PostgresMigrationDriver implements MigrationDriver {
         return await run()
       } finally {
         await reserved`SELECT pg_advisory_unlock(${key})`
+        await reserved`RESET ALL`
       }
     } finally {
       this.sql = pooled

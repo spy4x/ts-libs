@@ -87,8 +87,8 @@ export interface PurgeOptions {
  * whatever `public` happened to have under each of those names.
  *
  * **A schema or table name the client's own transform would rewrite is refused, and
- * nothing is dropped.** `DROP TABLE ${sql(schema)}.${sql(table)}` sends `table` and
- * `schema` through the client's `transform.column.to`, and the listing above reads them
+ * nothing is dropped.** `DROP TABLE IF EXISTS ${sql(schema)}.${sql(table)} CASCADE` sends
+ * `table` and `schema` through the client's `transform.column.to`, and the listing above reads them
  * as bound values, which that transform never touches — a camelCase client given
  * `"UserProfile"` would list it and then try to drop `_user_profile`, which does not
  * exist. Every name is checked before the first `DROP` runs, not one at a time as each
@@ -134,7 +134,7 @@ export async function purgeDatabase(options: PurgeOptions): Promise<PurgeResult>
 
   const dropped: string[] = []
   for (const name of tableNames) {
-    await options.sql`DROP TABLE ${options.sql(schema)}.${options.sql(name)} CASCADE`
+    await options.sql`DROP TABLE IF EXISTS ${options.sql(schema)}.${options.sql(name)} CASCADE`
     dropped.push(name)
   }
   return { dropped, refused: false }

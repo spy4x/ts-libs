@@ -529,6 +529,9 @@ export class DbServiceBase {
 
   private pendingCacheOperations: Array<() => Promise<void>> | null = null
 
+  /** Serializes sibling savepoints opened on the same transaction clone. */
+  private savepointChain: Promise<void> = Promise.resolve()
+
   /** A service on `options.sql`. */
   constructor(options: DbServiceBaseOptions) {
     this.sql = options.sql
@@ -561,7 +564,8 @@ export class DbServiceBase {
    * on the transaction handle, so the inner unit rolls back on its own and still rolls
    * back with the outer transaction. Reaching for `client.begin` instead would take a
    * second connection out of the pool and open an independent transaction on it, and
-   * the inner rows would survive the outer rollback.
+   * the inner rows would survive the outer rollback. Sibling savepoints opened on the
+   * same transaction clone run one after another so one rollback cannot destroy another.
    *
    * Cache writes made inside a savepoint are held separately until the savepoint
    * returns, and then joined to the outer transaction's queue. Nothing runs before the
@@ -627,26 +631,41 @@ export class DbServiceBase {
    * The savepoint's clone is retired when the savepoint returns, exactly as
    * {@link begin} retires its own: a clone kept past a savepoint is the same open door
    * onto the connection, and the outer transaction is still running on it.
+   *
+   * Sibling savepoints on the same clone are serialized on `this.savepointChain` so
+   * two overlapping nested `begin` calls cannot interleave on the single transaction
+   * connection.
    */
   private async beginSavepoint<T>(
     fn: (tx: this) => Promise<T>,
     outerQueue: Array<() => Promise<void>>,
   ): Promise<T> {
-    const innerQueue: Array<() => Promise<void>> = []
-    const transaction = this.sql as unknown as Transaction
-    let endScope: () => void = endNothing
-    let result: unknown
+    const previous = this.savepointChain
+    let release!: () => void
+    const next = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    this.savepointChain = next
+    await previous
     try {
-      result = await transaction.savepoint(async (savepoint: Transaction) => {
-        const clone = this.cloneFor(savepoint, innerQueue)
-        endScope = clone.endScope
-        return await fn(clone.service)
-      })
+      const innerQueue: Array<() => Promise<void>> = []
+      const transaction = this.sql as unknown as Transaction
+      let endScope: () => void = endNothing
+      let result: unknown
+      try {
+        result = await transaction.savepoint(async (savepoint: Transaction) => {
+          const clone = this.cloneFor(savepoint, innerQueue)
+          endScope = clone.endScope
+          return await fn(clone.service)
+        })
+      } finally {
+        endScope()
+      }
+      outerQueue.push(...innerQueue)
+      return result as T
     } finally {
-      endScope()
+      release()
     }
-    outerQueue.push(...innerQueue)
-    return result as T
   }
 
   /**
@@ -663,6 +682,7 @@ export class DbServiceBase {
     const service = Object.create(this) as this
     service.setSql(scope.executor as unknown as Sql)
     service.pendingCacheOperations = queue
+    service.savepointChain = Promise.resolve()
     this.rebindRowMethods(service)
     return { service, endScope: scope.end }
   }
