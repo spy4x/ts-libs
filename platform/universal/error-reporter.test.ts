@@ -1271,6 +1271,35 @@ describe("scrubCommand", () => {
       ['"https://example.com?code="private', '"https://example.com/?<REDACTED>"'],
       ['"https://example.com/a b"?code=private', '"https://example.com/a b"?<REDACTED>'],
       [
+        "curl '--url=https://example.com'#priv -I",
+        "curl '--url=https://example.com/'#<REDACTED> -I",
+      ],
+      [
+        'curl -H "Referer: https://example.com"?code=priv -I https://example.com',
+        'curl -H "Referer: https://example.com/"?<REDACTED> -I https://example.com/',
+      ],
+      [
+        '{"url":"https://example.com/p?x=1","name":"bob"}',
+        '{"url":"https://example.com/p?<REDACTED>","name":"bob"}',
+      ],
+      [
+        'fetch("https://example.com/p?x=1", opts)',
+        'fetch("https://example.com/p?<REDACTED>", opts)',
+      ],
+      ["['https://example.com/p?x=1','bob']", "['https://example.com/p?<REDACTED>','bob']"],
+      ['"https://example.com"\\?code=priv', '"https://example.com"?<REDACTED>'],
+      ['"https://example.com"\\#priv', '"https://example.com"#<REDACTED>'],
+      ['"https://example.com"?x=1"&code=priv"', '"https://example.com"?<REDACTED>'],
+      ['"https://example.com?x=1""&code=priv"', '"https://example.com/?<REDACTED>"'],
+      ['"https://example.com/"p?code=priv', '"https://example.com/"p?<REDACTED>'],
+      ['"https://example.com""?"', '"https://example.com""?"'],
+      [
+        '{"url":"https://example.com","next":"https://example.com/p?x=1"}',
+        '{"url":"https://example.com","next":"https://example.com/p?<REDACTED>"}',
+      ],
+      ['"https://example.com/""a b"?code=priv', '"https://example.com/""a b"?<REDACTED>'],
+      ['https://example.com/p?code="priv"', "https://example.com/p?<REDACTED>"],
+      [
         `bash -c "curl 'https://example.com'?code=private" && echo`,
         `bash -c "curl 'https://example.com'?<REDACTED>" && echo`,
       ],

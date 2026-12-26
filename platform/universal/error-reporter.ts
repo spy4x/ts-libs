@@ -306,18 +306,79 @@ const PREFIXED_TOKEN = new RegExp(
 
 /** A value in a command: quoted, past escaped quotes, or else up to the next space. */
 const COMMAND_VALUE = String.raw`("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`
-// A quote can surround the URL, the suffix, or just part of either. Keep an outer shell
-// quote before a word boundary. An ampersand before another query field belongs to the URL.
+// Match quoted URLs as a whole, including spaces in a path. Track other quotes so a
+// closing quote after a header or flag is distinct from the start of a quoted value.
 const QUOTED_URL = String.raw`"${ADDRESS_SCHEME}(?:[^"\\]|\\[\s\S])*"|'${ADDRESS_SCHEME}[^']*'`
-const BARE_URL = String.raw`${ADDRESS_SCHEME}[^\s"';&|<>()]+`
-const QUOTED_PART = String
-  .raw`(?:(?<==)|(?!["'](?:[\s;&|<>()]|$)))(?:"(?:[^"\\]|\\[\s\S])*"?|'[^']*'?)`
-const SUFFIX_PART = String
-  .raw`(?:${MASK}|&(?=[^\s=;&|<>()]+=)|${QUOTED_PART}|\\[\s\S]|[^\s"'\\;&|<>()])`
-const QUOTED_URL_SUFFIX = new RegExp(
-  String.raw`(${QUOTED_URL}|${BARE_URL})((?:(?<=["'])|(?=["'][?#]))${SUFFIX_PART}+)?`,
-  "gi",
-)
+const BARE_URL = String.raw`${ADDRESS_SCHEME}(?:${MASK}|[^\s"';&|<>()])+`
+
+/** Mask the rest of a URL split by shell quotes, after scrub has masked each address. */
+function scrubUrlSuffixes(command: string): string {
+  const tokens = new RegExp(`${QUOTED_URL}|${BARE_URL}|\\\\[\\s\\S]|["']`, "gi")
+  const field = /&[^\s=;&|<>()]+=/y
+  let outer = ""
+  let result = ""
+  let kept = 0
+  for (let match; (match = tokens.exec(command));) {
+    const [url] = match
+    if (url.startsWith("\\")) continue
+    if (url.length === 1) {
+      outer = outer === url ? "" : outer || url
+      continue
+    }
+
+    let start = tokens.lastIndex
+    if (!/^["']/.test(url)) {
+      if (!/["']/.test(command[start])) continue
+      if (command[start] === outer) {
+        tokens.lastIndex = ++start
+        outer = ""
+      }
+    }
+
+    // A query inside the URL may continue outside its closing quote. Leave punctuation
+    // following a string literal (JSON properties, call arguments, array items) intact.
+    const masked = /[?#]/.test(url)
+    if (/[,\]}]/.test(command[start])) continue
+    let quote = ""
+    let pathEnd = start
+    let part = ""
+    let hasQuery = false
+    let hasHash = false
+    let end = start
+    for (; end < command.length; end++) {
+      let c = command[end]
+      if (c === "\\" && quote !== "'" && end + 1 < command.length) {
+        c = command[++end]
+      } else if (c === quote) {
+        quote = ""
+        if (!part) pathEnd = end + 1
+        continue
+      } else if (!quote && (c === '"' || c === "'")) {
+        if (c === outer) break
+        quote = c
+        continue
+      } else if (command.startsWith(MASK, end)) {
+        end += MASK.length - 1
+      } else {
+        if (!quote && /[\s;|<>()]/.test(c)) break
+        field.lastIndex = end
+        if (!quote && c === "&" && !field.test(command)) break
+      }
+      if (part === "#") hasHash = true
+      else if (c === "#") part = "#"
+      else if (part === "?") hasQuery = true
+      else if (c === "?") part = "?"
+      else if (!quote) pathEnd = end + 1
+    }
+    tokens.lastIndex = end
+    if (!masked && !hasQuery && !hasHash) continue
+    result += command.slice(kept, masked ? start : pathEnd)
+    if (!masked && hasQuery) result += "?" + MASK
+    if (hasHash && !url.includes("#")) result += "#" + MASK
+    kept = end
+  }
+  return result + command.slice(kept)
+}
 /** Where a command word starts: the text's start, a space, a quote or a shell separator. */
 const WORD_START = String.raw`(^|[\s;&|("'])`
 /** Words that make a name secret in a command, wider than `SECRET_NAME`: `KEY`, `PASS`, `AUTH`. */
@@ -404,14 +465,7 @@ const AWS_CONFIGURE_SECRET = new RegExp(
  * `podman` or `nerdctl`.
  */
 export function scrubCommand(command: string): string {
-  return scrub(command, [], true)
-    .replace(QUOTED_URL_SUFFIX, (found, url: string, suffix?: string) => {
-      if (!suffix) return found
-      const parts = /^["']?(?:\?([^#]*))?(?:#([\s\S]*))?$/.exec(suffix)
-      if (!parts) return /[?#]/.test(url) ? url : found
-      const [, query, hash] = parts
-      return query || hash ? `${url}${query ? `?${MASK}` : ""}${hash ? `#${MASK}` : ""}` : found
-    })
+  return scrubUrlSuffixes(scrub(command, [], true))
     .replace(
       SECRET_ASSIGNMENT,
       (found: string, start: string, name: string, value: string) =>
