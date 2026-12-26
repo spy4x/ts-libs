@@ -15,6 +15,7 @@
     "./browser/data-cache": "./browser/data-cache.ts",
     "./browser/indexeddb": "./browser/indexeddb.ts",
     "./browser/last-sign-in": "./browser/last-sign-in.ts",
+    "./browser/microphone": "./browser/microphone.ts",
     "./browser/offline-shell": "./browser/offline-shell.ts",
     "./browser/passkey": "./browser/passkey.ts",
     "./browser/persistent-storage": "./browser/persistent-storage.ts",

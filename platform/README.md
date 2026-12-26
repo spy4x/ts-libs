@@ -26,6 +26,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/browser/data-cache`](browser/data-cache.ts): A durable copy of the last data the server sent, so a page opens with it and shows it with no network.
 - [`@spy4x/platform/browser/indexeddb`](browser/indexeddb.ts): The few IndexedDB plumbing pieces every durable browser store needs.
 - [`@spy4x/platform/browser/last-sign-in`](browser/last-sign-in.ts): Remembers, in this browser, how a person last signed in.
+- [`@spy4x/platform/browser/microphone`](browser/microphone.ts): Record a
+  short clip from the microphone, and release the microphone however the recording ends.
 - [`@spy4x/platform/browser/offline-shell`](browser/offline-shell.ts): App-shell cache for a service worker.
 - [`@spy4x/platform/browser/passkey`](browser/passkey.ts): The browser half of passkeys.
 - [`@spy4x/platform/browser/persistent-storage`](browser/persistent-storage.ts): Asks the browser not to evict this site's storage (IndexedDB, caches) when space runs low.
