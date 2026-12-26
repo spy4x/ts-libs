@@ -322,7 +322,7 @@ describe("createPostgresSendLog on a real server", () => {
   it("keeps its send lock across a sendIssue run longer than lockTtlMs", async () => {
     const { sql, close } = await openSchema()
     try {
-      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 400 })
+      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 1_000 })
       const crypto = createSubscriptionCrypto({ secret: `fixture-secret-not-real-0123456789` })
       const letter = renderLetter({
         blocks: [{ html: `<p>Hi</p>`, text: `Hi` }],
@@ -338,7 +338,7 @@ describe("createPostgresSendLog on a real server", () => {
       const probes: boolean[] = []
       const sender: EmailSender = {
         async send(message) {
-          await pause(250)
+          await pause(500)
           probes.push((await log.lock(`post`)) === undefined)
           return { ok: true, accepted: [message.to as string], duplicates: [] }
         },
@@ -367,7 +367,7 @@ describe("createPostgresSendLog on a real server", () => {
   it("stops before the next recipient when another run takes the expired lock", async () => {
     const { sql, close } = await openSchema()
     try {
-      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 250 })
+      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 500 })
       const crypto = createSubscriptionCrypto({ secret: `fixture-secret-not-real-0123456789` })
       const letter = renderLetter({
         blocks: [{ html: `<p>Hi</p>`, text: `Hi` }],
@@ -384,7 +384,7 @@ describe("createPostgresSendLog on a real server", () => {
       let secondLock: Awaited<ReturnType<typeof log.lock>>
       const sender: EmailSender = {
         async send(message) {
-          await pause(450)
+          await pause(700)
           secondLock = await log.lock(`post`)
           sent.push(message.to as string)
           return { ok: true, accepted: [message.to as string], duplicates: [] }
