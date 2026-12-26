@@ -148,10 +148,10 @@ function noteDefinition(
         entry.kind === `delete`
           ? []
           : entry.payload.tagIds.map((entityId) => ({ collection: `tags`, entityId })),
-      without: (payload, parent) =>
-        payload.tagIds.includes(parent.entityId)
-          ? { ...payload, tagIds: payload.tagIds.filter((id) => id !== parent.entityId) }
-          : payload,
+      without: (payload, parent) => ({
+        ...payload,
+        tagIds: payload.tagIds.filter((id) => id !== parent.entityId),
+      }),
     },
   })
 }
@@ -860,6 +860,30 @@ describe(`a parent that will never exist`, () => {
         before: { ...entry.before!.before, payload: note("Original", ["t-old"], "g2") },
       },
     }])
+  })
+
+  it("skips unrelated edits even when the adapter always copies the payload", async () => {
+    const h = setup()
+    h.server.state.offline = true
+    await h.tags.outbox.submit({ kind: "create", entityId: "t-new", payload: { name: "Tag" } })
+    await h.notes.outbox.submit({ kind: "create", entityId: "n1", payload: note("One", ["t-old"]) })
+    await h.notes.outbox.submit({
+      kind: "update",
+      entityId: "n1",
+      payload: note("Edited"),
+      version: 0,
+    })
+    let writes = 0
+    const put = h.stores.notes.putEntry
+    h.stores.notes.putEntry = (entry) => {
+      writes++
+      return put(entry)
+    }
+
+    await h.tags.outbox.withdraw("t-new")
+
+    expect(h.removed).toEqual([])
+    expect(writes).toBe(0)
   })
 
   it(`leaves a note that does not name the tag untouched`, async () => {

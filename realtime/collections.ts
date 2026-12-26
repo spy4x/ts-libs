@@ -438,13 +438,13 @@ function sameRef(a: EntityRef, b: EntityRef): boolean {
   return a.collection === b.collection && a.entityId === b.entityId
 }
 
-/** The chain of merged edits with `change` applied to every payload. */
+/** The chain of merged edits with `change` computing each snapshot's payload. */
 function mapChain<P>(
   snapshot: OutboxEntrySnapshot<P> | undefined,
-  change: (payload: P) => P,
+  change: (snapshot: OutboxEntrySnapshot<P>) => P,
 ): OutboxEntrySnapshot<P> | undefined {
   if (!snapshot) return undefined
-  const payload = change(snapshot.payload)
+  const payload = change(snapshot)
   const before = mapChain(snapshot.before, change)
   if (payload === snapshot.payload && before === snapshot.before) return snapshot
   return { ...snapshot, payload, before }
@@ -667,14 +667,16 @@ export function createCollections(options: CollectionsOptions): Collections {
     for (const runtime of runtimes) {
       const dependencies = runtime.definition.dependencies
       if (!dependencies?.parents.includes(collection)) continue
+      const clean = (entry: AnyEntry) =>
+        dependencies.on(entry).some((ref) => sameRef(ref, parent))
+          ? dependencies.without(entry.payload, parent)
+          : entry.payload
       const changed: EntityRef[] = []
       await lock(async () => {
         for (const queued of await runtime.store.readOutbox()) {
-          const payload = dependencies.on(queued).some((ref) => sameRef(ref, parent))
-            ? dependencies.without(queued.payload, parent)
-            : queued.payload
+          const payload = clean(queued)
           // Undo can restore a reference that the latest edit already removed.
-          const before = mapChain(queued.before, (p) => dependencies.without(p, parent))
+          const before = mapChain(queued.before, (snapshot) => clean({ ...queued, ...snapshot }))
           if (payload === queued.payload && before === queued.before) continue
           await runtime.store.putEntry({
             ...queued,
