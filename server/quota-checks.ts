@@ -19,6 +19,12 @@ import { QuotaError, QuotaErrorCode, type QuotaPolicy, type QuotaStore } from ".
 export const SESSIONS_SHAPE = ["undefined", "|", { poolLimit: "number.integer >= 0" }] as const
 
 /**
+ * `name`, as configuration writes it: omitted/`undefined`, or a non-empty
+ * trimmed single-line string.
+ */
+export const NAME_SHAPE = ["undefined", "|", /^\S(?:[^\r\n]*\S)?$/] as const
+
+/**
  * The shape of {@link QuotaPolicy} as accepted from configuration.
  *
  * `windowSeconds` is optional and, *when present*, strictly positive: an
@@ -31,6 +37,7 @@ export const SESSIONS_SHAPE = ["undefined", "|", { poolLimit: "number.integer >=
  * policy object carrying extra wiring fields is not a shape error.
  */
 export const policySchema = type({
+  "name?": NAME_SHAPE,
   limit: "number.integer >= 0",
   "windowSeconds?": "number.integer > 0",
   "bypassWithOwnKey?": "boolean",
@@ -56,6 +63,12 @@ export const limitOnlySchema = type({ limit: "number.integer >= 0" })
  * surfaced.
  */
 export const sessionsOnlySchema = type({ "sessions?": SESSIONS_SHAPE })
+
+/**
+ * Just the `name` field of {@link policySchema}, re-checked so the constant
+ * message names the field without echoing any offending value.
+ */
+export const nameOnlySchema = type({ "name?": NAME_SHAPE })
 
 /**
  * The shape of one `reserve` or `release` unit-of-work count: an integer inside
@@ -91,6 +104,8 @@ export const recordCountSchema = type("1 <= number.integer <= 9007199254740991")
 
 /** A `limit` that is not a counter at all, refused at construction. */
 export const POLICY_LIMIT_MESSAGE = "QuotaPolicy.limit must be a non-negative safe integer"
+/** A `name` that is not a non-empty trimmed single-line string, refused at construction. */
+export const POLICY_NAME_MESSAGE = "QuotaPolicy.name must be a non-empty trimmed string when set"
 /** A `windowSeconds` that is neither "lifetime" (0/undefined) nor a window. */
 export const POLICY_WINDOW_MESSAGE =
   "QuotaPolicy.windowSeconds must be a positive safe integer when set"
@@ -164,12 +179,14 @@ export function isStorePort(value: unknown): value is QuotaStore {
  *
  * A `sessions` block, when present, must carry a non-negative integer
  * `poolLimit`, re-checked through {@link sessionsOnlySchema} so its own constant
- * message names it.
+ * message names it. A `name`, when present, must be a non-empty trimmed
+ * single-line string, re-checked through {@link nameOnlySchema}.
  *
  * @throws {QuotaError} `InvalidPolicyLimit` for a `limit` that is not a
  * non-negative safe integer, a `windowSeconds` that is set (present and not
- * `undefined`) but not a positive safe integer, a malformed `sessions` block, or
- * a store port missing `read`, `increment`, `reserve` or `release`.
+ * `undefined`) but not a positive safe integer, a malformed `sessions` block, a
+ * malformed `name`, or a store port missing `read`, `increment`, `reserve` or
+ * `release`.
  */
 export function assertQuotaConfig(policy: QuotaPolicy, store: unknown): void {
   // arktype, not a hand-rolled walk. The failure's own text is discarded on
@@ -182,6 +199,9 @@ export function assertQuotaConfig(policy: QuotaPolicy, store: unknown): void {
     }
     if (!sessionsOnlySchema.allows(policy)) {
       throw new QuotaError(QuotaErrorCode.InvalidPolicyLimit, POLICY_SESSION_POOL_MESSAGE)
+    }
+    if (!nameOnlySchema.allows(policy)) {
+      throw new QuotaError(QuotaErrorCode.InvalidPolicyLimit, POLICY_NAME_MESSAGE)
     }
     throw new QuotaError(QuotaErrorCode.InvalidPolicyLimit, POLICY_WINDOW_MESSAGE)
   }

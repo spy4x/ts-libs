@@ -1528,3 +1528,198 @@ Deno.test("release: with reservedAt, a failing current-window read propagates af
   assertEquals(await store.read(quotaKey(SESSION, policy, 0)), 0)
   assertEquals(await store.read(sessionPoolKey(policy, 0)), 0)
 })
+
+// ── named quotas ───────────────────────────────────────────────────────────
+
+Deno.test("named quotas: fixed-window quotas in one store count separately", async () => {
+  const store = inMemoryStore()
+  let nowMs = 0
+  const exportsPolicy: QuotaPolicy = { name: "exports", limit: 3, windowSeconds: 60 }
+  const invitesPolicy: QuotaPolicy = { name: "invites", limit: 5, windowSeconds: 60 }
+  const exportsMeter = createQuotaMeter({
+    policy: exportsPolicy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => nowMs,
+  })
+  const invitesMeter = createQuotaMeter({
+    policy: invitesPolicy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => nowMs,
+  })
+
+  const reserved = await exportsMeter.reserve(USER, 2)
+  assertEquals(reserved.decision, QuotaDecision.Allowed)
+  assertEquals(reserved.used, 2)
+
+  // Invites is completely unaffected by exports' reservation.
+  assertEquals((await invitesMeter.check(USER)).used, 0)
+  assertEquals((await invitesMeter.get(USER)).remaining, 5)
+
+  await invitesMeter.record(USER, 4)
+  assertEquals((await invitesMeter.get(USER)).used, 4)
+  assertEquals((await exportsMeter.get(USER)).used, 2)
+
+  // Roll past the window boundary and refund exports' w0 reservation using reservedAt.
+  nowMs = 60_000
+  await exportsMeter.release(USER, 1, { reservedAt: reserved.reservedAt })
+  assertEquals(await store.read(quotaKey(USER, exportsPolicy, 0)), 1)
+  assertEquals(await store.read(quotaKey(USER, invitesPolicy, 0)), 4)
+  assertEquals(await store.read(quotaKey(USER, exportsPolicy, 60_000)), 0)
+})
+
+Deno.test("named quotas: two lifetime quotas in one store count separately", async () => {
+  const store = inMemoryStore()
+  const alphaPolicy: QuotaPolicy = { name: "alpha", limit: 2 }
+  const betaPolicy: QuotaPolicy = { name: "beta", limit: 4 }
+  const alpha = createQuotaMeter({
+    policy: alphaPolicy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => 0,
+  })
+  const beta = createQuotaMeter({
+    policy: betaPolicy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => 0,
+  })
+
+  assertEquals((await alpha.reserve(USER, 2)).decision, QuotaDecision.Allowed)
+  assertEquals((await alpha.reserve(USER, 1)).decision, QuotaDecision.Exhausted)
+
+  const betaState = await beta.check(USER)
+  assertEquals(betaState.decision, QuotaDecision.Allowed)
+  assertEquals(betaState.used, 0)
+  assertEquals(betaState.remaining, 4)
+  assertEquals(quotaKey(USER, alphaPolicy, 0).window, "alpha:all")
+  assertEquals(quotaKey(USER, betaPolicy, 0).window, "beta:all")
+})
+
+Deno.test("named quotas: session counters and pools stay separate per name", async () => {
+  const store = inMemoryStore()
+  const chatPolicy: QuotaPolicy = {
+    name: "chat",
+    limit: 2,
+    windowSeconds: 60,
+    sessions: { poolLimit: 2 },
+  }
+  const searchPolicy: QuotaPolicy = {
+    name: "search",
+    limit: 2,
+    windowSeconds: 60,
+    sessions: { poolLimit: 2 },
+  }
+  const chat = createQuotaMeter({
+    policy: chatPolicy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => 0,
+  })
+  const search = createQuotaMeter({
+    policy: searchPolicy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => 0,
+  })
+
+  assertEquals((await chat.reserve(SESSION, 2)).decision, QuotaDecision.Allowed)
+  assertEquals(await store.read(quotaKey(SESSION, chatPolicy, 0)), 2)
+  assertEquals(await store.read(sessionPoolKey(chatPolicy, 0)), 2)
+
+  // Another session on `chat` is blocked by chat's pool...
+  const otherSession = { kind: QuotaPrincipalKind.Session, id: "session-2" }
+  assertEquals((await chat.reserve(otherSession, 1)).decision, QuotaDecision.Exhausted)
+
+  // ...while both the same session and another session on `search` are unaffected.
+  assertEquals(await store.read(quotaKey(SESSION, searchPolicy, 0)), 0)
+  assertEquals(await store.read(sessionPoolKey(searchPolicy, 0)), 0)
+  assertEquals((await search.reserve(SESSION, 1)).decision, QuotaDecision.Allowed)
+  assertEquals((await search.reserve(otherSession, 1)).decision, QuotaDecision.Allowed)
+  assertEquals(sessionPoolKey(chatPolicy, 0), {
+    principal: SESSION_POOL_PRINCIPAL,
+    window: "chat:w0",
+  })
+  assertEquals(sessionPoolKey(searchPolicy, 0), {
+    principal: SESSION_POOL_PRINCIPAL,
+    window: "search:w0",
+  })
+})
+
+Deno.test("named quotas: unnamed policies keep legacy keys without collisions", () => {
+  const unnamedOmitted: QuotaPolicy = { limit: 1 }
+  const unnamedUndefined: QuotaPolicy = { limit: 1, name: undefined }
+  const windowedUnnamed: QuotaPolicy = { limit: 1, windowSeconds: 60 }
+
+  assertEquals(quotaKey(USER, unnamedOmitted, 0).window, "all")
+  assertEquals(quotaKey(USER, unnamedUndefined, 0).window, "all")
+  assertEquals(sessionPoolKey(unnamedOmitted, 0).window, "all")
+  assertEquals(sessionPoolKey(unnamedUndefined, 0).window, "all")
+  assertEquals(quotaKey(USER, windowedUnnamed, 0).window, "w0")
+  assertEquals(sessionPoolKey(windowedUnnamed, 0).window, "w0")
+
+  // Adversarial names and colons must all stay distinct from unnamed and each other.
+  const keys = [
+    quotaKey(USER, unnamedOmitted, 0).window,
+    quotaKey(USER, { limit: 1, name: "all" }, 0).window,
+    quotaKey(USER, { limit: 1, name: "w0" }, 0).window,
+    quotaKey(USER, { limit: 1, name: "session-pool" }, 0).window,
+    quotaKey(USER, { limit: 1, name: "ai:chat" }, 0).window,
+    quotaKey(USER, { limit: 1, name: "ai:chat:pro" }, 0).window,
+    quotaKey(USER, windowedUnnamed, 0).window,
+    quotaKey(USER, { limit: 1, windowSeconds: 60, name: "all" }, 0).window,
+    quotaKey(USER, { limit: 1, windowSeconds: 60, name: "w0" }, 0).window,
+    quotaKey(USER, { limit: 1, windowSeconds: 60, name: "ai:chat" }, 0).window,
+    quotaKey(USER, { limit: 1, windowSeconds: 60, name: "ai:chat:pro" }, 0).window,
+  ]
+  assertEquals(new Set(keys).size, keys.length)
+})
+
+Deno.test("named quotas: createQuotaMeter rejects invalid policy.name", () => {
+  const store = inMemoryStore()
+  const invalidNames: unknown[] = [
+    "",
+    "   ",
+    "\t",
+    " exports",
+    "exports ",
+    "a\nb",
+    "a\rb",
+    123,
+    null,
+  ]
+  const expectedMessage = "QuotaPolicy.name must be a non-empty trimmed string when set"
+  for (const name of invalidNames) {
+    const thrown = assertThrows(
+      () =>
+        createQuotaMeter({
+          policy: { limit: 1, name } as QuotaPolicy,
+          store,
+          meteredResourceAvailable: true,
+        }),
+      QuotaError,
+    )
+    assertInstanceOf(thrown, QuotaError)
+    assertEquals(thrown.code, QuotaErrorCode.InvalidPolicyLimit)
+    assertEquals(thrown.message, expectedMessage)
+    assertFalse(thrown.message.includes("was "))
+    if (typeof name === "string" && name.trim().length > 0) {
+      assertFalse(thrown.message.includes(name))
+    }
+    if (name === 123) {
+      assertFalse(thrown.message.includes("123"))
+    }
+  }
+})
+
+Deno.test("named quotas: blank names fall back to the unnamed bucket in helpers", () => {
+  for (const name of ["", "   "]) {
+    const lifetime: QuotaPolicy = { limit: 1, name }
+    const windowed: QuotaPolicy = { limit: 1, windowSeconds: 60, name }
+    assertEquals(quotaKey(USER, lifetime, 0).window, "all")
+    assertEquals(sessionPoolKey(lifetime, 0).window, "all")
+    assertEquals(quotaKey(USER, windowed, 0).window, "w0")
+    assertEquals(sessionPoolKey(windowed, 0).window, "w0")
+  }
+})

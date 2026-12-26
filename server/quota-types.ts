@@ -37,7 +37,10 @@ export enum QuotaErrorCode {
   NoPrincipal = 1,
   /** `count` was not a bounded positive integer — refusing beats a corrupt or drained counter. */
   InvalidCount = 2,
-  /** The policy is unusable (bad `limit`, bad `windowSeconds`, or a broken store port). */
+  /**
+   * The policy is unusable (bad `limit`, bad `windowSeconds`, bad `name`, or a
+   * broken store port).
+   */
   InvalidPolicyLimit = 3,
   /**
    * A session principal was metered under a policy with no `sessions` budget — a
@@ -113,6 +116,19 @@ export interface QuotaState {
 /** The budget a principal is entitled to. */
 export interface QuotaPolicy {
   /**
+   * Optional namespace for this quota's counters inside a shared
+   * {@link QuotaStore} table or KV namespace.
+   *
+   * When set, {@link quotaKey} and {@link sessionPoolKey} prefix `window` with
+   * `<name>:` so two named quotas (and their shared session pools) sharing one
+   * store count separately. Omitted (or `undefined`), `window` stays `"all"` or
+   * `w<index>` so existing counters stay valid.
+   *
+   * When passed to `createQuotaMeter`, must be a non-empty trimmed single-line
+   * string.
+   */
+  name?: string
+  /**
    * Units of business work allowed inside one window. `0` is legitimate and
    * means the budget is disabled — *not* "no key configured" (see rule 5 in the
    * module doc).
@@ -162,7 +178,8 @@ export interface QuotaPolicy {
 
 /**
  * The identity of a counter: one principal inside one window. `window` is
- * `"all"` or `w<index>`.
+ * `"all"` or `w<index>`, prefixed with `<name>:` when {@link QuotaPolicy.name}
+ * is set.
  *
  * Both halves are opaque to {@link QuotaStore} — it stores an opaque composite
  * key, which is what lets one SQL table or one KV namespace hold every quota in
@@ -171,7 +188,7 @@ export interface QuotaPolicy {
 export interface QuotaKey {
   /** The principal's half of the key. */
   principal: string
-  /** The window's half: `"all"` or `w<index>`. */
+  /** The window's half: `"all"` or `w<index>`, prefixed with `<name>:` when named. */
   window: string
 }
 
