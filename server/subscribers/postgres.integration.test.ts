@@ -446,4 +446,102 @@ describe("createPostgresSendLog on a real server", () => {
       await close()
     }
   })
+
+  it("stores recipients in subscriber_send_recipients without rewriting sends", async () => {
+    const { sql, close } = await openSchema()
+    try {
+      const log = createPostgresSendLog(sql, { listId: `news` })
+      await log.start({ issue: `post`, subject: `S`, audience: [`m1`, `m2`], at: new Date(NOW) })
+      await log.record(`post`, `m2`)
+      await log.record(`post`, `m1`)
+      await log.record(`post`, `m1`)
+
+      const sendRows = await sql<{ recipients: string[] }[]>`
+        SELECT recipients FROM subscriber_sends WHERE list_id = 'news' AND issue = 'post'
+      `
+      expect(sendRows[0].recipients).toEqual([])
+
+      const recipientRows = await sql<{ mark: string }[]>`
+        SELECT mark FROM subscriber_send_recipients
+        WHERE list_id = 'news' AND issue = 'post'
+        ORDER BY mark
+      `
+      expect(recipientRows.map((row) => row.mark)).toEqual([`m1`, `m2`])
+
+      expect((await log.find(`post`))?.recipients).toEqual([`m1`, `m2`])
+      await log.finish({ issue: `post`, failed: 0, at: new Date(NOW + 1) })
+      expect((await log.find(`post`))?.sent).toBe(2)
+    } finally {
+      await close()
+    }
+  })
+
+  it("resumes a pre-upgrade send without remailing subscriber_sends.recipients", async () => {
+    const { sql, close } = await openSchema()
+    try {
+      const log = createPostgresSendLog(sql, { listId: `news` })
+      const crypto = createSubscriptionCrypto({ secret: `fixture-secret-not-real-0123456789` })
+      const letter = renderLetter({
+        blocks: [{ html: `<p>Hi</p>`, text: `Hi` }],
+        footer: { reason: `You subscribed.`, unsubscribeLink: UNSUBSCRIBE_PLACEHOLDER },
+      })
+      const subscribers = await Promise.all(
+        [`one@example.com`, `two@example.com`, `three@example.com`].map(async (email) => ({
+          email,
+          key: await crypto.subscriberKey(email),
+          subscribedAt: new Date(NOW),
+        })),
+      )
+      const [markOne, markTwo, markThree] = await Promise.all(
+        subscribers.map((subscriber) => crypto.sentMark(subscriber.email, `pre-upgrade`)),
+      )
+      const at = new Date(NOW)
+      await sql`
+        INSERT INTO subscriber_sends (list_id, issue, subject, started_at, audience, recipients)
+        VALUES ('news', 'pre-upgrade', 'Hi', ${at}, ${[markOne, markTwo, markThree]}, ${[markOne]})
+      `
+
+      const sent: string[] = []
+      const sender: EmailSender = {
+        send(message) {
+          sent.push(message.to as string)
+          return Promise.resolve({ ok: true, accepted: [message.to as string], duplicates: [] })
+        },
+      }
+      const result = await sendIssue({
+        issue: `pre-upgrade`,
+        subject: `Hi`,
+        letter,
+        subscribers,
+        crypto,
+        unsubscribeLink: (token) => `https://example.com/u?t=${token}`,
+        sender,
+        log: { info: () => {}, error: () => {} },
+        now: () => NOW + 1,
+      }, log)
+      expect(result).toEqual({ status: `sent`, sent: 2, failed: 0, skipped: 1 })
+      expect(sent.sort()).toEqual([`three@example.com`, `two@example.com`])
+
+      // Recording a pre-upgrade mark again stays deduplicated in both find and finish.
+      await log.record(`pre-upgrade`, markOne)
+      const sendRows = await sql<{ recipients: string[] }[]>`
+        SELECT recipients FROM subscriber_sends WHERE list_id = 'news' AND issue = 'pre-upgrade'
+      `
+      expect(sendRows[0].recipients).toEqual([markOne])
+
+      const recipientRows = await sql<{ mark: string }[]>`
+        SELECT mark FROM subscriber_send_recipients
+        WHERE list_id = 'news' AND issue = 'pre-upgrade'
+        ORDER BY mark
+      `
+      expect(recipientRows.map((row) => row.mark)).toEqual([markOne, markTwo, markThree].sort())
+
+      const entry = await log.find(`pre-upgrade`)
+      expect(entry?.recipients).toEqual([markOne, markTwo, markThree].sort())
+      await log.finish({ issue: `pre-upgrade`, failed: 0, at: new Date(NOW + 2) })
+      expect((await log.find(`pre-upgrade`))?.sent).toBe(3)
+    } finally {
+      await close()
+    }
+  })
 })
