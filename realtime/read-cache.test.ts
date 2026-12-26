@@ -618,6 +618,19 @@ describe("createLocalReads", () => {
     expect((await cache.get("list"))?.value).toEqual(["after"])
   })
 
+  it("keeps a refused copy deleted when the latest pending read answers", async () => {
+    const { cache, reads } = await device()
+    const refusal = reads.through("list", refused(403))
+    const latest = Promise.withResolvers<string[]>()
+    const pending = reads.through("list", () => latest.promise)
+
+    await expect(refusal).rejects.toBeInstanceOf(ReadRefused)
+    latest.resolve(["late"])
+
+    expect((await pending).value).toEqual(["late"])
+    expect(await cache.get("list")).toBeUndefined()
+  })
+
   it("saves a read started after a refusal while an older read is still open", async () => {
     const { cache, reads } = await device()
     const older = Promise.withResolvers<string[]>()
@@ -772,6 +785,26 @@ describe("createLocalReads", () => {
 
     await expect(reading).rejects.toBeInstanceOf(ReadRefused)
     expect(painted).toStrictEqual([["saved"]])
+  })
+
+  it("does not paint a copy delivered while a refusal deletes it", async () => {
+    const { cache } = await device()
+    const deleting = Promise.withResolvers<void>()
+    const reads = createLocalReads(() => ({
+      ...cache,
+      get: async (key) => (await deleting.promise, await cache.get(key)),
+      async delete(key) {
+        deleting.resolve()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        await cache.delete(key)
+      },
+    }))
+    const painted: unknown[] = []
+
+    const reading = reads.through("list", refused(403), (copy) => void painted.push(copy))
+
+    await expect(reading).rejects.toBeInstanceOf(ReadRefused)
+    expect(painted).toStrictEqual([])
   })
 
   it("does not paint a copy the device hands over only after the server refused the read", async () => {
