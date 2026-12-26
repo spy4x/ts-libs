@@ -572,3 +572,57 @@ Deno.test(`a copied response keeps every Set-Cookie header`, async () => {
   const copy = withSecurityHeaders(new Response(`ok`, { headers }), await securityHeaderList())
   expect(copy.headers.getSetCookie()).toEqual([`session=1; Path=/; HttpOnly`, `theme=dark; Path=/`])
 })
+
+Deno.test(`strictTransportSecurity overrides header in list, middleware and nginx`, async () => {
+  const list = await securityHeaderList({ strictTransportSecurity: `max-age=31536000` })
+  expect(new Map(list).get(`strict-transport-security`)).toBe(`max-age=31536000`)
+
+  const response = await policy({ strictTransportSecurity: `max-age=31536000` })
+  expect(response.headers.get(`strict-transport-security`)).toBe(`max-age=31536000`)
+
+  expect(nginxAddHeaders(list)).toContain(
+    `add_header strict-transport-security "max-age=31536000" always;\n`,
+  )
+})
+
+Deno.test(`strictTransportSecurity: false omits it from list, middleware and nginx`, async () => {
+  const list = await securityHeaderList({ strictTransportSecurity: false })
+  expect(new Map(list).has(`strict-transport-security`)).toBe(false)
+
+  const response = await policy({ strictTransportSecurity: false })
+  expect(response.headers.has(`strict-transport-security`)).toBe(false)
+
+  expect(nginxAddHeaders(list)).not.toContain(`strict-transport-security`)
+})
+
+const INVALID_HSTS: [why: string, value: unknown][] = [
+  [`an empty string`, ``],
+  [`only whitespace`, `   `],
+  [`a control character`, `max-age=60\r\nx-evil: 1`],
+  [`a non-ASCII character`, `max-age=60; é`],
+  [`true`, true],
+  [`a number`, 123],
+]
+
+for (const [why, value] of INVALID_HSTS) {
+  Deno.test(`refuses strictTransportSecurity with ${why} without repeating it`, async () => {
+    const options = { strictTransportSecurity: value as string | false }
+    const listError = await securityHeaderList(options).then(
+      () => undefined,
+      (thrown: Error) => thrown,
+    )
+    expect(listError?.message).toContain(`printable ASCII`)
+    if (typeof value === `string` && value.trim() !== ``) {
+      expect(listError?.message).not.toContain(value)
+    }
+
+    const mwError = await securityHeaders(options).then(
+      () => undefined,
+      (thrown: Error) => thrown,
+    )
+    expect(mwError?.message).toContain(`strictTransportSecurity`)
+    if (typeof value === `string` && value.trim() !== ``) {
+      expect(mwError?.message).not.toContain(value)
+    }
+  })
+}

@@ -166,7 +166,8 @@ export function exportFileName(name: string, date: Date): string {
  * Build the response headers that make a browser download the body.
  *
  * `attachment` is what makes a browser save the body; without it a top-level
- * navigation renders raw JSON.
+ * navigation renders raw JSON. `Cache-Control: no-store` keeps personal data
+ * exports out of browser and proxy caches.
  *
  * @throws {RangeError} When `date` is not a valid date, so a filename can never
  * be built from `NaN`.
@@ -179,6 +180,7 @@ export function exportDownloadHeaders(name: string, date: Date): Headers {
   const headers = new Headers({
     "Content-Type": "application/json; charset=utf-8",
     "Content-Disposition": `attachment; filename="${filename}"`,
+    "Cache-Control": "no-store",
   })
   return headers
 }

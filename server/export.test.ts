@@ -306,3 +306,30 @@ Deno.test("export: the download response serialises the envelope with the header
   assertEquals(await response.json(), envelope)
   assertStrictEquals(response.bodyUsed, true)
 })
+
+Deno.test("export: exportDownloadHeaders sets Cache-Control no-store", () => {
+  const headers = exportDownloadHeaders("northstar", FIXED)
+  assertEquals(headers.get("cache-control"), "no-store")
+  assertEquals(headers.get("content-type"), "application/json; charset=utf-8")
+  assertEquals(
+    headers.get("content-disposition"),
+    `attachment; filename="northstar-${localDayOf(FIXED)}.json"`,
+  )
+})
+
+Deno.test("export: exportDownloadResponse sets Cache-Control no-store", async () => {
+  const envelope: ExportEnvelope<{ id: string }> = {
+    exportedAt: FIXED.toISOString(),
+    version: EXPORT_VERSION,
+    user: { id: "user-1" },
+    areas: [{ id: "area-1" }],
+  }
+  const response = exportDownloadResponse(envelope, { name: "northstar", date: FIXED })
+  await response.body?.cancel()
+  assertEquals(response.headers.get("cache-control"), "no-store")
+  assertEquals(response.headers.get("content-type"), "application/json; charset=utf-8")
+  assertEquals(
+    response.headers.get("content-disposition"),
+    `attachment; filename="northstar-${localDayOf(FIXED)}.json"`,
+  )
+})
