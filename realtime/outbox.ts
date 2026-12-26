@@ -424,10 +424,11 @@ export interface OutboxPorts<P, S extends { version: number }> {
   ): void
   /**
    * Told when updating the local `cache` (`put` or `remove`) throws or rejects after a send
-   * already succeeded on the server (or after a delete answered `not-found`). The entry is still
-   * removed from the queue, `submit` still resolves `sent`, and later entries still go out.
-   * Defaults to `console.error`. When `onCacheError` itself throws or rejects, that is logged with
-   * `console.error` and the flush still goes on.
+   * already succeeded on the server (or after a delete answered `not-found`). It runs under the
+   * lock, so it must not wait on the outbox. The entry is still removed from the queue, `submit`
+   * still resolves `sent`, and later entries still go out. Defaults to `console.error`. When
+   * `onCacheError` itself throws or rejects, that is logged with `console.error` and the flush
+   * still goes on.
    */
   onCacheError?(error: unknown, entry: OutboxEntry<P, S>): void
   /**
@@ -574,7 +575,7 @@ export function createOutbox<P, S extends { version: number }>(
   const reportError = ports.onError ??
     ((error: unknown) => console.error(`realtime: an outbox onAbandoned listener threw`, error))
   const reportCacheError = ports.onCacheError ??
-    ((error: unknown) => console.error(`realtime: an outbox cache update failed`, error))
+    ((error: unknown) => console.error("realtime: an outbox cache update failed", error))
   type Entry = OutboxEntry<P, S>
   let current: readonly Entry[] = []
   const listeners = new Set<(entries: readonly Entry[]) => void>()
@@ -604,7 +605,7 @@ export function createOutbox<P, S extends { version: number }>(
     try {
       await work()
     } catch (error) {
-      callListener(`the outbox onCacheError`, reportCacheError, error, entry)
+      callListener("the outbox onCacheError", reportCacheError, error, entry)
     }
   }
 
@@ -866,6 +867,7 @@ export function createOutbox<P, S extends { version: number }>(
       await updateCache(entry, () => cache?.remove(entry.entityId))
       await drop(entry.seq!)
       if (wants) settle(entry.seq!, { kind: "sent" })
+      sentVersions.delete(entry.entityId)
       return true
     }
     if (failure.kind === "not-found" && entry.kind === "update" && entry.ownCreate) {
