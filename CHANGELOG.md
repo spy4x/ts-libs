@@ -14,6 +14,11 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
   `SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA` as a new migration before upgrading. Without it
   newsletter sends fail with `relation "subscriber_send_recipients" does not exist`. Sends started
   before the upgrade still honour marks stored in `subscriber_sends.recipients`.
+- `S3Storage` and `signS3Request` (from `@spy4x/server/storage`) now refuse an `endpoint` /
+  `S3_ENDPOINT` carrying a path, query, or fragment (`StorageError` with `invalid_config`). Remove
+  any path, query, or fragment from `S3_ENDPOINT` or `endpoint` before upgrading.
+- `S3Storage.delete` and `S3Storage.abortMultipartUpload` (from `@spy4x/server/storage`) now throw
+  `StorageError` (`request_failed`) on a 404 `NoSuchBucket` instead of succeeding.
 
 ## 1.159.0
 
