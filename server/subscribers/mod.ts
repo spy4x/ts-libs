@@ -168,8 +168,10 @@
  * **Postgres store.** `SUBSCRIBERS_POSTGRES_SCHEMA` from `@spy4x/server/subscribers/postgres` is the
  * DDL to copy into your migration: `subscribers` (primary key `(list_id, email)`, unique
  * `(list_id, key)`), `subscriber_unsubscribes` (marks, never addresses), `subscriber_sends` (the
- * send log) and `subscriber_send_locks` (the send locks). An app that migrated before the lock
- * table existed runs `SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA` as a new migration.
+ * send log), `subscriber_send_recipients` (one row per recorded recipient mark) and
+ * `subscriber_send_locks` (the send locks). An app that migrated before those tables existed runs
+ * `SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA` and `SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA` as new
+ * migrations.
  * `createPostgresSubscriberStore(sql, { listId })` and `createPostgresSendLog(sql, { listId })`
  * serve one list each, so several lists can share the tables.
  *

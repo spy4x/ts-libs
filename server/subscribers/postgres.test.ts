@@ -6,6 +6,7 @@ import {
   createPostgresSubscriberStore,
   SUBSCRIBERS_POSTGRES_SCHEMA,
   SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA,
+  SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA,
 } from "./postgres.ts"
 
 // Neither factory touches the database while it validates its options.
@@ -19,12 +20,13 @@ describe("SUBSCRIBERS_POSTGRES_SCHEMA", () => {
     expect(SUBSCRIBERS_POSTGRES_SCHEMA).toContain(`PRIMARY KEY (list_id, issue)`)
   })
 
-  it("creates the subscriber, unsubscribe-mark, send-log and send-lock tables", () => {
+  it("creates subscriber, unsubscribe-mark, send-log, send-recipient and send-lock tables", () => {
     for (
       const table of [
         `subscribers`,
         `subscriber_unsubscribes`,
         `subscriber_sends`,
+        `subscriber_send_recipients`,
         `subscriber_send_locks`,
       ]
     ) {
@@ -35,6 +37,19 @@ describe("SUBSCRIBERS_POSTGRES_SCHEMA", () => {
   it("includes the send-lock table that apps already migrated add on their own", () => {
     expect(SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA).toContain(`CREATE TABLE subscriber_send_locks (`)
     expect(SUBSCRIBERS_POSTGRES_SCHEMA).toContain(SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA)
+  })
+
+  it("includes the send-recipients table that apps already migrated add on their own", () => {
+    expect(SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA).toContain(
+      `CREATE TABLE subscriber_send_recipients (`,
+    )
+    expect(SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA).toContain(
+      `PRIMARY KEY (list_id, issue, mark)`,
+    )
+    expect(SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA).toContain(
+      `FOREIGN KEY (list_id, issue) REFERENCES subscriber_sends (list_id, issue) ON DELETE CASCADE`,
+    )
+    expect(SUBSCRIBERS_POSTGRES_SCHEMA).toContain(SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA)
   })
 })
 
@@ -186,5 +201,35 @@ describe("createPostgresSendLog: the send lock", () => {
         TypeError,
       )
     }
+  })
+})
+
+describe("createPostgresSendLog: recording recipients", () => {
+  function recordPool(found: number) {
+    const queries: { text: string; values: unknown[] }[] = []
+    const sql = ((strings: TemplateStringsArray, ...values: unknown[]) => {
+      const text = strings.join(`?`)
+      queries.push({ text, values })
+      return Promise.resolve([{ found }])
+    }) as unknown as Sql
+    return { sql, queries }
+  }
+
+  it("inserts into subscriber_send_recipients without updating subscriber_sends", async () => {
+    const { sql, queries } = recordPool(1)
+    await createPostgresSendLog(sql, { listId: `news` }).record(`post`, `mark-1`)
+    expect(queries.length).toBe(1)
+    expect(queries[0].text).toContain(`INSERT INTO subscriber_send_recipients`)
+    expect(queries[0].text).not.toContain(`UPDATE subscriber_sends`)
+    expect(queries[0].values).toContain(`news`)
+    expect(queries[0].values).toContain(`post`)
+    expect(queries[0].values).toContain(`mark-1`)
+  })
+
+  it("throws never started when the send row does not exist", async () => {
+    const { sql } = recordPool(0)
+    await expect(
+      createPostgresSendLog(sql, { listId: `news` }).record(`post`, `mark-1`),
+    ).rejects.toThrow(`send log: issue post was never started`)
   })
 })
