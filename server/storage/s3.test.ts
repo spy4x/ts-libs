@@ -187,6 +187,36 @@ describe("SigV4 signing", () => {
       assert(signed.startsWith("https://s3.example.com/b/k?"), signed)
     }
   })
+  it("rejects an endpoint with embedded credentials without echoing them", async () => {
+    const cases: Array<[string, string[]]> = [
+      ["https://u:secret@s3.example.com", ["u:", "secret"]],
+      ["https://u:secret@s3.example.com/path", ["u:", "secret"]],
+      ["https://u@s3.example.com", ["u@"]],
+      ["https://:secret@s3.example.com", [":secret", "secret"]],
+      ["ftp://u:secret@s3.example.com", ["u:", "secret"]],
+      ["https://u:secret@s3.example.com:badport", ["u:", "secret"]],
+      ["https://u:p@ss@s3.example.com:badport", ["u:", "p@ss"]],
+    ]
+    for (const [endpoint, secrets] of cases) {
+      const error = await assertRejects(
+        () =>
+          signS3Request({
+            method: "GET",
+            endpoint,
+            key: "b/k",
+            region: "us-east-1",
+            credentials: CREDENTIALS,
+            expiresIn: 60,
+            now: FIXED_NOW,
+          }),
+        StorageError,
+      )
+      assertEquals(error.code, "invalid_config")
+      for (const secret of secrets) {
+        assert(!error.message.includes(secret), `${secret} leaked in ${error.message}`)
+      }
+    }
+  })
 })
 
 describe("S3Storage.presignPut", () => {
@@ -376,6 +406,26 @@ describe("S3Storage.delete", () => {
       const ok404 = fakeFetch(() => new Response(body, { status: 404 }))
       await garage(ok404.fetch).delete("uploads", "gone.png")
     }
+  })
+  it("throws when reading a 404 response body fails", async () => {
+    const broken = fakeFetch(() =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new Error("connection reset"))
+          },
+        }),
+        { status: 404 },
+      )
+    )
+    const error = await assertRejects(
+      () => garage(broken.fetch).delete("uploads", "a.png"),
+      StorageError,
+      "HTTP 404",
+    )
+    assertEquals(error.code, "request_failed")
+    assertEquals(error.status, 404)
+    assertEquals(error.operation, "delete")
   })
 })
 
@@ -681,6 +731,27 @@ describe("S3Storage multipart upload", () => {
       const ok404 = fakeFetch(() => new Response(body, { status: 404 }))
       await garage(ok404.fetch).abortMultipartUpload("uploads", "v/a.mp4", "u-1")
     }
+  })
+
+  it("throws when reading a 404 response body fails while aborting", async () => {
+    const broken = fakeFetch(() =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new Error("connection reset"))
+          },
+        }),
+        { status: 404 },
+      )
+    )
+    const error = await assertRejects(
+      () => garage(broken.fetch).abortMultipartUpload("uploads", "v/a.mp4", "u-1"),
+      StorageError,
+      "HTTP 404",
+    )
+    assertEquals(error.code, "request_failed")
+    assertEquals(error.status, 404)
+    assertEquals(error.operation, "abortMultipartUpload")
   })
 
   it("refuses a part number outside 1 to 10000 before any request", async () => {
@@ -1038,6 +1109,27 @@ describe("S3Storage endpoint validation", () => {
     }
     for (const endpoint of ["https://s3.example.com", "https://s3.example.com/", undefined]) {
       garage(undefined, { endpoint })
+    }
+  })
+  it("rejects an endpoint with embedded credentials without echoing them", () => {
+    const cases: Array<[string, string[]]> = [
+      ["https://u:secret@s3.example.com", ["u:", "secret"]],
+      ["https://u:secret@s3.example.com/path", ["u:", "secret"]],
+      ["https://u@s3.example.com", ["u@"]],
+      ["https://:secret@s3.example.com", [":secret", "secret"]],
+      ["ftp://u:secret@s3.example.com", ["u:", "secret"]],
+      ["https://u:secret@s3.example.com:badport", ["u:", "secret"]],
+      ["https://u:p@ss@s3.example.com:badport", ["u:", "p@ss"]],
+    ]
+    for (const [endpoint, secrets] of cases) {
+      const error = assertThrows(
+        () => garage(undefined, { endpoint }),
+        StorageError,
+      )
+      assertEquals(error.code, "invalid_config")
+      for (const secret of secrets) {
+        assert(!error.message.includes(secret), `${secret} leaked in ${error.message}`)
+      }
     }
   })
 })
