@@ -1,5 +1,5 @@
 import { type } from "arktype"
-import { atomicWriteJson, readJsonFile, tempPathFor } from "@spy4x/platform/server/atomic-json"
+import { atomicWriteJson, atomicWriteText, readJsonFile } from "@spy4x/platform/server/atomic-json"
 import { FileLock } from "@spy4x/platform/server/file-lock"
 import { processId } from "@spy4x/platform/server/process"
 import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
@@ -144,19 +144,18 @@ export function createFileSendLog(options: FileSendLogOptions): SendLog {
   }
 
   /** Rewrites the journal without a last line a crash cut short, through a temp file and a
-   * rename, so the next append starts on a line of its own. */
+   * rename, flushing the temp file before the rename and the folder after it, so the next append
+   * starts on a line of its own. */
   async function dropTornTail(): Promise<void> {
     const text = await fs.readText(journal)
     if (text === null || text === `` || text.endsWith(`\n`)) return
     const complete = text.slice(0, text.lastIndexOf(`\n`) + 1)
-    const temp = tempPathFor(journal, { pid: processId() ?? 0, sequence: ++sequence })
-    try {
-      await fs.writeText(temp, complete)
-      await fs.rename(temp, journal)
-    } catch (error) {
-      await fs.remove(temp).catch(() => {})
-      throw error
-    }
+    await atomicWriteText(fs, {
+      path: journal,
+      text: complete,
+      pid: processId() ?? 0,
+      sequence: ++sequence,
+    })
   }
 
   /** Runs `change` on the loaded entries, one call at a time, and writes them back when it says

@@ -12,9 +12,11 @@
 
 import { assertEquals, assertNotEquals, assertRejects } from "@std/assert"
 import { join } from "@std/path"
-import { createScratchFolder, removeScratchFolder } from "@integration-testing"
+import { createScratchFolder, removeScratchFolder, withProperties } from "@integration-testing"
+import { denoFileSystem } from "@spy4x/platform/server/deno-fs"
 import {
   ageStatus,
+  atomicWrite,
   decryptEnvFiles,
   encryptEnvFiles,
   findEnvAgeFiles,
@@ -468,6 +470,222 @@ Deno.test("encryptEnvFiles: writes .env.age through rename, never mutates an exi
     await removeScratchFolder(root)
   }
 })
+
+Deno.test(
+  "atomicWrite: flushes the temp file before rename and the parent folder after, keeping mode",
+  async () => {
+    const root = await createScratchFolder("age64_atomic_sync_order")
+    try {
+      const realSync = denoFileSystem.sync!
+      const realChmod = Deno.chmod
+      const realRename = Deno.rename
+      for (const [name, mode] of [[".env.age", 0o644], [".env", 0o600]] as const) {
+        const target = join(root, name)
+        const calls: { op: string; path: string; extra?: string | number }[] = []
+        await withProperties(
+          denoFileSystem,
+          {
+            sync: (path: string) => {
+              calls.push({ op: "sync", path })
+              return realSync.call(denoFileSystem, path)
+            },
+          },
+          () =>
+            withProperties(
+              Deno,
+              {
+                chmod: (path: string | URL, chmodMode: number) => {
+                  calls.push({ op: "chmod", path: String(path), extra: chmodMode })
+                  return realChmod(path, chmodMode)
+                },
+                rename: (oldpath: string | URL, newpath: string | URL) => {
+                  calls.push({ op: "rename", path: String(oldpath), extra: String(newpath) })
+                  return realRename(oldpath, newpath)
+                },
+              },
+              () => atomicWrite(target, `A=${name}\n`, mode),
+            ),
+        )
+        const chmodIdx = calls.findIndex((c) => c.op === "chmod" && c.extra === mode)
+        assertNotEquals(chmodIdx, -1)
+        const tempPath = calls[chmodIdx].path
+        const syncTempIdx = calls.findIndex((c) => c.op === "sync" && c.path === tempPath)
+        const renameIdx = calls.findIndex(
+          (c) => c.op === "rename" && c.path === tempPath && c.extra === target,
+        )
+        const syncDirIdx = calls.findIndex((c) => c.op === "sync" && c.path === root)
+        assertEquals(syncTempIdx > chmodIdx, true)
+        assertEquals(renameIdx > syncTempIdx, true)
+        assertEquals(syncDirIdx > renameIdx, true)
+        const info = await Deno.stat(target)
+        assertEquals((info.mode ?? 0) & 0o777, mode)
+        assertEquals(await Deno.readTextFile(target), `A=${name}\n`)
+      }
+    } finally {
+      await removeScratchFolder(root)
+    }
+  },
+)
+
+Deno.test(
+  "atomicWrite: stops before rename and cleans up the temp file when temp sync fails",
+  async () => {
+    const root = await createScratchFolder("age64_atomic_sync_fail")
+    try {
+      const target = join(root, ".env")
+      await Deno.writeTextFile(target, "OLD=1\n")
+      let renamed = false
+      const realRename = Deno.rename
+      await assertRejects(
+        () =>
+          withProperties(
+            denoFileSystem,
+            {
+              sync: (path: string) => Promise.reject(new Error(`sync refused: ${path}`)),
+            },
+            () =>
+              withProperties(
+                Deno,
+                {
+                  rename: (oldpath: string | URL, newpath: string | URL) => {
+                    renamed = true
+                    return realRename(oldpath, newpath)
+                  },
+                },
+                () => atomicWrite(target, "NEW=2\n", 0o600),
+              ),
+          ),
+        Error,
+        "sync refused",
+      )
+      assertEquals(renamed, false)
+      assertEquals(await Deno.readTextFile(target), "OLD=1\n")
+      const leftovers = []
+      for await (const entry of Deno.readDir(root)) {
+        if (entry.name.startsWith(TEMP_FILE_PREFIX)) leftovers.push(entry.name)
+      }
+      assertEquals(leftovers, [])
+    } finally {
+      await removeScratchFolder(root)
+    }
+  },
+)
+
+Deno.test(
+  "generateAgeKey: flushes the temp file before link and the .age folder after",
+  async () => {
+    const root = await createScratchFolder("age64_keygen_sync_order")
+    try {
+      const dir = join(root, ".age")
+      const keyPath = join(dir, "key.txt")
+      const realSync = denoFileSystem.sync!
+      const realChmod = Deno.chmod
+      const realLink = Deno.link
+      const calls: { op: string; path: string; extra?: string | number }[] = []
+      await withProperties(
+        denoFileSystem,
+        {
+          sync: (path: string) => {
+            calls.push({ op: "sync", path })
+            return realSync.call(denoFileSystem, path)
+          },
+        },
+        () =>
+          withProperties(
+            Deno,
+            {
+              chmod: (path: string | URL, mode: number) => {
+                calls.push({ op: "chmod", path: String(path), extra: mode })
+                return realChmod(path, mode)
+              },
+              link: (oldpath: string, newpath: string) => {
+                calls.push({ op: "link", path: oldpath, extra: newpath })
+                return realLink(oldpath, newpath)
+              },
+            },
+            () => generateAgeKey(root),
+          ),
+      )
+      const chmodIdx = calls.findIndex((c) => c.op === "chmod" && c.extra === 0o600)
+      assertNotEquals(chmodIdx, -1)
+      const tempPath = calls[chmodIdx].path
+      const syncTempIdx = calls.findIndex((c) => c.op === "sync" && c.path === tempPath)
+      const linkIdx = calls.findIndex(
+        (c) => c.op === "link" && c.path === tempPath && c.extra === keyPath,
+      )
+      const syncDirIdx = calls.findIndex((c) => c.op === "sync" && c.path === dir)
+      assertEquals(syncTempIdx > chmodIdx, true)
+      assertEquals(linkIdx > syncTempIdx, true)
+      assertEquals(syncDirIdx > linkIdx, true)
+      const info = await Deno.stat(keyPath)
+      assertEquals((info.mode ?? 0) & 0o777, 0o600)
+    } finally {
+      await removeScratchFolder(root)
+    }
+  },
+)
+
+Deno.test(
+  "generateAgeKey: stops before link on sync failure and skips dir sync when key exists",
+  async () => {
+    const root = await createScratchFolder("age64_keygen_sync_fail")
+    try {
+      const dir = join(root, ".age")
+      const keyPath = join(dir, "key.txt")
+      const realSync = denoFileSystem.sync!
+      const realLink = Deno.link
+      let linked = false
+      await assertRejects(
+        () =>
+          withProperties(
+            denoFileSystem,
+            { sync: (path: string) => Promise.reject(new Error(`sync refused: ${path}`)) },
+            () =>
+              withProperties(
+                Deno,
+                {
+                  link: (oldpath: string, newpath: string) => {
+                    linked = true
+                    return realLink(oldpath, newpath)
+                  },
+                },
+                () => generateAgeKey(root),
+              ),
+          ),
+        Error,
+        "sync refused",
+      )
+      assertEquals(linked, false)
+      assertEquals(await Deno.stat(keyPath).then(() => true, () => false), false)
+      const leftovers = []
+      for await (const entry of Deno.readDir(dir)) {
+        if (entry.name.startsWith(TEMP_FILE_PREFIX)) leftovers.push(entry.name)
+      }
+      assertEquals(leftovers, [])
+
+      await generateAgeKey(root)
+      const syncedPaths: string[] = []
+      await assertRejects(
+        () =>
+          withProperties(
+            denoFileSystem,
+            {
+              sync: (path: string) => {
+                syncedPaths.push(path)
+                return realSync.call(denoFileSystem, path)
+              },
+            },
+            () => generateAgeKey(root),
+          ),
+        Error,
+        "already exists",
+      )
+      assertEquals(syncedPaths.includes(dir), false)
+    } finally {
+      await removeScratchFolder(root)
+    }
+  },
+)
 
 // ─── end-to-end: encrypt/decrypt round trip, duplicate keys, export lines, CRLF ────────────
 
