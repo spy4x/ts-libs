@@ -23,7 +23,12 @@ window without a refund or a dispute, uses these members of `createStripeBilling
 
 - `readFirstPayment({ customerId })` answers the customer's first payment that moved money, or
   `null`: its `paidAt`, `refunded`, `disputed` and `cardFingerprint`. `readLastPayment` gives the
-  same fields for a subscription's newest payment.
+  same fields for a subscription's newest payment. Stripe lists invoices by creation date, so both
+  lookups scan up to 20 pages of 100 paid invoices and fail if more follow. For a refund,
+  `readLastPayment` compares payment times, keeping the first listed on a tie. A single payment
+  without its own timestamp uses the invoice date. The returned `paidAt` is always the invoice date.
+  Incomplete payment details on a positive invoice cause an error unless payment outside Stripe is
+  explicit.
 - `disputed` is `true` once the customer opened a chargeback, whatever its outcome.
 - `cardFingerprint` is the same for one direct card number across customers, so matching values
   identify two accounts that paid with the same card; wallet payments (Apple Pay, Google Pay) may
