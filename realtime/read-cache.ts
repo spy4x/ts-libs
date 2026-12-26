@@ -65,6 +65,9 @@
  * - Run the full read inside `read` (all pages), so the copy is the whole list. Search and filters
  *   then run over the list the store holds. `cache.get` / `cache.set` let a layer on top (the
  *   offline-writable collection) read and update a copy directly.
+ * - A key per page opened (`run:<id>`) piles up copies. `limit` keeps only the ones saved last,
+ *   among the keys `counts` accepts (every key without it), and leaves the rest:
+ *   `createReadCache({ name, limit: { copies: 100, counts: (key) => key.startsWith("run:") } })`.
  *
  * ## Local reads: the rules a screen needs
  *
@@ -140,6 +143,19 @@ export interface ReadCacheOptions {
   indexedDB?: IDBFactory
   /** The time source for `savedAt`. Defaults to the system clock. */
   clock?: Pick<TimerClock, "now">
+  /** Caps the copies kept. Without it every copy stays until it is deleted or cleared. */
+  limit?: ReadCacheLimit
+}
+
+/** How many copies {@link createReadCache} keeps, and of which keys. */
+export interface ReadCacheLimit {
+  /** The most copies kept among the keys that count. A positive integer. */
+  copies: number
+  /**
+   * Whether the copy under `key` counts toward `copies`; a key that does not is never removed by
+   * the limit. Every key counts when absent.
+   */
+  counts?(key: string): boolean
 }
 
 /**
@@ -180,8 +196,19 @@ interface Entry {
 
 const SCOPE = "reads"
 
-/** A read cache over IndexedDB (`createDataCache`), one entry per key. */
+/**
+ * A read cache over IndexedDB (`createDataCache`), one entry per key. With `options.limit`, saving
+ * a key that counts removes, in the same transaction, the counted copies saved longest ago beyond
+ * `copies`, never the one just saved.
+ *
+ * @throws {RangeError} When `limit.copies` is not a positive safe integer.
+ */
 export function createReadCache(options: ReadCacheOptions): ReadCache {
+  const { limit } = options
+  if (limit && !(Number.isSafeInteger(limit.copies) && limit.copies > 0)) {
+    throw new RangeError(`limit.copies must be a positive integer, got ${limit.copies}`)
+  }
+  const counts = (key: string) => limit?.counts?.(key) ?? true
   const clock = options.clock ?? createSystemClock()
   const store = createDataCache<Entry>({
     name: options.name,
@@ -195,7 +222,17 @@ export function createReadCache(options: ReadCacheOptions): ReadCache {
     },
     async set(key, value) {
       const savedAt = clock.now()
-      await store.put(SCOPE, { key, savedAt, value })
+      const item = { key, savedAt, value }
+      if (!limit || !counts(key)) await store.put(SCOPE, item)
+      else {
+        await store.batch([{ op: "put", scope: SCOPE, item }, {
+          op: "trim",
+          scope: SCOPE,
+          keep: limit.copies - 1,
+          rank: (entry) => entry.savedAt,
+          matches: (id) => id !== key && counts(id),
+        }])
+      }
       return savedAt
     },
     delete: (key) => store.delete(SCOPE, key),
