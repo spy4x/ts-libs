@@ -599,6 +599,7 @@ const INVALID_HSTS: [why: string, value: unknown][] = [
   [`an empty string`, ``],
   [`only whitespace`, `   `],
   [`a control character`, `max-age=60\r\nx-evil: 1`],
+  [`a non-ASCII character`, `max-age=60; é`],
   [`true`, true],
   [`a number`, 123],
 ]
@@ -610,7 +611,7 @@ for (const [why, value] of INVALID_HSTS) {
       () => undefined,
       (thrown: Error) => thrown,
     )
-    expect(listError?.message).toContain(`strictTransportSecurity`)
+    expect(listError?.message).toContain(`printable ASCII`)
     if (typeof value === `string` && value.trim() !== ``) {
       expect(listError?.message).not.toContain(value)
     }

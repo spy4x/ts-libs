@@ -185,7 +185,7 @@ function assertSources(extra: ExtraSources): void {
  *
  * Throws when a value in `extraSources` is not one CSP source (see {@link ExtraSources}), when
  * `crossOriginResourcePolicy` is not one of its three values, and when `strictTransportSecurity` is
- * neither `false` nor a non-empty string without control characters.
+ * neither `false` nor a non-blank string of printable ASCII characters.
  *
  * @example
  * ```ts
@@ -212,7 +212,7 @@ export async function securityHeaderList(
     (typeof hsts !== `string` || hsts.trim() === `` || /[^\x20-\x7e]/.test(hsts))
   ) {
     throw new Error(
-      `strictTransportSecurity must be false or a non-empty value without control characters`,
+      `strictTransportSecurity must be false or a non-blank string of printable ASCII characters`,
     )
   }
   const html = options.shellHtml ?? ``
@@ -300,9 +300,8 @@ export function withScriptNonce(
  * `crossOriginResourcePolicy` says otherwise; `Strict-Transport-Security: max-age=15552000;
  * includeSubDomains` (180 days, requiring HTTPS on every subdomain) unless
  * `strictTransportSecurity` overrides or disables it. It sets the list {@link securityHeaderList}
- * returns
- * for the
- * same options, replacing a header of the same name the route set, and removes `X-Powered-By`.
+ * returns for the same options, replacing a header of the same name the route set, and removes
+ * `X-Powered-By`.
  * The one exception is a Content-Security-Policy the route set itself: it is kept, so a route can
  * tighten its own policy, such as `sandbox; default-src 'none'` for an uploaded file.
  *
