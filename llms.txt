@@ -1,9 +1,9 @@
-# ts-libs 1.159.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.160.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.159.0 after the package>, e.g. jsr:@spy4x/net@1.159.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.160.0 after the package>, e.g. jsr:@spy4x/net@1.160.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -819,6 +819,11 @@ LastSignIn	interface	@spy4x/platform/browser/last-sign-in	How a person last sign
 LastSignInStore	interface	@spy4x/platform/browser/last-sign-in	A handle over one storage key.
 MAX_LAST_SIGN_IN_METHOD_LENGTH	constant	@spy4x/platform/browser/last-sign-in	Longest method name LastSignInStore.remember keeps.
 createLastSignIn	function	@spy4x/platform/browser/last-sign-in	Creates the store for one `key`.
+@spy4x/platform/browser/microphone	module	@spy4x/platform/browser/microphone	Record a short clip from the microphone, and release the microphone however the recording ends.
+MicrophoneErrorCode	type	@spy4x/platform/browser/microphone	Why a recording could not start.
+MicrophoneOptions	interface	@spy4x/platform/browser/microphone	What recordMicrophone takes.
+MicrophoneRecording	interface	@spy4x/platform/browser/microphone	A recording in progress.
+recordMicrophone	function	@spy4x/platform/browser/microphone	Ask for the microphone and start recording it.
 @spy4x/platform/browser/offline-shell	module	@spy4x/platform/browser/offline-shell	App-shell cache for a service worker: the page and its scripts, styles and images stay in the browser's cache, so a single-page app opens with no network.
 OfflineShellOptions	interface	@spy4x/platform/browser/offline-shell	Options of installOfflineShell.
 SKIP_WAITING_MESSAGE	constant	@spy4x/platform/browser/offline-shell	The message `SWUpdater` posts to a waiting worker; installOfflineShell acts on it.
