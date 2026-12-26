@@ -194,14 +194,14 @@ export function assertQuotaConfig(policy: QuotaPolicy, store: unknown): void {
   // while an undeclared extra key stays tolerated (a policy object carrying
   // wiring fields is not a shape error).
   if (!policySchema.allows(policy)) {
-    if (!nameOnlySchema.allows(policy)) {
-      throw new QuotaError(QuotaErrorCode.InvalidPolicyLimit, POLICY_NAME_MESSAGE)
-    }
     if (!limitOnlySchema.allows(policy)) {
       throw new QuotaError(QuotaErrorCode.InvalidPolicyLimit, POLICY_LIMIT_MESSAGE)
     }
     if (!sessionsOnlySchema.allows(policy)) {
       throw new QuotaError(QuotaErrorCode.InvalidPolicyLimit, POLICY_SESSION_POOL_MESSAGE)
+    }
+    if (!nameOnlySchema.allows(policy)) {
+      throw new QuotaError(QuotaErrorCode.InvalidPolicyLimit, POLICY_NAME_MESSAGE)
     }
     throw new QuotaError(QuotaErrorCode.InvalidPolicyLimit, POLICY_WINDOW_MESSAGE)
   }
