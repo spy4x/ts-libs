@@ -185,7 +185,7 @@ export interface OutboxEntrySnapshot<P> {
  */
 const UNDO_STEPS = 20
 
-/** How many `serverError` answers in a row a write may get before it is refused for good. */
+/** Limit on internal errors per key, counted separately for sends and conflict reads. */
 const SERVER_ERROR_LIMIT = 3
 
 /** The chain cut to {@link UNDO_STEPS} steps; the last kept step remembers a forgotten send. */
@@ -297,7 +297,8 @@ export interface LockManagerLike {
  * How the outbox reads a failed send:
  * - `unreachable`: the outcome is unknown or the server was busy; keep the entry and stop. With
  *   `serverError` the server answered with an unexpected error (`internal`): the write is kept,
- *   but after `SERVER_ERROR_LIMIT` such answers in a row it is refused for good, as `rejected`;
+ *   but after `SERVER_ERROR_LIMIT` such answers on a send or a conflict read it becomes
+ *   `rejected`. Sends and reads count separately. Lost connections and rate limits do not count;
  * - `version`: the write was based on a version the server has moved past;
  * - `not-found`: the entity does not exist on the server;
  * - `already-exists`: a create hit an id that is taken;
@@ -375,9 +376,9 @@ export interface OutboxPorts<P, S extends { version: number }> {
    */
   send(command: OutboxCommand<P>, idempotencyKey: string): Promise<S | undefined | void>
   /**
-   * The server's entity as it is now, or `null` when it is gone. Rejects when unreachable: the
-   * entry stays pending and the flush stops. A rejection `classify` reads as a final refusal makes
-   * the entry a `rejected` conflict (`gone` for `not-found`), and the flush goes on.
+   * The server's entity as it is now, or `null` when it is gone. An unreachable server leaves the
+   * entry pending and stops the flush. A final refusal or a third internal read error makes the
+   * entry a `rejected` conflict (`gone` for `not-found`), and the flush goes on.
    */
   fetchServer(entityId: string): Promise<S | null>
   /** Reads a thrown error: retry later, or the server's refusal. */
@@ -595,8 +596,9 @@ export function createOutbox<P, S extends { version: number }>(
    * it, so a refusal may drop it with nothing else lost.
    */
   const interactive = new Map<number, boolean>()
-  /** `internal` answers in a row, by idempotency key; in memory, so a reload restarts them. */
-  const serverErrors = new Map<string, number>()
+  /** Internal errors by idempotency key. A reload restarts both counts. */
+  const sendErrors = new Map<string, number>()
+  const readErrors = new Map<string, number>()
   /** Entity ids currently inside `sendOne` on this outbox instance. */
   const inFlight = new Set<string>()
   /** Number of `submit` calls waiting on this outbox's own in-flight send, by entity id. */
@@ -808,6 +810,23 @@ export function createOutbox<P, S extends { version: number }>(
     await save({ ...entry, status: "conflict", conflict: { reason, message, server } })
   }
 
+  /** A repeated internal error must not block every later write in the queue. */
+  function classify(error: unknown, key: string, counts: Map<string, number>): SendFailure {
+    const failure = ports.classify(error)
+    if (failure.kind !== "unreachable") {
+      counts.delete(key)
+      return failure
+    }
+    if (!failure.serverError) return failure
+    const count = (counts.get(key) ?? 0) + 1
+    if (count < SERVER_ERROR_LIMIT) {
+      counts.set(key, count)
+      return failure
+    }
+    counts.delete(key)
+    return { kind: "rejected", message: error instanceof Error ? error.message : String(error) }
+  }
+
   /** Sends one entry. Resolves `false` when the queue must stop here. */
   async function sendOne(seq: number): Promise<boolean> {
     const entry = await find(seq)
@@ -853,23 +872,14 @@ export function createOutbox<P, S extends { version: number }>(
           ...(ownCreates.length > 0 ? { ownCreates } : {}),
         }, sending.key) ?? undefined
       } catch (error) {
-        const failure = ports.classify(error)
-        if (failure.kind === "unreachable") {
-          if (!failure.serverError) return false
-          const count = (serverErrors.get(sending.key) ?? 0) + 1
-          if (count < SERVER_ERROR_LIMIT) {
-            serverErrors.set(sending.key, count)
-            return false
-          }
-          // A write the server always answers `internal` would block every later write for good.
-          serverErrors.delete(sending.key)
-          const message = error instanceof Error ? error.message : String(error)
-          return await refuse(sending, error, { kind: "rejected", message }, wants, alone)
-        }
-        serverErrors.delete(sending.key)
-        return await refuse(sending, error, failure, wants, alone)
+        const failure = classify(error, sending.key, sendErrors)
+        if (failure.kind === "unreachable") return false
+        const goOn = await refuse(sending, error, failure, wants, alone)
+        if (goOn) readErrors.delete(sending.key)
+        return goOn
       }
-      serverErrors.delete(sending.key)
+      sendErrors.delete(sending.key)
+      readErrors.delete(sending.key)
       if (sending.kind === "delete") {
         await updateCache(sending, () => cache?.remove(sending.entityId))
       } else if (server) {
@@ -948,7 +958,7 @@ export function createOutbox<P, S extends { version: number }>(
         server = await ports.fetchServer(entry.entityId)
         reason = server ? "version" : "gone"
       } catch (readError) {
-        refusal = ports.classify(readError)
+        refusal = classify(readError, entry.key, readErrors)
         if (refusal.kind === "unreachable") return false
         // A read the server refuses for good would be refused on every flush and block every
         // later write of the queue: the entry waits as a conflict instead.

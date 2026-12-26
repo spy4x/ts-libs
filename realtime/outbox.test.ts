@@ -2,6 +2,7 @@ import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { isUuid } from "@spy4x/platform/universal/uuid"
 import { ConnectionLostError } from "./client-transport.ts"
+import { classifyByCode } from "./collections.ts"
 import { RealtimeRequestError } from "./errors.ts"
 import {
   createMemoryOutboxStore,
@@ -749,6 +750,132 @@ describe("outbox when the server answers internal to one write", () => {
     control.failA = false
     await outbox.flush()
     expect(outbox.entries()).toEqual([])
+  })
+})
+
+describe("outbox after internal errors reading a conflict", () => {
+  const internal = new RealtimeRequestError("internal", "read failed")
+
+  /** Queue two unrelated edits while offline, then refuse the first and fail its lookup. */
+  async function queued(code = "VERSION_CONFLICT") {
+    const h = harness()
+    h.offline()
+    const entityId = "a"
+    const payload = text("A")
+    await h.outbox.submit(
+      code === "ID_ALREADY_EXISTS"
+        ? { kind: "create", entityId, payload }
+        : { kind: "update", entityId, payload, version: 1 },
+    )
+    await h.outbox.submit({ kind: "create", entityId: "b", payload: text("B") })
+    const sent: string[] = []
+    const state = {
+      failure: refused(code),
+      read: (): Promise<Item | null> => Promise.reject(internal),
+    }
+    const outbox = createOutbox<Text, Item>({
+      store: h.store,
+      lock: createPromiseLock(),
+      canSend: () => true,
+      classify: classifyByCode({
+        version: "VERSION_CONFLICT",
+        alreadyExists: "ID_ALREADY_EXISTS",
+        notFound: "NOTE_NOT_FOUND",
+      }),
+      send({ entityId }) {
+        sent.push(entityId)
+        return entityId === "a" ? Promise.reject(state.failure) : Promise.resolve(item(entityId))
+      },
+      fetchServer: () => state.read(),
+    })
+    return { outbox, state, sent, store: h.store }
+  }
+
+  for (const code of ["VERSION_CONFLICT", "ID_ALREADY_EXISTS", "NOTE_NOT_FOUND"]) {
+    it(`keeps the edit and sends the next after three failed reads for ${code}`, async () => {
+      const { outbox, sent } = await queued(code)
+      for (let i = 0; i < 2; i++) {
+        await outbox.flush()
+        expect(outbox.entries().map((e) => e.status)).toEqual(["pending", "pending"])
+      }
+      expect(sent).toEqual(["a", "a"])
+      await outbox.flush()
+      expect(sent).toEqual(["a", "a", "a", "b"])
+      expect(outbox.entries()).toHaveLength(1)
+      expect(outbox.entries()[0]).toMatchObject({
+        entityId: "a",
+        payload: text("A"),
+        status: "conflict",
+        conflict: { reason: "rejected", message: "read failed" },
+      })
+    })
+  }
+
+  it("ignores lost connections and rate limits without resetting the read count", async () => {
+    const { outbox, state, sent } = await queued()
+    await outbox.flush()
+    const retryable = [
+      new ConnectionLostError("lost"),
+      new RealtimeRequestError("rate_limited", "busy"),
+    ]
+    for (const error of retryable) {
+      state.read = () => Promise.reject(error)
+      for (let i = 0; i < 3; i++) await outbox.flush()
+    }
+    state.read = () => Promise.reject(internal)
+    await outbox.flush()
+    expect(outbox.entries().map((e) => e.status)).toEqual(["pending", "pending"])
+    await outbox.flush()
+    expect(sent.at(-1)).toBe("b")
+  })
+
+  for (const server of [item("a", 2), null]) {
+    const reason = server ? "version" : "gone"
+    it(`records ${reason} when the third read succeeds`, async () => {
+      const { outbox, state, sent } = await queued()
+      await outbox.flush()
+      await outbox.flush()
+      state.read = () => Promise.resolve(server)
+      await outbox.flush()
+      expect(outbox.entries()[0].conflict).toMatchObject({ reason, server })
+      expect(sent.at(-1)).toBe("b")
+    })
+  }
+
+  it("counts send and read failures independently", async () => {
+    const { outbox, state, sent } = await queued()
+    await outbox.flush()
+    state.failure = internal
+    await outbox.flush()
+    await outbox.flush()
+    state.failure = refused("VERSION_CONFLICT")
+    await outbox.flush()
+    expect(outbox.entries().map((e) => e.status)).toEqual(["pending", "pending"])
+    await outbox.flush()
+    expect(sent.at(-1)).toBe("b")
+  })
+
+  it("preserves an edit replaced during a read and starts its count at zero", async () => {
+    const { outbox, state, store } = await queued()
+    await outbox.flush()
+    await outbox.flush()
+    state.read = async () => {
+      const [entry] = await store.readOutbox()
+      await store.putEntry({ ...entry, key: "new", payload: text("new") })
+      throw internal
+    }
+    await outbox.flush()
+    expect((await store.readOutbox())[0]).toMatchObject({
+      key: "new",
+      payload: text("new"),
+      status: "pending",
+    })
+    state.read = () => Promise.reject(internal)
+    await outbox.flush()
+    await outbox.flush()
+    expect(outbox.entries()[0].status).toBe("pending")
+    await outbox.flush()
+    expect(outbox.entries()[0].conflict?.reason).toBe("rejected")
   })
 })
 
