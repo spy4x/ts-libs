@@ -76,7 +76,7 @@ function release(stream: MediaStream): void {
 export function recordMicrophone(
   options: MicrophoneOptions,
 ): Promise<Result<MicrophoneRecording, MicrophoneErrorCode | "cancelled">> {
-  const { signal } = options
+  const { maxMs, signal, audioBitsPerSecond } = options
   const devices = options.devices === undefined
     ? (globalThis as { navigator?: { mediaDevices?: MediaDevices } }).navigator?.mediaDevices
     : options.devices
@@ -96,7 +96,7 @@ export function recordMicrophone(
         // The caller was already told "cancelled", so nobody else will stop this stream.
         if (signal?.aborted) return release(stream)
         // Synchronous, so no abort can fall between the grant and the recorder's own listener.
-        resolve(startRecording(Recorder, stream, options))
+        resolve(startRecording(Recorder, stream, { maxMs, signal, audioBitsPerSecond }))
       },
       (error) => {
         signal?.removeEventListener("abort", cancel)

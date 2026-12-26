@@ -297,6 +297,20 @@ describe("recordMicrophone", () => {
     expect(time.next()).toBe(false)
   })
 
+  it("keeps to the signal it was called with when the caller reuses the options", async () => {
+    const { options, states } = fakes()
+    const controller = new AbortController()
+    const reused = { ...options, signal: controller.signal }
+    const starting = started(reused)
+    reused.signal = new AbortController().signal
+    const recording = await starting
+
+    controller.abort()
+
+    expect(states()).toEqual(ENDED)
+    expect(await recording.done).toEqual(err("cancelled"))
+  })
+
   it("drops the clip on abort after stop() and before the data arrives", async () => {
     const { options, states } = fakes()
     const controller = new AbortController()
