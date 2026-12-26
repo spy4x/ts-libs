@@ -217,8 +217,15 @@ export const nodeFileSystem: FileSystemPort = {
   },
 
   async writeStream(path, source, options) {
-    const fs = await nodeFs()
-    const file = await fs.open(path, "w", options?.mode)
+    let file
+    try {
+      const fs = await nodeFs()
+      file = await fs.open(path, "w", options?.mode)
+    } catch (error) {
+      // Nothing will read the source now: cancel it, so its producer stops and frees what it holds.
+      await source.cancel(error).catch(() => {})
+      throw error
+    }
     try {
       // `write` may land part of a chunk; `writeChunks` writes the rest.
       return await writeChunks(file, source)

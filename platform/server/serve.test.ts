@@ -871,6 +871,39 @@ describe("BridgedSocket", () => {
 
     assertEquals([closed, seen, socket.readyState], [[[4000, "gone"]], [], 2])
   })
+
+  it("dispatches close with code, reason and wasClean when CloseEvent is unavailable", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "CloseEvent")
+    Object.defineProperty(globalThis, "CloseEvent", {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    })
+    try {
+      const clean = new BridgedSocket()
+      const cleanEvents: Array<{ code: number; reason: string; wasClean: boolean }> = []
+      clean.addEventListener("close", (event) => {
+        const { code, reason, wasClean } = event as CloseEvent
+        cleanEvents.push({ code, reason, wasClean })
+      })
+      clean.closed(1000, "bye")
+      clean.closed(1006, "ignored")
+
+      const dropped = new BridgedSocket()
+      const droppedEvents: Array<{ code: number; reason: string; wasClean: boolean }> = []
+      dropped.addEventListener("close", (event) => {
+        const { code, reason, wasClean } = event as CloseEvent
+        droppedEvents.push({ code, reason, wasClean })
+      })
+      dropped.closed(1006, "")
+
+      assertEquals(cleanEvents, [{ code: 1000, reason: "bye", wasClean: true }])
+      assertEquals(droppedEvents, [{ code: 1006, reason: "", wasClean: false }])
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, "CloseEvent", descriptor)
+      else delete (globalThis as { CloseEvent?: unknown }).CloseEvent
+    }
+  })
 })
 
 /** Whether this runtime may open a connection: Deno's unit tier runs without `--allow-net`. */
