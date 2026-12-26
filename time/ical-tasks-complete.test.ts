@@ -45,7 +45,7 @@ function complete(text: string, options: { now: Date; timeZone?: string } = OPTI
 function assertRefused(
   text: string,
   code: CompleteTodoErrorCode,
-  options: { now: Date } = OPTIONS,
+  options: { now: Date; timeZone?: string } = OPTIONS,
 ): string | undefined {
   const { result, text: after } = complete(text, options)
   assert(!result.success, `expected a refusal with code ${code}`)
@@ -214,6 +214,15 @@ Deno.test(`a task counted from completion and due in a Windows zone name restart
   const { result, text: after } = complete(text)
   assert(result.success, result.error?.message)
   assert(after.includes(`\r\nDUE;TZID=W. Europe Standard Time:20261009T090000\r\n`), after)
+})
+
+Deno.test("a task counted from completion refuses an unreadable DUE without replacing it", () => {
+  const text = vtodo(
+    "DUE;TZID=Europe/Berlin:20260230T090000",
+    "RRULE:FREQ=DAILY",
+    "X-REPEAT-FROM:COMPLETION",
+  )
+  assertRefused(text, CompleteTodoErrorCode.UnusableDate, { now: NOW, timeZone: "Europe/Berlin" })
 })
 
 Deno.test(`a due date in a vendor time zone is refused as unusable`, async () => {
