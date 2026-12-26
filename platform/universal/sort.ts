@@ -54,9 +54,11 @@ function isEmptyCell(value: unknown): boolean {
     (typeof value === "number" && Number.isNaN(value))
 }
 
+const TEXT_COLLATOR = new Intl.Collator("en", { numeric: true, sensitivity: "base" })
+
 /** Compare two strings the way a column of text sorts: case-insensitive, `"item 2"` before `"item 10"`. */
 function compareText(left: string, right: string): number {
-  return left.localeCompare(right, "en", { numeric: true, sensitivity: "base" })
+  return TEXT_COLLATOR.compare(left, right)
 }
 
 /** Order two numbers without subtracting them: `Infinity - Infinity` is `NaN`, `Infinity > 1` is not. */
@@ -112,7 +114,7 @@ function compareCells(left: unknown, right: unknown): number {
  *
  * A cell is read as one of three kinds, and the kind decides before anything else does: **an empty
  * cell sorts last, a numeric cell sorts before a textual one**, and two cells of one kind compare
- * within it — numbers numerically, text with `localeCompare` at numeric granularity (`"item 2"`
+ * within it — numbers numerically, text with `Intl.Collator` at numeric granularity (`"item 2"`
  * before `"item 10"`). Rows that tie on every rule keep their input order, so the sort is stable and
  * a re-render never shuffles equal rows.
  *

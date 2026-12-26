@@ -115,7 +115,17 @@ const RULES: Record<SortMode, SortRule<Key>[]> = {
  * - Title: case-insensitive, with `item 2` before `item 10`.
  */
 export function sortTasks(tasks: readonly Task[], mode: SortMode, zone: string): Task[] {
-  return sortBy(tasks, mode, zone, (task) => documentFor(task, task.due, task.created))
+  return sortBy(tasks, mode, zone, (task) => {
+    if (mode === SortMode.Manual) {
+      return task.sortOrder === undefined && task.created
+        ? documentFor(task, task.created)
+        : undefined
+    }
+    if (mode === SortMode.Due || mode === SortMode.Title) {
+      return task.due ? documentFor(task, task.due) : undefined
+    }
+    return undefined
+  })
 }
 
 /** {@link sortTasks} with the parsed document of each task from `rootOf`, so a view parses once. */
@@ -125,17 +135,24 @@ function sortBy(
   zone: string,
   rootOf: (task: Task) => IcalComponent | undefined,
 ): Task[] {
+  const rules = RULES[mode]
+  const needsPosition = rules.some((rule) => rule.key === `position`)
+  const needsDue = rules.some((rule) => rule.key === `due`)
+  const needsBand = rules.some((rule) => rule.key === `band`)
   const rows: Row[] = tasks.map((task) => {
-    const root = rootOf(task)
+    const needRoot =
+      (needsPosition && task.sortOrder === undefined && task.created !== undefined) ||
+      (needsDue && task.due !== undefined)
+    const root = needRoot ? rootOf(task) : undefined
     return {
       task,
-      position: manualPosition(task, zone, root),
-      due: task.due ? dueSortInstant(task.due, zone, root) : undefined,
-      band: BAND_RANK[priorityBand(task.priority)],
+      position: needsPosition ? manualPosition(task, zone, root) : undefined,
+      due: needsDue && task.due ? dueSortInstant(task.due, zone, root) : undefined,
+      band: needsBand ? BAND_RANK[priorityBand(task.priority)] : undefined,
       title: task.title,
     }
   })
-  return sortRows(rows, RULES[mode]).map((row) => row.task)
+  return sortRows(rows, rules).map((row) => row.task)
 }
 
 /**
