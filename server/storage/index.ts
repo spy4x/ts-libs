@@ -107,7 +107,7 @@
  * | `presignUploadPart(bucket, path, uploadId, partNumber, { expiresIn })` | URL for one PUT of part 1 to 10000; every part but the last is at least 5 MiB. |
  * | `listParts(bucket, path, uploadId)` | Every part stored so far, `{ partNumber, etag, size }`, so a client resumes after a drop. |
  * | `completeMultipartUpload(bucket, path, uploadId, parts)` | Joins the parts, named by number and ETag, into the object. |
- * | `abortMultipartUpload(bucket, path, uploadId)` | Stops upload; missing bucket throws. |
+ * | `abortMultipartUpload(bucket, path, uploadId)` | Stops & frees parts; missing bucket throws. |
  *
  * `delete` ignores a missing object and `abortMultipartUpload` ignores a missing upload; both
  * throw when the bucket does not exist.
@@ -161,7 +161,7 @@
  * | `FILE_STORAGE_BUCKET`     | yes            | Bucket to bind. Not defaulted: a wrong bucket must not be guessed.               |
  * | `FILE_STORAGE_LOCAL_PATH` | no             | Local base directory. Defaults to `./file-storage`.                              |
  * | `S3_REGION`               | for `s3`       | e.g. `eu-central-1`.                                                             |
- * | `S3_ENDPOINT` | no | Origin only (no path, query, fragment), e.g. `http://127.0.0.1:9000`. |
+ * | `S3_ENDPOINT` | no | Origin, no path/query/fragment. Default: derived from the region. |
  * | `S3_ACCESS_KEY_ID`        | for `s3`       | Access key.                                                                      |
  * | `S3_SECRET_ACCESS_KEY`    | for `s3`       | Secret key.                                                                      |
  * | `S3_SESSION_TOKEN`        | no             | Session token, signed into the presign when set.                                 |
