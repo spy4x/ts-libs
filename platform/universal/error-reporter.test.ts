@@ -1234,7 +1234,38 @@ describe("secrets known by their shape", () => {
 })
 
 describe("scrubCommand", () => {
+  for (
+    const [name, command] of [
+      ["a glob character class", "85:const GLOB = /[*?[]/"],
+      ["a smaller glob character class", "const glob = /[?[]/"],
+      ["a noncapturing group", "/\\b(?:email|url|current-password|new-password)\\b/"],
+      ["a quoted origin", '6:    "url": "https://app.example.com",'],
+      ["an explicit slash", "curl 'https://example.com/'"],
+      ["empty input", ""],
+      ["repeated literals", "/[*?[]/ /\\b(?:a|b)\\b/ 'https://example.com' ".repeat(85)],
+    ]
+  ) {
+    it("keeps " + name + " in source text (#1704)", () => {
+      expect(scrubCommand(command)).toBe(command)
+    })
+  }
+
   const leaks: [string, string, string][] = [
+    [
+      "an absolute URL flag and fragment",
+      "curl 'https://example.com/?debug#x'",
+      "curl 'https://example.com/?<REDACTED>#<REDACTED>'",
+    ],
+    ["a relative flag and fragment", "curl /x?debug#x", "curl /x?<REDACTED>#<REDACTED>"],
+    ["a bracket query", "curl /[*?[0]=x", "curl /[*?<REDACTED>"],
+    ["a colon query", "curl /\\b(?:value", "curl /\\b(?<REDACTED>"],
+    ["quoted credentials", "curl 'https://u:p@example.com'", "curl 'https://example.com/'"],
+    ["unsure credentials", "curl https://u:12/x@example.com", "curl https://<REDACTED>"],
+    [
+      "credentials with a bad port",
+      "curl https://u:p@example.com:bad",
+      "curl https://example.com:bad",
+    ],
     ["an env assignment", "GH_TOKEN=S3CR1 gh api x", "GH_TOKEN=<REDACTED> gh api x"],
     ["a quoted assignment", `DB_PASS="S3CR 2" psql`, "DB_PASS=<REDACTED> psql"],
     ["a bare KEY name", "NTFY_KEY=S3CR3 curl x", "NTFY_KEY=<REDACTED> curl x"],
