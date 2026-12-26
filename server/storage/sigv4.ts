@@ -40,8 +40,8 @@ export interface PresignRequest {
   method: "GET" | "PUT" | "POST" | "HEAD" | "DELETE"
   /**
    * Full endpoint origin, e.g. `https://s3.eu-central-1.amazonaws.com`, or
-   * `https://bucket.s3.eu-central-1.amazonaws.com` for virtual-hosted
-   * addressing. Its host is the single signed header.
+   * `https://bucket.s3.eu-central-1.amazonaws.com` for virtual-hosted addressing. Its host is the
+   * single signed header. Must have no path, query or fragment (`invalid_config`).
    */
   endpoint: string
   /**

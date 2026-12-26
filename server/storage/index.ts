@@ -101,13 +101,16 @@
  * | `head(bucket, path)`                                          | `{ size, contentType, etag, lastModified }`, or `null` when the object is missing.                                                                                                            |
  * | `getRange(bucket, path, start, end)`                          | Bytes `start` to `end`, inclusive, to check an upload's real type. Keeps only the range; a store that ignores `Range` sends bytes up to `end`, and those before `start` are read and dropped. |
  * | `copy(bucket, fromPath, toPath)`                              | Copies one object to another key inside the store, with its type; a missing source throws.                                                                                                    |
- * | `delete(bucket, path)`                                        | Deletes one object; a missing one is not an error.                                                                                                                                            |
+ * | `delete(bucket, path)` | Deletes one object; missing key succeeds, missing bucket throws. |
  * | `list(bucket, prefix, { maxKeys, continuationToken })`        | One page of keys under `prefix`, with the token for the next page.                                                                                                                            |
  * | `createMultipartUpload(bucket, path, { contentType })` | Starts an upload in parts and returns its upload id. |
  * | `presignUploadPart(bucket, path, uploadId, partNumber, { expiresIn })` | URL for one PUT of part 1 to 10000; every part but the last is at least 5 MiB. |
  * | `listParts(bucket, path, uploadId)` | Every part stored so far, `{ partNumber, etag, size }`, so a client resumes after a drop. |
  * | `completeMultipartUpload(bucket, path, uploadId, parts)` | Joins the parts, named by number and ETag, into the object. |
- * | `abortMultipartUpload(bucket, path, uploadId)` | Stops the upload and frees its parts; an upload already gone is not an error. |
+ * | `abortMultipartUpload(bucket, path, uploadId)` | Stops upload; missing bucket throws. |
+ *
+ * `delete` ignores a missing object and `abortMultipartUpload` ignores a missing upload; both
+ * throw when the bucket does not exist.
  *
  * ```ts
  * import type { S3Storage } from "@spy4x/server/storage"
@@ -158,7 +161,7 @@
  * | `FILE_STORAGE_BUCKET`     | yes            | Bucket to bind. Not defaulted: a wrong bucket must not be guessed.               |
  * | `FILE_STORAGE_LOCAL_PATH` | no             | Local base directory. Defaults to `./file-storage`.                              |
  * | `S3_REGION`               | for `s3`       | e.g. `eu-central-1`.                                                             |
- * | `S3_ENDPOINT`             | no             | Custom endpoint, e.g. `http://127.0.0.1:9000`. Default: derived from the region. |
+ * | `S3_ENDPOINT` | no | Origin only (no path, query, fragment), e.g. `http://127.0.0.1:9000`. |
  * | `S3_ACCESS_KEY_ID`        | for `s3`       | Access key.                                                                      |
  * | `S3_SECRET_ACCESS_KEY`    | for `s3`       | Secret key.                                                                      |
  * | `S3_SESSION_TOKEN`        | no             | Session token, signed into the presign when set.                                 |
