@@ -120,13 +120,21 @@ describe("idbTransactionDone", () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
   })
 
-  it("rejects with the request error when a fire-and-forget write fails", async () => {
-    const db = await opener(new IDBFactory(), 1)()
+  it("rejects with the request error when a fire-and-forget put fails", async () => {
+    const db = await createDatabaseOpener({
+      name: "unique-db",
+      version: 1,
+      indexedDB: new IDBFactory() as unknown as globalThis.IDBFactory,
+      upgrade: (db) => {
+        const store = db.createObjectStore("a", { keyPath: "id" })
+        store.createIndex("byTag", "tag", { unique: true })
+      },
+    })()
     const transaction = db.transaction("a", "readwrite")
     const done = idbTransactionDone(transaction)
     const store = transaction.objectStore("a")
-    store.add("x", 1)
-    store.add("y", 1)
+    store.put({ id: 1, tag: "dup" })
+    store.put({ id: 2, tag: "dup" })
 
     const error = await done.then(
       () => undefined,

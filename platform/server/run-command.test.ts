@@ -778,7 +778,7 @@ describe("nodeSpawner", () => {
           on(event: string, listener: (...args: never[]) => void) {
             ;(listeners[event] ??= []).push(listener as (...args: unknown[]) => void)
           },
-        } as unknown as ReturnType<NodeChildProcess["spawn"]>
+        } as ReturnType<NodeChildProcess["spawn"]>
       },
     }
     const spawn = nodeSpawner(() => Promise.resolve(node))
@@ -804,7 +804,7 @@ describe("nodeSpawner", () => {
           on(event: string, listener: (...args: never[]) => void) {
             ;(listeners[event] ??= []).push(listener as (...args: unknown[]) => void)
           },
-        } as unknown as ReturnType<NodeChildProcess["spawn"]>
+        } as ReturnType<NodeChildProcess["spawn"]>
       },
     }
     const spawn = nodeSpawner(() => Promise.resolve(node))
