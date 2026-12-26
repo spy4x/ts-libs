@@ -1667,6 +1667,7 @@ describe("collection cache updates", () => {
     const cached = new Set(["a/n", "b/n"])
     const h = setupWithCache({
       noteRemove: (id, payload) => {
+        expect(payload).toBeDefined()
         cached.delete(`${payload.group}/${id}`)
         return Promise.resolve()
       },
