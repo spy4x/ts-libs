@@ -173,6 +173,7 @@ for (const [portName, make] of Object.entries(ports)) {
       await expect(port.query("x", {}, { signal: controller.signal })).rejects.toThrow(
         "page closed",
       )
+      expect(server.seen).toHaveLength(0)
     })
   })
 }
@@ -699,6 +700,93 @@ describe("the socket port", () => {
 
     await expect(call).rejects.toThrow("page closed")
   })
+
+  it("does not send a command whose signal is already aborted", async () => {
+    const received: unknown[] = []
+    const transport: SocketCallTransport = {
+      status: TransportStatus.Open,
+      command: (name, payload, options) => {
+        received.push({ name, payload, options })
+        return Promise.resolve(1)
+      },
+      query: () => Promise.resolve(1),
+    }
+    const port = createSocketCallPort(transport)
+    const errReason = new Error("cancelled")
+    const errCtrl = new AbortController()
+    errCtrl.abort(errReason)
+    const customReason = { why: "nav" }
+    const customCtrl = new AbortController()
+    customCtrl.abort(customReason)
+
+    const err1 = await port.command("a", { x: 1 }, { signal: errCtrl.signal }).catch((e) => e)
+    const err2 = await port.command("b", { x: 2 }, { signal: customCtrl.signal }).catch((e) => e)
+
+    expect(err1).toBe(errReason)
+    expect(err2).toBe(customReason)
+    expect(received).toEqual([])
+  })
+
+  it("does not send a query whose signal is already aborted", async () => {
+    const received: unknown[] = []
+    const transport: SocketCallTransport = {
+      status: TransportStatus.Open,
+      command: () => Promise.resolve(1),
+      query: (name, payload, options) => {
+        received.push({ name, payload, options })
+        return Promise.resolve(1)
+      },
+    }
+    const port = createSocketCallPort(transport)
+    const errReason = new Error("cancelled")
+    const errCtrl = new AbortController()
+    errCtrl.abort(errReason)
+    const customReason = "stop"
+    const customCtrl = new AbortController()
+    customCtrl.abort(customReason)
+
+    const err1 = await port.query("a", { x: 1 }, { signal: errCtrl.signal }).catch((e) => e)
+    const err2 = await port.query("b", { x: 2 }, { signal: customCtrl.signal }).catch((e) => e)
+
+    expect(err1).toBe(errReason)
+    expect(err2).toBe(customReason)
+    expect(received).toEqual([])
+  })
+
+  it("drops a late rejection cleanly when aborted after sending", async () => {
+    const cmdDeferred = Promise.withResolvers<unknown>()
+    const qryDeferred = Promise.withResolvers<unknown>()
+    const transport: SocketCallTransport = {
+      status: TransportStatus.Open,
+      command: () => cmdDeferred.promise,
+      query: () => qryDeferred.promise,
+    }
+    const controller = new AbortController()
+    const reason = new Error("page closed")
+    const port = createSocketCallPort(transport)
+    const unhandled: unknown[] = []
+    const onUnhandled = (event: PromiseRejectionEvent) => {
+      event.preventDefault()
+      unhandled.push(event.reason)
+    }
+    globalThis.addEventListener("unhandledrejection", onUnhandled)
+    try {
+      const cmdCall = port.command("a", {}, { signal: controller.signal })
+      const qryCall = port.query("b", {}, { signal: controller.signal })
+      controller.abort(reason)
+
+      expect(await cmdCall.catch((e) => e)).toBe(reason)
+      expect(await qryCall.catch((e) => e)).toBe(reason)
+
+      cmdDeferred.reject(new ConnectionLostError("closed"))
+      qryDeferred.reject(new RequestTimeoutError("r-1", 1000))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(unhandled).toEqual([])
+    } finally {
+      globalThis.removeEventListener("unhandledrejection", onUnhandled)
+    }
+  })
 })
 
 describe("isRetryable", () => {
@@ -1065,6 +1153,33 @@ describe("sendQuery", () => {
 
     await expect(call).rejects.toBeInstanceOf(ConnectionLostError)
     expect(sent).toEqual([{ name: "insights.review", payload: { month: 1 }, timeoutMs: 150_000 }])
+  })
+
+  it("absorbs a rejecting sleep if aborted before raceAbort", async () => {
+    const { port } = scriptedPort([new ConnectionLostError("closed"), { groups: [] }])
+    const controller = new AbortController()
+    const reason = new Error("page closed")
+    const unhandled: unknown[] = []
+    const onUnhandled = (event: PromiseRejectionEvent) => {
+      event.preventDefault()
+      unhandled.push(event.reason)
+    }
+    globalThis.addEventListener("unhandledrejection", onUnhandled)
+    try {
+      const err = await sendQuery(port, "group.list", {}, {
+        signal: controller.signal,
+        sleep: () => {
+          controller.abort(reason)
+          return Promise.reject(new Error("sleep failed"))
+        },
+      }).catch((e) => e)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(err).toBe(reason)
+      expect(unhandled).toEqual([])
+    } finally {
+      globalThis.removeEventListener("unhandledrejection", onUnhandled)
+    }
   })
 })
 
