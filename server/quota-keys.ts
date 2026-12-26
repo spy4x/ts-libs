@@ -64,12 +64,27 @@ export function resolveQuotaPrincipal(
 }
 
 /**
+ * Build the `window` half of a {@link QuotaKey}: `"all"` for a lifetime policy
+ * or `w<index>` for a fixed window, prefixed with `<name>:` when
+ * {@link QuotaPolicy.name} is a non-blank string.
+ */
+function windowKey(policy: QuotaPolicy, nowMs: number): string {
+  const windowSeconds = policy.windowSeconds ?? 0
+  const bucket = windowSeconds > 0 ? `w${Math.floor(nowMs / (windowSeconds * 1000))}` : "all"
+  const name = typeof policy.name === "string" ? policy.name.trim() : ""
+  return name ? `${name}:${bucket}` : bucket
+}
+
+/**
  * Derive the counter identity for a principal inside the window containing
  * `nowMs`.
  *
  * The window is `"all"` for a lifetime policy (a fixed bucket index would reset
  * the budget on a calendar boundary, which is not what "50 free requests ever"
  * means), or `w<index>` where `index = floor(nowMs / (windowSeconds * 1000))`.
+ * When `policy.name` is set, the window is prefixed with `<name>:` so two
+ * quotas sharing one store table or namespace count separately while unnamed
+ * counters keep their legacy keys.
  *
  * A fixed window is deliberately the crudest scheme: it is the only one a
  * KV/SQL store can implement with **one atomic increment on one key**, and it
@@ -80,9 +95,7 @@ export function resolveQuotaPrincipal(
  */
 export function quotaKey(principal: QuotaPrincipal, policy: QuotaPolicy, nowMs: number): QuotaKey {
   const kind = principal.kind === QuotaPrincipalKind.User ? "user" : "session"
-  const windowSeconds = policy.windowSeconds ?? 0
-  const window = windowSeconds > 0 ? `w${Math.floor(nowMs / (windowSeconds * 1000))}` : "all"
-  return { principal: `${kind}:${principal.id}`, window }
+  return { principal: `${kind}:${principal.id}`, window: windowKey(policy, nowMs) }
 }
 
 /**
@@ -98,11 +111,10 @@ export const SESSION_POOL_PRINCIPAL = "session-pool"
  *
  * Exported so a store's own tests, a dashboard or a migration can address the
  * same counter the meter spends from. The window is derived exactly as
- * {@link quotaKey} derives it, so the pool resets on the same boundary as the
- * per-session counters it bounds.
+ * {@link quotaKey} derives it (including any `policy.name` prefix), so the pool
+ * resets on the same boundary and stays namespaced with the per-session
+ * counters it bounds.
  */
 export function sessionPoolKey(policy: QuotaPolicy, nowMs: number): QuotaKey {
-  const windowSeconds = policy.windowSeconds ?? 0
-  const window = windowSeconds > 0 ? `w${Math.floor(nowMs / (windowSeconds * 1000))}` : "all"
-  return { principal: SESSION_POOL_PRINCIPAL, window }
+  return { principal: SESSION_POOL_PRINCIPAL, window: windowKey(policy, nowMs) }
 }
