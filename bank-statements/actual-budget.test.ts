@@ -915,6 +915,15 @@ function aliasedTransactionsDb(sql: string, marker: string, extra: number): Uint
   return file
 }
 
+/** Current JS heap usage in bytes across Deno, Node and Bun. */
+function heapUsed(): number {
+  const runtime = globalThis as {
+    Deno?: { memoryUsage(): { heapUsed: number } }
+    process?: { memoryUsage(): { heapUsed: number } }
+  }
+  return runtime.Deno?.memoryUsage().heapUsed ?? runtime.process?.memoryUsage().heapUsed ?? 0
+}
+
 Deno.test("many rows sharing a 500k-char note become row errors without copying", async () => {
   const file = aliasedTransactionsDb(
     BUDGET + `UPDATE transactions SET notes = '${"n".repeat(500_000)}' WHERE id = 't1';`,
@@ -922,9 +931,9 @@ Deno.test("many rows sharing a 500k-char note become row errors without copying"
     199,
   )
   const zip = await zipOf([{ name: "db.sqlite", data: file }])
-  const before = Deno.memoryUsage().heapUsed
+  const before = heapUsed()
   const history = await parseActualBudget(zip)
-  const heapDelta = Deno.memoryUsage().heapUsed - before
+  const heapDelta = heapUsed() - before
   const noteErrors = history.rowErrors.filter(
     (error) => error.reason === "a name or note is over 10000 characters",
   )
