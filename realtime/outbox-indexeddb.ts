@@ -58,6 +58,12 @@ export function createIndexedDbOutboxStore<P, S>(
       const db = await open()
       return await idbRequest(db.transaction(ENTRIES).objectStore(ENTRIES).getAll()) as Entry[]
     },
+    async getEntry(seq) {
+      const db = await open()
+      return await idbRequest(db.transaction(ENTRIES).objectStore(ENTRIES).get(seq)) as
+        | Entry
+        | undefined
+    },
     async putEntry(entry) {
       const db = await open()
       const transaction = db.transaction(ENTRIES, "readwrite")

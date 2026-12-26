@@ -283,19 +283,19 @@ export function parseRrule(text: string): RruleResult<Rrule> {
   if (!Array.isArray(byMonthDay)) return byMonthDay
 
   const byDay: RruleDay[] = []
+  const seenByDay = new Set<string>()
   for (const item of parts.get(`BYDAY`)?.split(`,`) ?? []) {
     const match = /^([+-]?\d{1,2})?(MO|TU|WE|TH|FR|SA|SU)$/i.exec(item)
     if (!match) return fail(RruleErrorCode.Malformed, `"${item}" is not a BYDAY entry`, `BYDAY`)
     const weekday = WEEKDAY_BY_CODE[match[2]!.toUpperCase()]!
-    if (match[1] === undefined) {
-      byDay.push({ weekday })
-      continue
-    }
-    const ordinal = Number(match[1])
-    if (ordinal === 0 || Math.abs(ordinal) > 5) {
+    const ordinal = match[1] === undefined ? undefined : Number(match[1])
+    if (ordinal !== undefined && (ordinal === 0 || Math.abs(ordinal) > 5)) {
       return fail(RruleErrorCode.Malformed, `ordinal in "${item}" is out of range`, `BYDAY`)
     }
-    byDay.push({ weekday, ordinal })
+    const key = `${ordinal ?? ``}:${weekday}`
+    if (seenByDay.has(key)) continue
+    seenByDay.add(key)
+    byDay.push(ordinal === undefined ? { weekday } : { weekday, ordinal })
   }
   if (parts.has(`BYDAY`) && byDay.length === 0) {
     return fail(RruleErrorCode.Malformed, `BYDAY is empty`, `BYDAY`)
@@ -565,7 +565,7 @@ function periodDays(rule: Rrule, startDays: number, k: number, clip: boolean): n
     case RruleFreq.Weekly: {
       const startOfWeek = startDays - ((weekdayOf(startDays) - rule.weekStart + 7) % 7)
       const weekdays = rule.byDay.length
-        ? rule.byDay.map((entry) => entry.weekday)
+        ? [...new Set(rule.byDay.map((entry) => entry.weekday))]
         : [weekdayOf(startDays)]
       const base = startOfWeek + 7 * rule.interval * k
       return weekdays
@@ -635,7 +635,7 @@ function countedStart(
   }
   if (rule.freq === RruleFreq.Weekly && rule.byMonth.length === 0) {
     const firstCount = periodDays(rule, startDays, 0, clip).filter((day) => day >= startDays).length
-    const perPeriod = rule.byDay.length || 1
+    const perPeriod = new Set(rule.byDay.map((entry) => entry.weekday)).size || 1
     return { k, seen: firstCount + (k - 1) * perPeriod }
   }
   return { k: 0, seen: 0 }

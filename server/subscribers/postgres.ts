@@ -33,7 +33,24 @@ CREATE TABLE subscriber_send_locks (
 `
 
 /**
- * The four tables, as SQL text the app runs as a migration.
+ * The `subscriber_send_recipients` table alone, as SQL text: one row per recorded recipient mark
+ * for a newsletter issue, keyed by `(list_id, issue, mark)`.
+ *
+ * {@link SUBSCRIBERS_POSTGRES_SCHEMA} includes it. An app that already ran that schema before this
+ * table existed runs only this one, as a new migration.
+ */
+export const SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA = `
+CREATE TABLE subscriber_send_recipients (
+  list_id text NOT NULL,
+  issue text NOT NULL,
+  mark text NOT NULL,
+  PRIMARY KEY (list_id, issue, mark),
+  FOREIGN KEY (list_id, issue) REFERENCES subscriber_sends (list_id, issue) ON DELETE CASCADE
+);
+`
+
+/**
+ * The five tables, as SQL text the app runs as a migration.
  *
  * Every row carries a `list_id`, so one database can hold several lists; the stores below read and
  * write only the list they were created for.
@@ -45,7 +62,10 @@ CREATE TABLE subscriber_send_locks (
  *   never an address, with when it was recorded. It is what turns a replayed confirm link away.
  * - `subscriber_sends`: one row per newsletter issue, the {@link SendLog} entry. `audience` and
  *   `recipients` hold `SubscriptionCrypto.sentMark` values, never addresses. They are NULL on an
- *   entry written before recipients or audiences were recorded, as the port describes.
+ *   entry written before recipients or audiences were recorded, as the port describes. New runs
+ *   record recipients in `subscriber_send_recipients` instead of rewriting `recipients`.
+ * - `subscriber_send_recipients`: one row per recorded recipient mark for an issue
+ *   ({@link SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA}).
  * - `subscriber_send_locks`: one row per held send lock, the {@link SendLog.lock} of
  *   {@link createPostgresSendLog} ({@link SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA}).
  */
@@ -82,7 +102,7 @@ CREATE TABLE subscriber_sends (
   completed_at timestamptz,
   PRIMARY KEY (list_id, issue)
 );
-${SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA}`
+${SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA}${SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA}`
 
 /** What the Postgres subscriber store and send log are created for. */
 export interface PostgresSubscribersOptions {
@@ -101,10 +121,10 @@ function checkListId(options: PostgresSubscribersOptions): string {
 /** What the Postgres send log is created for. */
 export interface PostgresSendLogOptions extends PostgresSubscribersOptions {
   /**
-   * How long a send lock lives without a release, in milliseconds: a positive whole number,
-   * 600000 (10 minutes) by default. A holder that crashed frees the issue after it. Set it longer
-   * than the longest send run, such as above the span of `sendIssue`'s `deadline`: a run still
-   * sending when it runs out can have its lock taken by another run.
+   * How long a send lock lives without a release or renewal, in milliseconds: a positive whole
+   * number, 600000 (10 minutes) by default. A holder that crashed frees the issue after it.
+   * `sendIssue` renews the lock before each mail and before finishing, so a run only loses it
+   * if it stalls for longer than this time between two mails.
    */
   lockTtlMs?: number
 }
@@ -251,16 +271,22 @@ interface SendRow {
 }
 
 /**
- * A {@link SendLog} over the `subscriber_sends` and `subscriber_send_locks` tables
- * ({@link SUBSCRIBERS_POSTGRES_SCHEMA}) for the list `listId`. Every method is one statement or one
- * short transaction, so it works behind a transaction-mode pooler such as PgBouncer.
+ * A {@link SendLog} over the `subscriber_sends`, `subscriber_send_recipients` and
+ * `subscriber_send_locks` tables ({@link SUBSCRIBERS_POSTGRES_SCHEMA}) for the list `listId`.
+ * Every method is one statement or one short transaction, so it works behind a transaction-mode
+ * pooler such as PgBouncer.
+ *
+ * `record` inserts one row into `subscriber_send_recipients` instead of rewriting
+ * `subscriber_sends.recipients`. Reads and `finish` combine both so sends started before the
+ * upgrade keep honouring marks already stored in `subscriber_sends.recipients`.
  *
  * `lock` claims the issue's row in `subscriber_send_locks` with a fresh owner id and an expiry of
  * `lockTtlMs` from now, by the database's clock, so workers with skewed clocks agree. It succeeds
- * when no row exists or the existing one has expired. `release` deletes the row only while it still
- * carries this lock's owner id. A crashed holder frees the issue once the time to live runs out. A
- * holder that outlived it can find that another run took the lock, so its `release` rejects with an
- * error that says the lock was lost and another run may have sent at the same time.
+ * when no row exists or the existing one has expired. `renew` extends `expires_at` only while the
+ * row still carries this lock's owner id, and `release` deletes it under the same condition. A
+ * crashed holder frees the issue once the time to live runs out. A holder that outlived it can find
+ * that another run took the lock, so its `renew` or `release` rejects with an error that says the
+ * lock was lost and another run may have sent at the same time.
  */
 export function createPostgresSendLog(
   sql: Sql,
@@ -281,10 +307,23 @@ export function createPostgresSendLog(
   })
   const select = (db: Sql, issue: string) =>
     db<SendRow[]>`
-      SELECT issue, subject, started_at AS "startedAt", audience, recipients, sent, failed,
-             completed_at AS "completedAt"
-      FROM subscriber_sends
-      WHERE list_id = ${listId} AND issue = ${issue}
+      SELECT s.issue, s.subject, s.started_at AS "startedAt", s.audience,
+             CASE
+               WHEN s.recipients IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM subscriber_send_recipients r
+                 WHERE r.list_id = s.list_id AND r.issue = s.issue
+               ) THEN NULL
+               ELSE ARRAY(
+                 SELECT mark FROM subscriber_send_recipients r
+                 WHERE r.list_id = s.list_id AND r.issue = s.issue
+                 UNION
+                 SELECT unnest(COALESCE(s.recipients, '{}'::text[]))
+                 ORDER BY 1
+               )
+             END AS recipients,
+             s.sent, s.failed, s.completed_at AS "completedAt"
+      FROM subscriber_sends s
+      WHERE s.list_id = ${listId} AND s.issue = ${issue}
     `
 
   return {
@@ -304,6 +343,31 @@ export function createPostgresSendLog(
       if (rows.length === 0) return undefined
       let held = true
       return {
+        async renew() {
+          if (!held) throw new Error(`send lock for ${issue} is no longer held`)
+          let updated: { count: number }
+          try {
+            updated = await sql`
+              UPDATE subscriber_send_locks
+              SET expires_at = clock_timestamp()
+                + make_interval(secs => ${ttlMs}::double precision / 1000)
+              WHERE list_id = ${listId} AND issue = ${issue} AND owner = ${owner}
+            `
+          } catch (error) {
+            throw new Error(
+              `send lock for ${issue} could not be renewed; ` +
+                `it frees itself after its time to live`,
+              { cause: error },
+            )
+          }
+          if (updated.count === 0) {
+            held = false
+            throw new Error(
+              `send lock for ${issue} was lost while it was held, so another run may have sent ` +
+                `this issue at the same time: its time to live ran out and another run took it`,
+            )
+          }
+        },
         async release() {
           if (!held) return
           held = false
@@ -356,24 +420,36 @@ export function createPostgresSendLog(
     },
 
     async record(issue, mark) {
-      const updated = await sql`
-        UPDATE subscriber_sends
-        SET recipients = CASE
-          WHEN ${mark}::text = ANY (COALESCE(recipients, '{}')) THEN COALESCE(recipients, '{}')
-          ELSE array_append(COALESCE(recipients, '{}'), ${mark}::text)
-        END
-        WHERE list_id = ${listId} AND issue = ${issue}
+      const rows = await sql<{ found: number }[]>`
+        WITH send AS (
+          SELECT 1 FROM subscriber_sends
+          WHERE list_id = ${listId} AND issue = ${issue}
+        ),
+        inserted AS (
+          INSERT INTO subscriber_send_recipients (list_id, issue, mark)
+          SELECT ${listId}, ${issue}, ${mark}::text
+          FROM send
+          ON CONFLICT (list_id, issue, mark) DO NOTHING
+        )
+        SELECT count(*)::int AS found FROM send
       `
-      if (updated.count === 0) throw neverStarted(issue)
+      if (rows[0].found === 0) throw neverStarted(issue)
     },
 
     async finish({ issue, failed, at }) {
       const updated = await sql`
-        UPDATE subscriber_sends
-        SET sent = COALESCE(cardinality(recipients), 0),
+        UPDATE subscriber_sends s
+        SET sent = (
+              SELECT count(*)::int FROM (
+                SELECT mark FROM subscriber_send_recipients r
+                WHERE r.list_id = s.list_id AND r.issue = s.issue
+                UNION
+                SELECT unnest(COALESCE(s.recipients, '{}'::text[]))
+              ) AS all_recipients
+            ),
             failed = ${failed},
             completed_at = CASE WHEN ${failed} = 0 THEN ${at}::timestamptz ELSE completed_at END
-        WHERE list_id = ${listId} AND issue = ${issue}
+        WHERE s.list_id = ${listId} AND s.issue = ${issue}
       `
       if (updated.count === 0) throw neverStarted(issue)
     },

@@ -278,6 +278,8 @@ export interface OutboxStore<P, S> {
   putEntry(entry: OutboxEntry<P, S>): Promise<OutboxEntry<P, S>>
   /** Removes the entry with that `seq`; a missing one is ignored. */
   removeEntry(seq: number): Promise<void>
+  /** Reads the entry with that `seq`, or `undefined` when it is not there. */
+  getEntry?(seq: number): Promise<OutboxEntry<P, S> | undefined>
 }
 
 /** Runs `work` while no other caller holds the queue. */
@@ -424,10 +426,11 @@ export interface OutboxPorts<P, S extends { version: number }> {
   ): void
   /**
    * Told when updating the local `cache` (`put` or `remove`) throws or rejects after a send
-   * already succeeded on the server (or after a delete answered `not-found`). The entry is still
-   * removed from the queue, `submit` still resolves `sent`, and later entries still go out.
-   * Defaults to `console.error`. When `onCacheError` itself throws or rejects, that is logged with
-   * `console.error` and the flush still goes on.
+   * already succeeded on the server (or after a delete answered `not-found`). It runs under the
+   * lock, so it must not wait on the outbox. The entry is still removed from the queue, `submit`
+   * still resolves `sent`, and later entries still go out. Defaults to `console.error`. When
+   * `onCacheError` itself throws or rejects, that is logged with `console.error` and the flush
+   * still goes on.
    */
   onCacheError?(error: unknown, entry: OutboxEntry<P, S>): void
   /**
@@ -502,6 +505,10 @@ export function createMemoryOutboxStore<P, S>(): OutboxStore<P, S> {
   let nextSeq = 1
   return {
     readOutbox: () => Promise.resolve(structuredClone(outbox)),
+    getEntry(seq) {
+      const entry = outbox.find((existing) => existing.seq === seq)
+      return Promise.resolve(entry ? structuredClone(entry) : undefined)
+    },
     putEntry(entry) {
       const saved = structuredClone({ ...entry, seq: entry.seq ?? nextSeq++ })
       const at = outbox.findIndex((existing) => existing.seq === saved.seq)
@@ -574,7 +581,7 @@ export function createOutbox<P, S extends { version: number }>(
   const reportError = ports.onError ??
     ((error: unknown) => console.error(`realtime: an outbox onAbandoned listener threw`, error))
   const reportCacheError = ports.onCacheError ??
-    ((error: unknown) => console.error(`realtime: an outbox cache update failed`, error))
+    ((error: unknown) => console.error("realtime: an outbox cache update failed", error))
   type Entry = OutboxEntry<P, S>
   let current: readonly Entry[] = []
   const listeners = new Set<(entries: readonly Entry[]) => void>()
@@ -604,7 +611,7 @@ export function createOutbox<P, S extends { version: number }>(
     try {
       await work()
     } catch (error) {
-      callListener(`the outbox onCacheError`, reportCacheError, error, entry)
+      callListener("the outbox onCacheError", reportCacheError, error, entry)
     }
   }
 
@@ -631,6 +638,7 @@ export function createOutbox<P, S extends { version: number }>(
   }
 
   async function find(seq: number): Promise<Entry | undefined> {
+    if (store.getEntry) return await store.getEntry(seq)
     return (await store.readOutbox()).find((entry) => entry.seq === seq)
   }
 
@@ -646,10 +654,14 @@ export function createOutbox<P, S extends { version: number }>(
     return (await find(sent.seq!))?.key === sent.key
   }
 
+  function notify(next: readonly Entry[]): void {
+    current = next
+    for (const listener of listeners) callListener(`an outbox subscribe`, listener, next)
+  }
+
   async function reload(): Promise<Entry[]> {
     const all = await store.readOutbox()
-    current = all
-    for (const listener of listeners) callListener(`an outbox subscribe`, listener, all)
+    notify(all)
     return all
   }
 
@@ -664,19 +676,33 @@ export function createOutbox<P, S extends { version: number }>(
   async function save(entry: Entry): Promise<Entry> {
     const saved = await store.putEntry(entry)
     postChanged(ports.channel)
-    await reload()
+    const at = current.findIndex((existing) => existing.seq === saved.seq)
+    let next: Entry[]
+    if (at !== -1) {
+      next = [...current]
+      next[at] = saved
+    } else if (current.length === 0 || saved.seq! > current[current.length - 1].seq!) {
+      next = [...current, saved]
+    } else {
+      const insertAt = current.findIndex((existing) => existing.seq! > saved.seq!)
+      next = [...current]
+      next.splice(insertAt === -1 ? next.length : insertAt, 0, saved)
+    }
+    notify(next)
     return saved
   }
 
   async function drop(seq: number): Promise<void> {
     await store.removeEntry(seq)
     postChanged(ports.channel)
-    await reload()
+    notify(current.filter((entry) => entry.seq !== seq))
   }
 
   /** Records a change in the queue, merging it with the entity's waiting entry. */
-  async function enqueue(change: Change<P>): Promise<Entry | null> {
-    const existing = (await store.readOutbox()).find((entry) => entry.entityId === change.entityId)
+  async function enqueue(
+    change: Change<P>,
+    existing?: Entry,
+  ): Promise<Entry | null> {
     if (!existing) {
       return await save({
         key: newKey(),
@@ -866,6 +892,7 @@ export function createOutbox<P, S extends { version: number }>(
       await updateCache(entry, () => cache?.remove(entry.entityId))
       await drop(entry.seq!)
       if (wants) settle(entry.seq!, { kind: "sent" })
+      sentVersions.delete(entry.entityId)
       return true
     }
     if (failure.kind === "not-found" && entry.kind === "update" && entry.ownCreate) {
@@ -948,13 +975,16 @@ export function createOutbox<P, S extends { version: number }>(
     try {
       entry = await stepped(async () => {
         const seenBeforeLock = await seenBeforeLockPromise
-        const earlier = (await store.readOutbox()).some((e) => e.entityId === change.entityId)
+        const all = await store.readOutbox()
+        current = all
+        const existing = all.find((e) => e.entityId === change.entityId)
+        const earlier = existing !== undefined
         let toQueue = change
         if (!earlier && waitedForOwnSend && change.kind !== "create") {
           const advanced = sentVersions.get(change.entityId)?.get(change.version)
           if (advanced !== undefined) toQueue = { ...change, version: advanced }
         }
-        const queued = await enqueue(toQueue)
+        const queued = await enqueue(toQueue, existing)
         // Marked inside the same step, so no send can settle the entry before it is watched.
         if (queued) {
           interactive.set(queued.seq!, !earlier && !seenBeforeLock)
@@ -1046,7 +1076,9 @@ export function createOutbox<P, S extends { version: number }>(
 
   async function withdraw(entityId: string): Promise<boolean> {
     return await stepped(async () => {
-      const entry = (await store.readOutbox()).find((e) => e.entityId === entityId)
+      const all = await store.readOutbox()
+      current = all
+      const entry = all.find((e) => e.entityId === entityId)
       if (!entry || entry.attempted || entry.status !== "pending") return false
       if (!entry.before) {
         if (entry.truncated) return false

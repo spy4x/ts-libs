@@ -382,6 +382,21 @@ export interface CollectionsOptions {
       reason: AbandonReason
     },
   ): void
+  /**
+   * Told when updating a collection's local `cache` (`put` or `remove`) throws or rejects after a
+   * send already succeeded on the server (or after a delete answered `not-found`), with the
+   * collection name and the entry. It runs under the lock, so it must not wait on the outbox or
+   * collections layer. The entry is still removed from the queue, `submit` still resolves `sent`,
+   * and later entries still go out. Defaults to `console.error`. When `onCacheError` itself
+   * throws or rejects, that is logged with `console.error` and the flush still goes on.
+   */
+  onCacheError?(
+    error: unknown,
+    failed: {
+      collection: string
+      entry: OutboxEntry<unknown, { version: number }>
+    },
+  ): void
 }
 
 /** Several collections behind one ordered flush. */
@@ -464,6 +479,7 @@ export function createCollections(options: CollectionsOptions): Collections {
   }
 
   function build(definition: AnyDefinition): Runtime {
+    const onCacheError = options.onCacheError
     const store = definition.store ?? createIndexedDbOutboxStore<unknown, { version: number }>({
       name: definition.database,
       indexedDB: options.indexedDB,
@@ -501,30 +517,57 @@ export function createCollections(options: CollectionsOptions): Collections {
       onError: options.onError &&
         ((error, abandoned) =>
           options.onError!(error, { collection: definition.name, ...abandoned })),
+      onCacheError: onCacheError &&
+        ((error, entry) => onCacheError(error, { collection: definition.name, entry })),
       flushQueues: flush,
     })
     outbox.subscribe(() => {
       for (const listener of [...listeners]) callListener(`a collections subscribe`, listener)
     })
+    const DELETED = Symbol("deleted")
     const applyQueued = (
       base: readonly unknown[],
       entries: readonly AnyEntry[],
       scope?: string,
     ): unknown[] => {
-      let items = [...base]
+      const items: (unknown | typeof DELETED)[] = [...base]
+      const prepended: (unknown | typeof DELETED)[] = []
+      const indexById = new Map<string, number>()
+      for (let i = 0; i < base.length; i++) {
+        const id = definition.itemId(base[i])
+        if (!indexById.has(id)) indexById.set(id, i)
+      }
       for (const entry of entries) {
         if (scope !== undefined && definition.inScope && !definition.inScope(entry, scope)) continue
+        const pos = indexById.get(entry.entityId)
         if (entry.kind === "delete") {
-          items = items.filter((item) => definition.itemId(item) !== entry.entityId)
+          if (pos !== undefined) {
+            if (pos >= 0) items[pos] = DELETED
+            else prepended[-pos - 1] = DELETED
+            indexById.delete(entry.entityId)
+          }
           continue
         }
-        const at = items.findIndex((item) => definition.itemId(item) === entry.entityId)
-        if (at !== -1) items[at] = definition.applyEdit(items[at], entry)
-        else if (entry.kind === "create" || entry.ownCreate) {
-          items.unshift(definition.queuedItem(entry))
+        if (pos !== undefined) {
+          if (pos >= 0) items[pos] = definition.applyEdit(items[pos], entry)
+          else {
+            const idx = -pos - 1
+            prepended[idx] = definition.applyEdit(prepended[idx], entry)
+          }
+        } else if (entry.kind === "create" || entry.ownCreate) {
+          const idx = prepended.length
+          prepended.push(definition.queuedItem(entry))
+          indexById.set(entry.entityId, -(idx + 1))
         }
       }
-      return items
+      const result: unknown[] = []
+      for (let i = prepended.length - 1; i >= 0; i--) {
+        if (prepended[i] !== DELETED) result.push(prepended[i])
+      }
+      for (let i = 0; i < items.length; i++) {
+        if (items[i] !== DELETED) result.push(items[i])
+      }
+      return result
     }
     return {
       name: definition.name,

@@ -4,6 +4,7 @@ import {
   collectHistory,
   pairTransferLegs,
   readAmount,
+  readAppCsv,
   readMoney,
   type TransferLeg,
 } from "./app-csv.ts"
@@ -32,6 +33,9 @@ describe("readAmount", () => {
     expect(readAmount("1.5E7", "EUR").ok).toBe(false)
     expect(readAmount("1.5e-7", "EUR").ok).toBe(false)
     expect(readAmount("1.5E\u22127", "EUR").ok).toBe(false)
+    expect(readAmount("1.e7", "EUR").ok).toBe(false)
+    expect(readAmount("1,e7", "EUR").ok).toBe(false)
+    expect(readAmount("1.E+7", "EUR").ok).toBe(false)
   })
 })
 
@@ -46,7 +50,24 @@ describe("readMoney", () => {
 
   it("refuses scientific notation", () => {
     for (
-      const value of ["1.5E7", "1.5e7", "1E7", "1.5E+7", "1.5e-7", "1.5E\u22127", "-1.5e2", "1,5E7"]
+      const value of [
+        "1.5E7",
+        "1.5e7",
+        "1E7",
+        "1.5E+7",
+        "1.5e-7",
+        "1.5E\u22127",
+        "-1.5e2",
+        "1,5E7",
+        "1.e7",
+        "1,e7",
+        "1.E+7",
+        "1.e-7",
+        "1.E\u22127",
+        "-1.e7",
+        "1,E+7",
+        "1,e-7",
+      ]
     ) {
       expect(readMoney(value, "EUR").ok).toBe(false)
     }
@@ -54,6 +75,7 @@ describe("readMoney", () => {
 
   it("still reads amounts beside currency codes containing E", () => {
     expect(readMoney("5.00 EUR", "EUR")).toEqual({ ok: true, value: 500 })
+    expect(readMoney("5.EUR", "EUR")).toEqual({ ok: true, value: 500 })
     expect(readMoney("EUR 5.00", "EUR")).toEqual({ ok: true, value: 500 })
     expect(readMoney("5EUR", "EUR")).toEqual({ ok: true, value: 500 })
   })
@@ -61,6 +83,31 @@ describe("readMoney", () => {
   it("keeps empty string as zero and refuses a bare Unicode minus", () => {
     expect(readMoney("", "EUR")).toEqual({ ok: true, value: 0 })
     expect(readMoney("\u2212", "EUR").ok).toBe(false)
+  })
+})
+
+describe("readAppCsv", () => {
+  const format = { app: "test", required: ["date", "amount"] }
+
+  it("reports a stray quote in a semicolon-delimited row and still reads the next row", () => {
+    const source = `Date;Description;Amount\n2026-01-01;Monitor 27" LG;-100.00\n` +
+      `2026-01-02;Coffee;-5.00\n`
+    const csv = readAppCsv(source, format, {})
+    expect(csv.rowErrors).toEqual([{ line: 2, reason: "csv: malformed" }])
+    expect(csv.rows).toHaveLength(1)
+    expect(csv.rows[0].line).toBe(3)
+    expect(csv.rows[0].cell("description")).toBe("Coffee")
+    expect(csv.rows[0].cell("amount")).toBe("-5.00")
+  })
+
+  it("detects semicolon after leading blank lines and preserves line numbers", () => {
+    const source = "\n\nDate;Amount\n2026-01-01;-5.00\n"
+    const csv = readAppCsv(source, format, {})
+    expect(csv.rowErrors).toEqual([])
+    expect(csv.rows).toHaveLength(1)
+    expect(csv.rows[0].line).toBe(4)
+    expect(csv.rows[0].cell("date")).toBe("2026-01-01")
+    expect(csv.rows[0].cell("amount")).toBe("-5.00")
   })
 })
 
@@ -156,6 +203,196 @@ describe("pairTransferLegs", () => {
     expect(collector.history.entries.map(({ account, amount }) => ({ account, amount }))).toEqual([
       { account: "A", amount: -10000 },
       { account: "A", amount: 10000 },
+    ])
+  })
+
+  it("prefers same-currency exact-amount pairs across currencies in all 24 permutations", () => {
+    const base: [string, number, string][] = [
+      ["C", -5000, "USD"],
+      ["A", -10000, "EUR"],
+      ["B", 10000, "EUR"],
+      ["D", 5000, "USD"],
+    ]
+    const all = permutations(base)
+    expect(all.length).toBe(24)
+    for (const order of all) {
+      const collector = collectHistory([])
+      const legs = order.map(([account, amount, currency], idx) =>
+        makeLeg(idx + 2, account, amount, currency)
+      )
+      pairTransferLegs(legs, collector)
+      expect(collector.history.entries).toEqual([])
+      expect(
+        collector.history.transfers
+          .map(({ from, to, amount, currency, foreignAmount, foreignCurrency }) => ({
+            from,
+            to,
+            amount,
+            currency,
+            foreignAmount,
+            foreignCurrency,
+          }))
+          .sort((l, r) => l.amount - r.amount),
+      ).toEqual([
+        {
+          from: "C",
+          to: "D",
+          amount: 5000,
+          currency: "USD",
+          foreignAmount: undefined,
+          foreignCurrency: undefined,
+        },
+        {
+          from: "A",
+          to: "B",
+          amount: 10000,
+          currency: "EUR",
+          foreignAmount: undefined,
+          foreignCurrency: undefined,
+        },
+      ])
+    }
+  })
+
+  it("pairs same-currency exact match before leaving an unmatched other-currency leg", () => {
+    const cases: [string, number, string][][] = [
+      [["C", -5000, "USD"], ["A", -10000, "EUR"], ["B", 10000, "EUR"]],
+      [["A", -10000, "EUR"], ["C", -5000, "USD"], ["B", 10000, "EUR"]],
+    ]
+    for (const order of cases) {
+      const collector = collectHistory([])
+      const legs = order.map(([account, amount, currency], idx) =>
+        makeLeg(idx + 2, account, amount, currency)
+      )
+      pairTransferLegs(legs, collector)
+      expect(
+        collector.history.transfers.map((
+          { from, to, amount, currency, foreignAmount, foreignCurrency },
+        ) => ({ from, to, amount, currency, foreignAmount, foreignCurrency })),
+      ).toEqual([{
+        from: "A",
+        to: "B",
+        amount: 10000,
+        currency: "EUR",
+        foreignAmount: undefined,
+        foreignCurrency: undefined,
+      }])
+      expect(
+        collector.history.entries.map(({ account, amount, currency }) => ({
+          account,
+          amount,
+          currency,
+        })),
+      ).toEqual([{ account: "C", amount: -5000, currency: "USD" }])
+    }
+  })
+
+  it("pairs same-currency exact match and falls back to cross-currency for remaining legs", () => {
+    const collector = collectHistory([])
+    pairTransferLegs([
+      makeLeg(2, "C", -5000, "USD"),
+      makeLeg(3, "B", 10000, "EUR"),
+      makeLeg(4, "E", 4500, "GBP"),
+      makeLeg(5, "A", -10000, "EUR"),
+    ], collector)
+    expect(collector.history.entries).toEqual([])
+    expect(
+      collector.history.transfers
+        .map(({ from, to, amount, currency, foreignAmount, foreignCurrency }) => ({
+          from,
+          to,
+          amount,
+          currency,
+          foreignAmount,
+          foreignCurrency,
+        }))
+        .sort((l, r) => l.amount - r.amount),
+    ).toEqual([
+      {
+        from: "C",
+        to: "E",
+        amount: 5000,
+        currency: "USD",
+        foreignAmount: 4500,
+        foreignCurrency: "GBP",
+      },
+      {
+        from: "A",
+        to: "B",
+        amount: 10000,
+        currency: "EUR",
+        foreignAmount: undefined,
+        foreignCurrency: undefined,
+      },
+    ])
+  })
+
+  it("pairs a cross-currency transfer when the receiving leg arrives first", () => {
+    const collector = collectHistory([])
+    pairTransferLegs([makeLeg(2, "B", 10850, "USD"), makeLeg(3, "A", -10000, "EUR")], collector)
+    expect(collector.history.entries).toEqual([])
+    expect(collector.history.transfers).toEqual([{
+      line: 3,
+      date: "2024-03-02",
+      description: "",
+      tags: [],
+      from: "A",
+      to: "B",
+      amount: 10000,
+      currency: "EUR",
+      foreignAmount: 10850,
+      foreignCurrency: "USD",
+    }])
+  })
+
+  it("does not pair opposite-sign different-currency legs on the same account", () => {
+    const collector = collectHistory([])
+    pairTransferLegs([makeLeg(2, "A", -10000, "EUR"), makeLeg(3, "A", 10850, "USD")], collector)
+    expect(collector.history.transfers).toEqual([])
+    expect(
+      collector.history.entries.map(({ account, amount, currency }) => ({
+        account,
+        amount,
+        currency,
+      })),
+    ).toEqual([
+      { account: "A", amount: -10000, currency: "EUR" },
+      { account: "A", amount: 10850, currency: "USD" },
+    ])
+  })
+
+  it("pairs two cross-currency transfers on one key first in first out", () => {
+    const collector = collectHistory([])
+    pairTransferLegs([
+      makeLeg(2, "A", -10000, "EUR"),
+      makeLeg(3, "C", -20000, "EUR"),
+      makeLeg(4, "B", 10850, "USD"),
+      makeLeg(5, "D", 21700, "USD"),
+    ], collector)
+    expect(collector.history.entries).toEqual([])
+    expect(
+      collector.history.transfers.map((
+        { line, from, to, amount, currency, foreignAmount, foreignCurrency },
+      ) => ({ line, from, to, amount, currency, foreignAmount, foreignCurrency })),
+    ).toEqual([
+      {
+        line: 2,
+        from: "A",
+        to: "B",
+        amount: 10000,
+        currency: "EUR",
+        foreignAmount: 10850,
+        foreignCurrency: "USD",
+      },
+      {
+        line: 3,
+        from: "C",
+        to: "D",
+        amount: 20000,
+        currency: "EUR",
+        foreignAmount: 21700,
+        foreignCurrency: "USD",
+      },
     ])
   })
 })

@@ -1450,3 +1450,263 @@ describe("collections in two tabs with a channel per collection", () => {
     }]])
   })
 })
+
+describe("collections when cache updates fail after a send", () => {
+  function setupWithCache(options: {
+    tagPut?: (tag: Tag) => Promise<void>
+    tagRemove?: (id: string) => Promise<void>
+    notePut?: (note: Note) => Promise<void>
+    noteRemove?: (id: string) => Promise<void>
+    collectionsOptions?: Partial<CollectionsOptions>
+  }) {
+    const server = fakeServer()
+    const stores = {
+      tags: createMemoryOutboxStore<TagPayload, Tag>(),
+      notes: createMemoryOutboxStore<NotePayload, Note>(),
+    }
+    const tagsDefinition: ReturnType<typeof tagDefinition> = {
+      ...tagDefinition({ store: stores.tags }),
+      cache: {
+        put: options.tagPut ?? (() => Promise.resolve()),
+        remove: options.tagRemove ?? (() => Promise.resolve()),
+      },
+    }
+    const notesDefinition: ReturnType<typeof noteDefinition> = {
+      ...noteDefinition({ store: stores.notes }),
+      cache: {
+        put: options.notePut ?? (() => Promise.resolve()),
+        remove: options.noteRemove ?? (() => Promise.resolve()),
+      },
+    }
+    const layerOptions: CollectionsOptions = {
+      collections: [tagsDefinition, notesDefinition],
+      calls: server.port,
+      canSend: () => !server.state.offline,
+      now: () => "2026-10-10T00:00:00.000Z",
+      ...options.collectionsOptions,
+    }
+    const layer = createCollections(layerOptions)
+    return {
+      server,
+      stores,
+      layer,
+      layerOptions,
+      tags: layer.get(tagsDefinition),
+      notes: layer.get(notesDefinition),
+    }
+  }
+
+  it("reports onCacheError with collection and entry on put and remove failures", async () => {
+    const tagPutBoom = new Error("tag put failed")
+    const tagRemoveBoom = new Error("tag remove failed")
+    const notePutBoom = new Error("note put failed")
+    const noteRemoveBoom = new Error("note remove failed")
+    const reported: { error: unknown; collection: string; entityId: string; kind: string }[] = []
+    const h = setupWithCache({
+      tagPut: () => Promise.reject(tagPutBoom),
+      tagRemove: () => Promise.reject(tagRemoveBoom),
+      notePut: () => Promise.reject(notePutBoom),
+      noteRemove: () => Promise.reject(noteRemoveBoom),
+      collectionsOptions: {
+        onCacheError: (error, { collection, entry }) =>
+          reported.push({ error, collection, entityId: entry.entityId, kind: entry.kind }),
+      },
+    })
+
+    const tagCreate = await h.tags.outbox.submit({
+      kind: "create",
+      entityId: "t1",
+      payload: { name: "Tag" },
+    })
+    const noteCreate = await h.notes.outbox.submit({
+      kind: "create",
+      entityId: "n1",
+      payload: note("One"),
+    })
+    const tagDelete = await h.tags.outbox.submit({
+      kind: "delete",
+      entityId: "t1",
+      payload: { name: "Tag" },
+      version: 1,
+    })
+    const noteDelete = await h.notes.outbox.submit({
+      kind: "delete",
+      entityId: "n1",
+      payload: note("One"),
+      version: 1,
+    })
+
+    expect(tagCreate.kind).toBe("sent")
+    expect(noteCreate.kind).toBe("sent")
+    expect(tagDelete.kind).toBe("sent")
+    expect(noteDelete.kind).toBe("sent")
+    expect(h.tags.outbox.entries()).toEqual([])
+    expect(h.notes.outbox.entries()).toEqual([])
+    expect(reported).toEqual([
+      { error: tagPutBoom, collection: "tags", entityId: "t1", kind: "create" },
+      { error: notePutBoom, collection: "notes", entityId: "n1", kind: "create" },
+      { error: tagRemoveBoom, collection: "tags", entityId: "t1", kind: "delete" },
+      { error: noteRemoveBoom, collection: "notes", entityId: "n1", kind: "delete" },
+    ])
+  })
+
+  it("keeps calling the original onCacheError after options.onCacheError is mutated", async () => {
+    const boom = new Error("put failed")
+    const reported: { error: unknown; collection: string; entityId: string }[] = []
+    const h = setupWithCache({
+      tagPut: () => Promise.reject(boom),
+      collectionsOptions: {
+        onCacheError: (error, { collection, entry }) =>
+          reported.push({ error, collection, entityId: entry.entityId }),
+      },
+    })
+
+    h.layerOptions.onCacheError = undefined
+
+    const outcome = await h.tags.outbox.submit({
+      kind: "create",
+      entityId: "t1",
+      payload: { name: "Tag" },
+    })
+    expect(outcome.kind).toBe("sent")
+    expect(h.tags.outbox.entries()).toEqual([])
+    expect(reported).toEqual([{ error: boom, collection: "tags", entityId: "t1" }])
+  })
+
+  it("falls back to console.error and continues when onCacheError is omitted", async () => {
+    const boom = new Error("disk full")
+    const h = setupWithCache({
+      tagPut: (tag) => (tag.id === "t1" ? Promise.reject(boom) : Promise.resolve()),
+    })
+
+    h.server.state.offline = true
+    await h.tags.outbox.submit({ kind: "create", entityId: "t1", payload: { name: "One" } })
+    await h.tags.outbox.submit({ kind: "create", entityId: "t2", payload: { name: "Two" } })
+    h.server.state.offline = false
+
+    const logged = await loggedErrors(() => h.layer.flush())
+
+    expect(h.server.calls.map((c) => c.payload.id)).toEqual(["t1", "t2"])
+    expect(h.tags.outbox.entries()).toEqual([])
+    expect(logged).toEqual([["realtime: an outbox cache update failed", boom]])
+  })
+})
+
+describe("applyQueued scaling and edge cases", () => {
+  function entry(
+    overrides:
+      & Partial<OutboxEntry<TagPayload, Tag>>
+      & Pick<OutboxEntry<TagPayload, Tag>, "entityId" | "kind">,
+  ): OutboxEntry<TagPayload, Tag> {
+    return {
+      key: `k-${overrides.entityId}-${overrides.kind}`,
+      payload: { name: overrides.entityId },
+      baseVersion: overrides.kind === "create" ? 0 : 1,
+      attempted: false,
+      status: "pending",
+      queuedAt: "2026-10-03T00:00:00.000Z",
+      ...overrides,
+    }
+  }
+
+  function makeLayer(itemId: (tag: Tag) => string = (tag) => tag.id) {
+    const server = fakeServer()
+    const def = defineCollection<TagPayload, Tag>({
+      name: "tags",
+      database: "tags",
+      store: createMemoryOutboxStore<TagPayload, Tag>(),
+      toCall: (command) => ({
+        name: `tag.${command.kind}`,
+        payload: { id: command.entityId, ...command.payload, version: command.baseVersion },
+      }),
+      toQuery: (entityId) => ({ name: "tag.get", payload: { id: entityId } }),
+      entityFrom: (answer) => (answer as { tag?: Tag }).tag,
+      classify,
+      messages: { version: "Conflict" },
+      itemId,
+      queuedItem: (e) => ({ id: e.entityId, version: 0, name: e.payload.name }),
+      applyEdit: (item, e) => ({ ...item, name: e.payload.name }),
+      inScope: (e, scope) => e.payload.name.startsWith(scope),
+    })
+    const layer = createCollections({
+      collections: [def],
+      calls: server.port,
+      canSend: () => false,
+      lock: createPromiseLock(),
+    })
+    return layer.get(def)
+  }
+
+  it("calls itemId once per base row regardless of queued edit count", () => {
+    let calls = 0
+    const tags = makeLayer((tag) => {
+      calls++
+      return tag.id
+    })
+    const base: Tag[] = Array.from({ length: 200 }, (_, i) => ({
+      id: `t-${i}`,
+      version: 1,
+      name: `Tag ${i}`,
+    }))
+    const entries: OutboxEntry<TagPayload, Tag>[] = []
+    for (let i = 0; i < 40; i++) {
+      entries.push(entry({ entityId: `new-${i}`, kind: "create", payload: { name: `New ${i}` } }))
+    }
+    for (let i = 0; i < 40; i++) {
+      entries.push(entry({ entityId: `t-${i}`, kind: "update", payload: { name: `Upd ${i}` } }))
+    }
+    for (let i = 40; i < 60; i++) {
+      entries.push(entry({ entityId: `t-${i}`, kind: "delete" }))
+    }
+
+    const result = tags.applyQueued(base, entries)
+
+    expect(calls).toBe(200)
+    expect(result.length).toBe(220)
+    expect(result[0]).toEqual({ id: "new-39", version: 0, name: "New 39" })
+    expect(result[39]).toEqual({ id: "new-0", version: 0, name: "New 0" })
+    expect(result[40]).toEqual({ id: "t-0", version: 1, name: "Upd 0" })
+    expect(result.some((t) => t.id === "t-40")).toBe(false)
+  })
+
+  it(
+    "handles create order, update, delete, re-create, missing update, scope, and empty inputs",
+    () => {
+      const tags = makeLayer()
+      const base: Tag[] = [
+        { id: "a", version: 1, name: "s:A" },
+        { id: "b", version: 1, name: "s:B" },
+        { id: "c", version: 1, name: "x:C" },
+      ]
+
+      expect(tags.applyQueued([], [])).toEqual([])
+      expect(tags.applyQueued(base, [])).toEqual(base)
+
+      const result = tags.applyQueued(base, [
+        entry({ entityId: "n1", kind: "create", payload: { name: "s:One" } }),
+        entry({ entityId: "n2", kind: "create", payload: { name: "s:Two" } }),
+        entry({ entityId: "n1", kind: "update", payload: { name: "s:One edited" } }),
+        entry({ entityId: "n3", kind: "create", payload: { name: "s:Three" } }),
+        entry({ entityId: "n3", kind: "delete", payload: { name: "s:Three" } }),
+        entry({ entityId: "b", kind: "delete", payload: { name: "s:B" } }),
+        entry({
+          entityId: "b",
+          kind: "update",
+          ownCreate: true,
+          payload: { name: "s:B recreated" },
+        }),
+        entry({ entityId: "missing", kind: "update", payload: { name: "s:Ignored" } }),
+        entry({ entityId: "missing-delete", kind: "delete", payload: { name: "s:Missing" } }),
+        entry({ entityId: "out", kind: "create", payload: { name: "x:Out of scope" } }),
+      ], "s:")
+
+      expect(result.map((t) => [t.id, t.name])).toEqual([
+        ["b", "s:B recreated"],
+        ["n2", "s:Two"],
+        ["n1", "s:One edited"],
+        ["a", "s:A"],
+        ["c", "x:C"],
+      ])
+    },
+  )
+})

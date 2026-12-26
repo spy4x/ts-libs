@@ -3284,6 +3284,343 @@ describe("outbox when cache updates fail after a send", () => {
     expect(logged.length).toBe(1)
     expect(logged[0]?.[1]).toBe(listenerBoom)
   })
+
+  it("logs and continues when onCacheError rejects asynchronously", async () => {
+    const boom = new Error("cache failed")
+    const listenerBoom = new Error("async listener failed")
+    const h = cacheHarness({
+      put: (server) => (server.id === "n1" ? Promise.reject(boom) : Promise.resolve()),
+      onCacheError: () => Promise.reject(listenerBoom),
+    })
+    await h.store.putEntry({
+      key: "k1",
+      entityId: "n1",
+      kind: "update",
+      payload: text("First"),
+      baseVersion: 1,
+      attempted: false,
+      status: "pending",
+      queuedAt: "2026-10-03T00:00:00.000Z",
+    })
+    await h.store.putEntry({
+      key: "k2",
+      entityId: "n2",
+      kind: "update",
+      payload: text("Second"),
+      baseVersion: 1,
+      attempted: false,
+      status: "pending",
+      queuedAt: "2026-10-03T00:00:00.000Z",
+    })
+    const logged = await withConsoleErrors(async () => {
+      await h.outbox.flush()
+      await Promise.resolve()
+    })
+    expect(h.sent.map((s) => s.command.entityId)).toEqual(["n1", "n2"])
+    expect(await h.store.readOutbox()).toEqual([])
+    expect(logged.length).toBe(1)
+    expect(logged[0]?.[1]).toBe(listenerBoom)
+  })
+
+  it("clears sentVersions when a delete is refused as not-found", async () => {
+    const store: Store = createMemoryOutboxStore()
+    const baseLock = createPromiseLock()
+    let deferNext = false
+    let releaseDeferred: () => void = () => {}
+    const deferredGate = new Promise<void>((resolve) => (releaseDeferred = resolve))
+    const lock: OutboxLock = async <T>(work: () => Promise<T>): Promise<T> => {
+      if (deferNext) {
+        deferNext = false
+        await deferredGate
+      }
+      return await baseLock(work)
+    }
+
+    let firstSendStarted: () => void = () => {}
+    const sendStarted = new Promise<void>((resolve) => (firstSendStarted = resolve))
+    let releaseFirstSend: () => void = () => {}
+    const firstSendGate = new Promise<void>((resolve) => (releaseFirstSend = resolve))
+    const sent: Sent[] = []
+    let keys = 0
+
+    const outbox = createOutbox<Text, Item>({
+      store,
+      lock,
+      canSend: () => true,
+      newKey: () => `key-${++keys}`,
+      now: () => "2026-10-03T00:00:00.000Z",
+      classify,
+      async send(command, key) {
+        sent.push({ command, key })
+        if (command.kind === "update" && command.payload.title === "First") {
+          firstSendStarted()
+          await firstSendGate
+          return item(command.entityId, 2, "First")
+        }
+        if (command.kind === "delete") throw refused("NOTE_NOT_FOUND")
+        return item(command.entityId, command.baseVersion + 1, command.payload.title)
+      },
+      fetchServer: () => Promise.resolve(null),
+    })
+
+    const update1 = outbox.submit({
+      kind: "update",
+      entityId: "n",
+      payload: text("First"),
+      version: 1,
+    })
+    await sendStarted
+
+    await store.putEntry({
+      key: "k-del",
+      entityId: "n",
+      kind: "delete",
+      payload: text("Gone"),
+      baseVersion: 2,
+      attempted: false,
+      status: "pending",
+      queuedAt: "2026-10-03T00:00:00.000Z",
+    })
+
+    deferNext = true
+    const update2 = outbox.submit({
+      kind: "update",
+      entityId: "n",
+      payload: text("Second"),
+      version: 1,
+    })
+
+    releaseFirstSend()
+    expect((await update1).kind).toBe("sent")
+    await outbox.flush()
+    releaseDeferred()
+    await update2
+
+    expect(
+      sent.map((s) => [s.command.kind, s.command.payload.title, s.command.baseVersion]),
+    ).toEqual([
+      ["update", "First", 1],
+      ["delete", "Gone", 2],
+      ["update", "Second", 1],
+    ])
+  })
+})
+
+describe("outbox read scaling and cross-tab visibility", () => {
+  function countingStore<P, S>(inner: OutboxStore<P, S>) {
+    let reads = 0
+    const store: OutboxStore<P, S> = {
+      readOutbox() {
+        reads++
+        return inner.readOutbox()
+      },
+      ...(inner.getEntry ? { getEntry: (seq: number) => inner.getEntry!(seq) } : {}),
+      putEntry: (entry) => inner.putEntry(entry),
+      removeEntry: (seq) => inner.removeEntry(seq),
+    }
+    return {
+      store,
+      reads: () => reads,
+      reset: () => {
+        reads = 0
+      },
+    }
+  }
+
+  async function flushReadsFor(count: number): Promise<number> {
+    const counted = countingStore(createMemoryOutboxStore<Text, Item>())
+    let online = false
+    let keys = 0
+    const outbox = createOutbox<Text, Item>({
+      store: counted.store,
+      lock: createPromiseLock(),
+      canSend: () => online,
+      newKey: () => `key-${++keys}`,
+      now: () => "2026-10-03T00:00:00.000Z",
+      classify,
+      send: (command) =>
+        Promise.resolve(item(command.entityId, command.baseVersion + 1, command.payload.title)),
+      fetchServer: () => Promise.resolve(null),
+    })
+
+    for (let i = 0; i < count; i++) {
+      await outbox.submit({
+        kind: "create",
+        entityId: `e-${i}`,
+        payload: text(`Item ${i}`),
+      })
+    }
+    expect(outbox.entries().length).toBe(count)
+
+    counted.reset()
+    online = true
+    await outbox.flush()
+    expect(outbox.entries()).toEqual([])
+    return counted.reads()
+  }
+
+  it("reads the full outbox once when flushing 5 or 50 entries", async () => {
+    const reads5 = await flushReadsFor(5)
+    const reads50 = await flushReadsFor(50)
+
+    expect(reads5).toBe(1)
+    expect(reads50).toBe(1)
+  })
+
+  it("sees another tab's edit to a later entry while flushing without a channel", async () => {
+    const store = createMemoryOutboxStore<Text, Item>()
+    const sent: Sent[] = []
+    let online = false
+    let keys = 0
+    const tabB = createOutbox<Text, Item>({
+      store,
+      lock: createPromiseLock(),
+      canSend: () => false,
+      newKey: () => `b-${++keys}`,
+      now: () => "2026-10-03T00:00:00.000Z",
+      classify,
+      send: () => Promise.resolve(undefined),
+      fetchServer: () => Promise.resolve(null),
+    })
+    const tabA = createOutbox<Text, Item>({
+      store,
+      lock: createPromiseLock(),
+      canSend: () => online,
+      newKey: () => `a-${++keys}`,
+      now: () => "2026-10-03T00:00:00.000Z",
+      classify,
+      async send(command, key) {
+        sent.push({ command, key })
+        if (command.entityId === "a") {
+          await tabB.submit({ kind: "update", entityId: "b", payload: text("B new"), version: 1 })
+        }
+        return item(command.entityId, command.baseVersion + 1, command.payload.title)
+      },
+      fetchServer: () => Promise.resolve(null),
+    })
+
+    await tabA.submit({ kind: "create", entityId: "a", payload: text("A") })
+    await tabA.submit({ kind: "create", entityId: "b", payload: text("B old") })
+
+    online = true
+    await tabA.flush()
+
+    expect(sent.map((s) => [s.command.entityId, s.command.payload.title])).toEqual([
+      ["a", "A"],
+      ["b", "B new"],
+    ])
+    expect(tabA.entries()).toEqual([])
+  })
+
+  it("skips a later entry withdrawn by another tab while flushing without a channel", async () => {
+    const store = createMemoryOutboxStore<Text, Item>()
+    const sent: Sent[] = []
+    let online = false
+    let keys = 0
+    const tabB = createOutbox<Text, Item>({
+      store,
+      lock: createPromiseLock(),
+      canSend: () => false,
+      newKey: () => `b-${++keys}`,
+      now: () => "2026-10-03T00:00:00.000Z",
+      classify,
+      send: () => Promise.resolve(undefined),
+      fetchServer: () => Promise.resolve(null),
+    })
+    const tabA = createOutbox<Text, Item>({
+      store,
+      lock: createPromiseLock(),
+      canSend: () => online,
+      newKey: () => `a-${++keys}`,
+      now: () => "2026-10-03T00:00:00.000Z",
+      classify,
+      async send(command, key) {
+        sent.push({ command, key })
+        if (command.entityId === "a") {
+          expect(await tabB.withdraw("b")).toBe(true)
+        }
+        return item(command.entityId, command.baseVersion + 1, command.payload.title)
+      },
+      fetchServer: () => Promise.resolve(null),
+    })
+
+    await tabA.submit({ kind: "create", entityId: "a", payload: text("A") })
+    await tabA.submit({ kind: "create", entityId: "b", payload: text("B") })
+
+    online = true
+    await tabA.flush()
+
+    expect(sent.map((s) => s.command.entityId)).toEqual(["a"])
+    expect(await tabA.reload()).toEqual([])
+    expect(tabA.entries()).toEqual([])
+  })
+
+  it("works end-to-end with a store that omits getEntry", async () => {
+    const raw = createMemoryOutboxStore<Text, Item>()
+    const store: Store = {
+      readOutbox: () => raw.readOutbox(),
+      putEntry: (entry) => raw.putEntry(entry),
+      removeEntry: (seq) => raw.removeEntry(seq),
+    }
+    const sent: Sent[] = []
+    let online = false
+    let keys = 0
+    let mode: "ok" | "conflict" = "ok"
+    let serverCopy: Item | null = item("k", 5, "Server")
+    const outbox = createOutbox<Text, Item>({
+      store,
+      lock: createPromiseLock(),
+      canSend: () => online,
+      newKey: () => `k-${++keys}`,
+      now: () => "2026-10-03T00:00:00.000Z",
+      classify,
+      send(command, key) {
+        sent.push({ command, key })
+        if (mode === "conflict") return Promise.reject(refused("VERSION_CONFLICT"))
+        return Promise.resolve(
+          item(command.entityId, command.baseVersion + 1, command.payload.title),
+        )
+      },
+      fetchServer: () => Promise.resolve(serverCopy),
+    })
+
+    // submit + withdraw offline
+    await outbox.submit({ kind: "create", entityId: "w", payload: text("W") })
+    expect(await outbox.withdraw("w")).toBe(true)
+    expect(outbox.entries()).toEqual([])
+
+    // submit offline, flush into conflict, then keepMine
+    await outbox.submit({ kind: "update", entityId: "k", payload: text("Mine"), version: 1 })
+    mode = "conflict"
+    online = true
+    await outbox.flush()
+    expect(outbox.entries()[0].status).toBe("conflict")
+
+    mode = "ok"
+    await outbox.keepMine(outbox.entries()[0])
+    expect(outbox.entries()).toEqual([])
+    expect(sent.at(-1)?.command.baseVersion).toBe(5)
+
+    // submit offline, flush into conflict, then useTheirs
+    online = false
+    serverCopy = item("u", 9, "Theirs")
+    await outbox.submit({ kind: "update", entityId: "u", payload: text("Local"), version: 1 })
+    mode = "conflict"
+    online = true
+    await outbox.flush()
+    expect(outbox.entries()[0].status).toBe("conflict")
+
+    await outbox.useTheirs(outbox.entries()[0])
+    expect(outbox.entries()).toEqual([])
+  })
 })
 
 describeOutboxStoreContract("createMemoryOutboxStore", () => createMemoryOutboxStore())
+describeOutboxStoreContract("store without getEntry", () => {
+  const inner = createMemoryOutboxStore<{ title: string }, { version: number }>()
+  return {
+    readOutbox: () => inner.readOutbox(),
+    putEntry: (entry) => inner.putEntry(entry),
+    removeEntry: (seq) => inner.removeEntry(seq),
+  }
+})

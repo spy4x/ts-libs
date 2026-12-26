@@ -168,8 +168,10 @@
  * **Postgres store.** `SUBSCRIBERS_POSTGRES_SCHEMA` from `@spy4x/server/subscribers/postgres` is the
  * DDL to copy into your migration: `subscribers` (primary key `(list_id, email)`, unique
  * `(list_id, key)`), `subscriber_unsubscribes` (marks, never addresses), `subscriber_sends` (the
- * send log) and `subscriber_send_locks` (the send locks). An app that migrated before the lock
- * table existed runs `SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA` as a new migration.
+ * send log), `subscriber_send_recipients` (one row per recorded recipient mark) and
+ * `subscriber_send_locks` (the send locks). An app that migrated before those tables existed runs
+ * `SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA` and `SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA` as new
+ * migrations.
  * `createPostgresSubscriberStore(sql, { listId })` and `createPostgresSendLog(sql, { listId })`
  * serve one list each, so several lists can share the tables.
  *
@@ -177,11 +179,12 @@
  *   address first, so a replayed confirm link racing an unsubscribe can never bring the address back.
  *   Other addresses do not wait for each other.
  * - When two unsubscribes of one address are recorded, the later time is kept.
- * - `lock` claims the issue's row in `subscriber_send_locks` in one statement, and `release`
- *   deletes it, so both work behind a transaction-mode pooler such as PgBouncer. The row expires
- *   after `lockTtlMs` (10 minutes by default; set it above the span of `sendIssue`'s `deadline`),
- *   by the database's clock, so a crashed holder frees the issue then. `lock` never waits for
- *   another holder.
+ * - `lock` claims the issue's row in `subscriber_send_locks` in one statement, `renew` extends
+ *   its expiry, and `release` deletes it, so all three work behind a transaction-mode pooler such
+ *   as PgBouncer. The row expires after `lockTtlMs` (10 minutes by default), by the database's
+ *   clock, so a crashed holder frees the issue then. `sendIssue` renews the lock before each mail
+ *   and before finishing, so it only expires if a run stalls longer than `lockTtlMs` between two
+ *   mails. `lock` never waits for another holder.
  * - Advisory locks belong to the whole database, so every `add` and `remove` key includes
  *   `current_schema()`: two apps in separate schemas of one database, even with the same list id,
  *   never block each other. The send locks are rows of each schema's own table, so they stay apart

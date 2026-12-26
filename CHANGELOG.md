@@ -6,6 +6,15 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+### Upgrade
+
+- `SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA` (from `@spy4x/server/subscribers/postgres`): the
+  `subscriber_send_recipients` table is new and included in `SUBSCRIBERS_POSTGRES_SCHEMA`. An app
+  that already ran `SUBSCRIBERS_POSTGRES_SCHEMA` must run
+  `SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA` as a new migration before upgrading. Without it
+  newsletter sends fail with `relation "subscriber_send_recipients" does not exist`. Sends started
+  before the upgrade still honour marks stored in `subscriber_sends.recipients`.
+
 ## 1.159.0
 
 ### Upgrade

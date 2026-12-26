@@ -31,9 +31,10 @@ export interface ParseQifOptions extends StatementLimits {
   /** The account's ISO 4217 currency. */
   currency: string
   /**
-   * How the `D` lines write dates, after `'` is read as `/`. Default: the one pattern all dates
-   * fit, the month-first one when several do, since QIF is a US format. When the patterns that fit
-   * read the dates differently, the result's `datePatterns` lists them.
+   * How the `D` lines write dates, after `'` is read as `/`. Default: the one pattern all valid
+   * non-blank dates fit (malformed and blank dates are ignored during detection), the month-first
+   * one when several do, since QIF is a US format. When the patterns that fit read the dates
+   * differently, the result's `datePatterns` lists them.
    */
   datePattern?: DatePattern
   /** How the `T` lines write amounts. Default `{ decimal: ".", group: "," }`. */
@@ -116,12 +117,16 @@ export function parseQif(
   if (!skipping && current) records.push(current)
 
   const dates = records.map((record) => qifDate(record.fields.get("D") ?? ""))
-  const validDates = dates.filter((date) => detectDatePatterns([date]).length > 0)
-  const fitting = detectDatePatterns(validDates)
-  const pattern = options.datePattern ??
-    fitting.find((p) => p.startsWith("MM")) ?? fitting[0] ??
-    "MM/DD/YYYY"
-  const rivals = options.datePattern ? [] : differentReadings(validDates, [pattern, ...fitting])
+  let pattern: DatePattern
+  let rivals: DatePattern[] = []
+  if (options.datePattern) {
+    pattern = options.datePattern
+  } else {
+    const validDates = dates.filter((date) => detectDatePatterns([date]).length > 0)
+    const fitting = detectDatePatterns(validDates)
+    pattern = fitting.find((p) => p.startsWith("MM")) ?? fitting[0] ?? "MM/DD/YYYY"
+    rivals = differentReadings(validDates, [pattern, ...fitting])
+  }
   const format = options.numberFormat ?? { decimal: ".", group: "," }
 
   const rows: StatementRow[] = []

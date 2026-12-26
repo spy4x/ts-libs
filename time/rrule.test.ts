@@ -8,6 +8,7 @@ import {
   describeRrule,
   formatRrule,
   nextOccurrence,
+  occurrencesBetween,
   parseRrule,
   type Rrule,
   RruleErrorCode,
@@ -1150,4 +1151,167 @@ Deno.test(`nextOccurrence finds no occurrence after an instant past the year 999
     after: new Date(`+010000-01-01T00:00:00Z`),
   })
   assertEquals(result, { success: true, output: null, error: null })
+})
+
+// ---- BYDAY deduplication (#1538) ---------------------------------------------------------------
+
+Deno.test(`BYDAY=MO,MO with COUNT=10 gives ten distinct Mondays and formats once`, () => {
+  const parsed = rule(`FREQ=WEEKLY;BYDAY=MO,MO;COUNT=10`)
+  assertEquals(parsed.byDay, [{ weekday: RruleWeekday.Monday }])
+  assertEquals(written(parsed), `FREQ=WEEKLY;COUNT=10;INTERVAL=1;BYDAY=MO`)
+  assertEquals(describeRrule(parsed), `Weekly on Mon, 10 times`)
+
+  const start = utc(`2026-01-05`)
+  const listed = occurrencesBetween(parsed, {
+    start,
+    from: new Date(`2026-01-01T00:00:00Z`),
+    to: new Date(`2026-06-01T00:00:00Z`),
+  })
+  assert(listed.success)
+  assertEquals(
+    listed.output.map((value) => value.date),
+    [
+      `2026-01-05`,
+      `2026-01-12`,
+      `2026-01-19`,
+      `2026-01-26`,
+      `2026-02-02`,
+      `2026-02-09`,
+      `2026-02-16`,
+      `2026-02-23`,
+      `2026-03-02`,
+      `2026-03-09`,
+    ],
+  )
+
+  const tenth = nextOccurrence(parsed, { start, after: new Date(`2026-03-02T09:00:00Z`) })
+  assert(tenth.success)
+  assertEquals(label(tenth.output), `2026-03-09T09:00:00Z`)
+  const done = nextOccurrence(parsed, { start, after: new Date(`2026-03-09T09:00:00Z`) })
+  assert(done.success)
+  assertEquals(done.output, null)
+})
+
+Deno.test(`parseRrule deduplicates BYDAY case-insensitively and preserves first order`, () => {
+  const lower = rule(`FREQ=WEEKLY;BYDAY=mo,MO`)
+  assertEquals(lower.byDay, [{ weekday: RruleWeekday.Monday }])
+  assertEquals(written(lower), `FREQ=WEEKLY;INTERVAL=1;BYDAY=MO`)
+
+  const ordered = rule(`FREQ=WEEKLY;BYDAY=TH,MO,TH`)
+  assertEquals(ordered.byDay, [
+    { weekday: RruleWeekday.Thursday },
+    { weekday: RruleWeekday.Monday },
+  ])
+  assertEquals(written(ordered), `FREQ=WEEKLY;INTERVAL=1;BYDAY=TH,MO`)
+})
+
+Deno.test(`parseRrule deduplicates monthly ordinal BYDAY entries`, () => {
+  const repeated = rule(`FREQ=MONTHLY;BYDAY=1MO,1MO`)
+  assertEquals(repeated.byDay, [{ weekday: RruleWeekday.Monday, ordinal: 1 }])
+  assertEquals(written(repeated), `FREQ=MONTHLY;INTERVAL=1;BYDAY=1MO`)
+  assertEquals(describeRrule(repeated), `Monthly on the first Monday`)
+  const listed = occurrencesBetween(repeated, {
+    start: utc(`2026-01-05`),
+    from: new Date(`2026-01-01T00:00:00Z`),
+    to: new Date(`2026-03-31T23:59:59Z`),
+  })
+  assert(listed.success)
+  assertEquals(listed.output.map((value) => value.date), [`2026-01-05`, `2026-02-02`, `2026-03-02`])
+
+  const plus = rule(`FREQ=MONTHLY;BYDAY=+1MO,1MO`)
+  assertEquals(plus.byDay, [{ weekday: RruleWeekday.Monday, ordinal: 1 }])
+  assertEquals(written(plus), `FREQ=MONTHLY;INTERVAL=1;BYDAY=1MO`)
+
+  const negative = rule(`FREQ=MONTHLY;BYDAY=-1FR,-1FR`)
+  assertEquals(negative.byDay, [{ weekday: RruleWeekday.Friday, ordinal: -1 }])
+  assertEquals(written(negative), `FREQ=MONTHLY;INTERVAL=1;BYDAY=-1FR`)
+})
+
+Deno.test(`parseRrule keeps distinct ordinals and ordinal vs plain on the same weekday`, () => {
+  const firstAndLast = rule(`FREQ=MONTHLY;BYDAY=1MO,-1MO`)
+  assertEquals(firstAndLast.byDay, [
+    { weekday: RruleWeekday.Monday, ordinal: 1 },
+    { weekday: RruleWeekday.Monday, ordinal: -1 },
+  ])
+  assertEquals(written(firstAndLast), `FREQ=MONTHLY;INTERVAL=1;BYDAY=1MO,-1MO`)
+  const pairDates = occurrencesBetween(firstAndLast, {
+    start: utc(`2026-01-05`),
+    from: new Date(`2026-01-01T00:00:00Z`),
+    to: new Date(`2026-02-28T23:59:59Z`),
+  })
+  assert(pairDates.success)
+  assertEquals(pairDates.output.map((value) => value.date), [
+    `2026-01-05`,
+    `2026-01-26`,
+    `2026-02-02`,
+    `2026-02-23`,
+  ])
+
+  const ordinalAndPlain = rule(`FREQ=MONTHLY;BYDAY=1MO,MO`)
+  assertEquals(ordinalAndPlain.byDay, [
+    { weekday: RruleWeekday.Monday, ordinal: 1 },
+    { weekday: RruleWeekday.Monday },
+  ])
+  assertEquals(written(ordinalAndPlain), `FREQ=MONTHLY;INTERVAL=1;BYDAY=1MO,MO`)
+  const janDates = occurrencesBetween(ordinalAndPlain, {
+    start: utc(`2026-01-05`),
+    from: new Date(`2026-01-01T00:00:00Z`),
+    to: new Date(`2026-01-31T23:59:59Z`),
+  })
+  assert(janDates.success)
+  assertEquals(janDates.output.map((value) => value.date), [
+    `2026-01-05`,
+    `2026-01-12`,
+    `2026-01-19`,
+    `2026-01-26`,
+  ])
+})
+
+Deno.test(`parseRrule still rejects malformed BYDAY entries after a duplicate`, () => {
+  for (const text of [`FREQ=WEEKLY;BYDAY=MO,MO,XX`, `FREQ=MONTHLY;BYDAY=1MO,1MO,6MO`]) {
+    const result = parseRrule(text)
+    assert(!result.success, text)
+    assertEquals(result.error.code, RruleErrorCode.Malformed, text)
+    assertEquals(result.error.part, `BYDAY`, text)
+  }
+})
+
+Deno.test(`weekly stepping deduplicates repeated byDay entries in a hand-constructed Rrule`, () => {
+  const handBuilt: Rrule = {
+    freq: RruleFreq.Weekly,
+    interval: 1,
+    byDay: [{ weekday: RruleWeekday.Monday }, { weekday: RruleWeekday.Monday }],
+    byMonthDay: [],
+    byMonth: [],
+    count: 10,
+    weekStart: RruleWeekday.Monday,
+  }
+  const start = utc(`2026-01-05`)
+  const listed = occurrencesBetween(handBuilt, {
+    start,
+    from: new Date(`2026-01-01T00:00:00Z`),
+    to: new Date(`2026-06-01T00:00:00Z`),
+  })
+  assert(listed.success)
+  assertEquals(
+    listed.output.map((value) => value.date),
+    [
+      `2026-01-05`,
+      `2026-01-12`,
+      `2026-01-19`,
+      `2026-01-26`,
+      `2026-02-02`,
+      `2026-02-09`,
+      `2026-02-16`,
+      `2026-02-23`,
+      `2026-03-02`,
+      `2026-03-09`,
+    ],
+  )
+  const tenth = nextOccurrence(handBuilt, { start, after: new Date(`2026-03-02T09:00:00Z`) })
+  assert(tenth.success)
+  assertEquals(label(tenth.output), `2026-03-09T09:00:00Z`)
+  const done = nextOccurrence(handBuilt, { start, after: new Date(`2026-03-09T09:00:00Z`) })
+  assert(done.success)
+  assertEquals(done.output, null)
 })
