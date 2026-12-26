@@ -245,6 +245,7 @@ function raceAbort<T>(
 ): Promise<T> {
   if (signal === undefined) return promise
   if (signal.aborted) {
+    promise.catch(() => {})
     onAbort?.()
     return Promise.reject(signal.reason)
   }
@@ -270,14 +271,15 @@ export interface SocketCallTransport {
 
 /**
  * Fills the port with a client transport. {@link AvailableCallPort.isAvailable} is true while the
- * socket is open. A call whose `signal` aborts rejects with the reason at once; the frame, if
- * sent, is still answered by the server and the answer is dropped.
+ * socket is open. A call whose `signal` is already aborted is not sent and rejects with the
+ * signal's reason; one aborted after sending rejects at once and drops the answer.
  */
 export function createSocketCallPort(transport: SocketCallTransport): AvailableCallPort {
   return {
     isAvailable: () => transport.status === TransportStatus.Open,
-    command: (name, payload, options = {}) =>
-      raceAbort(
+    command: (name, payload, options = {}) => {
+      if (options.signal?.aborted) return Promise.reject(options.signal.reason)
+      return raceAbort(
         transport.command(name, payload, {
           ...(options.idempotencyKey === undefined
             ? {}
@@ -285,9 +287,12 @@ export function createSocketCallPort(transport: SocketCallTransport): AvailableC
           ...timeoutOf(options),
         }),
         options.signal,
-      ),
-    query: (name, payload, options = {}) =>
-      raceAbort(transport.query(name, payload, timeoutOf(options)), options.signal),
+      )
+    },
+    query: (name, payload, options = {}) => {
+      if (options.signal?.aborted) return Promise.reject(options.signal.reason)
+      return raceAbort(transport.query(name, payload, timeoutOf(options)), options.signal)
+    },
   }
 }
 
