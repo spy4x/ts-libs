@@ -395,4 +395,124 @@ describe("pairTransferLegs", () => {
       },
     ])
   })
+
+  it("pairs 65 same-currency legs of one amount reversed past 64 same-account legs", () => {
+    const legs: TransferLeg[] = []
+    for (let i = 0; i < 64; i++) legs.push(makeLeg(i + 2, "A", -10000, "EUR"))
+    legs.push(makeLeg(66, "B", -10000, "EUR"))
+    legs.push(makeLeg(67, "A", 10000, "EUR"))
+    for (let i = 0; i < 64; i++) legs.push(makeLeg(i + 68, "C", 10000, "EUR"))
+
+    const collector = collectHistory([])
+    pairTransferLegs(legs, collector)
+
+    expect(collector.history.transfers).toHaveLength(65)
+    expect(collector.history.entries).toHaveLength(0)
+    expect(collector.history.transfers.filter((t) => t.from === "B" && t.to === "A")).toHaveLength(
+      1,
+    )
+    expect(collector.history.transfers.filter((t) => t.from === "A" && t.to === "C")).toHaveLength(
+      64,
+    )
+  })
+
+  it("pairs a same-currency match after 64 unmatched legs of one amount on one account", () => {
+    const legs: TransferLeg[] = []
+    for (let i = 0; i < 64; i++) legs.push(makeLeg(i + 2, "A", -10000, "EUR"))
+    legs.push(makeLeg(66, "B", -10000, "EUR"))
+    legs.push(makeLeg(67, "A", 10000, "EUR"))
+
+    const collector = collectHistory([])
+    pairTransferLegs(legs, collector)
+
+    expect(collector.history.transfers.map(({ line, from, to, amount, currency }) => ({
+      line,
+      from,
+      to,
+      amount,
+      currency,
+    }))).toEqual([{ line: 66, from: "B", to: "A", amount: 10000, currency: "EUR" }])
+    expect(collector.history.entries).toHaveLength(64)
+  })
+
+  it("pairs 65 same-currency legs of distinct amounts reversed and after 64 unmatched legs", () => {
+    const reversed: TransferLeg[] = []
+    for (let i = 0; i < 65; i++) reversed.push(makeLeg(i + 2, "A", -(1000 + i), "EUR"))
+    for (let i = 64; i >= 0; i--) reversed.push(makeLeg(132 - i, `B${i}`, 1000 + i, "EUR"))
+
+    const reversedCollector = collectHistory([])
+    pairTransferLegs(reversed, reversedCollector)
+    expect(reversedCollector.history.transfers).toHaveLength(65)
+    expect(reversedCollector.history.entries).toHaveLength(0)
+    expect(reversedCollector.history.transfers.every((t) => t.to === `B${t.amount - 1000}`)).toBe(
+      true,
+    )
+
+    const afterUnmatched: TransferLeg[] = []
+    for (let i = 0; i < 64; i++) afterUnmatched.push(makeLeg(i + 2, "A", -(1000 + i), "EUR"))
+    afterUnmatched.push(makeLeg(66, "B", -50000, "EUR"))
+    afterUnmatched.push(makeLeg(67, "A", 50000, "EUR"))
+
+    const unmatchedCollector = collectHistory([])
+    pairTransferLegs(afterUnmatched, unmatchedCollector)
+    expect(unmatchedCollector.history.transfers.map(({ line, from, to, amount }) => ({
+      line,
+      from,
+      to,
+      amount,
+    }))).toEqual([{ line: 66, from: "B", to: "A", amount: 50000 }])
+    expect(unmatchedCollector.history.entries).toHaveLength(64)
+  })
+
+  it("pairs multiple matches past 64 same-account legs in FIFO order", () => {
+    const legs: TransferLeg[] = []
+    for (let i = 0; i < 64; i++) legs.push(makeLeg(i + 2, "A", -10000, "EUR"))
+    legs.push(makeLeg(66, "B", -10000, "EUR"))
+    legs.push(makeLeg(67, "C", -10000, "EUR"))
+    legs.push(makeLeg(68, "A", 10000, "EUR"))
+    legs.push(makeLeg(69, "A", 10000, "EUR"))
+    legs.push(makeLeg(70, "A", 10000, "EUR"))
+
+    const collector = collectHistory([])
+    pairTransferLegs(legs, collector)
+
+    expect(collector.history.transfers.map(({ line, from, to }) => ({ line, from, to }))).toEqual([
+      { line: 66, from: "B", to: "A" },
+      { line: 67, from: "C", to: "A" },
+    ])
+    expect(collector.history.entries).toHaveLength(65)
+    expect(collector.history.entries.at(-1)).toMatchObject({
+      line: 70,
+      account: "A",
+      amount: 10000,
+    })
+  })
+
+  it("preserves FIFO order across interleaved head and other-account pops", () => {
+    const collector = collectHistory([])
+    pairTransferLegs([
+      makeLeg(2, "A", -10000, "EUR"),
+      makeLeg(3, "A", -10000, "EUR"),
+      makeLeg(4, "B", -10000, "EUR"),
+      makeLeg(5, "C", -10000, "EUR"),
+      // `A` pops `B` via the `other` cursor (between the two `A`s and `C`).
+      makeLeg(6, "A", 10000, "EUR"),
+      // `D` pops the two `A` heads, advancing `next` past the cleared `B` slot to `other`.
+      makeLeg(7, "D", 10000, "EUR"),
+      makeLeg(8, "D", 10000, "EUR"),
+      // A later `E` arrives and a final `A` pops `C`, then `D` pops `E`.
+      makeLeg(9, "E", -10000, "EUR"),
+      makeLeg(10, "A", 10000, "EUR"),
+      makeLeg(11, "D", 10000, "EUR"),
+    ], collector)
+
+    expect(collector.history.entries).toEqual([])
+    expect(collector.history.transfers.map(({ line, from, to }) => ({ line, from, to }))).toEqual([
+      { line: 2, from: "A", to: "D" },
+      { line: 3, from: "A", to: "D" },
+      { line: 4, from: "B", to: "A" },
+      { line: 5, from: "C", to: "A" },
+      { line: 9, from: "E", to: "D" },
+    ])
+  })
 })
