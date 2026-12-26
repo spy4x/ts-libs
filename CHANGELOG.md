@@ -14,6 +14,8 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
   `SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA` as a new migration before upgrading. Without it
   newsletter sends fail with `relation "subscriber_send_recipients" does not exist`. Sends started
   before the upgrade still honour marks stored in `subscriber_sends.recipients`.
+- `QuotaPolicy.name` now prefixes counter keys. If your policy already has a `name` field for
+  another purpose, rename that field before upgrading to keep using the existing counters.
 - `S3Storage` and `signS3Request` (from `@spy4x/server/storage`) now refuse an `endpoint` /
   `S3_ENDPOINT` carrying a path, query, or fragment (`StorageError` with `invalid_config`). Remove
   any path, query, or fragment from `S3_ENDPOINT` or `endpoint` before upgrading.
