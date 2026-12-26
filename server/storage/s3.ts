@@ -825,7 +825,7 @@ export class S3Storage implements FileStorage {
   /**
    * Accept a 2xx reply or a 404 whose body is not `NoSuchBucket` (e.g. `NoSuchKey`, `NoSuchUpload`,
    * empty or non-XML), and throw a `StorageError` for every other failure including a missing
-   * bucket.
+   * bucket or a 404 whose response body cannot be read.
    */
   private async ensureDeleted(
     operation: string,
@@ -838,7 +838,17 @@ export class S3Storage implements FileStorage {
       return
     }
     if (response.status === 404) {
-      const bytes = await readBody(response, MAX_ERROR_BODY_BYTES).catch(() => new Uint8Array(0))
+      let bytes: Uint8Array
+      try {
+        bytes = await readBody(response, MAX_ERROR_BODY_BYTES)
+      } catch {
+        throw new StorageError(
+          "request_failed",
+          `${operation} failed for ${bucket}/${path} with HTTP 404: ` +
+            "the error response body could not be read",
+          { operation, status: 404 },
+        )
+      }
       const body = new TextDecoder().decode(bytes)
       if (xmlField(body, "Code") === "NoSuchBucket") {
         throw this.failureFromBody(operation, response.status, body, bucket, path)
