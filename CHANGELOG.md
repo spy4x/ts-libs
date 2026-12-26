@@ -6,6 +6,8 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+## 1.159.0
+
 ### Upgrade
 
 - `sendUmamiEvent` and `submitIndexNow` now send `redirect: "manual"` and report HTTP redirects

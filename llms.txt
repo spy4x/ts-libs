@@ -1,9 +1,9 @@
-# ts-libs 1.158.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.159.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.158.0 after the package>, e.g. jsr:@spy4x/net@1.158.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.159.0 after the package>, e.g. jsr:@spy4x/net@1.159.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -1557,6 +1557,7 @@ ConnectTimeoutError	class	@spy4x/realtime/client	A socket did not open inside th
 ConnectionLostError	class	@spy4x/realtime/client	The socket closed while a request was outstanding, or a send was attempted while closed.
 CursorPort	interface	@spy4x/realtime/client	Durable cursors: what to advertise on connect, and where a hint lands.
 GateResult	interface	@spy4x/realtime/client	Outcome of the reconnect gate — typically `GET /api/auth/me`.
+GateTimeoutError	class	@spy4x/realtime/client	The reconnect gate did not settle inside `gateTimeoutMs`.
 HandshakeAcknowledgedEvent	interface	@spy4x/realtime/client	Delivered to `onHandshakeAcknowledged` listeners.
 PongTimeoutError	class	@spy4x/realtime/client	The peer stopped answering pings.
 PullTimeoutError	class	@spy4x/realtime/client	A `pull` did not settle inside `pullTimeoutMs`.
@@ -1664,6 +1665,7 @@ toWireCursors	function	@spy4x/realtime/protocol	Snapshot of the cursors a handsh
 @spy4x/realtime/read-cache	module	@spy4x/realtime/read-cache	A read cache in front of any list read: every answer from the server is kept on the device, and a read that cannot reach the server answers from that copy, with the time it was taken: the "offline-readable" level of local data.
 LocalReads	interface	@spy4x/realtime/read-cache	The read copies of the offline-readable lists, as a store uses them.
 ReadCache	interface	@spy4x/realtime/read-cache	The copies of one user: see the module documentation.
+ReadCacheLimit	interface	@spy4x/realtime/read-cache	How many copies createReadCache keeps, and of which keys.
 ReadRefused	class	@spy4x/realtime/read-cache	Carries an answer of the server that is not the list out of a REST read, so a read through LocalReads neither keeps it nor hides it behind the copy.
 ReadResult	interface	@spy4x/realtime/read-cache	What a read answered, and how old it is.
 cachedRead	function	@spy4x/realtime/read-cache	Asks the server with `read`, keeps the answer under `key` and returns it as fresh.
