@@ -370,7 +370,7 @@ export function detectDateOrder(texts: string[]): DateOrder {
 export function readMoney(text: string, currency: string): Result<number, string> {
   const normalized = text.replaceAll("\u2212", "-")
   // Refuse scientific notation instead of dropping the `E` and merging the exponent into digits.
-  if (/\d[eE][+-]?\d/.test(normalized)) return err(`${quote(text)} is not an amount`)
+  if (/\d[.,]?[eE][+-]?\d/.test(normalized)) return err(`${quote(text)} is not an amount`)
   let kept = ""
   for (const char of normalized) if ("0123456789.,-()".includes(char)) kept += char
   // A mark is kept only between digits, so the dot of `kr.` or `Fr.` goes with its symbol.
