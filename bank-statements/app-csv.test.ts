@@ -158,4 +158,194 @@ describe("pairTransferLegs", () => {
       { account: "A", amount: 10000 },
     ])
   })
+
+  it("prefers same-currency exact-amount pairs across currencies in all 24 permutations", () => {
+    const base: [string, number, string][] = [
+      ["C", -5000, "USD"],
+      ["A", -10000, "EUR"],
+      ["B", 10000, "EUR"],
+      ["D", 5000, "USD"],
+    ]
+    const all = permutations(base)
+    expect(all.length).toBe(24)
+    for (const order of all) {
+      const collector = collectHistory([])
+      const legs = order.map(([account, amount, currency], idx) =>
+        makeLeg(idx + 2, account, amount, currency)
+      )
+      pairTransferLegs(legs, collector)
+      expect(collector.history.entries).toEqual([])
+      expect(
+        collector.history.transfers
+          .map(({ from, to, amount, currency, foreignAmount, foreignCurrency }) => ({
+            from,
+            to,
+            amount,
+            currency,
+            foreignAmount,
+            foreignCurrency,
+          }))
+          .sort((l, r) => l.amount - r.amount),
+      ).toEqual([
+        {
+          from: "C",
+          to: "D",
+          amount: 5000,
+          currency: "USD",
+          foreignAmount: undefined,
+          foreignCurrency: undefined,
+        },
+        {
+          from: "A",
+          to: "B",
+          amount: 10000,
+          currency: "EUR",
+          foreignAmount: undefined,
+          foreignCurrency: undefined,
+        },
+      ])
+    }
+  })
+
+  it("pairs same-currency exact match before leaving an unmatched other-currency leg", () => {
+    const cases: [string, number, string][][] = [
+      [["C", -5000, "USD"], ["A", -10000, "EUR"], ["B", 10000, "EUR"]],
+      [["A", -10000, "EUR"], ["C", -5000, "USD"], ["B", 10000, "EUR"]],
+    ]
+    for (const order of cases) {
+      const collector = collectHistory([])
+      const legs = order.map(([account, amount, currency], idx) =>
+        makeLeg(idx + 2, account, amount, currency)
+      )
+      pairTransferLegs(legs, collector)
+      expect(
+        collector.history.transfers.map((
+          { from, to, amount, currency, foreignAmount, foreignCurrency },
+        ) => ({ from, to, amount, currency, foreignAmount, foreignCurrency })),
+      ).toEqual([{
+        from: "A",
+        to: "B",
+        amount: 10000,
+        currency: "EUR",
+        foreignAmount: undefined,
+        foreignCurrency: undefined,
+      }])
+      expect(
+        collector.history.entries.map(({ account, amount, currency }) => ({
+          account,
+          amount,
+          currency,
+        })),
+      ).toEqual([{ account: "C", amount: -5000, currency: "USD" }])
+    }
+  })
+
+  it("pairs same-currency exact match and falls back to cross-currency for remaining legs", () => {
+    const collector = collectHistory([])
+    pairTransferLegs([
+      makeLeg(2, "C", -5000, "USD"),
+      makeLeg(3, "B", 10000, "EUR"),
+      makeLeg(4, "E", 4500, "GBP"),
+      makeLeg(5, "A", -10000, "EUR"),
+    ], collector)
+    expect(collector.history.entries).toEqual([])
+    expect(
+      collector.history.transfers
+        .map(({ from, to, amount, currency, foreignAmount, foreignCurrency }) => ({
+          from,
+          to,
+          amount,
+          currency,
+          foreignAmount,
+          foreignCurrency,
+        }))
+        .sort((l, r) => l.amount - r.amount),
+    ).toEqual([
+      {
+        from: "C",
+        to: "E",
+        amount: 5000,
+        currency: "USD",
+        foreignAmount: 4500,
+        foreignCurrency: "GBP",
+      },
+      {
+        from: "A",
+        to: "B",
+        amount: 10000,
+        currency: "EUR",
+        foreignAmount: undefined,
+        foreignCurrency: undefined,
+      },
+    ])
+  })
+
+  it("pairs a cross-currency transfer when the receiving leg arrives first", () => {
+    const collector = collectHistory([])
+    pairTransferLegs([makeLeg(2, "B", 10850, "USD"), makeLeg(3, "A", -10000, "EUR")], collector)
+    expect(collector.history.entries).toEqual([])
+    expect(collector.history.transfers).toEqual([{
+      line: 3,
+      date: "2024-03-02",
+      description: "",
+      tags: [],
+      from: "A",
+      to: "B",
+      amount: 10000,
+      currency: "EUR",
+      foreignAmount: 10850,
+      foreignCurrency: "USD",
+    }])
+  })
+
+  it("does not pair opposite-sign different-currency legs on the same account", () => {
+    const collector = collectHistory([])
+    pairTransferLegs([makeLeg(2, "A", -10000, "EUR"), makeLeg(3, "A", 10850, "USD")], collector)
+    expect(collector.history.transfers).toEqual([])
+    expect(
+      collector.history.entries.map(({ account, amount, currency }) => ({
+        account,
+        amount,
+        currency,
+      })),
+    ).toEqual([
+      { account: "A", amount: -10000, currency: "EUR" },
+      { account: "A", amount: 10850, currency: "USD" },
+    ])
+  })
+
+  it("pairs two cross-currency transfers on one key first in first out", () => {
+    const collector = collectHistory([])
+    pairTransferLegs([
+      makeLeg(2, "A", -10000, "EUR"),
+      makeLeg(3, "C", -20000, "EUR"),
+      makeLeg(4, "B", 10850, "USD"),
+      makeLeg(5, "D", 21700, "USD"),
+    ], collector)
+    expect(collector.history.entries).toEqual([])
+    expect(
+      collector.history.transfers.map((
+        { line, from, to, amount, currency, foreignAmount, foreignCurrency },
+      ) => ({ line, from, to, amount, currency, foreignAmount, foreignCurrency })),
+    ).toEqual([
+      {
+        line: 2,
+        from: "A",
+        to: "B",
+        amount: 10000,
+        currency: "EUR",
+        foreignAmount: 10850,
+        foreignCurrency: "USD",
+      },
+      {
+        line: 3,
+        from: "C",
+        to: "D",
+        amount: 20000,
+        currency: "EUR",
+        foreignAmount: 21700,
+        foreignCurrency: "USD",
+      },
+    ])
+  })
 })
