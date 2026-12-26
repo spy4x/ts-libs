@@ -373,14 +373,19 @@ const AWS_CONFIGURE_SECRET = new RegExp(
 )
 
 /**
- * A shell command with the secrets it may carry masked: everything {@link scrubText} masks, then
- * what only a command says: `NAME=value` whose name holds a secret word, flags that name a secret
+ * A shell command with secrets masked. Unlike {@link scrubText}, this preserves wildcard
+ * character classes ending in a literal opening bracket and noncapturing word alternatives
+ * between word boundaries. A quoted bare origin keeps its spelling if URL parsing only added
+ * a slash.
+ *
+ * It also masks `NAME=value` whose name holds a secret word, flags that name a secret
  * (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of
  * `sshpass` and the registry logins, and the secret `aws configure set` writes. Kept apart from
  * `scrubText`, which masks error text: there a `-p` or a `key=` means something else, and masking
  * it would hide what the error says.
  *
- * Three values stay, as they hold no secret: the word after `--password-stdin` and
+ * The following command arguments stay because they hold no secret. These include
+ * the word after `--password-stdin` and
  * `--with-token`, which take no value; the `yes` or `no` of an ssh option such as
  * `PasswordAuthentication=no`; and a numeric uid:gid given to `-u` or `--user` of `docker`,
  * `podman` or `nerdctl`.
