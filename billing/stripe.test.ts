@@ -517,7 +517,7 @@ describe("createCheckout", () => {
     })
   })
 
-  it("reads no answer over 256 KiB, reporting it as malformed", async () => {
+  it("reads no answer over 256 KiB, reporting it as malformed with the byte limit", async () => {
     const { fetcher } = fakeFetch(() =>
       json({ id: "cs_big", url: "https://checkout.stripe.com/c/big", pad: "x".repeat(300 * 1024) })
     )
@@ -526,7 +526,27 @@ describe("createCheckout", () => {
       successUrl: "https://app.example.com/ok",
       cancelUrl: "https://app.example.com/no",
     })
-    expect(result.ok === false && result.error.code).toBe("malformed_response")
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "malformed_response",
+        message: "Stripe's answer exceeded 262144 bytes",
+        status: 200,
+      },
+    })
+  })
+
+  it("keeps provider_error and status when a non-2xx answer exceeds 256 KiB", async () => {
+    const { fetcher } = fakeFetch(() => json({ error: { pad: "x".repeat(300 * 1024) } }, 500))
+    const result = await billing({ fetch: fetcher }).createCheckout({
+      planId: "pro",
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+    })
+    expect(result).toEqual({
+      ok: false,
+      error: { code: "provider_error", message: "Stripe answered 500", status: 500 },
+    })
   })
 
   it("reports a 2xx answer without a session URL as malformed", async () => {
@@ -1645,6 +1665,51 @@ describe("readFirstPayment", () => {
     const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
     expect(!result.ok && result.error.code).toBe("provider_error")
     expect(calls.length).toBe(20)
+  })
+
+  it("reads a 100-invoice page larger than 256 KiB in one page", async () => {
+    const page = Array.from({ length: 100 }, (_, index) => ({
+      ...paidInvoice(
+        `in_${index + 1}`,
+        2700,
+        pi(`pi_${index + 1}`),
+        1_799_200_000 - index * 86_400,
+      ),
+      // Realistic expanded invoice size (~3.5 KB each, > 256 KiB per 100-invoice page).
+      description: "x".repeat(3200),
+    }))
+    const body = JSON.stringify({ object: "list", has_more: false, data: page })
+    expect(body.length).toBeGreaterThan(256 * 1024)
+    const { calls, fetcher } = scripted([
+      new Response(body, { status: 200, headers: { "Content-Type": "application/json" } }),
+      json({ id: "pi_100", latest_charge: await cardCharge() }),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value).toMatchObject({
+      id: "pi_100",
+      invoiceId: "in_100",
+      paidAt: new Date((1_799_200_000 - 99 * 86_400) * 1000),
+    })
+    expect(calls.map((call) => call.url)).toEqual([
+      listUrl(),
+      "https://api.stripe.com/v1/payment_intents/pi_100?expand[]=latest_charge",
+    ])
+  })
+
+  it("refuses an invoice page over 2 MiB with the byte limit and status 200", async () => {
+    const { calls, fetcher } = scripted([
+      json({ object: "list", has_more: false, data: [], pad: "x".repeat(2 * 1024 * 1024) }),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "malformed_response",
+        message: "Stripe's answer exceeded 2097152 bytes",
+        status: 200,
+      },
+    })
+    expect(calls.length).toBe(1)
   })
 
   it("reports Stripe's error with its status", async () => {

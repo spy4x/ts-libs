@@ -128,4 +128,32 @@ describe("csvRecords quoting", () => {
       { line: 2, text: `2026-01-01,"unclosed` },
     ])
   })
+
+  it("closes a quoted field ending with an escaped quote before the next record", () => {
+    const source = `Date,Description\n2026-01-01,"a"""\n2026-01-02,Coffee\n`
+    expect(csvRecords(source)).toEqual([
+      { line: 1, text: "Date,Description" },
+      { line: 2, text: `2026-01-01,"a"""` },
+      { line: 3, text: "2026-01-02,Coffee" },
+    ])
+  })
+
+  it("closes an empty quoted field before the next record", () => {
+    const source = `Date,Description\n2026-01-01,""\n2026-01-02,Coffee\n`
+    expect(csvRecords(source)).toEqual([
+      { line: 1, text: "Date,Description" },
+      { line: 2, text: `2026-01-01,""` },
+      { line: 3, text: "2026-01-02,Coffee" },
+    ])
+  })
+
+  it("keeps CRLF inside quoted multiline fields and increments line numbers", () => {
+    const source = `Date,Description,Amount\r\n2026-01-01,"line 1\r\nline 2",-100.00\r\n` +
+      `2026-01-02,Coffee,-5.00\r\n`
+    expect(csvRecords(source, 1, ",")).toEqual([
+      { line: 1, text: "Date,Description,Amount" },
+      { line: 2, text: `2026-01-01,"line 1\r\nline 2",-100.00` },
+      { line: 4, text: "2026-01-02,Coffee,-5.00" },
+    ])
+  })
 })
