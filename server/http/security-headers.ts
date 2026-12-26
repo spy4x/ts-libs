@@ -16,10 +16,13 @@
  *
  * `await securityHeaders({ shellHtml, extraSources })` returns Hono middleware over `secureHeaders`:
  * a Content-Security-Policy that allows only the app's own origin (`'self'`; images also `data:`;
- * no objects; `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and
- * `X-Content-Type-Options: nosniff` and Hono's `Cross-Origin-Resource-Policy: same-origin`, which
+ * no objects; `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
+ * `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin` (which
  * `crossOriginResourcePolicy` changes to `same-site` or `cross-origin` for a server whose files
- * other origins load, such as a feed's images in a browser feed reader; any other value throws.
+ * other origins load, such as a feed's images in a browser feed reader; any other value throws) and
+ * Hono's `Strict-Transport-Security: max-age=15552000; includeSubDomains` (180 days, requiring
+ * HTTPS on every subdomain). Pass `strictTransportSecurity` to override that value or `false` to
+ * omit the header.
  * `shellHtml` is the built `index.html`: the hash of each inline `<script>` and `<style>` block in
  * it is allowed, so the policy needs no `unsafe-inline`. A service
  * worker from the app's own origin needs nothing extra. `extraSources` appends sources per directive
@@ -143,6 +146,12 @@ export interface SecurityHeadersOptions {
    * on the public files' paths only, before the app-wide one.
    */
   crossOriginResourcePolicy?: CrossOriginResourcePolicy
+  /**
+   * The `Strict-Transport-Security` header. Omitted keeps Hono's default
+   * `max-age=15552000; includeSubDomains` (180 days, requiring HTTPS on every subdomain). Pass a
+   * non-empty header value to override it, or `false` to omit the header.
+   */
+  strictTransportSecurity?: string | false
 }
 /** A value of the `Cross-Origin-Resource-Policy` header. */
 export type CrossOriginResourcePolicy = `same-origin` | `same-site` | `cross-origin`
@@ -174,8 +183,9 @@ function assertSources(extra: ExtraSources): void {
  * on a response, or render it with {@link nginxAddHeaders}. The middleware sets this same list,
  * except that it keeps a Content-Security-Policy the route set itself.
  *
- * Throws when a value in `extraSources` is not one CSP source (see {@link ExtraSources}), and when
- * `crossOriginResourcePolicy` is not one of its three values.
+ * Throws when a value in `extraSources` is not one CSP source (see {@link ExtraSources}), when
+ * `crossOriginResourcePolicy` is not one of its three values, and when `strictTransportSecurity` is
+ * neither `false` nor a non-empty string without control characters.
  *
  * @example
  * ```ts
@@ -193,6 +203,17 @@ export async function securityHeaderList(
   if (!RESOURCE_POLICIES.includes(resourcePolicy)) {
     throw new Error(
       `crossOriginResourcePolicy must be "same-origin", "same-site" or "cross-origin"`,
+    )
+  }
+  const hsts = options.strictTransportSecurity
+  if (
+    hsts !== undefined &&
+    hsts !== false &&
+    // deno-lint-ignore no-control-regex
+    (typeof hsts !== `string` || hsts.trim() === `` || /[\x00-\x1f\x7f]/.test(hsts))
+  ) {
+    throw new Error(
+      `strictTransportSecurity must be false or a non-empty value without control characters`,
     )
   }
   const html = options.shellHtml ?? ``
@@ -221,6 +242,7 @@ export async function securityHeaderList(
     referrerPolicy: `no-referrer`,
     xContentTypeOptions: `nosniff`,
     crossOriginResourcePolicy: resourcePolicy,
+    ...(hsts !== undefined ? { strictTransportSecurity: hsts } : {}),
   })
   // Hono's `secureHeaders` does the header work and offers the result only on a response, so the
   // list is read once from an empty one.
@@ -276,7 +298,10 @@ export function withScriptNonce(
  * `data:`; connections from `'self'`; no objects; `base-uri`, `form-action` `'self'`;
  * `frame-ancestors 'none'`; `X-Frame-Options: DENY`; `Referrer-Policy: no-referrer`;
  * `X-Content-Type-Options: nosniff`; `Cross-Origin-Resource-Policy: same-origin` unless
- * `crossOriginResourcePolicy` says otherwise. It sets the list {@link securityHeaderList} returns
+ * `crossOriginResourcePolicy` says otherwise; `Strict-Transport-Security: max-age=15552000;
+ * includeSubDomains` (180 days, requiring HTTPS on every subdomain) unless
+ * `strictTransportSecurity` overrides or disables it. It sets the list {@link securityHeaderList}
+ * returns
  * for the
  * same options, replacing a header of the same name the route set, and removes `X-Powered-By`.
  * The one exception is a Content-Security-Policy the route set itself: it is kept, so a route can
