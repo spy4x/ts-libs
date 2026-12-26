@@ -21,7 +21,8 @@ export interface PersistentStorageManager {
 }
 
 /**
- * Where {@link requestPersistentStorage} remembers that it has asked, so it asks once per device.
+ * Where {@link requestPersistentStorage} remembers that it has asked, so it asks once in a browser
+ * tab and at most once more when running installed (`display-mode: standalone`).
  */
 export interface AskOnce {
   /** The `localStorage` key the app chose. */
@@ -40,10 +41,13 @@ export interface AskOnce {
  * granted is returned without asking again. `storage` defaults to `navigator.storage`.
  *
  * With `askOnce`, a browser that has been asked once is not asked again, however the person
- * answered: some browsers (Firefox) show a prompt, and asking on every start would nag. The note
- * is written before the request, so a request that never returns is not repeated either. When the
- * note cannot be read or written (blocked storage), the browser is asked anyway, as without
- * `askOnce`. Without `askOnce` the behaviour is unchanged.
+ * answered: some browsers (Firefox) show a prompt, and asking on every start would nag. One extra
+ * try is allowed when running installed (`display-mode: standalone`) after an earlier ask in a
+ * browser tab, since browsers often grant persistence only after install; once asked while
+ * installed, it is not asked again in either mode. The note is written before the request, so a
+ * request that never returns is not repeated either. When the note cannot be read or written
+ * (blocked storage), the browser is asked anyway, as without `askOnce`. Without `askOnce` the
+ * behaviour is unchanged.
  */
 export async function requestPersistentStorage(
   storage: PersistentStorageManager | undefined = globalThis.navigator?.storage,
@@ -59,6 +63,15 @@ export async function requestPersistentStorage(
   }
 }
 
+/** True when the app is running installed as a standalone window. */
+function isStandalone(): boolean {
+  try {
+    return globalThis.matchMedia?.("(display-mode: standalone)")?.matches === true
+  } catch (_unsupported) {
+    return false
+  }
+}
+
 /** True when the browser may be asked now; records that it was. */
 function markAsked({ key, store }: AskOnce): boolean {
   let notes: Pick<KeyValueStore, "getItem" | "setItem"> | null
@@ -67,10 +80,16 @@ function markAsked({ key, store }: AskOnce): boolean {
   } catch (_blocked) {
     notes = null
   }
+  const standalone = isStandalone()
   try {
     const seen = notes?.getItem(key)
-    if (seen !== null && seen !== undefined) return false
-    notes?.setItem(key, "1")
+    if (standalone) {
+      if (seen === "standalone") return false
+      notes?.setItem(key, "standalone")
+    } else {
+      if (seen !== null && seen !== undefined) return false
+      notes?.setItem(key, "1")
+    }
   } catch (_blocked) {
     // The note cannot be kept: ask anyway.
   }
