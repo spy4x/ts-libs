@@ -470,3 +470,65 @@ Deno.test(`a calendar that moved and then answers 404 for itself removes nothing
   expect(await sync.refresh()).toEqual({ answered: true, failed: [CAL], written: 0, removed: 0 })
   expect(held(CAL)).toEqual([`${CAL}a.ics`])
 })
+
+Deno.test(`store error on one calendar skips to next and rejects (#1558)`, async () => {
+  const { server, transport } = fakeServer()
+  const { store, calendars, held } = fakeStore()
+  server.objects.set(A, [obj(`${A}bad`, `"1"`)])
+  server.objects.set(B, [obj(`${B}good`, `"1"`)])
+  const applyChanges = store.applyChanges
+  store.applyChanges = (calendar, changes) => {
+    if (calendar.href === A) return Promise.reject(new Error(`cannot parse ${A}bad`))
+    return applyChanges(calendar, changes)
+  }
+
+  await expect(createCalDavSync(transport, store).refresh()).rejects.toThrow(`cannot parse ${A}bad`)
+  expect(calendars.get(A)?.syncedMarker).toBeUndefined()
+  expect(held(A)).toEqual([])
+  expect(calendars.get(B)?.syncedMarker).toBe(`m1`)
+  expect(held(B)).toEqual([`${B}good`])
+})
+
+Deno.test(`two calendar store errors attempt both and reject with first (#1558)`, async () => {
+  const { server, transport } = fakeServer()
+  const { store } = fakeStore()
+  server.objects.set(A, [obj(`${A}1`, `"1"`)])
+  server.objects.set(B, [obj(`${B}1`, `"1"`)])
+  const attempted: string[] = []
+  store.applyChanges = (calendar) => {
+    attempted.push(calendar.href)
+    return Promise.reject(new Error(`boom ${calendar.href}`))
+  }
+
+  await expect(createCalDavSync(transport, store).refresh()).rejects.toThrow(`boom ${A}`)
+  expect(attempted).toEqual([A, B])
+})
+
+Deno.test(`store error then offline stops and rejects with first error (#1558)`, async () => {
+  const { server, transport } = fakeServer()
+  const { store } = fakeStore()
+  const C = `/cal/c/`
+  server.calendars.push({ href: C, changeMarker: `m1` })
+  server.objects.set(A, [obj(`${A}1`, `"1"`)])
+  server.objects.set(B, [obj(`${B}1`, `"1"`)])
+  server.objects.set(C, [obj(`${C}1`, `"1"`)])
+  const listObjects = transport.listObjects
+  transport.listObjects = (calendar, options) => {
+    if (calendar.href === B) {
+      server.calls.push(`objects ${calendar.href} completed=${options.includeCompleted}`)
+      return Promise.resolve({ ok: false, offline: true })
+    }
+    return listObjects(calendar, options)
+  }
+  const applyChanges = store.applyChanges
+  store.applyChanges = (calendar, changes) => {
+    if (calendar.href === A) return Promise.reject(new Error(`boom ${A}`))
+    return applyChanges(calendar, changes)
+  }
+
+  await expect(createCalDavSync(transport, store).refresh()).rejects.toThrow(`boom ${A}`)
+  expect(server.calls.filter((c) => c.startsWith(`objects`))).toEqual([
+    `objects ${A} completed=false`,
+    `objects ${B} completed=false`,
+  ])
+})
