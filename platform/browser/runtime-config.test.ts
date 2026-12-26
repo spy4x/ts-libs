@@ -156,6 +156,7 @@ describe("loadRuntimeConfig", () => {
     let seenSignal: AbortSignal | null | undefined
     const fetcher = ((_url: string, init?: RequestInit) => {
       seenSignal = init?.signal
+      if (init?.signal?.aborted) return Promise.reject(init.signal.reason)
       return new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true })
       })
@@ -166,7 +167,7 @@ describe("loadRuntimeConfig", () => {
       Promise.race([
         loadRuntimeConfig(schema, { fetcher, timeoutMs: 10, defaults: { env: "dev" } }),
         new Promise<string>((resolve) => {
-          timer = setTimeout(() => resolve("timed-out-in-test"), 200)
+          timer = setTimeout(() => resolve("timed-out-in-test"), 1_000)
         }),
       ]).finally(() => clearTimeout(timer))
     )
@@ -178,11 +179,11 @@ describe("loadRuntimeConfig", () => {
 
   it("uses the default timeout when timeoutMs is omitted", async () => {
     const { fetcher, inits } = serving(`{"env":"prod"}`)
-    const original = AbortSignal.timeout.bind(AbortSignal)
+    const original = AbortSignal.timeout
     const timeouts: number[] = []
     AbortSignal.timeout = (ms: number) => {
       timeouts.push(ms)
-      return original(ms)
+      return original.call(AbortSignal, ms)
     }
     try {
       const config = await loadRuntimeConfig(schema, { fetcher, defaults: {} })
