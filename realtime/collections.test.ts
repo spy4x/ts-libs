@@ -1696,6 +1696,7 @@ describe("applyQueued scaling and edge cases", () => {
           payload: { name: "s:B recreated" },
         }),
         entry({ entityId: "missing", kind: "update", payload: { name: "s:Ignored" } }),
+        entry({ entityId: "missing-delete", kind: "delete", payload: { name: "s:Missing" } }),
         entry({ entityId: "out", kind: "create", payload: { name: "x:Out of scope" } }),
       ], "s:")
 
