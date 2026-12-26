@@ -181,7 +181,7 @@ export interface TransferLeg {
   key: string
 }
 
-/** How many waiting legs one leg looks through for its partner, so a pairing never scans far. */
+/** How many waiting legs one cross-currency fallback leg looks through for its partner. */
 const PAIR_SCAN = 64
 
 /**
@@ -196,7 +196,35 @@ export function pairTransferLegs(legs: TransferLeg[], collector: HistoryCollecto
   const { history } = collector
   type QueuedLeg = { leg: TransferLeg; index: number }
   type WaitQueue = { items: (QueuedLeg | undefined)[]; next: number }
+  // `next` is the earliest defined item; `other >= next` marks the prefix whose defined items all
+  // share `items[next].leg.account`, so Pass 1 runs in amortized O(1) per leg with no scan cap.
+  type SameCurrencyQueue = { items: (QueuedLeg | undefined)[]; next: number; other: number }
   const matched = new Uint8Array(legs.length)
+
+  const takeSameCurrencyPartner = (
+    waiting: Map<string, SameCurrencyQueue>,
+    key: string,
+    account: string,
+  ): QueuedLeg | undefined => {
+    const queue = waiting.get(key)
+    if (!queue || queue.next >= queue.items.length) return undefined
+    const head = queue.items[queue.next]!
+    if (head.leg.account !== account) {
+      queue.items[queue.next] = undefined
+      while (queue.next < queue.items.length && !queue.items[queue.next]) queue.next++
+      if (queue.next >= queue.other) queue.other = queue.next
+      return head
+    }
+    for (let at = Math.max(queue.other, queue.next + 1); at < queue.items.length; at++) {
+      const candidate = queue.items[at]
+      if (!candidate || candidate.leg.account === account) continue
+      queue.items[at] = undefined
+      queue.other = at + 1
+      return candidate
+    }
+    queue.other = queue.items.length
+    return undefined
+  }
 
   const takePartner = (
     waiting: Map<string, WaitQueue>,
@@ -222,22 +250,22 @@ export function pairTransferLegs(legs: TransferLeg[], collector: HistoryCollecto
     waiting.set(key, queue)
   }
 
-  const sameCurrencyWaiting = new Map<string, WaitQueue>()
+  const sameCurrencyWaiting = new Map<string, SameCurrencyQueue>()
   for (let index = 0; index < legs.length; index++) {
     const leg = legs[index]
     const sign = leg.amount < 0 ? "-" : "+"
     const abs = Math.abs(leg.amount)
     const opposite = sign === "-" ? "+" : "-"
-    const partner = takePartner(
+    const partner = takeSameCurrencyPartner(
       sameCurrencyWaiting,
       `${leg.key}\n${leg.currency}\n${abs}\n${opposite}`,
-      (candidate) => candidate.account !== leg.account,
+      leg.account,
     )
     if (!partner) {
-      pushWaiting(sameCurrencyWaiting, `${leg.key}\n${leg.currency}\n${abs}\n${sign}`, {
-        leg,
-        index,
-      })
+      const key = `${leg.key}\n${leg.currency}\n${abs}\n${sign}`
+      const queue = sameCurrencyWaiting.get(key) ?? { items: [], next: 0, other: 0 }
+      queue.items.push({ leg, index })
+      sameCurrencyWaiting.set(key, queue)
       continue
     }
     matched[index] = 1
