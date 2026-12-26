@@ -658,6 +658,42 @@ Deno.test("resolveQuotaPrincipal: a valid string id still resolves through the u
 
 // ── construction validation ────────────────────────────────────────────────
 
+for (
+  const [field, policy, message] of [
+    [
+      "limit",
+      (limit: number) => ({ limit }),
+      "QuotaPolicy.limit must be a non-negative safe integer",
+    ],
+    [
+      "windowSeconds",
+      (windowSeconds: number) => ({ limit: 1, windowSeconds }),
+      "QuotaPolicy.windowSeconds must be a positive safe integer when set",
+    ],
+    [
+      "sessions.poolLimit",
+      (poolLimit: number) => ({ limit: 1, sessions: { poolLimit } }),
+      "QuotaPolicy.sessions.poolLimit must be a non-negative safe integer",
+    ],
+  ] as const
+) {
+  Deno.test(`createQuotaMeter: enforces safe integer bounds for ${field} (#1682)`, () => {
+    const { store, calls } = spyStore(inMemoryStore())
+    const create = (value: number) =>
+      createQuotaMeter({ policy: policy(value), store, meteredResourceAvailable: true })
+    create(Number.MAX_SAFE_INTEGER)
+    if (field !== "windowSeconds") create(0)
+    const invalid = [Number.MAX_SAFE_INTEGER + 1, -1, 1.5]
+    if (field === "windowSeconds") invalid.push(0)
+    for (const value of invalid) {
+      const error = assertThrows(() => create(value), QuotaError)
+      assertEquals(error.code, QuotaErrorCode.InvalidPolicyLimit)
+      assertEquals(error.message, message)
+    }
+    assertEquals(calls, { read: 0, increment: 0, reserve: 0, release: 0 })
+  })
+}
+
 Deno.test("createQuotaMeter: rejects a limit that is not a non-negative safe integer", async () => {
   const store = inMemoryStore()
   for (const limit of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
