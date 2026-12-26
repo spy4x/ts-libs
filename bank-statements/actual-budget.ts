@@ -48,24 +48,67 @@ export const DEFAULT_MAX_DATABASE_BYTES = 128 * 1024 * 1024
 /** The most characters a name or a note may have; a longer one makes its row a row error. */
 const MAX_TEXT = 10_000
 
+/** The most characters of text read across all tables of one export: 32 Mi UTF-16 code units. */
+export const MAX_TOTAL_TEXT = 32 * 1024 * 1024
+
+/** Shared placeholder returned when a name or note cell exceeds {@link MAX_TEXT} in SQL. */
+const OVERLONG = "x".repeat(MAX_TEXT + 1)
+
 /** What every SQLite 3 file starts with. */
 const SQLITE_MAGIC = "SQLite format 3\0"
+
+/**
+ * SQL expression capping a text column at {@link MAX_TEXT} characters: blobs become `NULL` and
+ * overlong text becomes `X''` so SQLite does not allocate or copy the full value into JS.
+ */
+const boundedText = (column: string) =>
+  `CASE WHEN typeof(${column}) = 'blob' THEN NULL ` +
+  `WHEN typeof(${column}) = 'text' AND (octet_length(${column}) > ${MAX_TEXT * 3} ` +
+  `OR length(${column}) > ${MAX_TEXT}) THEN X'' ELSE ${column} END`
+
+/** SQL expression converting a flag column to 1 or 0 without copying blobs or text. */
+const flag = (column: string) =>
+  `CASE WHEN typeof(${column}) IN ('integer', 'real') AND ${column} = 1 THEN 1 ELSE 0 END`
+
+const BOUNDED_AMOUNT =
+  "CASE WHEN typeof(amount) = 'null' THEN 0 WHEN typeof(amount) IN ('integer', 'real') " +
+  "THEN amount WHEN typeof(amount) = 'blob' THEN '' ELSE substr(amount, 1, 41) END"
+
+const BOUNDED_DATE = "CASE WHEN typeof(date) = 'blob' THEN '' WHEN typeof(date) = 'text' " +
+  "AND octet_length(date) > 123 THEN substr(date, 1, 41) ELSE date END"
 
 /**
  * The tables read, each by one fixed query that {@link readTable} ends with a `LIMIT`. A table that
  * is missing refuses the file.
  */
 const QUERIES = {
-  accounts: "SELECT id, name, tombstone, sort_order FROM accounts",
-  payees: "SELECT id, name, transfer_acct, tombstone FROM payees",
-  payee_mapping: "SELECT id, targetId FROM payee_mapping",
-  categories: "SELECT id, name, cat_group, tombstone, sort_order FROM categories",
-  category_groups: "SELECT id, name, tombstone FROM category_groups",
-  category_mapping: "SELECT id, transferId FROM category_mapping",
-  transactions:
-    "SELECT id, isParent, isChild, acct, category, IFNULL(amount, 0), description, notes, date, " +
-    "parent_id, transferred_id FROM transactions WHERE IFNULL(tombstone, 0) = 0",
+  accounts: `SELECT ${boundedText("id")}, ${boundedText("name")}, ${flag("tombstone")}, ` +
+    `${boundedText("sort_order")} FROM accounts`,
+  payees: `SELECT ${boundedText("id")}, ${boundedText("name")}, ${boundedText("transfer_acct")}, ` +
+    `${flag("tombstone")} FROM payees`,
+  payee_mapping: `SELECT ${boundedText("id")}, ${boundedText("targetId")} FROM payee_mapping`,
+  categories: `SELECT ${boundedText("id")}, ${boundedText("name")}, ${boundedText("cat_group")}, ` +
+    `${flag("tombstone")}, ${boundedText("sort_order")} FROM categories`,
+  category_groups: `SELECT ${boundedText("id")}, ${boundedText("name")}, ${flag("tombstone")} ` +
+    `FROM category_groups`,
+  category_mapping: `SELECT ${boundedText("id")}, ${boundedText("transferId")} ` +
+    `FROM category_mapping`,
+  transactions: `SELECT ${boundedText("id")}, ${flag("isParent")}, ${flag("isChild")}, ` +
+    `${boundedText("acct")}, ${boundedText("category")}, ${BOUNDED_AMOUNT}, ` +
+    `${boundedText("description")}, ${boundedText("notes")}, ${BOUNDED_DATE}, ` +
+    `${boundedText("parent_id")}, ${boundedText("transferred_id")} FROM transactions ` +
+    `WHERE typeof(tombstone) = 'null' ` +
+    `OR (typeof(tombstone) IN ('integer', 'real') AND tombstone = 0)`,
 } as const
+
+/** Column index holding a name or note in tables that turn overlong ones into row errors. */
+const NAME_OR_NOTE_COLUMN: Partial<Record<keyof typeof QUERIES, number>> = {
+  accounts: 1,
+  payees: 1,
+  categories: 1,
+  category_groups: 1,
+  transactions: 7,
+}
 
 /**
  * The columns, by place in its query, that {@link readTable} sorts a table's rows by, as Actual
@@ -90,7 +133,9 @@ const COLUMN_QUERIES = {
   preferences: "SELECT hidden FROM pragma_table_xinfo('preferences')",
 } as const
 
-const CURRENCY_QUERY = "SELECT value FROM preferences WHERE id = 'defaultCurrencyCode' LIMIT 1"
+const CURRENCY_QUERY =
+  "SELECT CASE WHEN typeof(value) = 'text' AND octet_length(value) <= 16 THEN value END " +
+  "FROM preferences WHERE id = 'defaultCurrencyCode' LIMIT 1"
 /**
  * The SQL that SQLite builds each table read from. It matches names in any letter case, and the
  * `LIMIT` stops one row past one per table: any more means a name is defined twice.
@@ -102,9 +147,17 @@ const SCHEMA_QUERY = "SELECT lower(name), sql FROM sqlite_master WHERE lower(nam
 /** One SQLite value as sql.js returns it. */
 type SqlValue = number | string | Uint8Array | null
 
+/** One prepared SQLite statement as sql.js exposes it. */
+interface SqlStatement {
+  step(): boolean
+  get(): SqlValue[]
+  free(): boolean
+}
+
 /** The part of sql.js this reader uses. */
 interface SqlDatabase {
   exec(sql: string): { columns: string[]; values: SqlValue[][] }[]
+  prepare(sql: string): SqlStatement
   close(): void
 }
 
@@ -139,10 +192,12 @@ function loadSqlJs() {
  * indexes claim.
  *
  * Throws a {@link StatementError}: `"too-large"` over `maxBytes` or `maxDatabaseBytes`, checked
- * before the database opens, or over 1,000 tables, indexes, views and triggers, counted in the
- * file's bytes before SQLite loads them, or over `maxRows` in any table, found when its read returns
- * one row past the limit; `"malformed"` when the file is not a zip, holds no `db.sqlite`, or that is
- * not SQLite or has broken schema pages, or lacks one of Actual's tables or defines one twice; `"unsupported"` for a zip it does not read (encrypted,
+ * before the database opens, over 1,000 tables, indexes, views and triggers, counted in the
+ * file's bytes before SQLite loads them, over `maxRows` in any table, found when its read returns
+ * one row past the limit, when a non-name/note cell exceeds 10,000 characters, or when total text
+ * across all tables exceeds {@link MAX_TOTAL_TEXT} characters; `"malformed"` when the file is not
+ * a zip, holds no `db.sqlite`, or that is not SQLite or has broken schema pages, or lacks one of
+ * Actual's tables or defines one twice; `"unsupported"` for a zip it does not read (encrypted,
  * zip64), a table that is a view or a virtual table or computes a column, or a budget without a
  * currency when `currency` is not given. A `currency` that is not an ISO 4217 code, or a `maxRows`
  * that is not a positive whole number, throws a `RangeError`.
@@ -199,12 +254,49 @@ function rows(db: SqlDatabase, sql: string): SqlValue[][] {
  * The rows of `table`, read by its query in {@link QUERIES} with a `LIMIT` one past `maxRows`, then
  * sorted as {@link ORDER} says. A count would not do: SQLite counts through an index, and the file
  * brings its own, which may list none of the rows. Throws `"too-large"` when the read returns more
- * than `maxRows` rows.
+ * than `maxRows` rows, when a non-name/note cell exceeds {@link MAX_TEXT}, or when `textBudget`
+ * runs out.
  */
-function readTable(db: SqlDatabase, table: keyof typeof QUERIES, maxRows: number): SqlValue[][] {
-  const result = rows(db, `${QUERIES[table]} LIMIT ${maxRows + 1}`)
-  if (result.length > maxRows) {
-    throw new StatementError("too-large", `${table} holds more than ${maxRows} rows`)
+function readTable(
+  db: SqlDatabase,
+  table: keyof typeof QUERIES,
+  maxRows: number,
+  textBudget: { remaining: number },
+): SqlValue[][] {
+  const result: SqlValue[][] = []
+  const nameOrNote = NAME_OR_NOTE_COLUMN[table]
+  const stmt = db.prepare(`${QUERIES[table]} LIMIT ${maxRows + 1}`)
+  try {
+    while (stmt.step()) {
+      if (result.length >= maxRows) {
+        throw new StatementError("too-large", `${table} holds more than ${maxRows} rows`)
+      }
+      const row = stmt.get()
+      for (let col = 0; col < row.length; col++) {
+        const value = row[col]
+        if (value instanceof Uint8Array) {
+          if (col === nameOrNote) {
+            row[col] = OVERLONG
+          } else {
+            throw new StatementError(
+              "too-large",
+              `${table} holds a cell over ${MAX_TEXT} characters`,
+            )
+          }
+        } else if (typeof value === "string") {
+          textBudget.remaining -= value.length
+          if (textBudget.remaining < 0) {
+            throw new StatementError(
+              "too-large",
+              `budget text is over ${MAX_TOTAL_TEXT} characters`,
+            )
+          }
+        }
+      }
+      result.push(row)
+    }
+  } finally {
+    stmt.free()
   }
   const keys = ORDER[table]
   if (keys) result.sort((a, b) => keys.reduce((order, key) => order || compare(a[key], b[key]), 0))
@@ -255,8 +347,9 @@ function readBudget(
     rowErrors: [],
   }
 
+  const textBudget = { remaining: MAX_TOTAL_TEXT }
   const accounts = new Map<string, string>()
-  for (const [id, name, tombstone] of readTable(db, "accounts", maxRows)) {
+  for (const [id, name, tombstone] of readTable(db, "accounts", maxRows, textBudget)) {
     if (tombstone === 1) continue
     accounts.set(text(id), text(name))
     if (text(name).length > MAX_TEXT) continue
@@ -265,24 +358,26 @@ function readBudget(
   }
 
   const payeeTargets = new Map(
-    readTable(db, "payee_mapping", maxRows).map(([id, to]) => [text(id), text(to)]),
+    readTable(db, "payee_mapping", maxRows, textBudget).map(([id, to]) => [text(id), text(to)]),
   )
   const payees = new Map<string, { name: string; transferAccount: string }>()
-  for (const [id, name, transferAccount, tombstone] of readTable(db, "payees", maxRows)) {
+  for (
+    const [id, name, transferAccount, tombstone] of readTable(db, "payees", maxRows, textBudget)
+  ) {
     if (tombstone !== 1) {
       payees.set(text(id), { name: text(name), transferAccount: text(transferAccount) })
     }
   }
 
   const groups = new Map<string, string>()
-  for (const [id, name, tombstone] of readTable(db, "category_groups", maxRows)) {
+  for (const [id, name, tombstone] of readTable(db, "category_groups", maxRows, textBudget)) {
     if (tombstone !== 1) groups.set(text(id), text(name))
   }
   const categoryTargets = new Map(
-    readTable(db, "category_mapping", maxRows).map(([id, to]) => [text(id), text(to)]),
+    readTable(db, "category_mapping", maxRows, textBudget).map(([id, to]) => [text(id), text(to)]),
   )
   const categories = new Map<string, HistoryCategory>()
-  for (const [id, name, group, tombstone] of readTable(db, "categories", maxRows)) {
+  for (const [id, name, group, tombstone] of readTable(db, "categories", maxRows, textBudget)) {
     if (tombstone === 1) continue
     const category: HistoryCategory = { name: text(name) }
     const groupName = groups.get(text(group))
@@ -293,7 +388,7 @@ function readBudget(
     }
   }
 
-  const transactions = readTable(db, "transactions", maxRows).map((
+  const transactions = readTable(db, "transactions", maxRows, textBudget).map((
     [id, isParent, isChild, account, category, amount, payee, notes, date, parent, transfer],
     index,
   ) => ({
