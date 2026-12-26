@@ -1,6 +1,6 @@
 import { workingDirectory } from "@spy4x/platform/server/process"
 import { createObjectFs } from "./fs.ts"
-import { assertDestinationPath, resolveStoragePath } from "./paths.ts"
+import { assertDestinationPath, encodeS3Path, resolveStoragePath } from "./paths.ts"
 import type { FileStorage, ObjectFs, PresignOptions, UploadBody } from "./ports.ts"
 
 /** Default base directory, relative to the process working directory. */
@@ -84,6 +84,6 @@ export class LocalStorage implements FileStorage {
   private fileUrl(bucket: string, path: string): string {
     const absolute = this.fullPath(bucket, path)
     const rooted = absolute.startsWith("/") ? absolute : `${workingDirectory()}/${absolute}`
-    return new URL(rooted, "file:///").href
+    return new URL(encodeS3Path(rooted), "file:///").href
   }
 }
