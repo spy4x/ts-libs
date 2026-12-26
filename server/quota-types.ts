@@ -179,7 +179,8 @@ export interface QuotaPolicy {
 /**
  * The identity of a counter: one principal inside one window. `window` is
  * `"all"` or `w<index>`, prefixed with `<name>:` when {@link QuotaPolicy.name}
- * is set.
+ * is set. Unnamed quotas with the same principal, store and window length
+ * share a counter. Give them distinct names to count separately.
  *
  * Both halves are opaque to {@link QuotaStore} — it stores an opaque composite
  * key, which is what lets one SQL table or one KV namespace hold every quota in

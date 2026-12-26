@@ -737,7 +737,7 @@ Deno.test("createQuotaMeter: reports bypassWithOwnKey after other fields and bef
     [{ ...flag, windowSeconds: 60, bypassWithOwnKey: 1 }, flagMessage],
     [{ limit: 1, bypassWithOwnKey: undefined }, flagMessage],
     [window, "QuotaPolicy.windowSeconds must be a positive safe integer when set"],
-    [name, "QuotaPolicy.name must be a non-empty trimmed string when set"],
+    [name, "QuotaPolicy.name must be a non-empty trimmed single-line string when set"],
     [sessions, "QuotaPolicy.sessions.poolLimit must be a non-negative safe integer"],
     [{ ...sessions, limit: -1 }, "QuotaPolicy.limit must be a non-negative safe integer"],
     [{ limit: 1 }, "QuotaStore must provide read, increment, reserve and release functions"],
@@ -1731,7 +1731,7 @@ Deno.test("named quotas: createQuotaMeter rejects invalid policy.name", () => {
     123,
     null,
   ]
-  const expectedMessage = "QuotaPolicy.name must be a non-empty trimmed string when set"
+  const expectedMessage = "QuotaPolicy.name must be a non-empty trimmed single-line string when set"
   for (const name of invalidNames) {
     const thrown = assertThrows(
       () =>

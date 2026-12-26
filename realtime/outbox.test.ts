@@ -18,6 +18,7 @@ import {
   type SendFailure,
 } from "./outbox.ts"
 import { describeOutboxStoreContract } from "./outbox-store-contract.test.ts"
+import { flushOutbox } from "./sync-runner.ts"
 import { channelPair, drainMicrotasks } from "./testing.ts"
 
 interface Text {
@@ -3553,6 +3554,182 @@ describe("outbox read scaling and cross-tab visibility", () => {
     expect(sent.map((s) => s.command.entityId)).toEqual(["a"])
     expect(await tabA.reload()).toEqual([])
     expect(tabA.entries()).toEqual([])
+  })
+
+  it(
+    "prunes a withdrawn entry before reload and finishes flushOutbox without a channel",
+    async () => {
+      const store = createMemoryOutboxStore<Text, Item>()
+      const sent: Sent[] = []
+      let online = false
+      let keys = 0
+      const tabB = createOutbox<Text, Item>({
+        store,
+        lock: createPromiseLock(),
+        canSend: () => false,
+        newKey: () => `b-${++keys}`,
+        now: () => "2026-10-03T00:00:00.000Z",
+        classify,
+        send: () => Promise.resolve(undefined),
+        fetchServer: () => Promise.resolve(null),
+      })
+      const tabA = createOutbox<Text, Item>({
+        store,
+        lock: createPromiseLock(),
+        canSend: () => online,
+        newKey: () => `a-${++keys}`,
+        now: () => "2026-10-03T00:00:00.000Z",
+        classify,
+        async send(command, key) {
+          sent.push({ command, key })
+          if (command.entityId === "a") {
+            expect(await tabB.withdraw("b")).toBe(true)
+          }
+          return item(command.entityId, command.baseVersion + 1, command.payload.title)
+        },
+        fetchServer: () => Promise.resolve(null),
+      })
+      const snapshots: string[][] = []
+      tabA.subscribe((entries) => snapshots.push(entries.map((e) => e.entityId)))
+
+      await tabA.submit({ kind: "create", entityId: "a", payload: text("A") })
+      await tabA.submit({ kind: "create", entityId: "b", payload: text("B") })
+      await tabA.submit({ kind: "create", entityId: "c", payload: text("C") })
+      snapshots.length = 0
+
+      online = true
+      const result = await flushOutbox(tabA)()
+
+      expect(result).toBeUndefined()
+      expect(sent.map((s) => s.command.entityId)).toEqual(["a", "c"])
+      // Checked BEFORE reload() — b must already be pruned from entries() and notified.
+      expect(tabA.entries()).toEqual([])
+      expect(snapshots.some((ids) => ids.length === 1 && ids[0] === "c")).toBe(true)
+    },
+  )
+
+  it(
+    "refreshes an entry moved to conflict by another tab while flushing without a channel",
+    async () => {
+      const store = createMemoryOutboxStore<Text, Item>()
+      const sent: Sent[] = []
+      let online = false
+      let keys = 0
+      const tabB = createOutbox<Text, Item>({
+        store,
+        lock: createPromiseLock(),
+        canSend: () => true,
+        newKey: () => `b-${++keys}`,
+        now: () => "2026-10-03T00:00:00.000Z",
+        classify,
+        send: () => Promise.reject(refused("VERSION_CONFLICT")),
+        fetchServer: () => Promise.resolve(item("b", 5, "Server B")),
+      })
+      const tabA = createOutbox<Text, Item>({
+        store,
+        lock: createPromiseLock(),
+        canSend: () => online,
+        newKey: () => `a-${++keys}`,
+        now: () => "2026-10-03T00:00:00.000Z",
+        classify,
+        async send(command, key) {
+          sent.push({ command, key })
+          if (command.entityId === "a") {
+            await tabB.flush()
+          }
+          return item(command.entityId, command.baseVersion + 1, command.payload.title)
+        },
+        fetchServer: () => Promise.resolve(null),
+      })
+      const seenStatuses: (string | undefined)[] = []
+      tabA.subscribe((entries) => {
+        seenStatuses.push(entries.find((e) => e.entityId === "b")?.status)
+      })
+
+      await tabA.submit({ kind: "create", entityId: "a", payload: text("A") })
+      await tabA.submit({ kind: "update", entityId: "b", payload: text("B"), version: 1 })
+      seenStatuses.length = 0
+
+      online = true
+      const result = await flushOutbox(tabA)()
+
+      expect(result).toBeUndefined()
+      expect(sent.map((s) => s.command.entityId)).toEqual(["a"])
+      expect(tabA.entries().map((e) => [e.entityId, e.status])).toEqual([["b", "conflict"]])
+      expect(seenStatuses).toContain("conflict")
+    },
+  )
+
+  it("inserts an entry with a lower seq in sorted order in entries()", async () => {
+    const inner = createMemoryOutboxStore<Text, Item>()
+    const seqs = [10, 5]
+    const store: Store = {
+      readOutbox: () => inner.readOutbox(),
+      getEntry: (seq) => inner.getEntry!(seq),
+      putEntry(entry) {
+        const assigned = entry.seq ?? seqs.shift() ?? 20
+        return inner.putEntry({ ...entry, seq: assigned })
+      },
+      removeEntry: (seq) => inner.removeEntry(seq),
+    }
+    let keys = 0
+    const outbox = createOutbox<Text, Item>({
+      store,
+      lock: createPromiseLock(),
+      canSend: () => false,
+      newKey: () => `k-${++keys}`,
+      now: () => "2026-10-03T00:00:00.000Z",
+      classify,
+      send: () => Promise.resolve(undefined),
+      fetchServer: () => Promise.resolve(null),
+    })
+    const snapshots: [number | undefined, string][][] = []
+    outbox.subscribe((entries) => snapshots.push(entries.map((e) => [e.seq, e.entityId])))
+
+    await outbox.submit({ kind: "create", entityId: "high", payload: text("High") })
+    snapshots.length = 0
+    await outbox.submit({ kind: "create", entityId: "low", payload: text("Low") })
+
+    // First snapshot after submit("low") comes directly from save()'s middle-insert branch.
+    expect(snapshots[0]).toEqual([
+      [5, "low"],
+      [10, "high"],
+    ])
+  })
+
+  it("refreshes current from store on submit and withdraw without a channel", async () => {
+    const store = createMemoryOutboxStore<Text, Item>()
+    let keys = 0
+    const makeTab = (prefix: string) =>
+      createOutbox<Text, Item>({
+        store,
+        lock: createPromiseLock(),
+        canSend: () => false,
+        newKey: () => `${prefix}-${++keys}`,
+        now: () => "2026-10-03T00:00:00.000Z",
+        classify,
+        send: () => Promise.resolve(undefined),
+        fetchServer: () => Promise.resolve(null),
+      })
+    const tabA = makeTab("a")
+    const tabB = makeTab("b")
+
+    await tabB.submit({ kind: "create", entityId: "b1", payload: text("B1") })
+    expect(tabA.entries()).toEqual([])
+
+    // submit refreshes current from store before adding a1
+    await tabA.submit({ kind: "create", entityId: "a1", payload: text("A1") })
+    expect(tabA.entries().map((e) => e.entityId)).toEqual(["b1", "a1"])
+
+    // withdraw returning false (missing entry) still refreshes current
+    await tabB.submit({ kind: "create", entityId: "b2", payload: text("B2") })
+    expect(await tabA.withdraw("missing")).toBe(false)
+    expect(tabA.entries().map((e) => e.entityId)).toEqual(["b1", "a1", "b2"])
+
+    // withdraw returning true removes b2 and keeps current fresh with b3 added by tabB
+    await tabB.submit({ kind: "create", entityId: "b3", payload: text("B3") })
+    expect(await tabA.withdraw("b2")).toBe(true)
+    expect(tabA.entries().map((e) => e.entityId)).toEqual(["b1", "a1", "b3"])
   })
 
   it("works end-to-end with a store that omits getEntry", async () => {

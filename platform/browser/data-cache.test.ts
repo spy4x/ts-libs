@@ -1,6 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
-import { IDBFactory } from "npm:fake-indexeddb@6.2.5"
+import { IDBFactory, IDBIndex } from "npm:fake-indexeddb@6.2.5"
 import { createDataCache, type DataCache } from "./data-cache.ts"
 
 interface Task {
@@ -344,6 +344,78 @@ describe("createDataCache", () => {
 describe("DataCache.batch trim", () => {
   /** Ranks a task by the number in its title. */
   const byTitle = (t: Task) => Number(t.title)
+
+  it("reads once per capped save and protects the new key after a clock rollback", async () => {
+    const cache = open()
+    const reads: number[] = []
+    const getAll = IDBIndex.prototype.getAll
+    IDBIndex.prototype.getAll = function (...args) {
+      reads[reads.length - 1]++
+      return getAll.apply(this, args)
+    }
+    try {
+      for (const item of [task("a", "1000"), task("b", "1000"), task("c", "10"), task("d", "11")]) {
+        reads.push(0)
+        await cache.batch([
+          { op: "put", scope: "cal", item },
+          { op: "trim", scope: "cal", keep: 1, rank: byTitle, matches: (id) => id !== item.id },
+        ])
+      }
+    } finally {
+      IDBIndex.prototype.getAll = getAll
+    }
+    expect(reads).toEqual([1, 1, 1, 1])
+    expect(await cache.read("cal")).toEqual([task("b", "1000"), task("d", "11")])
+  })
+
+  it("ranks snapshots isolated from the caller and earlier trims", async () => {
+    const cache = open()
+    const item = task("b", "2")
+    await cache.replace("cal", [task("a", "1"), task("c", "0")])
+    await cache.batch([
+      { op: "put", scope: "cal", item },
+      {
+        op: "trim",
+        scope: "cal",
+        keep: 2,
+        rank(t) {
+          item.title = "0"
+          const rank = byTitle(t)
+          t.title = t.id === "b" ? "0" : "9"
+          return rank
+        },
+      },
+      { op: "trim", scope: "cal", keep: 1, rank: byTitle },
+    ])
+    expect(await cache.read("cal")).toEqual([task("b", "2")])
+  })
+
+  it("trims after replaces, updates, deletes and clears across scopes", async () => {
+    const cache = open()
+    await cache.batch([
+      {
+        op: "replace",
+        scope: "cal",
+        items: [task("b", "0"), task("a", "1"), task("b", "3"), task("d", "2")],
+      },
+      { op: "put", scope: "cal", item: task("a", "3") },
+      { op: "put", scope: "other", item: task("a", "9") },
+      { op: "clear", scope: "other" },
+      {
+        op: "trim",
+        scope: "other",
+        keep: 0,
+        rank: () => {
+          throw new Error("empty")
+        },
+      },
+      { op: "put", scope: "cal", item: task("c", "9") },
+      { op: "delete", scope: "cal", id: "c" },
+      { op: "trim", scope: "cal", keep: 2, rank: byTitle },
+    ])
+    expect(await cache.read("cal")).toEqual([task("b", "3"), task("a", "3")])
+    expect(await cache.read("other")).toEqual([])
+  })
 
   it("keeps the highest ranked, counting the puts made earlier in the batch", async () => {
     const cache = open()

@@ -92,7 +92,8 @@ export const recordCountSchema = type("1 <= number.integer <= 9007199254740991")
 /** A `limit` that is not a counter at all, refused at construction. */
 export const POLICY_LIMIT_MESSAGE = "QuotaPolicy.limit must be a non-negative safe integer"
 /** A `name` that is not a non-empty trimmed single-line string, refused at construction. */
-export const POLICY_NAME_MESSAGE = "QuotaPolicy.name must be a non-empty trimmed string when set"
+export const POLICY_NAME_MESSAGE =
+  "QuotaPolicy.name must be a non-empty trimmed single-line string when set"
 /** A supplied window must be a positive integer. */
 export const POLICY_WINDOW_MESSAGE =
   "QuotaPolicy.windowSeconds must be a positive safe integer when set"

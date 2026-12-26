@@ -22,7 +22,7 @@
 ```ts
 import { type } from "arktype"
 import { validate } from "@spy4x/validation"
-import { zonedDateTime } from "@spy4x/time/tz"
+import { resolveWallClock, WallClockKind } from "@spy4x/time/tz"
 import { createFormatters } from "@spy4x/time/format"
 import { createSmtpSender } from "@spy4x/email/smtp"
 
@@ -36,14 +36,31 @@ const mail = createSmtpSender({
 })
 
 Deno.serve(async (request) => {
-  const { error, data } = validate(Booking, await request.json())
+  let body: unknown
+  try {
+    body = await request.json()
+  } catch (cause) {
+    if (!(cause instanceof SyntaxError)) throw cause
+    return new Response("Invalid JSON", { status: 400 })
+  }
+  const { error, data } = validate(Booking, body)
   if (error) return Response.json(error.errors, { status: 400 })
 
   const zone = "Europe/Berlin"
+  let slot
+  try {
+    slot = resolveWallClock(data.date, data.time, zone)
+  } catch (cause) {
+    if (!(cause instanceof RangeError)) throw cause
+    return new Response("Invalid date or time", { status: 400 })
+  }
+  if (slot.kind === WallClockKind.Gap) {
+    return new Response("That time does not exist in Berlin", { status: 400 })
+  }
   const when = createFormatters({ locale: "en-GB", timeZone: zone })
-    .dateTime(zonedDateTime(data.date, data.time, zone), "full")
+    .dateTime(slot.instant, "full")
   const sent = await mail.send({ to: [data.email], subject: "Booked", text: `See you ${when}.` })
-  return sent.ok ? new Response("Booked") : new Response(sent.error, { status: 502 })
+  return sent.ok ? new Response("Booked") : new Response("Could not send email", { status: 502 })
 })
 ```
 
