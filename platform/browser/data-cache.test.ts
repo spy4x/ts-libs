@@ -1,7 +1,8 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
-import { IDBFactory, IDBIndex } from "npm:fake-indexeddb@6.2.5"
+import { IDBFactory, IDBIndex, IDBObjectStore } from "npm:fake-indexeddb@6.2.5"
 import { createDataCache, type DataCache } from "./data-cache.ts"
+import { idbRequest } from "./indexeddb.ts"
 
 interface Task {
   id: string
@@ -19,6 +20,92 @@ function open(indexedDB: IDBFactory = new IDBFactory(), name = "data:u1"): DataC
 }
 
 describe("createDataCache", () => {
+  it("reads only the target row on a single put and seeks a key only for an insert", async () => {
+    const cache = open()
+    await cache.replace("cal", [task("z"), task("b"), task("y")])
+    await cache.delete("cal", "b")
+    await cache.replace("calendar", [task("a")])
+
+    const reads: unknown[] = []
+    const { get } = IDBObjectStore.prototype
+    const { getAll, openKeyCursor, openCursor } = IDBIndex.prototype
+    IDBObjectStore.prototype.get = function (key) {
+      reads.push(key)
+      return get.call(this, key)
+    }
+    IDBIndex.prototype.getAll = function (...args) {
+      reads.push("getAll")
+      return getAll.apply(this, args)
+    }
+    IDBIndex.prototype.openCursor = function (...args) {
+      reads.push("openCursor")
+      return openCursor.apply(this, args)
+    }
+    IDBIndex.prototype.openKeyCursor = function (...args) {
+      reads.push(args[1])
+      return openKeyCursor.apply(this, args)
+    }
+    try {
+      await cache.put("cal", task("z", "updated"))
+      expect(reads).toEqual([["cal", "z"]])
+      await cache.batch([{ op: "put", scope: "cal", item: task("a") }])
+      expect(reads).toEqual([["cal", "z"], ["cal", "a"], "prev"])
+    } finally {
+      IDBObjectStore.prototype.get = get
+      Object.assign(IDBIndex.prototype, { getAll, openKeyCursor, openCursor })
+    }
+    expect(await cache.read("cal")).toEqual([task("z", "updated"), task("y"), task("a")])
+  })
+
+  it("upgrades version 1 in place and appends after the last stored position", async () => {
+    const factory = new IDBFactory() as unknown as globalThis.IDBFactory
+    const request = factory.open("data:u1", 1)
+    request.onupgradeneeded = () => {
+      const items = request.result.createObjectStore("items", { keyPath: ["scope", "id"] })
+      items.createIndex("byScope", "scope")
+      items.put({ scope: "cal", id: "z", position: 0, item: task("z") })
+      items.put({ scope: "cal", id: "y", position: 5, item: task("y") })
+    }
+    const old = await idbRequest(request)
+    old.close()
+    const cache = createDataCache<Task>({ name: "data:u1", indexedDB: factory, getId: (t) => t.id })
+    await cache.put("cal", task("a"))
+    const db = await idbRequest(factory.open("data:u1"))
+    try {
+      expect(db.version).toBe(2)
+      const row = await idbRequest(db.transaction("items").objectStore("items").get(["cal", "a"]))
+      expect(row.position).toBe(6)
+    } finally {
+      db.close()
+    }
+    expect(await cache.read("cal")).toEqual([task("z"), task("y"), task("a")])
+  })
+
+  it("serializes concurrent inserts into an empty scope between populated scopes", async () => {
+    const factory = new IDBFactory() as unknown as globalThis.IDBFactory
+    const cache = createDataCache<Task>({ name: "data:u1", indexedDB: factory, getId: (t) => t.id })
+    await cache.replace("a", [task("a")])
+    await cache.replace("z", [task("z")])
+    await Promise.all([cache.put("cal", task("z")), cache.put("cal", task("a"))])
+    expect(await cache.read("cal")).toEqual([task("z"), task("a")])
+    const db = await idbRequest(factory.open("data:u1"))
+    try {
+      const items = db.transaction("items").objectStore("items")
+      expect((await idbRequest(items.get(["cal", "z"]))).position).toBe(0)
+      expect((await idbRequest(items.get(["cal", "a"]))).position).toBe(1)
+    } finally {
+      db.close()
+    }
+  })
+
+  it("keeps the old item when a single put cannot clone its replacement", async () => {
+    const cache = open()
+    await cache.put("cal", task("a"))
+    const invalid = { ...task("a", "changed"), callback: () => {} }
+    await expect(cache.put("cal", invalid)).rejects.toThrow()
+    expect(await cache.read("cal")).toEqual([task("a")])
+  })
+
   it("reads nothing from a scope that was never written", async () => {
     expect(await open().read("calendar-1")).toEqual([])
   })

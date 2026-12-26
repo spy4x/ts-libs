@@ -6,6 +6,8 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+## 1.160.1
+
 ### Upgrade
 
 - `SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA` (from `@spy4x/server/subscribers/postgres`): the

@@ -1,9 +1,9 @@
-# ts-libs 1.160.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.160.1: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.160.0 after the package>, e.g. jsr:@spy4x/net@1.160.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.160.1 after the package>, e.g. jsr:@spy4x/net@1.160.1/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -793,6 +793,7 @@ captureTimeZone	function	@spy4x/platform/browser/embed	The visitor's IANA time z
 fillEmptyTimeZoneField	function	@spy4x/platform/browser/embed	Put the visitor's time zone into a form field, only when the field is still empty — a zone the page already filled in (from a link's `tz` parameter, say) is what the visitor saw on screen, and overwriting it would submit a different one.
 reportHeight	function	@spy4x/platform/browser/embed	Post the element's height, in whole CSS pixels, to the parent frame — once the page has loaded, and again each time the element's size changes.
 @spy4x/platform/browser/geolocation	module	@spy4x/platform/browser/geolocation	Ask the browser for the current position once, and route the answer to two callbacks.
+DEFAULT_GEOLOCATION_TIMEOUT_MS	constant	@spy4x/platform/browser/geolocation	Default timeout passed to `getCurrentPosition` by requestGeolocation when the caller does not set `options.timeout`, in milliseconds.
 GEOLOCATION_FAILED	constant	@spy4x/platform/browser/geolocation	Message requestGeolocation reports when the browser refused or failed to answer.
 GEOLOCATION_UNSUPPORTED	constant	@spy4x/platform/browser/geolocation	Message requestGeolocation reports when the runtime has no `Geolocation` at all.
 GeoCoordinates	interface	@spy4x/platform/browser/geolocation	A resolved position, reduced to the two numbers a caller stores.
@@ -813,7 +814,7 @@ parseHotkey	function	@spy4x/platform/browser/hotkeys	Parse a combination such as
 DatabaseSpec	interface	@spy4x/platform/browser/indexeddb	How to open one database.
 createDatabaseOpener	function	@spy4x/platform/browser/indexeddb	Returns a function that opens the database on first use and returns the same connection after.
 idbRequest	function	@spy4x/platform/browser/indexeddb	Resolves a request's result, or rejects with its error.
-idbTransactionDone	function	@spy4x/platform/browser/indexeddb	Resolves when a transaction has committed, rejects when it aborts or fails.
+idbTransactionDone	function	@spy4x/platform/browser/indexeddb	Resolves when a transaction has committed, rejects when it aborts.
 @spy4x/platform/browser/last-sign-in	module	@spy4x/platform/browser/last-sign-in	Remembers, in this browser, how a person last signed in: the method's name and a masked email address.
 LastSignIn	interface	@spy4x/platform/browser/last-sign-in	How a person last signed in on this browser.
 LastSignInStore	interface	@spy4x/platform/browser/last-sign-in	A handle over one storage key.
@@ -852,7 +853,7 @@ signalUnknownPasskey	function	@spy4x/platform/browser/passkey	Tell the passkey p
 supportsPasskeyAutofill	function	@spy4x/platform/browser/passkey	Whether the browser offers passkeys in a field's autofill (`autocomplete="username webauthn"`), so getPasskey with `autofill: true` can run while the sign-in page is open.
 supportsPasskeys	function	@spy4x/platform/browser/passkey	Whether this browser can create and use passkeys, with the JSON helpers this module needs.
 @spy4x/platform/browser/persistent-storage	module	@spy4x/platform/browser/persistent-storage	Asks the browser not to evict this site's storage (IndexedDB, caches) when space runs low.
-AskOnce	interface	@spy4x/platform/browser/persistent-storage	Where requestPersistentStorage remembers that it has asked, so it asks once per device.
+AskOnce	interface	@spy4x/platform/browser/persistent-storage	Where requestPersistentStorage remembers that it has asked, so it asks once in a browser tab and at most once more when running installed (`display-mode: standalone`).
 PersistentStorageManager	interface	@spy4x/platform/browser/persistent-storage	The part of a browser's `StorageManager` this module uses.
 requestPersistentStorage	function	@spy4x/platform/browser/persistent-storage	Resolves `true` when this site's storage is persistent, asking the browser if it is not yet.
 @spy4x/platform/browser/push-notifications	module	@spy4x/platform/browser/push-notifications	Web Push in a service worker: show the notification a push carries, and open the app where it points when the notification is clicked.
@@ -865,6 +866,7 @@ PushScopeEvent	interface	@spy4x/platform/browser/push-notifications	The parts of
 installPushNotifications	function	@spy4x/platform/browser/push-notifications	Register the `push` and `notificationclick` listeners of a service worker.
 sameOriginUrl	function	@spy4x/platform/browser/push-notifications	`raw` as an absolute URL when it belongs to `origin`, otherwise `undefined`.
 @spy4x/platform/browser/runtime-config	module	@spy4x/platform/browser/runtime-config	Runtime configuration for a single-page app that is built once and configured at deploy time.
+DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS	constant	@spy4x/platform/browser/runtime-config	How long loadRuntimeConfig waits for the config request before aborting and falling back to `defaults`, in milliseconds.
 DEFAULT_RUNTIME_CONFIG_URL	constant	@spy4x/platform/browser/runtime-config	Where loadRuntimeConfig looks when the caller names no other address.
 loadRuntimeConfig	function	@spy4x/platform/browser/runtime-config	Fetches `url` and validates the JSON with `schema`.
 @spy4x/platform/browser/signed-in-hint	module	@spy4x/platform/browser/signed-in-hint	A small "this device was signed in" hint kept in `localStorage`, so an installed app can open offline to its last view instead of showing the sign-in page.
@@ -979,7 +981,7 @@ RateLimitKind	enum	@spy4x/platform/rate-limit/memory	Which identity a limiter bu
 RateLimitOptions	interface	@spy4x/platform/rate-limit/memory	Configuration shared by every limiter implementation.
 RateLimitStore	interface	@spy4x/platform/rate-limit/memory	The `RateLimitStore` port: the only surface a limiter needs from a shared backend.
 RateLimiter	interface	@spy4x/platform/rate-limit/memory	Limiter shape the middleware accepts, sync or async.
-SWEEP_EVERY_CHECKS	constant	@spy4x/platform/rate-limit/memory	How many requests may arrive between two sweeps before one is forced.
+SWEEP_EVERY_CHECKS	constant	@spy4x/platform/rate-limit/memory	Minimum checks between forced sweeps; larger maps wait until checks reach `buckets.size`.
 StoreRateLimiter	class	@spy4x/platform/rate-limit/memory	Store-backed sliding window over any RateLimitStore.
 createMemoryRateLimiter	function	@spy4x/platform/rate-limit/memory	Build an in-process limiter.
 createStoreLimiter	function	@spy4x/platform/rate-limit/memory	Build a limiter over a shared store.
@@ -996,6 +998,7 @@ ReadJsonOptions	interface	@spy4x/platform/server/atomic-json	Options of readJson
 ReadJsonResult	type	@spy4x/platform/server/atomic-json	Result of reading a JSON document.
 TempPathOptions	interface	@spy4x/platform/server/atomic-json	Where a temporary file should live, given the document it will replace.
 atomicWriteJson	function	@spy4x/platform/server/atomic-json	Serialise `value` and replace `path` with it atomically: `atomicWriteJson(fs, { path, value, pid, sequence, space?, write?
+atomicWriteText	function	@spy4x/platform/server/atomic-json	Replace `path` with `text` atomically: `atomicWriteText(fs, { path, text, pid, sequence, write?
 readJsonFile	function	@spy4x/platform/server/atomic-json	Read and parse a JSON document.
 tempPathFor	function	@spy4x/platform/server/atomic-json	Build the temp path for an atomic write: `<path>.<pid>.<sequence>.<uuid>.tmp`, with a new version 7 UUID on every call.
 @spy4x/platform/server/deno-fs	module	@spy4x/platform/server/deno-fs	denoFileSystem, the `Deno`-backed implementation of `FileSystemPort`.
@@ -2445,9 +2448,10 @@ createMemorySendLog	function	@spy4x/server/subscribers/memory	A SendLog held in 
 createMemorySubscriberStore	function	@spy4x/server/subscribers/memory	A SubscriberStore held in this process, for tests and single-process prototypes.
 @spy4x/server/subscribers/postgres	module	@spy4x/server/subscribers/postgres	The Postgres subscriber store and send log, with the schema to migrate.
 PostgresSubscribersOptions	interface	@spy4x/server/subscribers/postgres	What the Postgres subscriber store and send log are created for.
-SUBSCRIBERS_POSTGRES_SCHEMA	constant	@spy4x/server/subscribers/postgres	The four tables, as SQL text the app runs as a migration.
+SUBSCRIBERS_POSTGRES_SCHEMA	constant	@spy4x/server/subscribers/postgres	The five tables, as SQL text the app runs as a migration.
 SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA	constant	@spy4x/server/subscribers/postgres	The `subscriber_send_locks` table alone, as SQL text: one row per held send lock, keyed by `(list_id, issue)`, with the run that holds it (`owner`) and when it expires (`expires_at`).
-createPostgresSendLog	function	@spy4x/server/subscribers/postgres	A SendLog over the `subscriber_sends` and `subscriber_send_locks` tables (SUBSCRIBERS_POSTGRES_SCHEMA) for the list `listId`.
+SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA	constant	@spy4x/server/subscribers/postgres	The `subscriber_send_recipients` table alone, as SQL text: one row per recorded recipient mark for a newsletter issue, keyed by `(list_id, issue, mark)`.
+createPostgresSendLog	function	@spy4x/server/subscribers/postgres	A SendLog over the `subscriber_sends`, `subscriber_send_recipients` and `subscriber_send_locks` tables (SUBSCRIBERS_POSTGRES_SCHEMA) for the list `listId`.
 createPostgresSubscriberStore	function	@spy4x/server/subscribers/postgres	A SubscriberStore over the `subscribers` and `subscriber_unsubscribes` tables (SUBSCRIBERS_POSTGRES_SCHEMA) for the list `listId`.
 @spy4x/server/user-secrets	module	@spy4x/server/user-secrets	BYOK (bring-your-own-key) secret store: validate → encrypt at rest → keep a masked hint → upsert per `(user, provider)` → delete.
 MAX_API_KEY_LENGTH	constant	@spy4x/server/user-secrets	Longest accepted api key: an unbounded string is an unbounded cipher row and an unbounded request body.
@@ -2655,7 +2659,7 @@ serializeIcal	function	@spy4x/time/ical	Serialise a component tree to iCalendar 
 setProperty	function	@spy4x/time/ical	Set the raw value of the first property named `name`, in place, or append a new property.
 writeDate	function	@spy4x/time/ical	Write `value` to the property `name` of `component`, keeping its kind: a date gets `VALUE=DATE`, a zoned time gets `TZID`, a UTC time a trailing `Z`.
 writeList	function	@spy4x/time/ical	Replace every property named `name` with one line listing `items`, each escaped as TEXT.
-writeText	function	@spy4x/time/ical	Escape `text` as TEXT and set it with setProperty, keeping existing parameters.
+writeText	function	@spy4x/time/ical	Escape `text` as TEXT and set it with setProperty, keeping existing parameters except `ALTREP`, which is removed when the text value changes.
 @spy4x/time/ical-duration	module	@spy4x/time/ical-duration	Reading an iCalendar duration (`P1DT2H`) as another app writes it, and measuring it.
 Duration	interface	@spy4x/time/ical-duration	A duration split into its parts.
 durationMs	function	@spy4x/time/ical-duration	A read duration in milliseconds, counting a day as 24 hours and a week as 168 hours.

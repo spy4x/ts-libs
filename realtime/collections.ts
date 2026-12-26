@@ -120,7 +120,7 @@
  *   conflict. It stays queued with its text safe, is not marked failed, and `waiting()` lists it;
  *   `onPerson` is true while the person must choose first. Other entries keep going.
  * - **A parent that will never exist.** When a queued create is withdrawn, dropped (created and
- *   deleted before any send) or discarded after a refusal, `without` removes the reference from the
+ *   deleted before an attempt) or discarded after refusal, `without` removes the reference from the
  *   queued entries that named it, and from the edits merged behind them. An entry that may already
  *   have been sent keeps its key and its `attempted` mark, so the outbox still treats the entity as
  *   possibly on the server. The removal runs just after the lock is released;
@@ -273,10 +273,9 @@ export interface ErrorCodes {
  * one of `codes` is that kind of refusal; any other refusal is `rejected` with its message.
  *
  * Two answers are exceptions. A write answered `unauthorized` stays pending (`unreachable`) unless
- * `codes.unauthorized` is `"rejected"`, so unsent work is not lost when a session ends. A write
- * answered `internal` stays pending too, marked `serverError`: an unexpected server error says
- * little about the write, but the outbox files it as `rejected` after three such answers in a row,
- * so one write the server always fails cannot block the queue for good.
+ * `codes.unauthorized` is `"rejected"`, so unsent work is not lost when a session ends.
+ * An `internal` answer is marked `serverError`. After three such answers to the same send or
+ * three to its conflict read, the outbox files the edit as `rejected` and sends the next.
  */
 export function classifyByCode(codes: ErrorCodes): (error: unknown) => SendFailure {
   return (error) => {
@@ -348,8 +347,8 @@ export interface CollectionsOptions {
   /** Carries every command and query. */
   calls: CallPort
   /**
-   * Whether a write may leave now: the calls port is reachable and the page is signed in as the
-   * queue's user. Supplied by the app.
+   * The outbox checks this before each write and conflict read. Return `true` only when the
+   * calls port is reachable and the page is signed in as the queue's user.
    */
   canSend(): boolean
   /** The one lock for every collection. Default: a lock for this tab only. */
@@ -438,17 +437,16 @@ function sameRef(a: EntityRef, b: EntityRef): boolean {
   return a.collection === b.collection && a.entityId === b.entityId
 }
 
-/** The chain of merged edits with `change` applied to every payload. */
+/** The chain of merged edits with `change` computing each snapshot's payload. */
 function mapChain<P>(
   snapshot: OutboxEntrySnapshot<P> | undefined,
-  change: (payload: P) => P,
+  change: (snapshot: OutboxEntrySnapshot<P>) => P,
 ): OutboxEntrySnapshot<P> | undefined {
   if (!snapshot) return undefined
-  return {
-    ...snapshot,
-    payload: change(snapshot.payload),
-    before: mapChain(snapshot.before, change),
-  }
+  const payload = change(snapshot)
+  const before = mapChain(snapshot.before, change)
+  if (payload === snapshot.payload && before === snapshot.before) return snapshot
+  return { ...snapshot, payload, before }
 }
 
 /** Puts the collections behind one flush. See the module documentation. */
@@ -666,16 +664,21 @@ export function createCollections(options: CollectionsOptions): Collections {
     for (const runtime of runtimes) {
       const dependencies = runtime.definition.dependencies
       if (!dependencies?.parents.includes(collection)) continue
+      const clean = (entry: AnyEntry) =>
+        dependencies.on(entry).some((ref) => sameRef(ref, parent))
+          ? dependencies.without(entry.payload, parent)
+          : entry.payload
       const changed: EntityRef[] = []
       await lock(async () => {
         for (const queued of await runtime.store.readOutbox()) {
-          if (!dependencies.on(queued).some((ref) => sameRef(ref, parent))) continue
-          const payload = dependencies.without(queued.payload, parent)
-          if (payload === queued.payload) continue
+          const payload = clean(queued)
+          // Undo can restore a reference that the latest edit already removed.
+          const before = mapChain(queued.before, (snapshot) => clean({ ...queued, ...snapshot }))
+          if (payload === queued.payload && before === queued.before) continue
           await runtime.store.putEntry({
             ...queued,
             payload,
-            before: mapChain(queued.before, (p) => dependencies.without(p, parent)),
+            before,
             // `key` and `attempted` stay: a send of this entry may have reached the server, and the
             // outbox must go on treating the entity as possibly there (a delete is queued, a
             // withdraw refused). The server ignores ids it does not know, so a repeat of the old
