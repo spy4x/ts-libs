@@ -180,6 +180,16 @@ export interface SmtpTransport {
   sendMail(message: SendMailOptions): Promise<SmtpSendInfo>
 }
 
+/** Nodemailer attaches individual refusal errors to the envelope error. */
+interface SmtpError {
+  code?: string
+  command?: string
+  responseCode?: number
+  recipient?: string
+  rejected?: string[]
+  rejectedErrors?: SmtpError[]
+}
+
 /** The slice of a nodemailer send result this adapter reads. */
 export interface SmtpSendInfo {
   /** Recipients the server accepted, when the transport reports them. */
@@ -306,10 +316,36 @@ export function createSmtpSender(
         }
       } catch (error) {
         logSend("failed", to)
+        const smtp = error as SmtpError | null
+        const code = smtp?.responseCode
+        const responseCode = typeof code === "number" && Number.isInteger(code) &&
+            code >= 200 && code < 600
+          ? code
+          : undefined
+        const refused = smtp?.code === "EENVELOPE" && smtp.command === "RCPT TO" &&
+            Array.isArray(smtp.rejected)
+          ? smtp.rejected
+          : []
+        // Nodemailer picks one reply for a group. Only classify a single, unambiguous refusal.
+        const refusedAddresses = new Set(refused)
+        const rejected = envelope.filter((address) => refusedAddresses.has(address))
+        const details = smtp?.rejectedErrors
+        const soleRefusal = envelope.length === 1 && refused.length === 1 &&
+          rejected.length === 1 &&
+          (smtp?.recipient === undefined || smtp.recipient === envelope[0]) &&
+          (details === undefined ||
+            (Array.isArray(details) && details.length === 1 &&
+              details[0]?.recipient === envelope[0] && details[0].code === "EENVELOPE" &&
+              details[0].command === "RCPT TO" &&
+              details[0].responseCode === responseCode))
         return {
           ok: false,
           accepted: [],
-          rejected: [],
+          rejected,
+          kind: soleRefusal && responseCode !== undefined && responseCode >= 400
+            ? responseCode >= 500 ? "permanent" : "temporary"
+            : "unknown",
+          ...(responseCode !== undefined && { responseCode }),
           duplicates: recipients.duplicates,
           error: smtpDiagnostic(
             `SMTP send failed (${options.host}, ${envelope.length} recipient(s)): ` +

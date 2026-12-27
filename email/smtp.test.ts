@@ -483,6 +483,64 @@ Deno.test("falls back to the envelope when the transport reports no recipients",
   assertEquals(result.accepted, ["guest@example.com"])
 })
 
+const recipient = "guest@example.com"
+const rcpt = { code: "EENVELOPE", command: "RCPT TO", responseCode: 550 }
+const refusal = { ...rcpt, rejected: [recipient] }
+const auth = { code: "EAUTH", command: "AUTH LOGIN", responseCode: 535 }
+const lost = { command: "DATA", code: "ECONNECTION" }
+
+// Nodemailer attaches a separate error for each refused recipient.
+function nested(fields: object) {
+  return { ...refusal, rejectedErrors: [{ ...rcpt, recipient, ...fields }] }
+}
+
+for (
+  const [name, evidence, kind, responseCode, rejected] of [
+    ["permanent refusal", nested({}), "permanent", 550, [recipient]],
+    ["temporary refusal", { ...refusal, responseCode: 450 }, "temporary", 450, [recipient]],
+    ["authentication", auth, "unknown", 535, []],
+    ["sender refusal", { ...refusal, command: "MAIL FROM" }, "unknown", 550, []],
+    ["body refusal", { ...refusal, command: "DATA" }, "unknown", 550, []],
+    ["lost connection after body", lost, "unknown", undefined, []],
+    ["diagnostic alone", {}, "unknown", undefined, []],
+    ["missing code", { ...refusal, responseCode: undefined }, "unknown", undefined, [recipient]],
+    ["invalid code", { ...refusal, responseCode: 550.5 }, "unknown", undefined, [recipient]],
+    ["foreign address", { ...refusal, rejected: [PASSWORD] }, "unknown", 550, []],
+    ["conflicting address", { ...refusal, recipient: PASSWORD }, "unknown", 550, [recipient]],
+    ["conflicting command", nested({ command: "DATA" }), "unknown", 550, [recipient]],
+    ["conflicting error", nested({ code: "EAUTH" }), "unknown", 550, [recipient]],
+    ["mixed addresses", { ...rcpt, rejected: [recipient, PASSWORD] }, "unknown", 550, [recipient]],
+    ["conflicting recipient", nested({ recipient: PASSWORD }), "unknown", 550, [recipient]],
+    ["conflicting replies", nested({ responseCode: 450 }), "unknown", 550, [recipient]],
+  ] as const
+) {
+  Deno.test(`SMTP newsletter failure: ${name}`, async () => {
+    const fail = Object.assign(new Error(`550 RCPT TO ${recipient} ${PASSWORD}`), evidence)
+    const { sender } = makeSender({}, { fail })
+    const failed = failure(
+      await sender.send({
+        ...MESSAGE,
+        html: "<p>News</p>",
+        listUnsubscribe: { url: "https://example.com/unsubscribe", oneClick: true },
+      }),
+    )
+    assertEquals(failed.kind, kind)
+    assertEquals(failed.responseCode, responseCode)
+    assertEquals(failed.rejected, [...rejected])
+    assertFalse(failed.error.includes(recipient))
+    assertFalse(JSON.stringify(failed).includes(PASSWORD))
+  })
+}
+
+Deno.test("a group refusal keeps rejected addresses and duplicates without classifying the group", async () => {
+  const other = "other@example.com"
+  const { sender } = makeSender({}, { fail: { ...refusal, rejected: [recipient, other] } })
+  const failed = failure(await sender.send({ ...MESSAGE, to: [recipient, other, recipient] }))
+  assertEquals(failed.kind, "unknown")
+  assertEquals(failed.rejected, [recipient, other])
+  assertEquals(failed.duplicates, [recipient])
+})
+
 Deno.test("reports a per-recipient rejection as a failure, never a silent partial send", async () => {
   const { sender } = makeSender({}, {
     info: { accepted: ["a@example.com"], rejected: ["b@example.com"] },
