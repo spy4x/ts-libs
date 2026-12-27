@@ -6,6 +6,8 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+## 1.165.0
+
 ### Upgrade
 
 - `BillingEvent` from `@spy4x/billing` now includes `RefundEvent`. Add a case for
