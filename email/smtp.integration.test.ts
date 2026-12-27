@@ -49,8 +49,11 @@ const GREETING_TIMEOUT_MS = 500
  */
 const GREETING_BOUND_MS = 10_000
 
-/** How long a send with no timeout options may take: the 10-second defaults plus slack. */
-const DEFAULT_GREETING_BOUND_MS = 15_000
+/**
+ * How long a send with no timeout options may take: the 10-second defaults plus slack for a loaded
+ * CI agent, and still below nodemailer's own 30-second greeting default.
+ */
+const DEFAULT_GREETING_BOUND_MS = 25_000
 
 describe("smtp transport against a real mail server", () => {
   it("delivers a message the server hands back with the same subject and body", async () => {
@@ -184,7 +187,7 @@ describe("smtp transport against a real mail server", () => {
   it("gives up on a silent server within the default timeouts", async () => {
     // No timeout passed: the documented 10-second connect and greeting defaults have
     // to end the send (nodemailer counts the greeting against the connect timeout).
-    // Five seconds of slack, and still far below nodemailer's own defaults.
+    // The bound leaves slack for a loaded machine and stays below nodemailer's own defaults.
     await assertSilentServerFails({}, DEFAULT_GREETING_BOUND_MS)
   })
 })

@@ -533,6 +533,40 @@ Deno.test("an account or category named with over 10,000 characters is left out,
   assertEquals(history.rowErrors.map(({ line }) => line), [1, 5, 6])
 })
 
+Deno.test("a group over 10,000 characters rejects direct and merged category rows", async () => {
+  const atCap = "x".repeat(10_000)
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      UPDATE category_groups SET name = '${atCap}' WHERE id = 'g2';
+      UPDATE category_groups SET name = '${atCap}x' WHERE id = 'g1';
+    `,
+    ),
+  )
+  assertEquals(history.categories, [{ name: "Rent", group: atCap }])
+  assertEquals(history.entries.map(({ category }) => category), ["Rent"])
+  const reason = "a name or note is over 10000 characters"
+  assertEquals(history.rowErrors, [{ line: 3, reason }, { line: 4, reason }])
+})
+
+Deno.test("missing and empty groups keep their categories and entries", async () => {
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      DELETE FROM category_groups WHERE id = 'g2';
+      UPDATE category_groups SET name = '' WHERE id = 'g1';
+    `,
+    ),
+  )
+  assertEquals(history.categories.map(({ name }) => name), ["Groceries", "Restaurants", "Rent"])
+  assertEquals(history.entries.map(({ category }) => category), [
+    "Rent",
+    "Groceries",
+    "Restaurants",
+  ])
+  assertEquals(history.rowErrors, [])
+})
+
 Deno.test("a file that is not a zip is refused whole", async () => {
   for (const bytes of [new TextEncoder().encode("date,amount\n2024-03-01,1\n"), new Uint8Array()]) {
     assertEquals(

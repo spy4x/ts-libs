@@ -1667,6 +1667,122 @@ describe("readFirstPayment", () => {
     }`
   const pi = (id: string) => ({ type: "payment_intent", payment_intent: id })
 
+  const invoice = paidInvoice("in_split", 3700, { type: "charge", charge: "ch_first" }, 40)
+  const entry = invoice.payments.data[0]
+  const first = { ...entry, amount_paid: 2700, status_transitions: { paid_at: 10 } }
+  const last = {
+    ...entry,
+    id: "inpay_last",
+    amount_paid: 1000,
+    payment: { type: "charge", charge: "ch_last" },
+    status_transitions: { paid_at: 30 },
+  }
+  const split = { ...invoice, payments: { data: [last, first] } }
+  const other = paidInvoice("in_other", 2700, { type: "charge", charge: "ch_other" }, 20)
+
+  it("reads the refunded first split payment in either order (#1742)", async () => {
+    for (const data of [[last, first], [first, last]]) {
+      const { calls, fetcher } = scripted([
+        json({ has_more: false, data: [{ ...invoice, payments: { data } }] }),
+        json(
+          await cardCharge((charge) => {
+            charge.refunded = true
+            charge.amount_refunded = 2700
+          }),
+        ),
+      ])
+      const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+      expect(result.ok && result.value).toMatchObject({
+        id: "ch_first",
+        amount: 2700,
+        refunded: true,
+        amountRefunded: 2700,
+      })
+      expect(calls[1].url).toBe("https://api.stripe.com/v1/charges/ch_first")
+    }
+  })
+
+  it("compares split times across invoices and returns the invoice date", async () => {
+    const { fetcher } = scripted([
+      json({ has_more: false, data: [other, split] }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value).toMatchObject({ id: "ch_first", paidAt: new Date(40000) })
+  })
+
+  it("ignores a tie between later split payments", async () => {
+    const extra = { ...last, id: "inpay_extra", payment: { type: "charge", charge: "ch_extra" } }
+    const payments = { data: [last, extra, first] }
+    const { fetcher } = scripted([
+      json({ has_more: false, data: [{ ...invoice, amount_paid: 4700, payments }] }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value?.id).toBe("ch_first")
+  })
+
+  it("orders a single payment by its explicit time", async () => {
+    const payments = { data: [{ ...entry, status_transitions: first.status_transitions }] }
+    const { fetcher } = scripted([
+      json({ has_more: false, data: [other, { ...invoice, payments }] }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value?.id).toBe("ch_first")
+  })
+
+  it("uses the invoice time for an earlier single payment without a timestamp", async () => {
+    const { fetcher } = scripted([
+      json({
+        has_more: false,
+        data: [
+          split,
+          {
+            ...other,
+            status_transitions: { paid_at: 5 },
+            payments: {
+              data: [
+                { ...entry, status: "open" },
+                { ...entry, status: "canceled" },
+                { ...entry, amount_paid: 0 },
+                ...other.payments.data,
+              ],
+            },
+          },
+        ],
+      }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value?.id).toBe("ch_other")
+  })
+
+  for (
+    const [name, payments] of Object.entries({
+      missing: { data: [last, { ...first, status_transitions: undefined }] },
+      undated: { data: [last, { ...first, status_transitions: { paid_at: null } }] },
+      tied: { data: [last, { ...first, status_transitions: last.status_transitions }] },
+      unidentified: { data: [last, { ...first, payment: { type: "charge" } }] },
+      truncated: { ...split.payments, has_more: true },
+      partial: { ...split.payments, total_count: 3 },
+      short: { data: [last] },
+      excess: { data: [last, { ...first, amount_paid: 2701 }] },
+      unknown: { data: [...split.payments.data, { ...entry, status: "unknown" }] },
+      unpriced: { data: [...split.payments.data, { ...entry, amount_paid: null }] },
+    })
+  ) {
+    it(`rejects ${name} split payment details before reading a charge`, async () => {
+      const { calls, fetcher } = scripted([
+        json({ has_more: false, data: [other, { ...invoice, payments }] }),
+        json(await cardCharge()),
+      ])
+      const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+      expect(!result.ok && result.error.code).toBe("malformed_response")
+      expect(calls.length).toBe(1)
+    })
+  }
+
   it("reads the oldest paid invoice that moved money, skipping a trial's", async () => {
     const { calls, fetcher } = scripted([
       json({
@@ -2927,6 +3043,87 @@ describe("parseEvent: one-time purchases", () => {
 
   it("refuses a purchase event from an endpoint on another major release", async () => {
     const event = JSON.parse(new TextDecoder().decode(await fixture("checkout.session.completed")))
+    event.api_version = "2025-03-31.basil"
+    const body = new TextEncoder().encode(JSON.stringify(event))
+    const result = await billing().parseEvent(body, {
+      "Stripe-Signature": await stripeSignature(body),
+    })
+    expect(result.ok === false && result.reason).toBe("unsupported_api_version")
+  })
+})
+
+describe("parseEvent: refunds", () => {
+  const parse = async (edit: (charge: Record<string, unknown>) => void) => {
+    const body = await editedFixture("charge.refunded", edit)
+    return await billing().parseEvent(body, { "Stripe-Signature": await stripeSignature(body) })
+  }
+
+  const refundOf = async (edit: (charge: Record<string, unknown>) => void) => {
+    const event = parsedEvent(await parse(edit))
+    if (event?.type !== BillingEventType.PaymentRefunded) throw new Error("expected a refund")
+    return event.refund
+  }
+
+  it("maps a fully refunded charge.refunded to PaymentRefunded", async () => {
+    const { body, headers } = await signedFixture("charge.refunded")
+    expect(parsedEvent(await billing().parseEvent(body, headers))).toEqual({
+      id: "evt_1MtHbFLkdIwHu7ixrf000001",
+      type: BillingEventType.PaymentRefunded,
+      occurredAt: new Date(1680730870 * 1000),
+      refund: {
+        paymentId: "pi_3MtwBwLkdIwHu7ix28a3tqPa",
+        customerId: "cus_Na6dX7aXxi11N4",
+        amount: 4900,
+        amountRefunded: 4900,
+        refunded: true,
+        currency: "EUR",
+        decimals: 2,
+      },
+    })
+  })
+
+  it("reports a partial refund as not refunded in full", async () => {
+    const refund = await refundOf((charge) => {
+      charge.amount_refunded = 1000
+      charge.refunded = false
+    })
+    expect(refund).toMatchObject({ amount: 4900, amountRefunded: 1000, refunded: false })
+  })
+
+  it("names a charge without a payment intent by its charge id", async () => {
+    const refund = await refundOf((charge) => {
+      charge.payment_intent = null
+      charge.customer = null
+    })
+    expect(refund).toMatchObject({ paymentId: "ch_3MtwBwLkdIwHu7ix0ref0001", customerId: null })
+  })
+
+  it("carries the decimals of a zero-decimal currency", async () => {
+    const refund = await refundOf((charge) => charge.currency = "jpy")
+    expect(refund).toMatchObject({ currency: "JPY", decimals: 0 })
+  })
+
+  it("refuses a charge with a missing or bad field as malformed", async () => {
+    const edits: Record<string, (charge: Record<string, unknown>) => void> = {
+      "no id": (charge) => delete charge.id,
+      "no customer": (charge) => delete charge.customer,
+      "no payment_intent": (charge) => delete charge.payment_intent,
+      "empty payment_intent": (charge) => charge.payment_intent = "",
+      "no amount": (charge) => delete charge.amount,
+      "negative amount_refunded": (charge) => charge.amount_refunded = -1,
+      "fractional amount_refunded": (charge) => charge.amount_refunded = 1.5,
+      "no refunded": (charge) => delete charge.refunded,
+      "no currency": (charge) => delete charge.currency,
+    }
+    for (const [name, edit] of Object.entries(edits)) {
+      const result = await parse(edit)
+      expect({ name, reason: result.ok === false && result.reason })
+        .toEqual({ name, reason: "malformed_payload" })
+    }
+  })
+
+  it("refuses a refund event from an endpoint on another major release", async () => {
+    const event = JSON.parse(new TextDecoder().decode(await fixture("charge.refunded")))
     event.api_version = "2025-03-31.basil"
     const body = new TextEncoder().encode(JSON.stringify(event))
     const result = await billing().parseEvent(body, {

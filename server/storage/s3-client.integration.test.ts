@@ -13,6 +13,7 @@ import {
   deleteObject,
   ensureBucket,
   garageSettings,
+  putPart,
   requireReachable,
   type S3Settings,
   s3Settings,
@@ -166,10 +167,7 @@ for (const [name, settingsOf] of STORES) {
         const etags: string[] = []
         for (const [index, body] of parts.entries()) {
           const url = await storage.presignUploadPart(settings.bucket, key, uploadId, index + 1)
-          const put = await fetch(url, { method: "PUT", body })
-          await put.body?.cancel()
-          assertEquals(put.status, 200)
-          etags.push(put.headers.get("etag") ?? "")
+          etags.push(await putPart(name, index + 1, url, body))
         }
 
         const listed = await storage.listParts(settings.bucket, key, uploadId)
@@ -211,12 +209,8 @@ for (const [name, settingsOf] of STORES) {
       const uploadId = await storage.createMultipartUpload(settings.bucket, key)
 
       try {
-        const put = await fetch(
-          await storage.presignUploadPart(settings.bucket, key, uploadId, 1),
-          { method: "PUT", body: new Uint8Array(10) },
-        )
-        await put.body?.cancel()
-        assertEquals(put.status, 200)
+        const url = await storage.presignUploadPart(settings.bucket, key, uploadId, 1)
+        await putPart(name, 1, url, new Uint8Array(10))
         assertEquals((await storage.listParts(settings.bucket, key, uploadId)).length, 1)
 
         await storage.abortMultipartUpload(settings.bucket, key, uploadId)

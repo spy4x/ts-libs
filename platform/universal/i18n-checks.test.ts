@@ -348,6 +348,35 @@ describe("stampLocks", () => {
 describe("findUnusedKeys", () => {
   const catalog = { "notes.empty": "", "notes.count": "", "errors.not_found": "", "a.b": "" }
 
+  it("reads each source once even when many keys are unused", () => {
+    let reads = 0
+    const sources = [""]
+    Object.defineProperty(sources, 0, {
+      get() {
+        reads++
+        return "'other'"
+      },
+    })
+    const keys = Array.from({ length: 100 }, (_, i) => `key.${i}`)
+    expect(findUnusedKeys(Object.fromEntries(keys.map((key) => [key, ""])), sources))
+      .toEqual(keys.sort())
+    expect(reads).toBe(1)
+  })
+
+  it("matches overlapping, nested, empty and multiline literals within one source", () => {
+    const keys = ["z", "", "a", "b", "a'b", 'c"d', "e`f", "line\nbreak", "split", "mixed"]
+    const messages = Object.fromEntries(keys.map((key) => [key, ""]))
+    const sources = ["'a'b' ''", '"c"d"', "`e`f`", "'line\nbreak'", "'split", "'", "'mixed\""]
+    expect(findUnusedKeys(messages, sources)).toEqual(["mixed", "split", "z"])
+  })
+
+  it("uses the current texts when the caller reuses the array", () => {
+    const sources = ["'a.b'"]
+    expect(findUnusedKeys({ "a.b": "" }, sources)).toEqual([])
+    sources[0] = ""
+    expect(findUnusedKeys({ "a.b": "" }, sources)).toEqual(["a.b"])
+  })
+
   it("lists keys no source text names as a quoted literal", () => {
     const sources = [`t("notes.empty")`, "t('a.b')", "const k = `notes.count.extra`"]
     expect(findUnusedKeys(catalog, sources)).toEqual(["errors.not_found", "notes.count"])

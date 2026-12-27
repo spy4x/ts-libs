@@ -6,6 +6,17 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+## 1.165.0
+
+### Upgrade
+
+- `BillingEvent` from `@spy4x/billing` now includes `RefundEvent`. Add a case for
+  `BillingEventType.PaymentRefunded` to exhaustive switches. If your handler assumes every event
+  without a subscription or a purchase has a payment, narrow with `"payment" in event` before
+  reading `event.payment`. To receive it, subscribe the webhook endpoint to `charge.refunded`.
+
+## 1.164.0
+
 ### Upgrade
 
 - `SUBSCRIBERS_POSTGRES_SCHEMA` now includes `subscriber_send_failures`. Before upgrading existing

@@ -1,0 +1,37 @@
+{
+  "id": "evt_1MtHbFLkdIwHu7ixrf000001",
+  "object": "event",
+  "api_version": "2026-09-30.endive",
+  "created": 1680730870,
+  "data": {
+    "object": {
+      "id": "ch_3MtwBwLkdIwHu7ix0ref0001",
+      "object": "charge",
+      "amount": 4900,
+      "amount_captured": 4900,
+      "amount_refunded": 4900,
+      "captured": true,
+      "created": 1680644400,
+      "currency": "eur",
+      "customer": "cus_Na6dX7aXxi11N4",
+      "disputed": false,
+      "livemode": false,
+      "metadata": {},
+      "paid": true,
+      "payment_intent": "pi_3MtwBwLkdIwHu7ix28a3tqPa",
+      "refunded": true,
+      "status": "succeeded"
+    },
+    "previous_attributes": {
+      "amount_refunded": 0,
+      "refunded": false
+    }
+  },
+  "livemode": false,
+  "pending_webhooks": 1,
+  "request": {
+    "id": "req_1a2b3c4d5e6f7g",
+    "idempotency_key": null
+  },
+  "type": "charge.refunded"
+}

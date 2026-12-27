@@ -124,6 +124,44 @@ payment session without `spy4x_product_id` parses to `null`, even if a Payment L
 `product_id` and `quantity`. With `spy4x_product_id` present, an invalid product ID or a missing
 or invalid `spy4x_quantity` returns `malformed_payload`.
 
+## Refunds
+
+Subscribe the webhook endpoint to `charge.refunded`. It parses to `PaymentRefunded` for full and
+partial refunds in the dashboard and full refunds made with `refundPayment`.
+
+For a one-time purchase, match `refund.paymentId` to the non-null `purchase.paymentId` you saved
+from `PurchaseCompleted`. This example revokes the purchase only on a full refund.
+
+```ts
+import { BillingEventType, type BillingProvider } from "@spy4x/billing"
+
+declare const billing: BillingProvider, rawBody: Uint8Array, headers: Headers
+declare function revokePurchase(paymentId: string): Promise<void>
+
+const parsed = await billing.parseEvent(rawBody, headers)
+if (parsed.ok && parsed.event?.type === BillingEventType.PaymentRefunded) {
+  const { paymentId, refunded } = parsed.event.refund
+  if (refunded) await revokePurchase(paymentId) // the `paymentId` kept at purchase
+}
+```
+
+For subscriptions, `PaymentSucceeded` gives you `payment.invoiceId` but no payment ID.
+`PaymentRefunded` gives you `refund.paymentId` but no invoice ID. If a customer pays $20 in May
+and $20 in June, a refund in July can be for May. Matching by customer, amount or latest payment
+could revoke June's access.
+
+Save `PaidPayment.id` with `PaidPayment.invoiceId` when you have the pair. If the link is missing,
+resolve the exact payment with your provider before revoking access. The optional
+`readFirstPayment` and `readLastPayment` only help if the returned `id` matches `refund.paymentId`.
+
+Deliveries can arrive out of order. Record refunds by `paymentId` even before the purchase or
+invoice link arrives, then reconcile them when it does. Your app decides how to handle partial
+refunds. `amountRefunded` is cumulative, so don't add deliveries together or let an older partial
+refund overwrite a full one.
+
+A refund that later fails (the buyer's bank returns the money to Stripe) sends `refund.failed`,
+which this package does not handle.
+
 ## Managed Payments
 
 Pass `managedPayments: true` to `createStripeBilling` to sell through Stripe Managed Payments:

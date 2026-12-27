@@ -9,8 +9,8 @@
  *   release (any `….endive` version). A monthly version of that release has no breaking change and
  *   is accepted. Stripe's dashboard offers only the account's default or the latest version; for
  *   an older exact one, create the endpoint through Stripe's API with `api_version` set. A
- *   subscription, payment or checkout session event on another major release, or with no version,
- *   is refused as `unsupported_api_version`, naming both.
+ *   subscription, payment, checkout session or refund event on another major release, or with no
+ *   version, is refused as `unsupported_api_version`, naming both.
  * - **Webhooks.** `Stripe-Signature` is checked by `verifyWebhookRequest` from
  *   `@spy4x/integrations/webhooks`, constant-time, with a five-minute window. The body is parsed
  *   only after the signature passes. A delivery that arrives twice inside the window passes twice:
@@ -20,7 +20,7 @@
  *
  * Events handled, one {@link BillingEventType} each: `customer.subscription.created`,
  * `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`,
- * `invoice.payment_failed`, and `checkout.session.completed` and
+ * `invoice.payment_failed`, `charge.refunded`, and `checkout.session.completed` and
  * `checkout.session.async_payment_succeeded` for a paid one-time purchase that
  * `createPurchaseCheckout` started. Every other verified event, and a checkout session that reports
  * no such purchase, parses to `null`.
@@ -51,6 +51,7 @@ import {
   type PurchaseCheckoutRequest,
   type QuantityRequest,
   type Refund,
+  type RefundedPayment,
   RefundStatus,
   type Subscription,
   SubscriptionStatus,
@@ -382,6 +383,14 @@ const stripePaidChargeSchema = stripeChargeSchema.and({
     type: "string",
     "card?": type({ "fingerprint?": "string | null" }).or("null"),
   }).or("null"),
+})
+
+/** The charge a `charge.refunded` event carries. */
+const stripeRefundedChargeSchema = stripeChargeSchema.and({
+  id: "string > 0",
+  customer: "string | null",
+  payment_intent: "string > 0 | null",
+  currency: "string == 3",
 })
 
 /** Stripe's maximum page size and the page budget for either payment lookup. */
@@ -854,6 +863,25 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     }
   }
 
+  /** Maps a verified, refunded Stripe charge to the refund of a refund event. */
+  const toRefundedPayment = (object: unknown): Result<RefundedPayment, string> => {
+    const charge = stripeRefundedChargeSchema(object)
+    if (charge instanceof type.errors) return { ok: false, error: charge.summary }
+    const currency = charge.currency.toUpperCase()
+    return {
+      ok: true,
+      value: {
+        paymentId: charge.payment_intent ?? charge.id,
+        customerId: charge.customer,
+        amount: charge.amount,
+        amountRefunded: charge.amount_refunded,
+        refunded: charge.refunded,
+        currency,
+        decimals: stripeDecimals(currency),
+      },
+    }
+  }
+
   /**
    * POSTs a change to a subscription and returns the subscription after it. The path is built from
    * an ID that already passed {@link STRIPE_ID}.
@@ -888,7 +916,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     }
   }
 
-  /** A refund needs a complete payment history. The customer lookup keeps its first match. */
+  /** Order payments by settlement time, retaining the invoice date for the caller. */
   const invoicePayment = (
     invoice: PaidInvoice,
     latest: boolean,
@@ -901,28 +929,34 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         `Stripe's invoice ${invoice.id} has incomplete payment details`,
       )
     if (
-      latest && (payments?.has_more ||
-        (payments?.total_count !== undefined && payments.total_count !== payments.data.length))
+      payments?.has_more ||
+      (payments?.total_count !== undefined && payments.total_count !== payments.data.length)
     ) {
       return incomplete()
     }
     let selected: InvoicePayment | null = null
+    let tied = false
     let accounted = 0
     const entries = payments?.data ?? []
+    const split = entries.reduce(
+      (count, entry) => entry.status === "paid" && entry.amount_paid !== 0 ? count + 1 : count,
+      0,
+    ) > 1
+    const strict = latest || split
     const paidAt = fromSeconds(invoice.status_transitions.paid_at)
     for (const entry of entries) {
       if (entry.status !== "paid") {
-        if (latest && entry.status !== "open" && entry.status !== "canceled") return incomplete()
+        if (entry.status !== "open" && entry.status !== "canceled") return incomplete()
         continue
       }
       const { payment, amount_paid: amount } = entry
       if (!amount) {
-        if (latest && amount === null) return incomplete()
+        if (strict && amount === null) return incomplete()
         continue
       }
       accounted += amount
       const paymentId = payment.payment_intent ?? payment.charge
-      if (latest) {
+      if (strict) {
         const charge = payment.type === "charge" && payment.charge?.startsWith("ch_") &&
           !payment.payment_intent
         const intent = payment.type === "payment_intent" &&
@@ -937,12 +971,20 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       if (!paidAt || !Number.isFinite(paidAt.getTime())) return incomplete()
       // Only a single payment can safely inherit its invoice's timestamp.
       const seconds = entry.status_transitions?.paid_at
-      if (latest && (seconds === null || (seconds === undefined && entries.length > 1))) {
+      if (
+        (seconds === null && strict) ||
+        (seconds === undefined && (split || (latest && entries.length > 1)))
+      ) {
         return incomplete()
       }
-      const paymentTime = latest && typeof seconds === "number" ? seconds * 1000 : paidAt.getTime()
+      const paymentTime = typeof seconds === "number" ? seconds * 1000 : paidAt.getTime()
       if (!Number.isFinite(new Date(paymentTime).getTime())) return incomplete()
-      if (selected === null || paymentTime > selected.paymentTime) {
+      if (selected && paymentTime === selected.paymentTime) tied = true
+      if (
+        selected === null ||
+        (latest ? paymentTime > selected.paymentTime : paymentTime < selected.paymentTime)
+      ) {
+        tied = false
         selected = {
           paymentId,
           invoiceId: invoice.id,
@@ -952,9 +994,16 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
           paymentTime,
         }
       }
-      if (!latest) break
     }
-    if (latest && accounted < invoice.amount_paid && !invoice.paid_out_of_band) return incomplete()
+    if (!latest && tied) return incomplete()
+    if (
+      !invoice.paid_out_of_band &&
+      (latest
+        ? accounted < invoice.amount_paid
+        : accounted > 0 && accounted !== invoice.amount_paid)
+    ) {
+      return incomplete()
+    }
     return { ok: true, value: selected }
   }
 
@@ -1371,12 +1420,14 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       const subscriptionType = SUBSCRIPTION_EVENTS.get(event.type)
       const paymentType = PAYMENT_EVENTS.get(event.type)
       const purchaseEvent = PURCHASE_EVENTS.has(event.type)
+      const refundEvent = event.type === "charge.refunded"
       // Another major release moves fields this adapter reads as optional, so the event would
       // pass with them silently null. A monthly version of the same release has no breaking
       // change. Only handled events are checked: the rest parse to `null`.
       const version = event.api_version ?? null
       if (
-        (subscriptionType !== undefined || paymentType !== undefined || purchaseEvent) &&
+        (subscriptionType !== undefined || paymentType !== undefined || purchaseEvent ||
+          refundEvent) &&
         (version === null || majorRelease(version) !== majorRelease(STRIPE_API_VERSION))
       ) {
         return {
@@ -1425,6 +1476,18 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
           type: BillingEventType.PurchaseCompleted,
           occurredAt,
           purchase: purchase.value,
+        }
+        return { ok: true, event: parsed }
+      }
+
+      if (refundEvent) {
+        const refund = toRefundedPayment(event.data.object)
+        if (!refund.ok) return malformed(`${event.type}: ${refund.error}`)
+        const parsed: BillingEvent = {
+          id: event.id,
+          type: BillingEventType.PaymentRefunded,
+          occurredAt,
+          refund: refund.value,
         }
         return { ok: true, event: parsed }
       }

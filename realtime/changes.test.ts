@@ -951,6 +951,36 @@ describe("createChangesCopy kinds", () => {
     return { server, open, storeCursor }
   }
 
+  it("lists each saved group once across reopens and kind changes until dropped", async () => {
+    const { open } = device()
+    const { copy } = open(notesOnly)
+    expect(await copy.groupIds?.()).toEqual([])
+
+    await copy.replace("empty", { notes: [] }, 0)
+    await copy.replace("empty", { notes: [] }, 0)
+    await copy.apply("live", { upserts: { notes: [note("a")] }, tombstones: [], through: 1 })
+    await copy.apply("live", { upserts: { notes: [] }, tombstones: [], through: 2 })
+
+    expect((await copy.groupIds?.())?.sort()).toEqual(["empty", "live"])
+    const reopened = open(kinds).copy
+    expect((await reopened.groupIds?.())?.sort()).toEqual(["empty", "live"])
+    expect(await copy.cursor("empty")).toBe(0)
+    expect(await copy.cursor("live")).toBe(2)
+    expect(await copy.read("notes", "live")).toEqual([note("a")])
+
+    await reopened.drop("live")
+    expect(await reopened.groupIds?.()).toEqual(["empty"])
+  })
+
+  it("rejects a group listing when storage cannot open", async () => {
+    const indexedDB = new IDBFactory()
+    indexedDB.open = () => {
+      throw new Error("storage unavailable")
+    }
+    const copy = createChangesCopy<Rows>({ name: "changes:u1", kinds, indexedDB })
+    await expect(copy.groupIds?.()).rejects.toThrow("storage unavailable")
+  })
+
   it("has no cursor and reads in full when the device has no copy", async () => {
     const { server, open } = device()
     server.write("notes", note("a"))

@@ -187,8 +187,8 @@
  *   follows the webhook endpoint's version, so the endpoint must be on the same major release (any
  *   `….endive` version). The dashboard offers only the default or the latest version; for an older
  *   exact one, create the endpoint through Stripe's API with `api_version` set. A subscription,
- *   payment or checkout session event on another major release, or with no version, parses to
- *   `unsupported_api_version`, naming both versions. Answer it with a non-2xx: Stripe then shows
+ *   payment, checkout session or refund event on another major release, or with no version, parses
+ *   to `unsupported_api_version`, naming both versions. Answer it with a non-2xx: Stripe then shows
  *   the endpoint as failing and retries the event for up to three days while it is fixed.
  *
  * | Stripe event                               | `BillingEventType`     |
@@ -200,12 +200,17 @@
  * | `invoice.payment_failed`                   | `PaymentFailed`        |
  * | `checkout.session.completed`               | `PurchaseCompleted`    |
  * | `checkout.session.async_payment_succeeded` | `PurchaseCompleted`    |
+ * | `charge.refunded`                          | `PaymentRefunded`      |
  *
  * A checkout session event is a purchase only when `createPurchaseCheckout` started it (its
  * metadata names the product) and it is paid or needed no payment (`payment_status` `paid` or
  * `no_payment_required`). A completed session still `unpaid` waits for a delayed payment method,
  * whose `async_payment_succeeded` follows; it, a subscription checkout and any other session
  * parse to `null`.
+ *
+ * A refund event comes for a partial refund too (`refunded` is `false`, `amountRefunded` is the
+ * total so far) and for any charge, a subscription's included. A refund that later fails sends no
+ * event this package handles.
  *
  * | Stripe status                    | `SubscriptionStatus` |
  * | -------------------------------- | -------------------- |
@@ -261,6 +266,8 @@ export type {
   PurchaseEvent,
   QuantityRequest,
   Refund,
+  RefundedPayment,
+  RefundEvent,
   RefundRequest,
   Subscription,
   SubscriptionEvent,

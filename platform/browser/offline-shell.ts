@@ -6,6 +6,7 @@
  *
  * - Never touched: non-GET requests, other origins, and any path under a configured prefix
  *   (default `/api`). Data belongs to the app's own offline store, never to this cache.
+ * - Requests with a `Range` header always use the network, even when the whole file is cached.
  * - Files under `/assets/` (a build names them by content hash) are answered cache-first.
  * - Everything else is network-first, so a deploy shows at once; the cache answers only when the
  *   network fails, from a copy stored earlier.
@@ -16,10 +17,11 @@
  *   pages named in `shellUrls`). Install also stores the same-origin, non-`text/html` files the
  *   shell pages link to. Any other response passes through unstored, so the cache stays bounded
  *   and keeps no private data the app forgot to list in `neverCache`.
- * - When an update installs alongside an older `shell-*` cache and cannot store the `navigationKey`
- *   page (network error, non-OK status, redirect, or cache write failure), install rejects so the
- *   previous worker keeps its cache; a first install (no older `shell-*` cache), a same-`cacheName`
- *   install, or a failed linked file or secondary shell URL still succeeds.
+ * - If `shellUrls` lists `navigationKey` and an older `shell-*` cache exists, install rejects when
+ *   it cannot store that page (network error, non-OK status, redirect, or cache write failure).
+ *   It keeps both the older cache and any existing cache named `cacheName`. Without an older
+ *   `shell-*` cache, first installs and same-`cacheName` installs still succeed. Failed linked
+ *   files and secondary shell URLs never block installation.
  * - On sign-out, the page calls {@link clearShellRuntimeEntries} to delete every entry that is not
  *   a shell file, such as one an older version of this module stored.
  *
@@ -175,7 +177,7 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
       if (!response.ok || response.redirected) return
       await cache.put(url, response.clone())
       if (new URL(url, scope.location.origin).href === navigationHref) storedNavigation = true
-      if (linked && (response.headers.get("content-type") ?? "").includes("text/html")) {
+      if (linked && isHtml(response)) {
         for (const path of linkedPaths(await response.text())) {
           // A link may resolve to another host (`/\host/x`) or into an API path.
           const target = new URL(path, scope.location.origin)
@@ -215,12 +217,16 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
     const url = new URL(request.url)
     event.respondWith((async () => {
       const cache = await scope.caches.open(cacheName)
-      // A partial (`Range`) request, such as a video seek, is never answered with a whole file.
-      if (url.pathname.startsWith(assetsPrefix) && !request.headers.has("range")) {
-        const cached = await cache.match(request)
-        if (cached) return cached
-      }
+      const hasRange = request.headers.has("range")
+      // HTML cached for a script or style is a poisoned entry (stored before a file-type check
+      // existed): it is a miss, so the network answer below replaces it. A page load may be HTML,
+      // and so may a `shellUrls` file read by `fetch()`, which names no destination.
       const navigate = request.mode === "navigate"
+      const mayBeHtml = navigate || (shellHrefs.has(url.href) && !request.destination)
+      if (url.pathname.startsWith(assetsPrefix) && !hasRange) {
+        const cached = await cache.match(request)
+        if (cached && (mayBeHtml || !isHtml(cached))) return cached
+      }
       const key = navigate ? navigationKey : request
       try {
         const response = await fetchWithRetry(request)
@@ -238,6 +244,7 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
         }
         return response
       } catch (error) {
+        if (hasRange) throw error
         const cached = await cache.match(key)
         if (cached) return cached
         throw error

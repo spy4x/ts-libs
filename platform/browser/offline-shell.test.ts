@@ -101,12 +101,14 @@ function setup(options: Partial<OfflineShellOptions> = {}) {
   /** Send a request through the fetch listener; `null` when the worker did not respond. */
   async function request(
     url: string,
-    init: RequestInit & { mode?: RequestMode } = {},
+    init: RequestInit & { mode?: RequestMode; destination?: RequestDestination } = {},
   ): Promise<{ response: Response | null }> {
-    const { mode, ...rest } = init
+    const { mode, destination, ...rest } = init
     const req = new Request(new URL(url, ORIGIN), rest)
     // A script cannot build a navigate request, so shadow the getter the worker reads.
     if (mode === "navigate") Object.defineProperty(req, "mode", { value: "navigate" })
+    // The browser sets it from the element that asked, so shadow that getter too.
+    if (destination) Object.defineProperty(req, "destination", { value: destination })
     let responded: Promise<Response> | null = null
     const waits: Promise<unknown>[] = []
     const event: ShellFetchEvent = {
@@ -308,6 +310,19 @@ describe("install", () => {
     expect(s.cache().size).toBe(0)
   })
 
+  it("reads linked files from a shell page whose Content-Type case differs", async () => {
+    const s = setup()
+    s.net.responses.set(
+      "/",
+      () =>
+        new Response(`<script src="/assets/a.js"></script>`, {
+          headers: { "content-type": "TEXT/HTML" },
+        }),
+    )
+    await s.lifecycle("install")
+    expect([...s.cache().keys()].sort()).toEqual(["/", "/assets/a.js"])
+  })
+
   it("skips linked files when precacheLinkedFiles is off", async () => {
     const s = setup({ precacheLinkedFiles: false })
     s.net.responses.set(
@@ -329,6 +344,19 @@ describe("install", () => {
     await expect(s.lifecycle("install")).rejects.toThrow("could not cache /")
     expect([...s.stores.keys()]).toEqual(["shell-v1"])
     expect(await (await oldCache.match("/"))!.text()).toBe("old shell")
+  })
+
+  it("rejects an offline update and keeps both existing shell caches", async () => {
+    const s = setup({ cacheName: "shell-v2" })
+    const oldCache = await s.scope.caches.open("shell-v1")
+    const ownCache = await s.scope.caches.open("shell-v2")
+    await oldCache.put("/", new Response("old shell"))
+    await ownCache.put("/", new Response("waiting shell"))
+    s.net.online = false
+    await expect(s.lifecycle("install")).rejects.toThrow("could not cache /")
+    expect([...s.stores.keys()]).toEqual(["shell-v1", "shell-v2"])
+    expect(await (await oldCache.match("/"))!.text()).toBe("old shell")
+    expect(await (await ownCache.match("/"))!.text()).toBe("waiting shell")
   })
 
   it("rejects install and keeps the older shell cache when the page answers 502", async () => {
@@ -464,12 +492,77 @@ describe("fetch", () => {
     expect(s.net.calls).toEqual([])
   })
 
+  it("replaces a cached text/html entry under /assets/ with the network response", async () => {
+    const s = setup()
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put(
+      "/assets/app.js",
+      new Response("<!doctype html>", { headers: { "content-type": "text/html" } }),
+    )
+    const { response } = await s.request("/assets/app.js")
+    expect(await response!.text()).toBe("net:/assets/app.js")
+    expect(s.net.calls).toEqual(["/assets/app.js"])
+    expect(await (await cache.match("/assets/app.js"))!.text()).toBe("net:/assets/app.js")
+  })
+
+  it("keeps serving an HTML shell file under /assets/ from the cache", async () => {
+    const s = setup({ shellUrls: ["/", "/assets/help.html"] })
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put(
+      "/assets/help.html",
+      new Response("cached help", { headers: { "content-type": "text/html" } }),
+    )
+    const { response } = await s.request("/assets/help.html")
+    expect(await response!.text()).toBe("cached help")
+    expect(s.net.calls).toEqual([])
+  })
+
+  it("replaces HTML cached for a script listed in shellUrls", async () => {
+    const s = setup({ shellUrls: ["/", "/assets/app.js?v=1"] })
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put(
+      "/assets/app.js?v=1",
+      new Response("<!doctype html>", { headers: { "content-type": "text/html" } }),
+    )
+    const { response } = await s.request("/assets/app.js?v=1", { destination: "script" })
+    expect(await response!.text()).toBe("net:/assets/app.js")
+    expect(await (await cache.match("/assets/app.js?v=1"))!.text()).toBe("net:/assets/app.js")
+  })
+
+  it("opens a cached HTML page under /assets/ without replacing the offline page", async () => {
+    const s = setup()
+    const html = { headers: { "content-type": "text/html" } }
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put("/", new Response("home", html))
+    await cache.put("/assets/help.html", new Response("cached help", html))
+    s.net.responses.set("/assets/help.html", () => new Response("new help", html))
+    const { response } = await s.request("/assets/help.html", { mode: "navigate" })
+    expect(await response!.text()).toBe("cached help")
+    expect(await (await cache.match("/"))!.text()).toBe("home")
+    expect(s.net.calls).toEqual([])
+  })
+
   it("asks the network for a partial (Range) request, even for a cached /assets/ file", async () => {
     const s = setup()
     const cache = await s.scope.caches.open("shell-v1")
     await cache.put("/assets/movie.mp4", new Response("whole file"))
     const { response } = await s.request("/assets/movie.mp4", { headers: { range: "bytes=0-9" } })
     expect(await response!.text()).toBe("net:/assets/movie.mp4")
+  })
+
+  it("rejects offline Range requests but serves the same file for an ordinary GET", async () => {
+    const s = setup({ shellUrls: ["/", "/movie.mp4"] })
+    const cache = await s.scope.caches.open("shell-v1")
+    s.net.online = false
+    for (const path of ["/assets/movie.mp4", "/movie.mp4"]) {
+      const headers = { range: "bytes=3-5" }
+      await expect(s.request(path, { headers })).rejects.toThrow("offline")
+      await cache.put(path, new Response("whole file"))
+      await expect(s.request(path, { headers })).rejects.toThrow("offline")
+      await expect(s.request(path, { headers: { range: "" } })).rejects.toThrow("offline")
+      const { response } = await s.request(path)
+      expect(await response!.text()).toBe("whole file")
+    }
   })
 
   it("returns a 206 partial answer to the page without storing it", async () => {
