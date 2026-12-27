@@ -101,12 +101,14 @@ function setup(options: Partial<OfflineShellOptions> = {}) {
   /** Send a request through the fetch listener; `null` when the worker did not respond. */
   async function request(
     url: string,
-    init: RequestInit & { mode?: RequestMode } = {},
+    init: RequestInit & { mode?: RequestMode; destination?: RequestDestination } = {},
   ): Promise<{ response: Response | null }> {
-    const { mode, ...rest } = init
+    const { mode, destination, ...rest } = init
     const req = new Request(new URL(url, ORIGIN), rest)
     // A script cannot build a navigate request, so shadow the getter the worker reads.
     if (mode === "navigate") Object.defineProperty(req, "mode", { value: "navigate" })
+    // The browser sets it from the element that asked, so shadow that getter too.
+    if (destination) Object.defineProperty(req, "destination", { value: destination })
     let responded: Promise<Response> | null = null
     const waits: Promise<unknown>[] = []
     const event: ShellFetchEvent = {
@@ -500,6 +502,18 @@ describe("fetch", () => {
     const { response } = await s.request("/assets/help.html")
     expect(await response!.text()).toBe("cached help")
     expect(s.net.calls).toEqual([])
+  })
+
+  it("replaces HTML cached for a script listed in shellUrls", async () => {
+    const s = setup({ shellUrls: ["/", "/assets/app.js?v=1"] })
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put(
+      "/assets/app.js?v=1",
+      new Response("<!doctype html>", { headers: { "content-type": "text/html" } }),
+    )
+    const { response } = await s.request("/assets/app.js?v=1", { destination: "script" })
+    expect(await response!.text()).toBe("net:/assets/app.js")
+    expect(await (await cache.match("/assets/app.js?v=1"))!.text()).toBe("net:/assets/app.js")
   })
 
   it("opens a cached HTML page under /assets/ without replacing the offline page", async () => {
