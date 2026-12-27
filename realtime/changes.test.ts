@@ -1015,6 +1015,19 @@ describe("createChangesCopy kinds", () => {
     })
   }
 
+  it("restores every row when a fresh pull starts during drop", async () => {
+    const { open, server } = device()
+    const { copy, pull } = open(kinds)
+    server.write("notes", note("a"))
+    await pull("g1")
+    server.write("notes", note("b"))
+
+    await Promise.all([copy.drop("g1"), pull("g1")])
+
+    expect(await copy.cursor("g1")).toBe(2)
+    expect(await copy.read("notes", "g1")).toEqual([note("a"), note("b")])
+  })
+
   it("lists each saved group once across reopens and kind changes until dropped", async () => {
     const { open } = device()
     const { copy } = open(notesOnly)

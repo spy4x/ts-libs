@@ -535,8 +535,9 @@ const FULL_READ_ATTEMPTS = 2
  * does not match the wire shape, a row does not match its kind, or a page does not move forward.
  * With {@link createChangesCopy}, dropping a group rejects queued pulls and discards successful
  * late answers with AbortError. A fetch already in flight can still fail, and a write already
- * queued can finish before removal. This covers handles in this module instance. Coordinate
- * drops separately across tabs and with custom copies.
+ * queued can finish before removal. A fresh pull waits for removal before reading the cursor.
+ * This covers handles in this module instance. Coordinate drops separately across tabs and
+ * with custom copies.
  */
 export function createChangesPull<Rows>(
   options: ChangesPullOptions<Rows>,
@@ -648,17 +649,20 @@ export function createChangesPull<Rows>(
 
   const withGroup = groups.get(copy)
   return (groupId) => {
-    const run = (signal?: AbortSignal) =>
-      lock(async () => {
+    const run = (group?: ActiveGroup) => {
+      const signal = group?.pulls.signal
+      return lock(async () => {
         signal?.throwIfAborted()
         // A copy at cursor 0 holds only rows a write answered with: a page from 0 carries no
         // tombstones, so only a full read drops the rows deleted before it.
-        const held = await copy.cursor(groupId)
+        const read = () => copy.cursor(groupId)
+        const held = await (group ? group.write(read) : read())
         return held === undefined || held === 0
           ? await full(groupId, signal)
           : await incremental(groupId, held, signal)
       })
-    return withGroup ? withGroup(groupId, (group) => run(group.pulls.signal)) : run()
+    }
+    return withGroup ? withGroup(groupId, run) : run()
   }
 }
 
