@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/email",
-  "version": "1.162.2",
+  "version": "1.163.0",
   "exports": {
     ".": "./mod.ts",
     "./address": "./address.ts",
