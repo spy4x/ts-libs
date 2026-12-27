@@ -9,8 +9,8 @@
  *   release (any `….endive` version). A monthly version of that release has no breaking change and
  *   is accepted. Stripe's dashboard offers only the account's default or the latest version; for
  *   an older exact one, create the endpoint through Stripe's API with `api_version` set. A
- *   subscription, payment or checkout session event on another major release, or with no version,
- *   is refused as `unsupported_api_version`, naming both.
+ *   subscription, payment, checkout session or refund event on another major release, or with no
+ *   version, is refused as `unsupported_api_version`, naming both.
  * - **Webhooks.** `Stripe-Signature` is checked by `verifyWebhookRequest` from
  *   `@spy4x/integrations/webhooks`, constant-time, with a five-minute window. The body is parsed
  *   only after the signature passes. A delivery that arrives twice inside the window passes twice:
@@ -20,7 +20,7 @@
  *
  * Events handled, one {@link BillingEventType} each: `customer.subscription.created`,
  * `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`,
- * `invoice.payment_failed`, and `checkout.session.completed` and
+ * `invoice.payment_failed`, `charge.refunded`, and `checkout.session.completed` and
  * `checkout.session.async_payment_succeeded` for a paid one-time purchase that
  * `createPurchaseCheckout` started. Every other verified event, and a checkout session that reports
  * no such purchase, parses to `null`.
@@ -51,6 +51,7 @@ import {
   type PurchaseCheckoutRequest,
   type QuantityRequest,
   type Refund,
+  type RefundedPayment,
   RefundStatus,
   type Subscription,
   SubscriptionStatus,
@@ -382,6 +383,14 @@ const stripePaidChargeSchema = stripeChargeSchema.and({
     type: "string",
     "card?": type({ "fingerprint?": "string | null" }).or("null"),
   }).or("null"),
+})
+
+/** The charge a `charge.refunded` event carries. */
+const stripeRefundedChargeSchema = stripeChargeSchema.and({
+  id: "string > 0",
+  customer: "string | null",
+  payment_intent: "string > 0 | null",
+  currency: "string == 3",
 })
 
 /** Stripe's maximum page size and the page budget for either payment lookup. */
@@ -848,6 +857,25 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         paymentId: session.payment_intent,
         reference: session.client_reference_id,
         amount: session.amount_total,
+        currency,
+        decimals: stripeDecimals(currency),
+      },
+    }
+  }
+
+  /** Maps a verified, refunded Stripe charge to the refund of a refund event. */
+  const toRefundedPayment = (object: unknown): Result<RefundedPayment, string> => {
+    const charge = stripeRefundedChargeSchema(object)
+    if (charge instanceof type.errors) return { ok: false, error: charge.summary }
+    const currency = charge.currency.toUpperCase()
+    return {
+      ok: true,
+      value: {
+        paymentId: charge.payment_intent ?? charge.id,
+        customerId: charge.customer,
+        amount: charge.amount,
+        amountRefunded: charge.amount_refunded,
+        refunded: charge.refunded,
         currency,
         decimals: stripeDecimals(currency),
       },
@@ -1371,12 +1399,14 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       const subscriptionType = SUBSCRIPTION_EVENTS.get(event.type)
       const paymentType = PAYMENT_EVENTS.get(event.type)
       const purchaseEvent = PURCHASE_EVENTS.has(event.type)
+      const refundEvent = event.type === "charge.refunded"
       // Another major release moves fields this adapter reads as optional, so the event would
       // pass with them silently null. A monthly version of the same release has no breaking
       // change. Only handled events are checked: the rest parse to `null`.
       const version = event.api_version ?? null
       if (
-        (subscriptionType !== undefined || paymentType !== undefined || purchaseEvent) &&
+        (subscriptionType !== undefined || paymentType !== undefined || purchaseEvent ||
+          refundEvent) &&
         (version === null || majorRelease(version) !== majorRelease(STRIPE_API_VERSION))
       ) {
         return {
@@ -1425,6 +1455,18 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
           type: BillingEventType.PurchaseCompleted,
           occurredAt,
           purchase: purchase.value,
+        }
+        return { ok: true, event: parsed }
+      }
+
+      if (refundEvent) {
+        const refund = toRefundedPayment(event.data.object)
+        if (!refund.ok) return malformed(`${event.type}: ${refund.error}`)
+        const parsed: BillingEvent = {
+          id: event.id,
+          type: BillingEventType.PaymentRefunded,
+          occurredAt,
+          refund: refund.value,
         }
         return { ok: true, event: parsed }
       }

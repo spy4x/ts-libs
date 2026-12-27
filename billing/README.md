@@ -124,6 +124,31 @@ payment session without `spy4x_product_id` parses to `null`, even if a Payment L
 `product_id` and `quantity`. With `spy4x_product_id` present, an invalid product ID or a missing
 or invalid `spy4x_quantity` returns `malformed_payload`.
 
+## Refunds
+
+Subscribe the webhook endpoint to `charge.refunded`. It parses to `PaymentRefunded`, for a refund
+you made, in the dashboard or with `refundPayment`, and for a partial one. Take away what you sold
+when `refund.refunded` is `true`; for a partial refund, `amountRefunded` is the total so far and
+your app decides what it means.
+
+```ts
+import { BillingEventType, type BillingProvider } from "@spy4x/billing"
+
+declare const billing: BillingProvider, rawBody: Uint8Array, headers: Headers
+declare function revokePurchase(paymentId: string): Promise<void>
+
+const parsed = await billing.parseEvent(rawBody, headers)
+if (parsed.ok && parsed.event?.type === BillingEventType.PaymentRefunded) {
+  const { paymentId, refunded } = parsed.event.refund
+  if (refunded) await revokePurchase(paymentId) // the `paymentId` kept at purchase
+}
+```
+
+The event comes for any refunded charge, a subscription's included. Deliveries have no order, so a
+full refund can arrive before the purchase it undoes: record it by `paymentId` either way. A refund
+that later fails (the buyer's bank returns the money to Stripe) sends `refund.failed`, which this
+package does not handle.
+
 ## Managed Payments
 
 Pass `managedPayments: true` to `createStripeBilling` to sell through Stripe Managed Payments:
