@@ -80,6 +80,50 @@ function setup(overrides: Partial<SendIssueInput> = {}) {
 }
 
 describe("sendIssue", () => {
+  it("closes a refused issue without counting duplicate addresses or deliveries", async () => {
+    const { log, input, lines } = setup()
+    const relay = fakeSender((to) => ({ ...refused(to), kind: "permanent" }))
+    const list = [await row(ONE), await row(ONE)]
+    expect(await sendIssue(input(list, { sender: relay.sender }), log)).toEqual({
+      status: "sent",
+      sent: 0,
+      failed: 0,
+      skipped: 1,
+      refused: 1,
+    })
+    const entry = await log.find("a-post")
+    expect(entry?.sent).toBe(0)
+    expect(entry?.completedAt).toEqual(new Date(NOW))
+    expect(JSON.stringify([lines, entry])).not.toContain(ONE)
+    expect((await sendIssue(input(list), log)).status).toBe("already-sent")
+    await sendIssue(input(list, { sender: relay.sender, issue: "other" }), log)
+    expect(relay.recipients()).toEqual([ONE, ONE])
+  })
+
+  it("retries a permanent refusal when a legacy log cannot store it", async () => {
+    const { log, input } = setup()
+    delete log.recordFailure
+    const relay = fakeSender(() => ({ ...refused("no"), kind: "permanent" }))
+    const list = [await row(ONE)]
+    await sendIssue(input(list, { sender: relay.sender }), log)
+    expect(await sendIssue(input(list), log)).toEqual({
+      status: "sent",
+      sent: 1,
+      failed: 0,
+      skipped: 0,
+    })
+  })
+
+  it("stops on a failed refusal write and releases the lock", async () => {
+    const { log, input } = setup()
+    const relay = fakeSender(() => ({ ...refused("no"), kind: "permanent" }))
+    log.recordFailure = () => Promise.reject(new Error("disk full"))
+    const list = [await row(ONE), await row(TWO)]
+    await expect(sendIssue(input(list, { sender: relay.sender }), log)).rejects.toThrow("disk full")
+    expect(relay.recipients()).toEqual([ONE])
+    expect((await sendIssue(input(list), log)).status).toBe("sent")
+  })
+
   it("mails every subscriber their own unsubscribe link, in the body and the one-click header", async () => {
     const { log, input } = setup()
     const relay = fakeSender()
@@ -423,6 +467,75 @@ describe("sendIssue", () => {
       return { ...relay, now: () => NOW + relay.messages.length }
     }
     const FOUR = "four@example.com"
+    it("retries a briefly busy mailbox while the first stays busy across rotation", async () => {
+      const { log, input } = setup()
+      const list = [await row(ONE), await row(TWO)]
+      let busy = true
+      const relay = tickingRelay((to) => {
+        if (to === TWO) {
+          if (!busy) return accepted(to)
+          busy = false
+        }
+        return { ...refused(to), kind: "temporary" }
+      })
+      const crypto = createSubscriptionCrypto({ secret: NEW_SECRET, previousSecrets: [SECRET] })
+      for (let i = 0; i < 4; i++) {
+        const result = await sendIssue(
+          input(list, {
+            sender: relay.sender,
+            now: relay.now,
+            deadline: relay.now() + 1,
+            ...(i >= 2 && { crypto }),
+          }),
+          log,
+        )
+        expect(result.status === "partial" && result.remaining).toBe(1)
+        expect(relay.recipients()).toEqual([ONE, TWO, ONE, TWO].slice(0, i + 1))
+        expect(result.status === "partial" && result.sent).toBe(i === 3 ? 1 : 0)
+      }
+    })
+
+    it("tries new rows before temporary retries across deadlines and rotation", async () => {
+      const { log, input } = setup()
+      const list = await Promise.all([ONE, TWO, THREE, FOUR].map((email) => row(email)))
+      const relay = tickingRelay((to) => {
+        if (to === FOUR) return accepted(to)
+        return { ...refused(to), kind: to === TWO ? "permanent" : "temporary" }
+      })
+      const crypto = createSubscriptionCrypto({ secret: NEW_SECRET, previousSecrets: [SECRET] })
+      for (let i = 0; i < 4; i++) {
+        const result = await sendIssue(
+          input(list, {
+            sender: relay.sender,
+            now: relay.now,
+            deadline: relay.now() + 1,
+            ...(i >= 2 && { crypto }),
+          }),
+          log,
+        )
+        expect(relay.recipients()).toEqual([ONE, TWO, THREE, FOUR].slice(0, i + 1))
+        expect(result.status === "partial" && result.remaining).toBe(i < 2 ? 3 : 2)
+      }
+      const retry = fakeSender()
+      // ONE unsubscribed while deferred. A new subscriber is outside the original audience.
+      const current = [...list.slice(1), await row("new@example.com")]
+      await sendIssue(input(current, { sender: retry.sender, crypto }), log)
+      expect(retry.recipients()).toEqual([THREE])
+    })
+
+    it("retries unknown, authentication and thrown failures", async () => {
+      const { log, input } = setup()
+      const list = [await row(ONE), await row(TWO), await row(THREE)]
+      const relay = fakeSender((to) => {
+        if (to === ONE) throw new Error("550 no")
+        if (to === TWO) return { ...refused("authentication"), responseCode: 535 }
+        return { ...refused("550 no"), kind: "unknown" }
+      })
+      await sendIssue(input(list, { sender: relay.sender }), log)
+      const retry = fakeSender()
+      await sendIssue(input(list, { sender: retry.sender }), log)
+      expect(retry.recipients()).toEqual([ONE, TWO, THREE])
+    })
     const notBare = { email: "Jane Doe <jane@example.com>", subscribedAt: new Date(NOW) }
 
     it("mails everyone and closes the issue when the deadline is never reached", async () => {
