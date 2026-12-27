@@ -312,6 +312,8 @@ export interface ChangesApply<Rows> {
 
 /** The device's copy of each group's rows and the sequence they are complete through. */
 export interface ChangesCopy<Rows> {
+  /** All saved group IDs in any order, including empty groups and copies for other kinds. */
+  groupIds?(): Promise<string[]>
   /**
    * The sequence the copy of the group is complete through, or `undefined` when there is none. A
    * copy kept for a different set of kinds counts as none.
@@ -376,6 +378,9 @@ export function createChangesCopy<Rows>(options: ChangesCopyOptions<Rows>): Chan
   })
 
   return {
+    async groupIds() {
+      return (await store.read(CURSORS)).map((stored) => stored.key)
+    },
     async cursor(groupId) {
       const value = (await store.get(CURSORS, groupId))?.value as
         | { through?: unknown; kinds?: unknown }
