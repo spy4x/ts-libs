@@ -16,10 +16,11 @@
  *   pages named in `shellUrls`). Install also stores the same-origin, non-`text/html` files the
  *   shell pages link to. Any other response passes through unstored, so the cache stays bounded
  *   and keeps no private data the app forgot to list in `neverCache`.
- * - When an update installs alongside an older `shell-*` cache and cannot store the `navigationKey`
- *   page (network error, non-OK status, redirect, or cache write failure), install rejects so the
- *   previous worker keeps its cache; a first install (no older `shell-*` cache), a same-`cacheName`
- *   install, or a failed linked file or secondary shell URL still succeeds.
+ * - If `shellUrls` lists `navigationKey` and an older `shell-*` cache exists, install rejects when
+ *   it cannot store that page (network error, non-OK status, redirect, or cache write failure).
+ *   It keeps both the older cache and any existing cache named `cacheName`. Without an older
+ *   `shell-*` cache, first installs and same-`cacheName` installs still succeed. Failed linked
+ *   files and secondary shell URLs never block installation.
  * - On sign-out, the page calls {@link clearShellRuntimeEntries} to delete every entry that is not
  *   a shell file, such as one an older version of this module stored.
  *
