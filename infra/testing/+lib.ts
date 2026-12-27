@@ -69,6 +69,7 @@ export {
 } from "./mailpit.ts"
 
 export { deleteObject, ensureBucket } from "./s3.ts"
+export { putPart } from "./s3-upload-part.ts"
 
 export {
   createStalwartUser,
