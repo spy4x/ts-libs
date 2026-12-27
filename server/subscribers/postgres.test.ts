@@ -20,7 +20,7 @@ describe("SUBSCRIBERS_POSTGRES_SCHEMA", () => {
     expect(SUBSCRIBERS_POSTGRES_SCHEMA).toContain(`PRIMARY KEY (list_id, issue)`)
   })
 
-  it("creates subscriber, unsubscribe-mark, send-log, send-recipient and send-lock tables", () => {
+  it("creates the subscriber and send log tables", () => {
     for (
       const table of [
         `subscribers`,
@@ -28,6 +28,7 @@ describe("SUBSCRIBERS_POSTGRES_SCHEMA", () => {
         `subscriber_sends`,
         `subscriber_send_recipients`,
         `subscriber_send_locks`,
+        `subscriber_send_failures`,
       ]
     ) {
       expect(SUBSCRIBERS_POSTGRES_SCHEMA).toContain(`CREATE TABLE ${table} (`)
@@ -205,6 +206,16 @@ describe("createPostgresSendLog: the send lock", () => {
 })
 
 describe("createPostgresSendLog: recording recipients", () => {
+  it("stores temporary refusals in a parameterized recipient write", async () => {
+    const { sql, queries } = recordPool(1)
+    const log = createPostgresSendLog(sql, { listId: "news" })
+    await log.recordFailure?.("post", "mark-1", "temporary")
+    expect(queries).toHaveLength(1)
+    expect(queries[0].text).toContain("INSERT INTO subscriber_send_failures")
+    expect(queries[0].text).not.toContain("INSERT INTO subscriber_send_recipients")
+    expect(queries[0].values).toContain("temporary")
+  })
+
   function recordPool(found: number) {
     const queries: { text: string; values: unknown[] }[] = []
     const sql = ((strings: TemplateStringsArray, ...values: unknown[]) => {

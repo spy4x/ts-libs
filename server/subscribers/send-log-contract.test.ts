@@ -37,6 +37,35 @@ function start(log: SendLog, issue = "post", audience = ["a1", "b2"]) {
 /** Registers the `SendLog` contract under `describe(name)`, against logs from `open`. */
 export function describeSendLogContract(name: string, open: OpenSendLog) {
   describe(`${name} holds to the send log contract`, () => {
+    it("moves a repeated temporary refusal behind older retries", () =>
+      withLog(open, async (log) => {
+        await start(log)
+        for (const mark of ["a1", "b2", "a1"]) {
+          await log.recordFailure!("post", mark, "temporary")
+        }
+        expect((await start(log)).deferred).toEqual(["b2", "a1"])
+      }))
+
+    it("keeps refusals and retries separate from accepted marks across runs", () =>
+      withLog(open, async (log) => {
+        await start(log)
+        expect(log.recordFailure).toBeDefined()
+        await log.recordFailure!("post", "a1", "permanent")
+        await log.recordFailure!("post", "b2", "temporary")
+        await log.recordFailure!("post", "b2", "temporary")
+        const again = await start(log)
+        expect(again.refused).toEqual(["a1"])
+        expect(again.deferred).toEqual(["b2"])
+        expect(again.recipients).toEqual([])
+        await log.record("post", "b2")
+        await log.finish({ issue: "post", failed: 0, at: LATER })
+        const entry = await log.find("post")
+        expect(entry?.refused).toEqual(["a1"])
+        expect(entry?.deferred ?? []).toEqual([])
+        expect(entry?.recipients).toEqual(["b2"])
+        expect(entry?.sent).toBe(1)
+      }))
+
     it("finds nothing for an issue that was never started", () =>
       withLog(open, async (log) => {
         expect(await log.find("post")).toBeUndefined()

@@ -1,4 +1,4 @@
-import type { SendLog, SendLogEntry } from "./send-log.ts"
+import { type SendLog, type SendLogEntry, SendMarks } from "./send-log.ts"
 
 /**
  * A {@link SendLog} held in this process, for tests and single-process prototypes. It holds to the
@@ -6,16 +6,19 @@ import type { SendLog, SendLogEntry } from "./send-log.ts"
  * caller cannot change a stored entry.
  */
 export function createMemorySendLog(): SendLog {
-  const entries = new Map<string, SendLogEntry>()
+  interface Entry extends SendLogEntry {
+    marks: SendMarks
+  }
+  const entries = new Map<string, Entry>()
   const locked = new Set<string>()
-  const copy = (entry: SendLogEntry): SendLogEntry => ({
+  const copy = ({ marks, ...entry }: Entry): SendLogEntry => ({
     ...entry,
     startedAt: new Date(entry.startedAt),
     ...(entry.audience && { audience: [...entry.audience] }),
-    ...(entry.recipients && { recipients: [...entry.recipients] }),
+    ...marks.snapshot(),
     ...(entry.completedAt && { completedAt: new Date(entry.completedAt) }),
   })
-  const stored = (issue: string): SendLogEntry => {
+  const stored = (issue: string): Entry => {
     const entry = entries.get(issue)
     if (entry === undefined) throw new Error(`send log: issue ${issue} was never started`)
     return entry
@@ -48,11 +51,9 @@ export function createMemorySendLog(): SendLog {
           subject,
           startedAt: new Date(at),
           audience: [...audience],
-          recipients: [],
+          marks: new SendMarks(),
         }
         entries.set(issue, entry)
-      } else if (entry.recipients !== undefined && entry.audience === undefined) {
-        entry.audience = [...audience]
       }
       return Promise.resolve(copy(entry))
     },
@@ -60,15 +61,18 @@ export function createMemorySendLog(): SendLog {
     // `async`, so a never-started issue rejects like the other adapters instead of throwing.
     // deno-lint-ignore require-await
     async record(issue, mark) {
-      const entry = stored(issue)
-      const recipients = entry.recipients ??= []
-      if (!recipients.includes(mark)) recipients.push(mark)
+      stored(issue).marks.record(mark)
+    },
+
+    // deno-lint-ignore require-await
+    async recordFailure(issue, mark, kind) {
+      stored(issue).marks.record(mark, kind)
     },
 
     // deno-lint-ignore require-await
     async finish({ issue, failed, at }) {
       const entry = stored(issue)
-      entry.sent = entry.recipients?.length ?? 0
+      entry.sent = entry.marks.recipients.size
       entry.failed = failed
       if (failed === 0) entry.completedAt = new Date(at)
     },
