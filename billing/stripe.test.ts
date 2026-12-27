@@ -2935,3 +2935,84 @@ describe("parseEvent: one-time purchases", () => {
     expect(result.ok === false && result.reason).toBe("unsupported_api_version")
   })
 })
+
+describe("parseEvent: refunds", () => {
+  const parse = async (edit: (charge: Record<string, unknown>) => void) => {
+    const body = await editedFixture("charge.refunded", edit)
+    return await billing().parseEvent(body, { "Stripe-Signature": await stripeSignature(body) })
+  }
+
+  const refundOf = async (edit: (charge: Record<string, unknown>) => void) => {
+    const event = parsedEvent(await parse(edit))
+    if (event?.type !== BillingEventType.PaymentRefunded) throw new Error("expected a refund")
+    return event.refund
+  }
+
+  it("maps a fully refunded charge.refunded to PaymentRefunded", async () => {
+    const { body, headers } = await signedFixture("charge.refunded")
+    expect(parsedEvent(await billing().parseEvent(body, headers))).toEqual({
+      id: "evt_1MtHbFLkdIwHu7ixrf000001",
+      type: BillingEventType.PaymentRefunded,
+      occurredAt: new Date(1680730870 * 1000),
+      refund: {
+        paymentId: "pi_3MtwBwLkdIwHu7ix28a3tqPa",
+        customerId: "cus_Na6dX7aXxi11N4",
+        amount: 4900,
+        amountRefunded: 4900,
+        refunded: true,
+        currency: "EUR",
+        decimals: 2,
+      },
+    })
+  })
+
+  it("reports a partial refund as not refunded in full", async () => {
+    const refund = await refundOf((charge) => {
+      charge.amount_refunded = 1000
+      charge.refunded = false
+    })
+    expect(refund).toMatchObject({ amount: 4900, amountRefunded: 1000, refunded: false })
+  })
+
+  it("names a charge without a payment intent by its charge id", async () => {
+    const refund = await refundOf((charge) => {
+      charge.payment_intent = null
+      charge.customer = null
+    })
+    expect(refund).toMatchObject({ paymentId: "ch_3MtwBwLkdIwHu7ix0ref0001", customerId: null })
+  })
+
+  it("carries the decimals of a zero-decimal currency", async () => {
+    const refund = await refundOf((charge) => charge.currency = "jpy")
+    expect(refund).toMatchObject({ currency: "JPY", decimals: 0 })
+  })
+
+  it("refuses a charge with a missing or bad field as malformed", async () => {
+    const edits: Record<string, (charge: Record<string, unknown>) => void> = {
+      "no id": (charge) => delete charge.id,
+      "no customer": (charge) => delete charge.customer,
+      "no payment_intent": (charge) => delete charge.payment_intent,
+      "empty payment_intent": (charge) => charge.payment_intent = "",
+      "no amount": (charge) => delete charge.amount,
+      "negative amount_refunded": (charge) => charge.amount_refunded = -1,
+      "fractional amount_refunded": (charge) => charge.amount_refunded = 1.5,
+      "no refunded": (charge) => delete charge.refunded,
+      "no currency": (charge) => delete charge.currency,
+    }
+    for (const [name, edit] of Object.entries(edits)) {
+      const result = await parse(edit)
+      expect({ name, reason: result.ok === false && result.reason })
+        .toEqual({ name, reason: "malformed_payload" })
+    }
+  })
+
+  it("refuses a refund event from an endpoint on another major release", async () => {
+    const event = JSON.parse(new TextDecoder().decode(await fixture("charge.refunded")))
+    event.api_version = "2025-03-31.basil"
+    const body = new TextEncoder().encode(JSON.stringify(event))
+    const result = await billing().parseEvent(body, {
+      "Stripe-Signature": await stripeSignature(body),
+    })
+    expect(result.ok === false && result.reason).toBe("unsupported_api_version")
+  })
+})
