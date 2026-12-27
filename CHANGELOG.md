@@ -6,6 +6,8 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+## 1.164.0
+
 ### Upgrade
 
 - `SUBSCRIBERS_POSTGRES_SCHEMA` now includes `subscriber_send_failures`. Before upgrading existing
