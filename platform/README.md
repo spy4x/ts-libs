@@ -31,6 +31,7 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/browser/offline-shell`](browser/offline-shell.ts): App-shell cache for a service worker.
 - [`@spy4x/platform/browser/passkey`](browser/passkey.ts): The browser half of passkeys.
 - [`@spy4x/platform/browser/persistent-storage`](browser/persistent-storage.ts): Asks the browser not to evict this site's storage (IndexedDB, caches) when space runs low.
+- [`@spy4x/platform/browser/preload-recovery`](browser/preload-recovery.ts): Lets an online tab reload once after a failed preload when the app says it is safe.
 - [`@spy4x/platform/browser/push-notifications`](browser/push-notifications.ts): Web Push in a service worker.
 - [`@spy4x/platform/browser/runtime-config`](browser/runtime-config.ts): Runtime configuration for a single-page app that is built once and configured at deploy time.
 - [`@spy4x/platform/browser/signed-in-hint`](browser/signed-in-hint.ts): A small "this device was signed in" hint kept in `localStorage`, so an installed app can open offline to its last view instead of showing the sign-in page.
