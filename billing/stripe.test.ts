@@ -1667,6 +1667,122 @@ describe("readFirstPayment", () => {
     }`
   const pi = (id: string) => ({ type: "payment_intent", payment_intent: id })
 
+  const invoice = paidInvoice("in_split", 3700, { type: "charge", charge: "ch_first" }, 40)
+  const entry = invoice.payments.data[0]
+  const first = { ...entry, amount_paid: 2700, status_transitions: { paid_at: 10 } }
+  const last = {
+    ...entry,
+    id: "inpay_last",
+    amount_paid: 1000,
+    payment: { type: "charge", charge: "ch_last" },
+    status_transitions: { paid_at: 30 },
+  }
+  const split = { ...invoice, payments: { data: [last, first] } }
+  const other = paidInvoice("in_other", 2700, { type: "charge", charge: "ch_other" }, 20)
+
+  it("reads the refunded first split payment in either order (#1742)", async () => {
+    for (const data of [[last, first], [first, last]]) {
+      const { calls, fetcher } = scripted([
+        json({ has_more: false, data: [{ ...invoice, payments: { data } }] }),
+        json(
+          await cardCharge((charge) => {
+            charge.refunded = true
+            charge.amount_refunded = 2700
+          }),
+        ),
+      ])
+      const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+      expect(result.ok && result.value).toMatchObject({
+        id: "ch_first",
+        amount: 2700,
+        refunded: true,
+        amountRefunded: 2700,
+      })
+      expect(calls[1].url).toBe("https://api.stripe.com/v1/charges/ch_first")
+    }
+  })
+
+  it("compares split times across invoices and returns the invoice date", async () => {
+    const { fetcher } = scripted([
+      json({ has_more: false, data: [other, split] }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value).toMatchObject({ id: "ch_first", paidAt: new Date(40000) })
+  })
+
+  it("ignores a tie between later split payments", async () => {
+    const extra = { ...last, id: "inpay_extra", payment: { type: "charge", charge: "ch_extra" } }
+    const payments = { data: [last, extra, first] }
+    const { fetcher } = scripted([
+      json({ has_more: false, data: [{ ...invoice, amount_paid: 4700, payments }] }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value?.id).toBe("ch_first")
+  })
+
+  it("orders a single payment by its explicit time", async () => {
+    const payments = { data: [{ ...entry, status_transitions: first.status_transitions }] }
+    const { fetcher } = scripted([
+      json({ has_more: false, data: [other, { ...invoice, payments }] }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value?.id).toBe("ch_first")
+  })
+
+  it("uses the invoice time for an earlier single payment without a timestamp", async () => {
+    const { fetcher } = scripted([
+      json({
+        has_more: false,
+        data: [
+          split,
+          {
+            ...other,
+            status_transitions: { paid_at: 5 },
+            payments: {
+              data: [
+                { ...entry, status: "open" },
+                { ...entry, status: "canceled" },
+                { ...entry, amount_paid: 0 },
+                ...other.payments.data,
+              ],
+            },
+          },
+        ],
+      }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value?.id).toBe("ch_other")
+  })
+
+  for (
+    const [name, payments] of Object.entries({
+      missing: { data: [last, { ...first, status_transitions: undefined }] },
+      undated: { data: [last, { ...first, status_transitions: { paid_at: null } }] },
+      tied: { data: [last, { ...first, status_transitions: last.status_transitions }] },
+      unidentified: { data: [last, { ...first, payment: { type: "charge" } }] },
+      truncated: { ...split.payments, has_more: true },
+      partial: { ...split.payments, total_count: 3 },
+      short: { data: [last] },
+      excess: { data: [last, { ...first, amount_paid: 2701 }] },
+      unknown: { data: [...split.payments.data, { ...entry, status: "unknown" }] },
+      unpriced: { data: [...split.payments.data, { ...entry, amount_paid: null }] },
+    })
+  ) {
+    it(`rejects ${name} split payment details before reading a charge`, async () => {
+      const { calls, fetcher } = scripted([
+        json({ has_more: false, data: [other, { ...invoice, payments }] }),
+        json(await cardCharge()),
+      ])
+      const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+      expect(!result.ok && result.error.code).toBe("malformed_response")
+      expect(calls.length).toBe(1)
+    })
+  }
+
   it("reads the oldest paid invoice that moved money, skipping a trial's", async () => {
     const { calls, fetcher } = scripted([
       json({
