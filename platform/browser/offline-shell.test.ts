@@ -490,6 +490,31 @@ describe("fetch", () => {
     expect(await (await cache.match("/assets/app.js"))!.text()).toBe("net:/assets/app.js")
   })
 
+  it("keeps serving an HTML shell file under /assets/ from the cache", async () => {
+    const s = setup({ shellUrls: ["/", "/assets/help.html"] })
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put(
+      "/assets/help.html",
+      new Response("cached help", { headers: { "content-type": "text/html" } }),
+    )
+    const { response } = await s.request("/assets/help.html")
+    expect(await response!.text()).toBe("cached help")
+    expect(s.net.calls).toEqual([])
+  })
+
+  it("opens a cached HTML page under /assets/ without replacing the offline page", async () => {
+    const s = setup()
+    const html = { headers: { "content-type": "text/html" } }
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put("/", new Response("home", html))
+    await cache.put("/assets/help.html", new Response("cached help", html))
+    s.net.responses.set("/assets/help.html", () => new Response("new help", html))
+    const { response } = await s.request("/assets/help.html", { mode: "navigate" })
+    expect(await response!.text()).toBe("cached help")
+    expect(await (await cache.match("/"))!.text()).toBe("home")
+    expect(s.net.calls).toEqual([])
+  })
+
   it("asks the network for a partial (Range) request, even for a cached /assets/ file", async () => {
     const s = setup()
     const cache = await s.scope.caches.open("shell-v1")

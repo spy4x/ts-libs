@@ -216,13 +216,14 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
     event.respondWith((async () => {
       const cache = await scope.caches.open(cacheName)
       // A partial (`Range`) request, such as a video seek, is never answered with a whole file.
-      // A cached HTML page under the prefix is a poisoned entry (stored before a file-type check
-      // existed): it is a miss, so the network answer below replaces it.
+      // HTML cached for a script or style is a poisoned entry (stored before a file-type check
+      // existed): it is a miss, so the network answer below replaces it. A page load or a
+      // `shellUrls` file may be HTML, so its cached copy still answers.
+      const navigate = request.mode === "navigate"
       if (url.pathname.startsWith(assetsPrefix) && !request.headers.has("range")) {
         const cached = await cache.match(request)
-        if (cached && !isHtml(cached)) return cached
+        if (cached && (navigate || shellHrefs.has(url.href) || !isHtml(cached))) return cached
       }
-      const navigate = request.mode === "navigate"
       const key = navigate ? navigationKey : request
       try {
         const response = await fetchWithRetry(request)
