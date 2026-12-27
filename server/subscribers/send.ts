@@ -95,8 +95,9 @@ export type SendIssueResult =
  * issue (when the adapter supports `renew`), and a second call that finds it held answers
  * `in-progress` instead of waiting. A link that cannot be built or parsed and a send that throws each cost
  * that one mail and count as failed; the run goes on. A row that is not a bare address is logged
- * and counted as skipped: no rerun can mail it, so it must not keep the issue open. A log write
- * that fails stops the run and throws, because carrying on could mail someone twice.
+ * and counted as skipped: no rerun can mail it, so it must not keep the issue open. After relay
+ * acceptance the run tries up to three times to save the mark. If all three writes fail, it
+ * throws the last error and a rerun can repeat that mail. Other log errors stop the run at once.
  *
  * The log names each row by its number and redacts the address from every relay error.
  *
@@ -215,9 +216,16 @@ async function sendLocked(
       out.error(`  ✗ ${label}: ${redactAddress(message, to)}`)
       continue
     }
-    // A failed log write must stop the run, even when the relay refused the mail.
     if (result.ok) {
-      await log.record(issue, mark)
+      // Recording the same mark twice is safe even if the first write lost its acknowledgement.
+      for (let attempt = 1;; attempt++) {
+        try {
+          await log.record(issue, mark)
+          break
+        } catch (error) {
+          if (attempt === 3) throw error
+        }
+      }
       sent++
       out.info(`  ✓ ${label}`)
     } else {

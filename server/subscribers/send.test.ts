@@ -117,9 +117,14 @@ describe("sendIssue", () => {
   it("stops on a failed refusal write and releases the lock", async () => {
     const { log, input } = setup()
     const relay = fakeSender(() => ({ ...refused("no"), kind: "permanent" }))
-    log.recordFailure = () => Promise.reject(new Error("disk full"))
+    let writes = 0
+    log.recordFailure = () => {
+      writes++
+      return Promise.reject(new Error("disk full"))
+    }
     const list = [await row(ONE), await row(TWO)]
     await expect(sendIssue(input(list, { sender: relay.sender }), log)).rejects.toThrow("disk full")
+    expect(writes).toBe(1)
     expect(relay.recipients()).toEqual([ONE])
     expect((await sendIssue(input(list), log)).status).toBe("sent")
   })
@@ -233,6 +238,7 @@ describe("sendIssue", () => {
       log,
     )
     expect(result).toEqual({ status: "sent", sent: 1, failed: 2, skipped: 0 })
+    expect(flaky.recipients()).toEqual([ONE, TWO, THREE])
     const entry = await log.find("a-post")
     const marks = await createSubscriptionCrypto({ secret: SECRET }).sentMarks(THREE, "a-post")
     expect(entry?.recipients).toEqual(marks)
@@ -329,13 +335,40 @@ describe("sendIssue", () => {
     expect(relay.recipients()).toEqual([ONE, TWO])
   })
 
-  it("stops the run when a mark cannot be recorded, instead of counting a failed mail", async () => {
+  for (const failures of [0, 1, 2]) {
+    it(`mails once across a rerun when delivery write ${failures + 1} succeeds`, async () => {
+      const { log, input } = setup()
+      const relay = fakeSender()
+      const run = input([await row(ONE)], { sender: relay.sender })
+      const [mark] = await run.crypto.sentMarks(ONE, run.issue)
+      const writes: string[][] = []
+      const record = log.record
+      log.record = async (issue, recipient) => {
+        writes.push([issue, recipient])
+        expect(await log.lock(issue)).toBeUndefined()
+        if (writes.length <= failures) throw new Error("connection reset")
+        await record(issue, recipient)
+      }
+      expect(await sendIssue(run, log)).toMatchObject({ status: "sent", sent: 1 })
+      expect((await sendIssue(run, log)).status).toBe("already-sent")
+      expect(relay.recipients()).toEqual([ONE])
+      expect(writes).toEqual(Array(failures + 1).fill([run.issue, mark]))
+    })
+  }
+
+  it("stops with the last error after three failed delivery writes", async () => {
     const { log, input } = setup()
     const relay = fakeSender()
-    const broken: SendLog = { ...log, record: () => Promise.reject(new Error("disk full")) }
-    await expect(
-      sendIssue(input([await row(ONE), await row(TWO)], { sender: relay.sender }), broken),
-    ).rejects.toThrow("disk full")
+    const errors: Error[] = []
+    log.record = () => {
+      const error = new Error("disk full")
+      errors.push(error)
+      return Promise.reject(error)
+    }
+    const run = input([await row(ONE), await row(TWO)], { sender: relay.sender })
+    const error = await sendIssue(run, log).catch((e) => e)
+    expect(errors).toHaveLength(3)
+    expect(error).toBe(errors[2])
     expect(relay.recipients()).toEqual([ONE])
   })
 
