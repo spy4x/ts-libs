@@ -59,7 +59,9 @@ An uploaded statement comes from a stranger. `maxBytes` (10 MiB) is checked befo
 row per transaction; the XML formats refuse a DTD; OFX 1 is read by a
 linear tokenizer. A file refused whole throws `StatementError`; a row that does not read is a row
 error with its line, and a statement with one never verifies. An app export has the same limits,
-and a cell over 10,000 characters is a row error. A YNAB or Actual Budget zip is read by a small
+and a cell over 10,000 characters is a row error. In an Actual Budget export only an overlong name
+or note is one; any other cell that long, or over 32 Mi characters of text in all, refuses the
+file. A YNAB or Actual Budget zip is read by a small
 reader of its own (stored and deflate entries only, at most 1,000 of them, no encryption or zip64):
 the zip is checked against `maxBytes`, and the entry's declared size against its own limit before
 it is inflated (`maxBytes` for YNAB's register, `maxDatabaseBytes` for Actual's database). The
