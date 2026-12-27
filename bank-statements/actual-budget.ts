@@ -489,7 +489,8 @@ function readBudget(
     const payeeName = payeeAccount ?? payee?.name ?? ""
     const overlong = account === OVERLONG || otherAccount === OVERLONG ||
       (payeeAccount !== undefined ? payeeAccount === OVERLONG : payeeName.length > MAX_TEXT) ||
-      row.notes.length > MAX_TEXT || (category?.name ?? "").length > MAX_TEXT
+      row.notes.length > MAX_TEXT || (category?.name ?? "").length > MAX_TEXT ||
+      (category?.group ?? "").length > MAX_TEXT
     if (overlong) {
       fail(`a name or note is over ${MAX_TEXT} characters`)
       continue
