@@ -294,6 +294,24 @@ function vtodo(...lines: string[]): string {
   ].join(`\r\n`)
 }
 
+Deno.test("an unreadable DTSTART prevents a repeating task from advancing", () => {
+  const text = vtodo(
+    "DTSTART;TZID=Europe/Berlin:20260230T080000",
+    "DUE;TZID=Europe/Berlin:20260328T090000",
+    "RRULE:FREQ=DAILY;COUNT=2",
+  )
+  assertRefused(text, CompleteTodoErrorCode.UnusableDate)
+})
+
+Deno.test("without DTSTART the due date advances and COUNT decreases", () => {
+  const text = vtodo("DUE;TZID=Europe/Berlin:20260328T090000", "RRULE:FREQ=DAILY;COUNT=2")
+  const { result, text: after } = complete(text)
+  assert(result.success, result.error?.message)
+  assert(after.includes("\r\nDUE;TZID=Europe/Berlin:20260329T090000\r\n"), after)
+  assertEquals(result.output.todo.rrule, "FREQ=DAILY;COUNT=1")
+  assert(!after.includes("DTSTART"), after)
+})
+
 Deno.test(`a zoned start keeps its wall clock and its seconds across a clock change`, () => {
   // Berlin springs forward on 2026-03-29: the due date moves 23 hours, and so does the start.
   const text = vtodo(
