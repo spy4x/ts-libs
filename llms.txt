@@ -1,9 +1,9 @@
-# ts-libs 1.162.2: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.163.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.162.2 after the package>, e.g. jsr:@spy4x/net@1.162.2/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.163.0 after the package>, e.g. jsr:@spy4x/net@1.163.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -856,6 +856,9 @@ supportsPasskeys	function	@spy4x/platform/browser/passkey	Whether this browser c
 AskOnce	interface	@spy4x/platform/browser/persistent-storage	Where requestPersistentStorage remembers that it has asked, so it asks once in a browser tab and at most once more when running installed (`display-mode: standalone`).
 PersistentStorageManager	interface	@spy4x/platform/browser/persistent-storage	The part of a browser's `StorageManager` this module uses.
 requestPersistentStorage	function	@spy4x/platform/browser/persistent-storage	Resolves `true` when this site's storage is persistent, asking the browser if it is not yet.
+@spy4x/platform/browser/preload-recovery	module	@spy4x/platform/browser/preload-recovery	Recover from a missing lazy chunk after a deploy by reloading once per tab.
+PreloadRecoveryTarget	interface	@spy4x/platform/browser/preload-recovery	The parts of a browser window needed for preload recovery.
+installPreloadRecovery	function	@spy4x/platform/browser/preload-recovery	Reload once on a Vite preload error if online and safe to discard page state.
 @spy4x/platform/browser/push-notifications	module	@spy4x/platform/browser/push-notifications	Web Push in a service worker: show the notification a push carries, and open the app where it points when the notification is clicked.
 PushClickEvent	interface	@spy4x/platform/browser/push-notifications	The parts of a `NotificationEvent` this module uses.
 PushClient	interface	@spy4x/platform/browser/push-notifications	The parts of a `Client` this module uses; a `WindowClient` has all three.
