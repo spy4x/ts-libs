@@ -6,6 +6,7 @@
  *
  * - Never touched: non-GET requests, other origins, and any path under a configured prefix
  *   (default `/api`). Data belongs to the app's own offline store, never to this cache.
+ * - Requests with a `Range` header always use the network, even when the whole file is cached.
  * - Files under `/assets/` (a build names them by content hash) are answered cache-first.
  * - Everything else is network-first, so a deploy shows at once; the cache answers only when the
  *   network fails, from a copy stored earlier.
@@ -215,13 +216,13 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
     const url = new URL(request.url)
     event.respondWith((async () => {
       const cache = await scope.caches.open(cacheName)
-      // A partial (`Range`) request, such as a video seek, is never answered with a whole file.
+      const hasRange = request.headers.has("range")
       // HTML cached for a script or style is a poisoned entry (stored before a file-type check
       // existed): it is a miss, so the network answer below replaces it. A page load may be HTML,
       // and so may a `shellUrls` file read by `fetch()`, which names no destination.
       const navigate = request.mode === "navigate"
       const mayBeHtml = navigate || (shellHrefs.has(url.href) && !request.destination)
-      if (url.pathname.startsWith(assetsPrefix) && !request.headers.has("range")) {
+      if (url.pathname.startsWith(assetsPrefix) && !hasRange) {
         const cached = await cache.match(request)
         if (cached && (mayBeHtml || !isHtml(cached))) return cached
       }
@@ -242,6 +243,7 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
         }
         return response
       } catch (error) {
+        if (hasRange) throw error
         const cached = await cache.match(key)
         if (cached) return cached
         throw error

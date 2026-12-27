@@ -537,6 +537,21 @@ describe("fetch", () => {
     expect(await response!.text()).toBe("net:/assets/movie.mp4")
   })
 
+  it("rejects offline Range requests but serves the same file for an ordinary GET", async () => {
+    const s = setup({ shellUrls: ["/", "/movie.mp4"] })
+    const cache = await s.scope.caches.open("shell-v1")
+    s.net.online = false
+    for (const path of ["/assets/movie.mp4", "/movie.mp4"]) {
+      const headers = { range: "bytes=3-5" }
+      await expect(s.request(path, { headers })).rejects.toThrow("offline")
+      await cache.put(path, new Response("whole file"))
+      await expect(s.request(path, { headers })).rejects.toThrow("offline")
+      await expect(s.request(path, { headers: { range: "" } })).rejects.toThrow("offline")
+      const { response } = await s.request(path)
+      expect(await response!.text()).toBe("whole file")
+    }
+  })
+
   it("returns a 206 partial answer to the page without storing it", async () => {
     const s = setup()
     s.net.responses.set(
