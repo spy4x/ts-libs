@@ -463,13 +463,13 @@ Deno.test("fails a message with no body rather than sending an empty mail", asyn
 
 Deno.test("reports success with the accepted envelope", async () => {
   const { sender } = makeSender({}, {
-    info: { accepted: ["guest@example.com"], messageId: "<1@x>" },
+    info: { accepted: ["Guest@example.com"], messageId: "<1@x>" },
   })
   const result = await sender.send(MESSAGE)
 
   assertEquals(result, {
     ok: true,
-    accepted: ["guest@example.com"],
+    accepted: ["Guest@example.com"],
     duplicates: [],
     messageId: "<1@x>",
   })
@@ -488,6 +488,52 @@ const rcpt = { code: "EENVELOPE", command: "RCPT TO", responseCode: 550 }
 const refusal = { ...rcpt, rejected: [recipient] }
 const auth = { code: "EAUTH", command: "AUTH LOGIN", responseCode: 535 }
 const lost = { command: "DATA", code: "ECONNECTION" }
+
+Deno.test("excludes the sole refused recipient when accepted is missing (#1774)", async () => {
+  const { sender } = makeSender({}, { info: { rejected: [recipient] } })
+  const failed = failure(await sender.send(MESSAGE))
+
+  assertEquals(failed.accepted, [])
+  assertEquals(failed.rejected, [recipient])
+})
+
+Deno.test("excludes the refused address from two recipients when accepted is missing", async () => {
+  const { sender } = makeSender({}, { info: { rejected: ["b@example.com"] } })
+  const failed = failure(await sender.send({ ...MESSAGE, to: ["a@example.com", "b@example.com"] }))
+
+  assertEquals(failed.accepted, ["a@example.com"])
+  assertEquals(failed.rejected, ["b@example.com"])
+})
+
+Deno.test("infers accepted recipients in order, ignoring refusal case", async () => {
+  const rejected = ["Guest@example.com"]
+  const { sender } = makeSender({}, { info: { rejected } })
+  const to = ["Z@example.com", recipient, "a@example.com", "z@example.com"]
+  const failed = failure(await sender.send({ ...MESSAGE, to }))
+
+  assertEquals(failed.accepted, ["Z@example.com", "a@example.com"])
+  assertEquals(failed.rejected, rejected)
+  assertEquals(failed.duplicates, ["z@example.com"])
+})
+
+Deno.test("accepts the envelope given only an empty rejection list", async () => {
+  const { sender } = makeSender({}, { info: { rejected: [] } })
+  const result = await sender.send(MESSAGE)
+
+  assertEquals(result.ok, true)
+  assertEquals(result.accepted, [recipient])
+})
+
+for (const accepted of [[], ["a@example.com"]]) {
+  Deno.test(`keeps ${accepted.length} explicit acceptances with unreported addresses`, async () => {
+    const { sender } = makeSender({}, { info: { accepted, rejected: [recipient] } })
+    const to = ["a@example.com", recipient, "b@example.com"]
+    const failed = failure(await sender.send({ ...MESSAGE, to }))
+
+    assertEquals(failed.accepted, accepted)
+    assertEquals(failed.rejected, [recipient])
+  })
+}
 
 // Nodemailer attaches a separate error for each refused recipient.
 function nested(fields: object) {
