@@ -207,6 +207,8 @@ for (const [name, settingsOf] of STORES) {
       const storage = await connect(settings)
       const key = `${uniqueKeyPrefix("s3client")}/aborted.mp4`
       const uploadId = await storage.createMultipartUpload(settings.bucket, key)
+      let aborted = false
+      let passed = false
 
       try {
         const url = await storage.presignUploadPart(settings.bucket, key, uploadId, 1)
@@ -214,10 +216,18 @@ for (const [name, settingsOf] of STORES) {
         assertEquals((await storage.listParts(settings.bucket, key, uploadId)).length, 1)
 
         await storage.abortMultipartUpload(settings.bucket, key, uploadId)
+        aborted = true
         await assertRejects(() => storage.listParts(settings.bucket, key, uploadId))
         assertEquals(await storage.head(settings.bucket, key), null)
+        passed = true
       } finally {
-        await deleteObject(settings, key)
+        // Deleting the key leaves multipart parts behind. Preserve the original test failure.
+        if (!aborted) {
+          await storage.abortMultipartUpload(settings.bucket, key, uploadId).catch(() => {})
+        }
+        const deletion = deleteObject(settings, key)
+        if (passed) await deletion
+        else await deletion.catch(() => {})
       }
     })
 
