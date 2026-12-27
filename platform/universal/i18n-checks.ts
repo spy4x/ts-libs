@@ -223,12 +223,29 @@ export function findUnusedKeys(
   options: FindUnusedKeysOptions = {},
 ): string[] {
   const prefixes = options.allowedDynamicPrefixes ?? []
-  return Object.keys(catalog).sort().filter((key) =>
-    !prefixes.some((prefix) => key.startsWith(prefix)) &&
-    !sourceTexts.some((text) =>
-      text.includes(`"${key}"`) || text.includes(`'${key}'`) || text.includes(`\`${key}\``)
-    )
+  const unused = new Set(
+    Object.keys(catalog).filter((key) => !prefixes.some((prefix) => key.startsWith(prefix))),
   )
+  const quotes = ['"', "'", "`"]
+  for (const text of sourceTexts) {
+    if (!unused.size) break
+    for (const quote of quotes) {
+      // Each closing quote can also open the next match, even in comments or invalid code.
+      let start = text.indexOf(quote)
+      while (start !== -1) {
+        const end = text.indexOf(quote, start + 1)
+        if (end === -1) break
+        unused.delete(text.slice(start + 1, end))
+        start = end
+      }
+    }
+  }
+  // A key containing its own delimiter can span several adjacent pairs.
+  return [...unused].filter((key) =>
+    !quotes.some((quote) =>
+      key.includes(quote) && sourceTexts.some((text) => text.includes(quote + key + quote))
+    )
+  ).sort()
 }
 
 /**
