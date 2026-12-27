@@ -127,9 +127,10 @@ or invalid `spy4x_quantity` returns `malformed_payload`.
 ## Refunds
 
 Subscribe the webhook endpoint to `charge.refunded`. It parses to `PaymentRefunded` for full and
-partial refunds made in the dashboard or with `refundPayment`. For a one-time purchase, match
-`refund.paymentId` to the non-null `purchase.paymentId` you saved from `PurchaseCompleted`.
-This example revokes the purchase only on a full refund.
+partial refunds in the dashboard and full refunds made with `refundPayment`.
+
+For a one-time purchase, match `refund.paymentId` to the non-null `purchase.paymentId` you saved
+from `PurchaseCompleted`. This example revokes the purchase only on a full refund.
 
 ```ts
 import { BillingEventType, type BillingProvider } from "@spy4x/billing"
