@@ -232,7 +232,9 @@
  *   count as `failed` and go last on later runs. Without a structured refusal or a log that
  *   supports `recordFailure`, a failed mail remains retryable in list order.
  *   Upgrade file workers together. Older readers interpret refusal journal lines as deliveries.
- * - A failed log write stops the run and throws. A crash can repeat the one mail in flight.
+ * - After relay acceptance the run tries up to three times to save the delivery mark. If all
+ *   attempts fail, it throws the last error. A rerun after that failure or a crash can repeat the
+ *   mail in flight. Other log errors stop the run at once.
  * - The run holds the log's send lock, and a second call answers `in-progress` instead of waiting.
  *   The file log locks `<path>.lock`, held by the OS, so a crashed run frees it, and the lock covers
  *   the whole file: one issue sends at a time.
