@@ -532,7 +532,7 @@ for (
   })
 }
 
-Deno.test("a group refusal keeps rejected addresses and duplicates without classifying the group", async () => {
+Deno.test("group refusal stays unknown and keeps rejections and duplicates", async () => {
   const other = "other@example.com"
   const { sender } = makeSender({}, { fail: { ...refusal, rejected: [recipient, other] } })
   const failed = failure(await sender.send({ ...MESSAGE, to: [recipient, other, recipient] }))
