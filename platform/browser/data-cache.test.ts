@@ -20,12 +20,8 @@ function open(indexedDB: IDBFactory = new IDBFactory(), name = "data:u1"): DataC
 }
 
 describe("createDataCache", () => {
-  it("reads only the target row on a single put and seeks a key only for an insert", async () => {
-    const cache = open()
-    await cache.replace("cal", [task("z"), task("b"), task("y")])
-    await cache.delete("cal", "b")
-    await cache.replace("calendar", [task("a")])
-
+  /** Record value reads and key seeks only while the write runs. */
+  async function readsDuring(write: () => Promise<void>) {
     const reads: unknown[] = []
     const { get } = IDBObjectStore.prototype
     const { getAll, openKeyCursor, openCursor } = IDBIndex.prototype
@@ -46,15 +42,83 @@ describe("createDataCache", () => {
       return openKeyCursor.apply(this, args)
     }
     try {
-      await cache.put("cal", task("z", "updated"))
-      expect(reads).toEqual([["cal", "z"]])
-      await cache.batch([{ op: "put", scope: "cal", item: task("a") }])
-      expect(reads).toEqual([["cal", "z"], ["cal", "a"], "prev"])
+      await write()
+      return reads
     } finally {
       IDBObjectStore.prototype.get = get
       Object.assign(IDBIndex.prototype, { getAll, openKeyCursor, openCursor })
     }
+  }
+
+  it("reads only the target row on a single put and seeks a key only for an insert", async () => {
+    const cache = open()
+    await cache.replace("cal", [task("z"), task("b"), task("y")])
+    await cache.delete("cal", "b")
+    await cache.replace("calendar", [task("a")])
+    const update = await readsDuring(() => cache.put("cal", task("z", "updated")))
+    expect(update).toEqual([["cal", "z"]])
+    const insert = await readsDuring(() =>
+      cache.batch([{ op: "put", scope: "cal", item: task("a") }])
+    )
+    expect(insert).toEqual([["cal", "a"], "prev"])
     expect(await cache.read("cal")).toEqual([task("z", "updated"), task("y"), task("a")])
+  })
+
+  it("reads only the changed row and cursor and keeps both in place", async () => {
+    const cache = open()
+    const rows = Array.from({ length: 100 }, (_, i) => task(String(i)))
+    await cache.replace("rows", rows)
+    await cache.replace("cursors", rows)
+    const reads = await readsDuring(() =>
+      cache.batch([
+        { op: "put", scope: "rows", item: task("42", "updated") },
+        { op: "put", scope: "cursors", item: task("3", "next") },
+      ])
+    )
+    expect(reads).toEqual([["rows", "42"], ["cursors", "3"]])
+    expect(await cache.read("rows")).toEqual(rows.with(42, task("42", "updated")))
+    expect(await cache.read("cursors")).toEqual(rows.with(3, task("3", "next")))
+  })
+
+  it("appends concurrent pairs in batch order and keeps the last duplicate", async () => {
+    const cache = open()
+    await cache.replace("cal", [task("z")])
+    await Promise.all(
+      [["y", "b"], ["a", "a"]].map((ids) =>
+        cache.batch(ids.map((id, i) => ({ op: "put", scope: "cal", item: task(id, String(i)) })))
+      ),
+    )
+    expect(await cache.read("cal")).toEqual([
+      task("z"),
+      task("y", "0"),
+      task("b", "1"),
+      task("a", "1"),
+    ])
+  })
+
+  it("rolls back the row when the cursor cannot be cloned", async () => {
+    const cache = open()
+    await cache.put("rows", task("a"))
+    await cache.put("cursors", task("b"))
+    const invalid = { ...task("b", "next"), callback: () => {} }
+    await expect(cache.batch([
+      { op: "put", scope: "rows", item: task("a", "updated") },
+      { op: "put", scope: "cursors", item: invalid },
+    ])).rejects.toThrow()
+    expect(await cache.read("rows")).toEqual([task("a")])
+    expect(await cache.read("cursors")).toEqual([task("b")])
+  })
+
+  it("skips reads for an empty batch and reads a scope once for three puts", async () => {
+    const cache = open()
+    expect(await readsDuring(() => cache.batch([]))).toEqual([])
+    const reads = await readsDuring(() =>
+      cache.batch(
+        ["c", "b", "a"].map((id) => ({ op: "put", scope: "cal", item: task(id) })),
+      )
+    )
+    expect(reads).toEqual(["getAll"])
+    expect(await cache.read("cal")).toEqual([task("c"), task("b"), task("a")])
   })
 
   it("upgrades version 1 in place and appends after the last stored position", async () => {
