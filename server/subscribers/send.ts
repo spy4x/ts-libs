@@ -155,17 +155,20 @@ async function sendLocked(
   const audience = new Set(entry.audience)
   const seen = new Set(entry.recipients)
   for (const mark of entry.refused ?? []) seen.add(mark)
-  const deferred = new Set(entry.deferred)
+  const deferred = new Map(entry.deferred?.map((mark, i) => [mark, i]))
   const due = new Set<string>()
   const first: typeof rows = []
-  const retries: typeof rows = []
+  const retries: (typeof rows)[] = []
   for (const item of rows) {
     const { marks } = item
     if (marks.some((m) => audience.has(m)) && !marks.some((m) => seen.has(m))) {
       due.add(marks[0])
     }
-    const queue = marks.some((m) => deferred.has(m)) ? retries : first
-    queue.push(item)
+    // After rotation several marks can name this address. Only its latest attempt counts.
+    let last = -1
+    for (const mark of marks) last = Math.max(last, deferred.get(mark) ?? -1)
+    if (last < 0) first.push(item)
+    else (retries[last] ??= []).push(item)
   }
 
   let sent = 0
@@ -173,7 +176,7 @@ async function sendLocked(
   let skipped = 0
   let refused = 0
   const counts = () => ({ sent, failed, skipped, ...(refused && { refused }) })
-  for (const { row, index, to, marks } of first.concat(retries)) {
+  for (const { row, index, to, marks } of first.concat(retries.flat())) {
     const label = `row ${index + 1}`
     if (to === null) {
       skipped++

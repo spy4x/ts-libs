@@ -58,6 +58,7 @@ CREATE TABLE subscriber_send_failures (
   issue text NOT NULL,
   mark text NOT NULL,
   kind text NOT NULL CHECK (kind IN ('permanent', 'temporary')),
+  attempt bigint GENERATED ALWAYS AS IDENTITY,
   PRIMARY KEY (list_id, issue, mark),
   FOREIGN KEY (list_id, issue) REFERENCES subscriber_sends (list_id, issue) ON DELETE CASCADE
 );
@@ -348,7 +349,7 @@ export function createPostgresSendLog(
                      AND f.kind = 'permanent') AS refused,
              ARRAY(SELECT mark FROM subscriber_send_failures f
                    WHERE f.list_id = s.list_id AND f.issue = s.issue
-                     AND f.kind = 'temporary') AS deferred,
+                     AND f.kind = 'temporary' ORDER BY f.attempt) AS deferred,
              s.sent, s.failed, s.completed_at AS "completedAt"
       FROM subscriber_sends s
       WHERE s.list_id = ${listId} AND s.issue = ${issue}
@@ -477,7 +478,8 @@ export function createPostgresSendLog(
         recorded AS (
           INSERT INTO subscriber_send_failures (list_id, issue, mark, kind)
           SELECT ${listId}, ${issue}, ${mark}, ${kind} FROM send
-          ON CONFLICT (list_id, issue, mark) DO UPDATE SET kind = EXCLUDED.kind
+          ON CONFLICT (list_id, issue, mark) DO UPDATE
+          SET kind = EXCLUDED.kind, attempt = DEFAULT
           WHERE subscriber_send_failures.kind = 'temporary'
         )
         SELECT count(*)::int AS found FROM send

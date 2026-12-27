@@ -12,6 +12,8 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
   newsletter workers, run `SUBSCRIBERS_SEND_FAILURES_POSTGRES_SCHEMA` from
   `@spy4x/server/subscribers/postgres` as a new migration. Upgrade workers together so that older
   workers cannot retry permanent refusals.
+- Upgrade newsletter workers that share a file log together. An older worker reads a refusal in
+  the journal as a delivery and skips that address for the rest of the issue.
 
 ## 1.160.1
 

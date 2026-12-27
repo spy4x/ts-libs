@@ -467,6 +467,34 @@ describe("sendIssue", () => {
       return { ...relay, now: () => NOW + relay.messages.length }
     }
     const FOUR = "four@example.com"
+    it("retries a briefly busy mailbox while the first stays busy across rotation", async () => {
+      const { log, input } = setup()
+      const list = [await row(ONE), await row(TWO)]
+      let busy = true
+      const relay = tickingRelay((to) => {
+        if (to === TWO) {
+          if (!busy) return accepted(to)
+          busy = false
+        }
+        return { ...refused(to), kind: "temporary" }
+      })
+      const crypto = createSubscriptionCrypto({ secret: NEW_SECRET, previousSecrets: [SECRET] })
+      for (let i = 0; i < 4; i++) {
+        const result = await sendIssue(
+          input(list, {
+            sender: relay.sender,
+            now: relay.now,
+            deadline: relay.now() + 1,
+            ...(i >= 2 && { crypto }),
+          }),
+          log,
+        )
+        expect(result.status === "partial" && result.remaining).toBe(1)
+        expect(relay.recipients()).toEqual([ONE, TWO, ONE, TWO].slice(0, i + 1))
+        expect(result.status === "partial" && result.sent).toBe(i === 3 ? 1 : 0)
+      }
+    })
+
     it("tries new rows before temporary retries across deadlines and rotation", async () => {
       const { log, input } = setup()
       const list = await Promise.all([ONE, TWO, THREE, FOUR].map((email) => row(email)))

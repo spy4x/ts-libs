@@ -24,7 +24,7 @@ export interface SendLogEntry {
   recipients?: string[]
   /** Marks permanently refused for this issue only. */
   refused?: string[]
-  /** Marks temporarily refused, to retry after untried recipients. */
+  /** Temporarily refused marks, oldest attempt first. Retry after untried recipients. */
   deferred?: string[]
   /** How many mails the relay accepted in total. */
   sent?: number
@@ -114,13 +114,10 @@ export class SendMarks {
 
   record(mark: string, kind?: "permanent" | "temporary"): void {
     if (this.recipients.has(mark) || this.refused.has(mark)) return
-    if (kind === "temporary") {
-      this.deferred.add(mark)
-    } else {
-      this.deferred.delete(mark)
-      if (kind === "permanent") this.refused.add(mark)
-      else this.recipients.add(mark)
-    }
+    this.deferred.delete(mark)
+    if (kind === "temporary") this.deferred.add(mark)
+    else if (kind === "permanent") this.refused.add(mark)
+    else this.recipients.add(mark)
   }
 
   snapshot() {

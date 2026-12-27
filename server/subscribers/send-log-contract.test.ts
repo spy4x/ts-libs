@@ -37,6 +37,15 @@ function start(log: SendLog, issue = "post", audience = ["a1", "b2"]) {
 /** Registers the `SendLog` contract under `describe(name)`, against logs from `open`. */
 export function describeSendLogContract(name: string, open: OpenSendLog) {
   describe(`${name} holds to the send log contract`, () => {
+    it("moves a repeated temporary refusal behind older retries", () =>
+      withLog(open, async (log) => {
+        await start(log)
+        for (const mark of ["a1", "b2", "a1"]) {
+          await log.recordFailure!("post", mark, "temporary")
+        }
+        expect((await start(log)).deferred).toEqual(["b2", "a1"])
+      }))
+
     it("keeps refusals and retries separate from accepted marks across runs", () =>
       withLog(open, async (log) => {
         await start(log)
