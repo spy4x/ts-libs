@@ -916,7 +916,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     }
   }
 
-  /** A refund needs a complete payment history. The customer lookup keeps its first match. */
+  /** Order payments by settlement time, retaining the invoice date for the caller. */
   const invoicePayment = (
     invoice: PaidInvoice,
     latest: boolean,
@@ -929,28 +929,34 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         `Stripe's invoice ${invoice.id} has incomplete payment details`,
       )
     if (
-      latest && (payments?.has_more ||
-        (payments?.total_count !== undefined && payments.total_count !== payments.data.length))
+      payments?.has_more ||
+      (payments?.total_count !== undefined && payments.total_count !== payments.data.length)
     ) {
       return incomplete()
     }
     let selected: InvoicePayment | null = null
+    let tied = false
     let accounted = 0
     const entries = payments?.data ?? []
+    const split = entries.reduce(
+      (count, entry) => entry.status === "paid" && entry.amount_paid !== 0 ? count + 1 : count,
+      0,
+    ) > 1
+    const strict = latest || split
     const paidAt = fromSeconds(invoice.status_transitions.paid_at)
     for (const entry of entries) {
       if (entry.status !== "paid") {
-        if (latest && entry.status !== "open" && entry.status !== "canceled") return incomplete()
+        if (entry.status !== "open" && entry.status !== "canceled") return incomplete()
         continue
       }
       const { payment, amount_paid: amount } = entry
       if (!amount) {
-        if (latest && amount === null) return incomplete()
+        if (strict && amount === null) return incomplete()
         continue
       }
       accounted += amount
       const paymentId = payment.payment_intent ?? payment.charge
-      if (latest) {
+      if (strict) {
         const charge = payment.type === "charge" && payment.charge?.startsWith("ch_") &&
           !payment.payment_intent
         const intent = payment.type === "payment_intent" &&
@@ -965,12 +971,20 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       if (!paidAt || !Number.isFinite(paidAt.getTime())) return incomplete()
       // Only a single payment can safely inherit its invoice's timestamp.
       const seconds = entry.status_transitions?.paid_at
-      if (latest && (seconds === null || (seconds === undefined && entries.length > 1))) {
+      if (
+        (seconds === null && strict) ||
+        (seconds === undefined && (split || (latest && entries.length > 1)))
+      ) {
         return incomplete()
       }
-      const paymentTime = latest && typeof seconds === "number" ? seconds * 1000 : paidAt.getTime()
+      const paymentTime = typeof seconds === "number" ? seconds * 1000 : paidAt.getTime()
       if (!Number.isFinite(new Date(paymentTime).getTime())) return incomplete()
-      if (selected === null || paymentTime > selected.paymentTime) {
+      if (selected && paymentTime === selected.paymentTime) tied = true
+      if (
+        selected === null ||
+        (latest ? paymentTime > selected.paymentTime : paymentTime < selected.paymentTime)
+      ) {
+        tied = false
         selected = {
           paymentId,
           invoiceId: invoice.id,
@@ -980,9 +994,16 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
           paymentTime,
         }
       }
-      if (!latest) break
     }
-    if (latest && accounted < invoice.amount_paid && !invoice.paid_out_of_band) return incomplete()
+    if (!latest && tied) return incomplete()
+    if (
+      !invoice.paid_out_of_band &&
+      (latest
+        ? accounted < invoice.amount_paid
+        : accounted > 0 && accounted !== invoice.amount_paid)
+    ) {
+      return incomplete()
+    }
     return { ok: true, value: selected }
   }
 
