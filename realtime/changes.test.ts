@@ -1036,6 +1036,25 @@ describe("createChangesCopy kinds", () => {
     expect(await reopened.groupIds?.()).toEqual(["empty"])
   })
 
+  it("keeps a pull for the same group in another database", async () => {
+    const indexedDB = new IDBFactory()
+    const copy = createChangesCopy<Rows>({ name: "first", kinds, indexedDB })
+    const other = createChangesCopy<Rows>({ name: "second", kinds, indexedDB })
+    const server = fakeServer(100)
+    server.write("notes", note("a"))
+    const pull = createChangesPull<Rows>({
+      kinds,
+      copy,
+      async fetch(group, after) {
+        await other.drop(group)
+        return server.fetch(group, after)
+      },
+    })
+    await pull("g1")
+    expect(await copy.read("notes", "g1")).toEqual([note("a")])
+    expect(await other.groupIds?.()).toEqual([])
+  })
+
   it("drops rows from an overlapping write before the cursor names their kind", async () => {
     const { open } = device()
     const old = open(kinds).copy

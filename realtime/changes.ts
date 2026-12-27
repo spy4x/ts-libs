@@ -533,9 +533,10 @@ const FULL_READ_ATTEMPTS = 2
  * one group and resolves when its copy is complete through the group's current sequence. It
  * rejects, leaving the copy as it was after the last page applied, when `fetch` rejects or an answer
  * does not match the wire shape, a row does not match its kind, or a page does not move forward.
- * With a copy from {@link createChangesCopy}, dropping a group cancels pending and queued pulls
- * for it with AbortError. This covers handles in this module instance. Coordinate drops separately
- * across tabs and with custom copies. A fetch already in flight runs until it settles.
+ * With {@link createChangesCopy}, dropping a group rejects queued pulls and discards successful
+ * late answers with AbortError. A fetch already in flight can still fail, and a write already
+ * queued can finish before removal. This covers handles in this module instance. Coordinate
+ * drops separately across tabs and with custom copies.
  */
 export function createChangesPull<Rows>(
   options: ChangesPullOptions<Rows>,
