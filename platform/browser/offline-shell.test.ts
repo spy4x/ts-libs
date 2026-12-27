@@ -346,6 +346,19 @@ describe("install", () => {
     expect(await (await oldCache.match("/"))!.text()).toBe("old shell")
   })
 
+  it("rejects an offline update and keeps both existing shell caches", async () => {
+    const s = setup({ cacheName: "shell-v2" })
+    const oldCache = await s.scope.caches.open("shell-v1")
+    const ownCache = await s.scope.caches.open("shell-v2")
+    await oldCache.put("/", new Response("old shell"))
+    await ownCache.put("/", new Response("waiting shell"))
+    s.net.online = false
+    await expect(s.lifecycle("install")).rejects.toThrow("could not cache /")
+    expect([...s.stores.keys()]).toEqual(["shell-v1", "shell-v2"])
+    expect(await (await oldCache.match("/"))!.text()).toBe("old shell")
+    expect(await (await ownCache.match("/"))!.text()).toBe("waiting shell")
+  })
+
   it("rejects install and keeps the older shell cache when the page answers 502", async () => {
     const s = setup({ cacheName: "shell-v2" })
     const oldCache = await s.scope.caches.open("shell-v1")
