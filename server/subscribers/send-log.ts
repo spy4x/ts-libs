@@ -22,6 +22,10 @@ export interface SendLogEntry {
    * recorded: such an issue counts as sent and is never mailed again.
    */
   recipients?: string[]
+  /** Marks permanently refused for this issue only. */
+  refused?: string[]
+  /** Marks temporarily refused, to retry after untried recipients. */
+  deferred?: string[]
   /** How many mails the relay accepted in total. */
   sent?: number
   /** How many mails failed in the latest run. */
@@ -89,7 +93,41 @@ export interface SendLog {
   /** Adds `mark` to the recipients of `issue`. Adding a mark twice stores it once. Throws when
    * `issue` was never started. */
   record(issue: string, mark: string): Promise<void>
+  /** Persists a sole recipient refusal. Without this method all failures stay retryable. */
+  recordFailure?(issue: string, mark: string, kind: "permanent" | "temporary"): Promise<void>
   /** Stores how the run ended: `sent` becomes the number of recipients, `failed` the given count,
    * and `completedAt` is set when none failed. Throws when `issue` was never started. */
   finish(input: FinishSendInput): Promise<void>
+}
+
+/** In-memory index for the memory log and for replaying file journal lines once per read. */
+export class SendMarks {
+  readonly recipients: Set<string>
+  readonly refused: Set<string>
+  readonly deferred: Set<string>
+
+  constructor(entry?: Pick<SendLogEntry, "recipients" | "refused" | "deferred">) {
+    this.recipients = new Set(entry?.recipients)
+    this.refused = new Set(entry?.refused)
+    this.deferred = new Set(entry?.deferred)
+  }
+
+  record(mark: string, kind?: "permanent" | "temporary"): void {
+    if (this.recipients.has(mark) || this.refused.has(mark)) return
+    if (kind === "temporary") {
+      this.deferred.add(mark)
+    } else {
+      this.deferred.delete(mark)
+      if (kind === "permanent") this.refused.add(mark)
+      else this.recipients.add(mark)
+    }
+  }
+
+  snapshot() {
+    return {
+      recipients: [...this.recipients],
+      ...(this.refused.size && { refused: [...this.refused] }),
+      ...(this.deferred.size && { deferred: [...this.deferred] }),
+    }
+  }
 }

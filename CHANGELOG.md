@@ -6,6 +6,13 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+### Upgrade
+
+- `SUBSCRIBERS_POSTGRES_SCHEMA` now includes `subscriber_send_failures`. Before upgrading existing
+  newsletter workers, run `SUBSCRIBERS_SEND_FAILURES_POSTGRES_SCHEMA` from
+  `@spy4x/server/subscribers/postgres` as a new migration. Upgrade workers together so that older
+  workers cannot retry permanent refusals.
+
 ## 1.160.1
 
 ### Upgrade
