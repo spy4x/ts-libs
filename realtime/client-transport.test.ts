@@ -688,6 +688,44 @@ describe("ClientTransport gap handling", () => {
 })
 
 describe("ClientTransport acknowledgements", () => {
+  for (const outcome of ["ack", "timeout"]) {
+    it(`rejects a duplicate pending id and allows reuse after ${outcome}`, async () => {
+      const harness = createHarness()
+      await harness.open()
+      const { transport, clock, factory } = harness
+      const sent = factory.latest.frames().length
+      const frame = { kind: "client.sync" as const, id: "same", cursors: [], fromStart: true }
+      const first = transport.request(frame, { timeoutMs: 300 })
+      await clock.advance(100)
+      const timers = clock.pendingTimers
+      const duplicate = transport.request(frame)
+      expect(factory.latest.frames()).toHaveLength(sent + 1)
+      await expect(duplicate).rejects.toBeInstanceOf(RealtimeRequestError)
+      await expect(duplicate).rejects.toMatchObject({ code: "bad_request" })
+      expect(clock.pendingTimers).toBe(timers)
+
+      const ack = { kind: "server.ack", ackId: frame.id }
+      if (outcome === "ack") {
+        factory.latest.receive(JSON.stringify(ack))
+        expect(await first).toEqual(ack)
+      } else {
+        await clock.advance(199)
+        expect(transport.pendingRequests).toBe(1)
+        await clock.advance(1)
+        await expect(first).rejects.toBeInstanceOf(AckTimeoutError)
+      }
+      expect(transport.pendingRequests).toBe(0)
+      expect(clock.pendingTimers).toBe(timers - 1)
+
+      const reused = transport.request(frame)
+      expect(factory.latest.frames()).toHaveLength(sent + 2)
+      factory.latest.receive(JSON.stringify(ack))
+      expect(await reused).toEqual(ack)
+      transport.stop()
+      expect(clock.pendingTimers).toBe(0)
+    })
+  }
+
   it("resolves a request when the matching ack arrives", async () => {
     const harness = createHarness()
     await harness.open()
