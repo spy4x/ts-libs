@@ -73,7 +73,7 @@ export interface Task {
   title: string
   /** The `DESCRIPTION`; empty when the task has none. */
   notes: string
-  /** The `STATUS`: needs action, in process, completed or cancelled. */
+  /** A `COMPLETED` timestamp overrides a missing or open `STATUS` but preserves cancellation. */
   status: TodoStatus
   /** The iCalendar `PRIORITY`, 0 to 9. */
   priority: number
@@ -162,8 +162,9 @@ function toTask(todo: Todo, uid: string, source: TaskSource, root: IcalComponent
     listHref: source.listHref,
     title: todo.summary ?? ``,
     notes: todo.description ?? ``,
-    // A task with no STATUS is open, as Tasks.org reads it.
-    status: todo.status ?? TodoStatus.NeedsAction,
+    status: todo.completed !== undefined && todo.status !== TodoStatus.Cancelled
+      ? TodoStatus.Completed
+      : todo.status ?? TodoStatus.NeedsAction,
     priority: todo.priority ?? 0,
     tags: todo.categories,
     reminders: todo.alarms.flatMap(toReminder),
