@@ -171,6 +171,10 @@ const addDays = (date: string, days: number): string =>
 /** The quotes without repeats, or why the question cannot be asked. */
 const checkAsk = (date: unknown, base: unknown, quotes: unknown): string[] | string => {
   if (!isCalendarDate(date)) return "date must be a calendar date, YYYY-MM-DD"
+  return checkCodes(base, quotes)
+}
+
+const checkCodes = (base: unknown, quotes: unknown): string[] | string => {
   if (typeof base !== "string" || !CODE.test(base)) return "base must be an upper-case code"
   if (
     !Array.isArray(quotes) ||
@@ -383,14 +387,34 @@ export interface ExchangeRateApiRatesOptions extends ExchangeRateClientOptions {
   apiKey: string
 }
 
-const ExchangeRateApiReply = type({
+const ExchangeRateApiRates = {
   result: "'success'",
   base_code: "string",
+  conversion_rates: "Record<string, unknown>",
+} as const
+const ExchangeRateApiLatest = type({
+  ...ExchangeRateApiRates,
+  // Positive Unix seconds through the last day with a four-digit year.
+  time_last_update_unix: "0 < number.integer < 253402300800",
+}).pipe((body) => ({
+  rates: body.conversion_rates,
+  base: body.base_code,
+  date: new Date(body.time_last_update_unix * 1000).toISOString().slice(0, 10),
+}))
+const ExchangeRateApiReply = type({
+  ...ExchangeRateApiRates,
   year: "number.integer",
   month: "number.integer",
   day: "number.integer",
-  conversion_rates: "Record<string, unknown>",
-})
+}).pipe((body) => ({
+  rates: body.conversion_rates,
+  base: body.base_code,
+  date: [
+    String(body.year).padStart(4, "0"),
+    String(body.month).padStart(2, "0"),
+    String(body.day).padStart(2, "0"),
+  ].join("-"),
+}))
 const ExchangeRateApiRefusal = type({ result: "'error'", "error-type": "string" })
 const EXCHANGE_RATE_API_ERRORS: Record<string, [RatesErrorCode, string] | "missing"> = {
   "unsupported-code": "missing",
@@ -404,9 +428,8 @@ const EXCHANGE_RATE_API_ERRORS: Record<string, [RatesErrorCode, string] | "missi
 const API_KEY = /^[A-Za-z0-9]{8,64}$/
 
 /**
- * Rates from exchangerate-api.com's history endpoint
- * (`GET /v6/{key}/history/{base}/{year}/{month}/{day}`, Pro plan and above). Its id is
- * `exchangerate-api`.
+ * Rates from exchangerate-api.com (id `exchangerate-api`). `latest` works on the free plan and
+ * dates rates by the provider's last UTC update. `daily` always requests history (Pro and above).
  *
  * Its terms forbid using its rates in a product that offers programmatic access to exchange rate
  * data: an app's own API or MCP server must never return them.
@@ -418,7 +441,10 @@ const API_KEY = /^[A-Za-z0-9]{8,64}$/
  */
 export const createExchangeRateApiRates = (
   options: ExchangeRateApiRatesOptions,
-): ExchangeRateSource => {
+): ExchangeRateSource & {
+  /** Current rates dated by the provider's last update, which may be before today. */
+  latest(base: string, quotes: readonly string[]): Promise<RatesResult>
+} => {
   const name = "createExchangeRateApiRates"
   checkOptions(name, options)
   if (typeof options.apiKey !== "string" || !API_KEY.test(options.apiKey)) {
@@ -426,48 +452,52 @@ export const createExchangeRateApiRates = (
   }
   const id = "exchangerate-api"
   const transport = transportOf(name, id, options)
-  const endpoint = `https://v6.exchangerate-api.com/v6/${options.apiKey}/history`
+  const endpoint = `https://v6.exchangerate-api.com/v6/${options.apiKey}`
+
+  /** Share request and refusal handling while validating each endpoint's own date fields. */
+  const read = async (
+    base: string,
+    asked: string[] | string,
+    date?: string,
+  ): Promise<RatesResult> => {
+    if (typeof asked === "string") return failure(id, "invalid-request", asked)
+    if (asked.length === 0) return found([], asked, base)
+    const path = date === undefined
+      ? `latest/${base}`
+      : `history/${base}/${date.split("-").map(Number).join("/")}`
+    const reply = await getJson(transport, `${endpoint}/${path}`)
+    if (isFailure(reply)) return reply
+    const refusal = ExchangeRateApiRefusal(reply.body)
+    if (!(refusal instanceof type.errors)) {
+      const known = Object.hasOwn(EXCHANGE_RATE_API_ERRORS, refusal["error-type"])
+        ? EXCHANGE_RATE_API_ERRORS[refusal["error-type"]]
+        : undefined
+      if (known === "missing") return found([], asked, base)
+      if (known !== undefined) return failure(id, known[0], known[1], reply.status)
+      return failure(id, "http-error", "the provider answered an error", reply.status)
+    }
+    if (reply.status < 200 || reply.status >= 300) return statusFailure(id, reply.status)
+    const body = date === undefined
+      ? ExchangeRateApiLatest(reply.body)
+      : ExchangeRateApiReply(reply.body)
+    if (body instanceof type.errors || body.base !== base) {
+      return failure(id, "invalid-reply", "the reply is not a day of rates for this base")
+    }
+    if (!isCalendarDate(body.date)) {
+      return failure(id, "invalid-reply", "the reply's date is not a calendar date")
+    }
+    const rates: ExchangeRate[] = []
+    for (const quote of asked) {
+      const value = Object.hasOwn(body.rates, quote) ? plainDecimal(body.rates[quote]) : undefined
+      if (value) rates.push({ base, quote, rate: value, date: body.date, source: id })
+    }
+    return found(rates, asked, base)
+  }
 
   return {
     id,
-    async daily(date, base, quotes) {
-      const asked = checkAsk(date, base, quotes)
-      if (typeof asked === "string") return failure(id, "invalid-request", asked)
-      if (asked.length === 0) return found([], asked, base)
-      const [year, month, day] = date.split("-").map(Number)
-      const reply = await getJson(transport, `${endpoint}/${base}/${year}/${month}/${day}`)
-      if (isFailure(reply)) return reply
-      const refusal = ExchangeRateApiRefusal(reply.body)
-      if (!(refusal instanceof type.errors)) {
-        const known = Object.hasOwn(EXCHANGE_RATE_API_ERRORS, refusal["error-type"])
-          ? EXCHANGE_RATE_API_ERRORS[refusal["error-type"]]
-          : undefined
-        if (known === "missing") return found([], asked, base)
-        if (known !== undefined) return failure(id, known[0], known[1], reply.status)
-        return failure(id, "http-error", "the provider answered an error", reply.status)
-      }
-      if (reply.status < 200 || reply.status >= 300) return statusFailure(id, reply.status)
-      const body = ExchangeRateApiReply(reply.body)
-      if (body instanceof type.errors || body.base_code !== base) {
-        return failure(id, "invalid-reply", "the reply is not a day of rates for this base")
-      }
-      const replyDate = [
-        String(body.year).padStart(4, "0"),
-        String(body.month).padStart(2, "0"),
-        String(body.day).padStart(2, "0"),
-      ].join("-")
-      if (!isCalendarDate(replyDate)) {
-        return failure(id, "invalid-reply", "the reply's date is not a calendar date")
-      }
-      const rates: ExchangeRate[] = []
-      for (const quote of asked) {
-        const value = Object.hasOwn(body.conversion_rates, quote)
-          ? plainDecimal(body.conversion_rates[quote])
-          : undefined
-        if (value) rates.push({ base, quote, rate: value, date: replyDate, source: id })
-      }
-      return found(rates, asked, base)
-    },
+    daily: (date, base, quotes) => read(base, checkAsk(date, base, quotes), date),
+    latest: (base, quotes) => read(base, checkCodes(base, quotes)),
   }
 }
 

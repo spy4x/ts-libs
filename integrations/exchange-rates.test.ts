@@ -400,6 +400,89 @@ describe("createFrankfurterRates timeSeries", () => {
 })
 
 describe("createExchangeRateApiRates", () => {
+  const latest = {
+    result: "success",
+    base_code: "USD",
+    time_last_update_unix: 1585267200,
+    conversion_rates: { EUR: 0.9013, GBP: 0, JPY: -1, CAD: "bad", AUD: 1.6 },
+  }
+
+  it("reads only requested positive rates with the latest update's UTC date", async () => {
+    const { calls, fetcher } = stub(() => Response.json(latest))
+    const source = createExchangeRateApiRates({ apiKey: KEY, fetch: fetcher })
+    const quotes = ["EUR", "GBP", "JPY", "EUR", "XXX", "CAD", "XXX"]
+
+    assertEquals(output(await source.latest("USD", quotes)), {
+      rates: [
+        { base: "USD", quote: "EUR", rate: "0.9013", date: "2020-03-27", source: source.id },
+      ],
+      missing: ["GBP", "JPY", "XXX", "CAD"],
+    })
+    assertEquals(calls.map(({ url }) => url.href), [
+      `https://v6.exchangerate-api.com/v6/${KEY}/latest/USD`,
+    ])
+  })
+
+  it("skips the latest request for empty or invalid inputs", async () => {
+    const { calls, fetcher } = stub(() => Response.json(latest))
+    const source = createExchangeRateApiRates({ apiKey: KEY, fetch: fetcher })
+    assertEquals(output(await source.latest("USD", [])), { rates: [], missing: [] })
+    for (const result of [await source.latest(KEY, ["EUR"]), await source.latest("USD", [KEY])]) {
+      assertEquals(result.error?.code, "invalid-request")
+      assert(!JSON.stringify(result).includes(KEY))
+    }
+    assertEquals(calls.length, 0)
+  })
+
+  it("rejects the wrong base, malformed rates and invalid latest update seconds", async () => {
+    for (
+      const change of [
+        { base_code: KEY },
+        { conversion_rates: null },
+        ...[undefined, KEY, 0, -1, 1.5, 1585267200000, 1e20].map((time_last_update_unix) => ({
+          time_last_update_unix,
+        })),
+      ]
+    ) {
+      const { fetcher } = stub(() => Response.json({ ...latest, ...change }))
+      const source = createExchangeRateApiRates({ apiKey: KEY, fetch: fetcher })
+      const result = await source.latest("USD", ["EUR"])
+      assertEquals(result.error?.code, "invalid-reply")
+      assert(!JSON.stringify(result).includes(KEY))
+    }
+  })
+
+  it("keeps the key out of latest refusals, HTTP errors and transport failures", async () => {
+    const replies = [
+      Response.json({ result: "error", "error-type": "quota-reached", detail: KEY }),
+      Response.json({ result: "error", "error-type": KEY }),
+      new Response(KEY, { status: 503 }),
+    ]
+    const { fetcher } = stub((url, index) => {
+      if (index === replies.length) throw new Error(url.href)
+      return replies[index]
+    })
+    const source = createExchangeRateApiRates({ apiKey: KEY, fetch: fetcher })
+    for (const code of ["quota-reached", "http-error", "unavailable", "network-error"]) {
+      const result = await source.latest("USD", ["EUR"])
+      assertEquals(result.error?.code, code)
+      assert(!JSON.stringify(result).includes(KEY))
+    }
+  })
+
+  it("never substitutes latest rates when history requires an upgrade", async () => {
+    const { calls, fetcher } = stub((_url, index) =>
+      index === 0
+        ? Response.json({ result: "error", "error-type": "plan-upgrade-required" }, { status: 403 })
+        : Response.json(latest)
+    )
+    const source = createExchangeRateApiRates({ apiKey: KEY, fetch: fetcher })
+    const history = await source.daily("2026-10-31", "USD", ["EUR"])
+    assertEquals(history.error?.code, "plan-limit")
+    assertEquals(calls.length, 1)
+    assertEquals(output(await source.latest("USD", ["EUR"])).rates[0].date, "2020-03-27")
+  })
+
   it("reads a day of rates from the history endpoint", async () => {
     const { calls, fetcher } = stub(() => recorded("exchangerate-api/history-eur-2026-10-31.json"))
     const source = createExchangeRateApiRates({ apiKey: KEY, fetch: fetcher })
