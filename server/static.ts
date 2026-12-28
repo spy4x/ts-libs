@@ -34,7 +34,7 @@
  * @module
  */
 
-import { parseRange } from "./http/range.ts"
+import { parseRange, windowStream } from "./http/range.ts"
 
 /** Result of resolving a request path against the static root. */
 export type StaticPathResolution =
@@ -595,57 +595,6 @@ export interface ServeFileOptions {
 function noneMatchHits(header: string, etag: string): boolean {
   const bare = (tag: string) => tag.trim().replace(/^W\//, "")
   return header.split(",").some((tag) => tag.trim() === "*" || bare(tag) === bare(etag))
-}
-
-/**
- * Wrap `handle`'s body to skip its first `skip` bytes and end after `length` more, closing the
- * handle exactly once: when the window is sent, the client cancels, or a read fails.
- */
-function windowStream(
-  handle: StaticFileHandle,
-  skip: number,
-  length: number,
-): ReadableStream<Uint8Array> {
-  const reader = handle.body.getReader()
-  let toSkip = skip
-  let left = length
-  let closed = false
-  const closeOnce = () => {
-    if (closed) return
-    closed = true
-    handle.close()
-  }
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        while (left > 0) {
-          const { done, value } = await reader.read()
-          if (done) break
-          let chunk = value
-          if (toSkip > 0) {
-            const dropped = Math.min(toSkip, chunk.byteLength)
-            toSkip -= dropped
-            chunk = chunk.subarray(dropped)
-          }
-          if (chunk.byteLength === 0) continue
-          if (chunk.byteLength > left) chunk = chunk.subarray(0, left)
-          left -= chunk.byteLength
-          controller.enqueue(chunk)
-          if (left > 0) return
-        }
-        closeOnce()
-        controller.close()
-        await reader.cancel().catch(() => {})
-      } catch (error) {
-        closeOnce()
-        controller.error(error)
-      }
-    },
-    cancel(reason) {
-      closeOnce()
-      return reader.cancel(reason)
-    },
-  })
 }
 
 /**

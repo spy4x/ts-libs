@@ -50,3 +50,56 @@ export function parseRange(
   if (start >= size) return "unsatisfiable"
   return { start, end: Math.min(end, size - 1) }
 }
+
+/**
+ * Skip `skip` bytes of an unlocked body and stream up to `length` more. Both counts are
+ * nonnegative integers. Skipping reads and discards bytes, so pass zero after seeking.
+ * Read or cancel the returned stream to release the handle. It calls `close` once when
+ * the window ends, the source ends, the client cancels or a read fails.
+ */
+export function windowStream(
+  handle: { body: ReadableStream<Uint8Array>; close: () => void },
+  skip: number,
+  length: number,
+): ReadableStream<Uint8Array> {
+  const reader = handle.body.getReader()
+  let toSkip = skip
+  let left = length
+  let closed = false
+  const closeOnce = () => {
+    if (closed) return
+    closed = true
+    handle.close()
+  }
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        while (left > 0) {
+          const { done, value } = await reader.read()
+          if (done) break
+          let chunk = value
+          if (toSkip > 0) {
+            const dropped = Math.min(toSkip, chunk.byteLength)
+            toSkip -= dropped
+            chunk = chunk.subarray(dropped)
+          }
+          if (chunk.byteLength === 0) continue
+          if (chunk.byteLength > left) chunk = chunk.subarray(0, left)
+          left -= chunk.byteLength
+          controller.enqueue(chunk)
+          if (left > 0) return
+        }
+        closeOnce()
+        controller.close()
+        await reader.cancel().catch(() => {})
+      } catch (error) {
+        closeOnce()
+        controller.error(error)
+      }
+    },
+    cancel(reason) {
+      closeOnce()
+      return reader.cancel(reason)
+    },
+  })
+}
