@@ -236,7 +236,13 @@
  * @module
  */
 
-export { BillingEventType, BillingPeriod, RefundStatus, SubscriptionStatus } from "./provider.ts"
+export {
+  BillingEventType,
+  BillingPeriod,
+  CheckoutStatus,
+  RefundStatus,
+  SubscriptionStatus,
+} from "./provider.ts"
 export type {
   BalanceCredit,
   BillingError,
@@ -248,6 +254,8 @@ export type {
   CancelRequest,
   CheckoutRequest,
   CheckoutSession,
+  CheckoutState,
+  CheckoutStateRequest,
   CreditBalanceRequest,
   FirstPaymentRequest,
   LastPaymentRequest,
