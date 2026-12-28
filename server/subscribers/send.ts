@@ -46,14 +46,15 @@ export interface SendIssueInput {
 /**
  * What a {@link sendIssue} run did.
  *
+ * Requeue when the status is `partial` or when it is `sent` with `failed > 0`. Both leave the
+ * issue open. Permanent refusals alone do not require a retry.
+ *
  * - `sent`: the run went through the audience. `skipped` counts duplicates, earlier deliveries
  *   and permanent refusals, rows outside the audience and invalid addresses. `failed` counts
  *   retryable failures. `refused` counts new permanent refusals when nonzero.
- *   Rerun while `failed` is above zero: only the missed recipients are mailed.
  * - `partial`: the `deadline` came before the run reached everyone, so the issue stays open.
  *   `remaining` counts the audience members not yet reached that this run did not try. Only a
- *   call with a `deadline` answers it. Re-queue the send until it answers `sent`; a rerun mails
- *   only the people not yet reached.
+ *   call with a `deadline` answers it.
  * - `already-sent`: an earlier run closed the issue, or the log has a legacy entry for it. Nothing
  *   was sent.
  * - `in-progress`: another run holds the send lock. Nothing was sent.
@@ -88,8 +89,8 @@ export type SendIssueResult =
  * secret (`SubscriptionCrypto.sentMarks`) and written under the current one.
  *
  * With a `deadline`, the run checks the clock before each mail it would send and, once the deadline
- * is reached, stops, leaves the issue open and answers `partial`, so a job can end inside its lease
- * and re-queue the send.
+ * is reached, stops and answers `partial`. Requeue on `partial` or on `sent` with `failed > 0`
+ * (see {@link SendIssueResult}).
  *
  * The whole run holds the log's send lock, renews it before each due mail and before closing the
  * issue (when the adapter supports `renew`), and a second call that finds it held answers

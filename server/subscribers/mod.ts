@@ -214,15 +214,19 @@
  *   crypto: deps.crypto,
  *   unsubscribeLink: deps.links.unsubscribe,
  *   sender,
+ *   deadline: Date.now() + 30_000,
  * }, createFileSendLog({ path: `data/newsletter-log.json` }))
- * // { status: "sent", sent, failed, refused?, skipped } | "partial" | "already-sent" |
- * // "in-progress" | "no-subscribers"
+ * const requeue = result.status === "partial" ||
+ *   (result.status === "sent" && result.failed > 0)
  * ```
  *
  * - A job with a time limit passes `deadline` (Unix milliseconds): the run stops before the next
  *   mail once it is reached and answers
  *   `{ status: "partial", sent, failed, refused?, skipped, remaining }` with the issue still open.
- *   Re-queue the send until it answers `sent`. A rerun mails only the people not yet reached.
+ * - Requeue on `partial` or on `sent` with `failed > 0`.
+ *   Use the same issue and log with a fresh deadline.
+ *   `sent` means the run finished the list. Retryable failures keep the issue open.
+ *   Permanent refusals alone and all other statuses need no retry from this worker.
  * - The first run records the audience, the marks of everyone on the list then. A rerun after a
  *   partial failure mails only the audience members the log does not list as reached. A subscriber
  *   who joined later never gets an old issue. A run after a clean one answers `already-sent` and mails
