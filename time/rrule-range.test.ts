@@ -227,16 +227,22 @@ Deno.test(`occurrencesBetween gives an empty list for a range that ends before i
 })
 
 Deno.test("impossible yearly dates reach the search limit without scanning years", () => {
-  const start = day("2000-01-31")
   const from = new Date("2026-01-01")
   const to = new Date("2027-01-01")
   const cases = [
-    "BYMONTH=2;BYMONTHDAY=30",
-    "BYMONTH=2,4;BYMONTHDAY=-31;COUNT=2",
-    "BYMONTH=2;BYMONTHDAY=31,-30;UNTIL=20250101",
-    "BYMONTH=4",
-  ]
-  for (const parts of cases) {
+    ["2000-01-31", "BYMONTH=2;BYMONTHDAY=30"],
+    ["2000-01-31", "BYMONTH=2,4;BYMONTHDAY=-31;COUNT=2"],
+    ["2000-01-31", "BYMONTH=2;BYMONTHDAY=31,-30;UNTIL=20250101"],
+    ["2000-01-31", "BYMONTH=4"],
+    ["2025-01-01", "INTERVAL=2;BYMONTH=2;BYMONTHDAY=29"],
+    ["2025-01-01", "INTERVAL=2;BYMONTH=2;BYMONTHDAY=29;COUNT=1"],
+    ["2025-01-01", "INTERVAL=2;BYMONTH=2;BYMONTHDAY=29;UNTIL=20251231"],
+    ["2025-01-01", "INTERVAL=2;BYMONTH=2;BYMONTHDAY=-29"],
+    ["2025-01-29", "INTERVAL=2;BYMONTH=2"],
+    ["2100-01-01", "INTERVAL=400;BYMONTH=2;BYMONTHDAY=29"],
+  ] as const
+  for (const [date, parts] of cases) {
+    const start = day(date)
     const parsed = rule(`FREQ=YEARLY;${parts}`)
     let reads = 0
     const tracked = {
@@ -252,6 +258,27 @@ Deno.test("impossible yearly dates reach the search limit without scanning years
     assertEquals(next.error.code, RruleErrorCode.SearchLimit)
     assertEquals(range.error.code, RruleErrorCode.SearchLimit)
     assert(reads < 100, `${parts} read the month list ${reads} times`)
+  }
+})
+
+Deno.test("yearly intervals keep reachable leap days and other matching dates", () => {
+  const cases = [
+    [2096, 4, "BYMONTH=2;BYMONTHDAY=29", "2104-02-29"],
+    [2026, 2, "BYMONTH=2;BYMONTHDAY=29", "2028-02-29"],
+    [2025, 3, "BYMONTH=2;BYMONTHDAY=29", "2028-02-29"],
+    [2025, 2, "BYMONTH=2,3;BYMONTHDAY=29", "2027-03-29"],
+    [2025, 2, "BYMONTH=2;BYMONTHDAY=29,-1", "2027-02-28"],
+  ] as const
+  for (const [year, interval, parts, expected] of cases) {
+    const parsed = rule(`FREQ=YEARLY;INTERVAL=${interval};${parts}`)
+    const start = day(`${year}-01-01`)
+    const from = new Date(`${year + 1}-01-01`)
+    const to = new Date(`${expected.slice(0, 4)}-12-31`)
+    const next = nextOccurrence(parsed, { start, after: from })
+    const range = occurrencesBetween(parsed, { start, from, to })
+    assert(next.success && range.success)
+    assertEquals(next.output, day(expected))
+    assertEquals(range.output, [day(expected)])
   }
 })
 
