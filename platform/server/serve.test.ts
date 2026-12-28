@@ -1,4 +1,4 @@
-import { assert, assertEquals, assertThrows } from "@std/assert"
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 import { FakeTime } from "@std/testing/time"
 import { loggedErrors } from "@integration-testing"
@@ -8,7 +8,6 @@ import {
   type BunServeOptions,
   type BunServer,
   type BunSocket,
-  currentServeHost,
   type NodeIncoming,
   type NodeModules,
   type NodeOutgoing,
@@ -291,6 +290,13 @@ describe("serve on Bun", () => {
     assertEquals(bun.forced(), [undefined])
   })
 
+  it("hands the message limit the app set to Bun", async () => {
+    const bun = fakeBun()
+    await serveOver(bun.host)(echoPeer, { ...OPTIONS, maxWebSocketMessageBytes: 1024 })
+
+    assertEquals(bun.options().websocket.maxPayloadLength, 1024)
+  })
+
   it("disables idleTimeout and sets explicit message and body limits", async () => {
     const bun = fakeBun()
     await serveOver(bun.host)(echoPeer, OPTIONS)
@@ -373,6 +379,7 @@ describe("upgradeWebSocket on Node and Bun", () => {
 function fakeNode(closed?: Promise<void>) {
   const listeners = new Map<string, (...args: never[]) => unknown>()
   const handled: NodeWs[] = []
+  const messageLimits: number[] = []
   let chooseProtocol: (req: NodeIncoming) => string | false = () => false
   let closes = 0
   let idleCloses = 0
@@ -404,8 +411,9 @@ function fakeNode(closed?: Promise<void>) {
         done()
       })
     },
-    createWss: (choose) => {
+    createWss: (choose, maxPayload) => {
       chooseProtocol = choose
+      messageLimits.push(maxPayload)
       return {
         handleUpgrade: (_req, _socket, _head, done) => handled[0] && done(handled[0]),
       }
@@ -415,6 +423,7 @@ function fakeNode(closed?: Promise<void>) {
   return {
     host,
     handled,
+    messageLimits,
     closes: () => closes,
     idleCloses: () => idleCloses,
     chooseProtocol: (req: NodeIncoming) => chooseProtocol(req),
@@ -842,13 +851,50 @@ describe("serve on Node", () => {
   })
 })
 
-describe("serve's Node modules", () => {
-  it("caps a WebSocket message at 64 MiB, as Deno does", async () => {
-    const node = await currentServeHost().loadNode!()
+describe("serve's message limit", () => {
+  it("is 64 MiB on Node when the app sets none, and otherwise the app's", async () => {
+    const node = fakeNode()
+    await serveOver(node.host)(echoPeer, OPTIONS)
+    await serveOver(node.host)(echoPeer, { ...OPTIONS, maxWebSocketMessageBytes: 1024 })
 
-    const wss = node.createWss(() => false) as unknown as { options: { maxPayload: number } }
+    assertEquals(node.messageLimits, [64 * 1024 * 1024, 1024])
+  })
 
-    assertEquals(wss.options.maxPayload, 64 * 1024 * 1024)
+  it("refuses a limit that ws would read as no limit at all", async () => {
+    for (const maxWebSocketMessageBytes of [0, -1, 0.5, NaN, Infinity, 2 ** 31]) {
+      const node = fakeNode()
+      await assertRejects(
+        () => serveOver(node.host)(echoPeer, { ...OPTIONS, maxWebSocketMessageBytes }),
+        RangeError,
+        "maxWebSocketMessageBytes must be a whole number",
+      )
+    }
+  })
+
+  it("loads node:http and ws on Deno only for a server that has one", async () => {
+    let served = 0
+    let loaded = 0
+    const node = fakeNode()
+    const host: ServeHost = {
+      ...node.host,
+      Deno: {
+        serve: () => {
+          served++
+          return { finished: Promise.resolve(), shutdown: () => Promise.resolve() }
+        },
+        upgradeWebSocket: () => ({ socket: new BridgedSocket(), response: new Response(null) }),
+      },
+      loadNode: () => {
+        loaded++
+        return node.host.loadNode!()
+      },
+    }
+
+    await serveOver(host)(echoPeer, OPTIONS)
+    assertEquals([served, loaded], [1, 0])
+
+    await serveOver(host)(echoPeer, { ...OPTIONS, maxWebSocketMessageBytes: 1024 })
+    assertEquals([served, loaded], [1, 1])
   })
 })
 
