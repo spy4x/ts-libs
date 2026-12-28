@@ -82,6 +82,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/universal/constants`](universal/constants.ts): Shared numeric defaults used across this package.
 - [`@spy4x/platform/universal/contact`](universal/contact.ts): The contact channels a website names.
 - [`@spy4x/platform/universal/csv`](universal/csv.ts): RFC 4180 CSV writer and reader.
+  `readCsvStream(file.stream())` reads one record at a time without a total row limit.
+  Select the encoding before reading. The field and column limits still apply.
 - [`@spy4x/platform/universal/error-reporter`](universal/error-reporter.ts): A small error reporter that posts Sentry's envelope format, which GlitchTip and Sentry accept.
 - [`@spy4x/platform/universal/errors`](universal/errors.ts): The error vocabulary a store or a form reports with, the helpers that build it, and the `Result` used to return one.
 - [`@spy4x/platform/universal/format-number`](universal/format-number.ts): Number formatting for display.
