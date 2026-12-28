@@ -7,8 +7,8 @@
  *  - Every tick asks for the tasks again, so a task that was completed, snoozed or moved by
  *    another client before its moment is simply not due. Nothing is scheduled ahead.
  *  - It remembers when it last ran and which reminders it already sent, in a state port the
- *    caller supplies. A restart therefore neither repeats a reminder nor skips one that came due
- *    while the server was down.
+ *    caller supplies. After a restart it skips reminders recorded in the saved state and catches
+ *    up on those that came due while the server was down.
  *  - After a long stop it catches up at most `catchUpMs` (an hour by default). A reminder older
  *    than that is dropped: a notification hours late is noise. While it runs it skips nothing,
  *    however long a tick takes: `catchUpMs` is never less than `intervalMs + tickTimeoutMs`, the
@@ -16,18 +16,18 @@
  *  - Ticks never overlap. The next one is scheduled when the current one has finished, and a
  *    `tick()` called while one runs joins it.
  *  - A failure is reported through `onError` and never stops the next tick. When the tasks cannot
- *    be read, or `notify` fails, the window is tried again on the next tick; what was sent is not
- *    sent twice. A reminder that keeps failing is dropped once it is older than `catchUpMs`.
+ *    be read, or `notify` fails, the next tick retries the window, skipping recorded reminders.
+ *    A reminder that keeps failing is dropped once it is older than `catchUpMs`.
  *  - A reader of several sources (several task lists) may answer per source. Then one source
  *    that fails does not hold back the others: their reminders go out in the same tick, and the
- *    failed source's go out on its next successful read, once.
+ *    failed source's go out on its next successful read.
  *  - A tick has a deadline (`tickTimeoutMs`, two minutes by default). A `listTasks`, `notify` or
  *    state call that has not settled by then is abandoned and reported, its abort signal fires,
  *    and the next tick runs as usual. So a call that never settles cannot stop the runner.
  *  - The very first run, with no stored state, starts from "now" and sends nothing older.
  *  - `stop()` clears the timer and ends a running tick: the tick's abort signal fires, the
  *    `listTasks` or `notify` in flight is no longer waited for, and nothing more is started. A
- *    read or write of the state that is in flight is finished first, so what was sent is saved.
+ *    read or write of the state that is in flight is given until the tick's deadline to finish.
  *
  * The clock and the timer are parameters, so a test needs no real time. Runs on any runtime:
  * nothing here touches `Deno.*`.
@@ -91,11 +91,14 @@ export type ReminderRunnerStep = "load-state" | "list-tasks" | "notify" | "save-
 /**
  * What `notify` says about one reminder:
  *
- *  - `"delivered"` (or nothing): done, never handed to `notify` again.
+ *  - `"delivered"` (or nothing): the runner skips the reminder once it records the result.
  *  - `"retry"`: not delivered for a reason that may pass. The whole call is repeated on the next
  *    tick, until the reminder is older than `catchUpMs`. A rejection means the same.
  *  - `"drop"`: it can never be delivered, such as a payload the push service will always refuse.
- *    It is reported once through `onError` and never tried again.
+ *    The runner reports it through `onError` and skips it once recorded.
+ *
+ * An interruption before the runner records delivery can cause a repeat. For example, one device
+ * may accept the reminder while another is still pending when the tick times out.
  */
 export type ReminderNotifyResult = "delivered" | "retry" | "drop"
 
@@ -103,7 +106,7 @@ export type ReminderNotifyResult = "delivered" | "retry" | "drop"
  * What a reader says about one source of tasks, such as one CalDAV list: its tasks' iCalendar
  * texts, or the error its read failed with. The error goes to `onError` unchanged, with the step
  * `"list-tasks"`, so name the source in it. The other sources' reminders are sent in the same
- * tick; this one's are sent on its next successful read, once. An entry with an `error` key
+ * tick; this one's are sent on its next successful read. An entry with an `error` key
  * counts as failed, whatever the key holds.
  */
 export type ReminderSourceResult =
@@ -130,10 +133,9 @@ export interface ReminderRunnerOptions {
   /**
    * Delivers one due reminder and says how it went; see {@link ReminderNotifyResult}.
    *
-   * A `"retry"` or a rejection repeats the whole call on the next tick, for every device. So when
-   * a reminder goes to several devices, answer `"delivered"` as soon as one device got it, or
-   * when no device is subscribed: otherwise the devices that work get it again each minute while
-   * one keeps failing. Answer `"retry"` only when every device failed for a reason that may pass.
+   * A `"retry"` or a rejection repeats the whole call on the next tick, for every device. Answer
+   * `"delivered"` if any device succeeded or no device is subscribed. Answer `"retry"` if none
+   * succeeded and at least one failure may be temporary, even if another subscription expired.
    * `createReminderNotify` in `@spy4x/integrations/push-reminders` does exactly this for a Web
    * Push sender. The signal aborts when the tick's deadline passes or the runner is stopped.
    */
@@ -141,7 +143,7 @@ export interface ReminderRunnerOptions {
     reminder: DueReminder,
     signal: AbortSignal,
   ) => Promise<ReminderNotifyResult | void> | ReminderNotifyResult | void
-  /** Where the runner keeps which reminders it has sent, so a restart sends none twice. */
+  /** After a restart the runner skips reminders recorded in this state. */
   state: ReminderStatePort
   /** Told about every failure; the runner carries on. The error is the caller's own, unchanged. */
   onError: (error: unknown, step: ReminderRunnerStep) => void
