@@ -7,7 +7,7 @@
  * harness's own `deleteObject`, not through the code under test.
  */
 
-import { assert, assertEquals, assertRejects } from "@std/assert"
+import { assert, assertEquals, assertMatch, assertRejects } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 import {
   deleteObject,
@@ -19,6 +19,7 @@ import {
   s3Settings,
   uniqueKeyPrefix,
 } from "@integration-testing"
+import { StorageError } from "./errors.ts"
 import { S3Storage } from "./s3.ts"
 
 const STORES: [string, () => S3Settings][] = [["MinIO", s3Settings], ["Garage", garageSettings]]
@@ -159,6 +160,7 @@ for (const [name, settingsOf] of STORES) {
         new Uint8Array(size).fill(index + 1)
       )
       let uploadId: string | undefined
+      let passed = false
 
       try {
         uploadId = await storage.createMultipartUpload(settings.bucket, key, {
@@ -183,7 +185,6 @@ for (const [name, settingsOf] of STORES) {
           uploadId,
           listed.map(({ partNumber, etag }) => ({ partNumber, etag })).reverse(),
         )
-        uploadId = undefined
 
         const info = await storage.head(settings.bucket, key)
         assertEquals([info?.size, info?.contentType], [10 * MIB + 123, "video/mp4"])
@@ -194,11 +195,14 @@ for (const [name, settingsOf] of STORES) {
         const digest = async (bytes: BufferSource) =>
           new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
         assertEquals(await digest(await get.arrayBuffer()), await digest(expected))
+        passed = true
       } finally {
-        if (uploadId !== undefined) {
+        if (!passed && uploadId !== undefined) {
           await storage.abortMultipartUpload(settings.bucket, key, uploadId).catch(() => {})
         }
-        await deleteObject(settings, key)
+        const deletion = deleteObject(settings, key)
+        if (passed) await deletion
+        else await deletion.catch(() => {})
       }
     })
 
@@ -216,8 +220,13 @@ for (const [name, settingsOf] of STORES) {
         assertEquals((await storage.listParts(settings.bucket, key, uploadId)).length, 1)
 
         await storage.abortMultipartUpload(settings.bucket, key, uploadId)
+        const error = await assertRejects(
+          () => storage.listParts(settings.bucket, key, uploadId),
+          StorageError,
+        )
+        assertEquals(error.status, 404)
+        assertMatch(error.message, / with HTTP 404: NoSuchUpload(?::|$)/)
         aborted = true
-        await assertRejects(() => storage.listParts(settings.bucket, key, uploadId))
         assertEquals(await storage.head(settings.bucket, key), null)
         passed = true
       } finally {
