@@ -29,6 +29,13 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/browser/microphone`](browser/microphone.ts): Record a
   short clip from the microphone, and release the microphone however the recording ends.
 - [`@spy4x/platform/browser/offline-shell`](browser/offline-shell.ts): App-shell cache for a service worker.
+  Include `navigationKey` in `shellUrls` and use content-hashed script URLs. During an update,
+  the worker stores the page only after caching its same-origin `<script src="/…">` files.
+  A failed script leaves a shared cache's previous page in place. With an older `shell-*`
+  cache, the failure rejects installation so activation cannot delete that cache.
+  First installs, other links and secondary pages are best effort. Discovery uses literal,
+  double-quoted root paths outside `neverCache` and skips inline code and dynamic imports.
+  Disabling `precacheLinkedFiles` disables this check. Runtime navigation stays network-first.
 - [`@spy4x/platform/browser/passkey`](browser/passkey.ts): The browser half of passkeys.
 - [`@spy4x/platform/browser/persistent-storage`](browser/persistent-storage.ts): Asks the browser not to evict this site's storage (IndexedDB, caches) when space runs low.
 - [`@spy4x/platform/browser/push-notifications`](browser/push-notifications.ts): Web Push in a service worker.

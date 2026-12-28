@@ -18,10 +18,9 @@
  *   shell pages link to. Any other response passes through unstored, so the cache stays bounded
  *   and keeps no private data the app forgot to list in `neverCache`.
  * - If `shellUrls` lists `navigationKey` and an older `shell-*` cache exists, install rejects when
- *   it cannot store an unredirected status 200 HTML response for that page.
- *   It keeps both the older cache and any existing cache named `cacheName`. Without an older
- *   `shell-*` cache, first installs and same-`cacheName` installs still succeed. Failed linked
- *   files and secondary shell URLs never block installation.
+ *   it cannot store the page and its linked scripts. Reusing a cache keeps its previous page
+ *   until the new scripts are stored. First installs, other links and secondary pages are
+ *   best effort. Use content-hashed script URLs so new writes cannot replace older code.
  * - On sign-out, the page calls {@link clearShellRuntimeEntries} to delete every entry that is not
  *   a shell file, such as one an older version of this module stored.
  *
@@ -167,37 +166,63 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
     const hasOlderCache = existingCaches.some(isOlderShellCache)
     const hadOwnCache = existingCaches.includes(cacheName)
     const cache = await scope.caches.open(cacheName)
-    const linkedUrls = new Map<string, string>()
-    let storedNavigation = false
-    // Linked files and secondary shell URLs must not stop install, but failing to store the
-    // navigation page when an older `shell-*` cache exists rejects so activate cannot drop it.
-    await Promise.allSettled(options.shellUrls.map(async (url) => {
+    const linkedUrls = new Set<string>()
+    const pendingScripts = new Set<string>()
+    let page: Response | undefined
+    await Promise.allSettled([...shellHrefs].map(async (url) => {
       const response = await scope.fetch(url, { cache: "reload" })
-      const navigation = new URL(url, scope.location.origin).href === navigationHref
+      const navigation = url === navigationHref
       if (response.status !== 200 || response.redirected) return
       if (navigation && !isHtml(response)) return
-      await cache.put(url, response.clone())
-      if (navigation) storedNavigation = true
+      if (!navigation) {
+        // A secondary shell URL may also be a script used by the active page.
+        if (hadOwnCache && isHtml(response)) {
+          const previous = await cache.match(url)
+          if (previous && !isHtml(previous)) return
+        }
+        await cache.put(url, response.clone())
+      }
       if (linked && isHtml(response)) {
-        for (const path of linkedPaths(await response.text())) {
+        const html = await (navigation ? response.clone() : response).text()
+        const scripts = new Set<string>()
+        if (navigation) {
+          for (const [tag] of html.matchAll(/<!--.*?(?:-->|$)|<script\s[^<>]*>/gis)) {
+            if (tag.startsWith("<!--")) continue
+            const path = /\ssrc="([^"#]+)/.exec(tag)?.[1]
+            if (path) scripts.add(path)
+          }
+        }
+        for (const path of linkedPaths(html)) {
           // A link may resolve to another host (`/\host/x`) or into an API path.
           const target = new URL(path, scope.location.origin)
           if (target.href !== navigationHref && isShellUrl(target)) {
-            linkedUrls.set(target.href, target.href)
+            linkedUrls.add(target.href)
+            if (scripts.has(path)) pendingScripts.add(target.href)
           }
         }
       }
+      if (navigation) page = response
     }))
-    if (shellHrefs.has(navigationHref) && !storedNavigation && hasOlderCache) {
-      if (!hadOwnCache) await scope.caches.delete(cacheName).catch(() => {})
-      throw new Error(`Offline shell install failed: could not cache ${navigationKey}`)
-    }
-    await Promise.allSettled([...linkedUrls.values()].map(async (href) => {
+    await Promise.allSettled([...linkedUrls].map(async (href) => {
       const response = await scope.fetch(href)
       if (response.status === 200 && !response.redirected && !isHtml(response)) {
         await cache.put(href, response)
+        pendingScripts.delete(href)
       }
     }))
+    // Publishing the page last also protects the active worker reading this same cache.
+    if (page && (pendingScripts.size === 0 || (!hasOlderCache && !hadOwnCache))) {
+      try {
+        await cache.put(navigationKey, page)
+        return
+      } catch {
+        // Handle a failed page write like a failed download.
+      }
+    }
+    if (shellHrefs.has(navigationHref) && hasOlderCache) {
+      if (!hadOwnCache) await scope.caches.delete(cacheName).catch(() => {})
+      throw new Error(`Offline shell install failed: could not cache ${navigationKey}`)
+    }
   }
 
   scope.addEventListener("install", (event: ShellEvent) => {
