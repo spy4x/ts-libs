@@ -3,7 +3,8 @@
  * stranger may have crafted.
  *
  * The caller says which objects and lists to walk. Everything else is cut out of the stream byte by
- * byte and handed to `JSON.parse`, one value at a time, so only that value and one chunk are held.
+ * byte and handed to `JSON.parse`, one value at a time, so only that value, one chunk and the keys
+ * of the open walked objects are held.
  * Import it from `@spy4x/platform/universal/json-stream`.
  *
  * @module
@@ -23,7 +24,7 @@ export interface JsonStreamOptions {
   maxValueBytes: number
   /** The most keys one walked object may have. Default 1000. */
   maxKeys?: number
-  /** What follows the root value: `refuse` allows only white space, `ignore` stops reading there. */
+  /** What follows the root: `refuse` allows only white space, `ignore` stops reading there. */
   trailing?: "refuse" | "ignore"
 }
 

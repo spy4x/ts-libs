@@ -281,6 +281,17 @@ describe("readJsonStream", () => {
     expect(state).toEqual({ pulled: 4, closed: true })
   })
 
+  it("passes on the source's own error, not a refusal of the document", async () => {
+    const broken = new Error("connection lost")
+    for (const head of ["[1]", "[1,", `["a`]) {
+      async function* chunks(): AsyncGenerator<Uint8Array> {
+        yield encode(head)
+        throw broken
+      }
+      await expect(collect(chunks())).rejects.toBe(broken)
+    }
+  })
+
   it("stops at the root's end without another chunk when trailing is ignored", async () => {
     for (const root of ["[1]", `{"a":1}`, `"a"`]) {
       const { state, chunks } = endless(root, "not json")
