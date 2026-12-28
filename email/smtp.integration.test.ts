@@ -182,11 +182,21 @@ describe("smtp transport against a real mail server", () => {
 })
 
 describe("SMTP greeting on loopback", () => {
-  it("excludes slow connection setup from the silent greeting wait", () => {
-    assertThrows(
-      () => assertSilentTimeout("Greeting never received", 1_000, 1_001, GREETING_TIMEOUT_MS),
+  it("excludes slow connection setup from the silent greeting wait", async () => {
+    const slowConnect: SmtpTransportFactory = (config) => ({
+      async sendMail() {
+        await new Promise((resolve) => setTimeout(resolve, GREETING_TIMEOUT_MS + 50))
+        using _client = await Deno.connect({ hostname: "127.0.0.1", port: Number(config.port) })
+        // Give the listener a turn to accept the connection.
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        throw new Error("Greeting never received")
+      },
+    })
+    const timeouts = { greetingTimeoutMs: GREETING_TIMEOUT_MS }
+    await assertRejects(
+      () => assertGreeting(timeouts, GREETING_BOUND_MS, "silent", slowConnect),
       Error,
-      "after 1ms",
+      `before the ${GREETING_TIMEOUT_MS}ms greeting timeout`,
     )
   })
 
