@@ -1679,6 +1679,54 @@ describe("readFirstPayment", () => {
   }
   const split = { ...invoice, payments: { data: [last, first] } }
   const other = paidInvoice("in_other", 2700, { type: "charge", charge: "ch_other" }, 20)
+  const tied = {
+    ...invoice,
+    payments: { data: [last, { ...first, status_transitions: last.status_transitions }] },
+  }
+  const same = { ...other, status_transitions: last.status_transitions }
+  const later = { ...other, status_transitions: { paid_at: 50 } }
+
+  for (
+    const [name, pages] of Object.entries({
+      "after the winner": [[other, tied]],
+      "before the winner": [[tied, other]],
+      "on the next page": [[other], [tied]],
+      "on the previous page": [[tied], [other]],
+    })
+  ) {
+    it(`reads only the earlier charge with a later tie ${name} (#1779)`, async () => {
+      const { calls, fetcher } = scripted([
+        ...pages.map((data, i) => json({ has_more: i + 1 < pages.length, data })),
+        json(await cardCharge()),
+      ])
+      const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+      expect(result.ok && result.value?.id).toBe("ch_other")
+      expect(calls.map((call) => call.url)).toEqual([
+        listUrl(),
+        ...(pages.length > 1 ? [listUrl(pages[0][0].id)] : []),
+        "https://api.stripe.com/v1/charges/ch_other",
+      ])
+    })
+  }
+
+  for (
+    const [name, data] of Object.entries({
+      alone: [tied],
+      "with a later payment": [tied, later],
+      "before an equal single payment": [tied, same],
+      "after an equal single payment": [same, tied],
+    })
+  ) {
+    it(`rejects an earliest split tie ${name} before reading a charge`, async () => {
+      const { calls, fetcher } = scripted([
+        json({ has_more: false, data }),
+        json(await cardCharge()),
+      ])
+      const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+      expect(!result.ok && result.error.code).toBe("malformed_response")
+      expect(calls.length).toBe(1)
+    })
+  }
 
   it("reads the refunded first split payment in either order (#1742)", async () => {
     for (const data of [[last, first], [first, last]]) {
@@ -1762,7 +1810,6 @@ describe("readFirstPayment", () => {
     const [name, payments] of Object.entries({
       missing: { data: [last, { ...first, status_transitions: undefined }] },
       undated: { data: [last, { ...first, status_transitions: { paid_at: null } }] },
-      tied: { data: [last, { ...first, status_transitions: last.status_transitions }] },
       unidentified: { data: [last, { ...first, payment: { type: "charge" } }] },
       truncated: { ...split.payments, has_more: true },
       partial: { ...split.payments, total_count: 3 },
