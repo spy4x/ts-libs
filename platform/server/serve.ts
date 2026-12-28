@@ -10,6 +10,13 @@
  * `Deno.serve` passes it, so `serveRemoteAddr` from `@spy4x/platform/rate-limit/hono` reads the
  * peer's IP from the connection itself, never from a header.
  *
+ * A server that upgrades sockets sets `maxWebSocketMessageBytes`. On Deno such a server runs on
+ * `node:http` and `ws` instead of `Deno.serve`, and answers plain requests more slowly, so an app
+ * with much HTTP traffic gives its sockets a port of their own in the same process (the second
+ * example). Deno then also needs permission to read two environment variables of `ws`,
+ * `--allow-env=WS_NO_BUFFER_UTIL,WS_NO_UTF_8_VALIDATE`, and what is said about Node below holds for
+ * that server. Without the option `ws` is never run on Deno.
+ *
  * Rare differences between the runtimes:
  *
  * - A handler that upgrades and then answers with a 3xx, 4xx or 5xx status refuses the upgrade on
@@ -29,8 +36,11 @@
  *   request still being answered included. Node drops only its sockets then, and Deno's
  *   `shutdown()` closes open WebSockets (`1001`) and waits for every pending request.
  * - On Bun, `idleTimeout` is disabled (`0`) so slow handlers and quiet event streams are not cut;
- *   WebSocket messages are capped at 64 MiB as on Deno and Node; incoming HTTP request bodies are
- *   capped at 128 MiB on Bun (whereas Deno and Node leave body limits to the handler).
+ *   incoming HTTP request bodies are capped at 128 MiB on Bun (whereas Deno and Node leave body
+ *   limits to the handler).
+ * - Without `maxWebSocketMessageBytes`, Node and Bun cap a WebSocket message at 64 MiB, and Deno
+ *   applies its own limits. With it, a client whose message is too large sees its socket close with
+ *   `1009`, and the server's end of that socket fires `close` with `1006`.
  * - On Bun, if `ws.send` drops a non-empty message (returns `0`), the server closes the socket
  *   (`1011`) so the client reconnects and catches up.
  *
@@ -46,6 +56,28 @@
  * })
  * const server = await serve(app.fetch, { hostname: "0.0.0.0", port: 8000 })
  * await server.finished
+ * ```
+ *
+ * @example Sockets on a port of their own, closed by the same signal
+ * ```ts
+ * const app = (_request: Request) => new Response("hello")
+ * const sockets = (request: Request) => {
+ *   if (request.headers.get("upgrade") !== "websocket") return new Response(null, { status: 426 })
+ *   const { socket, response } = upgradeWebSocket(request)
+ *   socket.addEventListener("message", (event) => socket.send(String(event.data)))
+ *   return response
+ * }
+ * const { signal } = new AbortController()
+ * const servers = await Promise.all([
+ *   serve(app, { hostname: "0.0.0.0", port: 8000, signal }),
+ *   serve(sockets, {
+ *     hostname: "0.0.0.0",
+ *     port: 8001,
+ *     signal,
+ *     maxWebSocketMessageBytes: 128 * 1024,
+ *   }),
+ * ])
+ * await Promise.all(servers.map((server) => server.finished))
  * ```
  *
  * @module
@@ -72,6 +104,20 @@ export interface ServeOptions {
   signal?: AbortSignal
   /** Called once the server listens. Defaults to logging the address, as `Deno.serve` does. */
   onListen?: (addr: { hostname: string; port: number }) => void
+  /**
+   * The largest WebSocket message a client may send, in bytes, enforced while the message is still
+   * arriving, in one frame or in pieces. A larger one closes its socket. A whole number of 1 or
+   * more; `serve` rejects anything else.
+   *
+   * Set it on every server that upgrades sockets, somewhat above the limit the app checks itself,
+   * such as `maxMessageBytes` of `ConnectionRegistry` in `@spy4x/realtime` (64 KiB), so the app
+   * still sees and reports a message slightly over its own limit.
+   *
+   * On Deno, a server with this option runs on `node:http` and the `ws` package, which answer
+   * plain requests more slowly than `Deno.serve`. See the module documentation for serving the
+   * sockets on a port of their own.
+   */
+  maxWebSocketMessageBytes?: number
 }
 
 /** A running server. */
