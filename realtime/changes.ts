@@ -354,6 +354,17 @@ interface Stored {
 
 const CURSORS = "cursors"
 
+interface ActiveGroup {
+  write: OutboxLock
+  pulls: AbortController
+  users: number
+}
+
+// Reopened copies share only active work. A drop must not wait for a network request.
+const active = new WeakMap<object, Map<string, ActiveGroup>>()
+type WithGroup = <T>(id: string, work: (group: ActiveGroup) => Promise<T>) => Promise<T>
+const groups = new WeakMap<object, WithGroup>()
+
 /**
  * A {@link ChangesCopy} over IndexedDB (`createDataCache`): one scope per kind and group, and the
  * cursors in a scope of their own, so rows and cursor land in one transaction. A crash can never
@@ -377,7 +388,33 @@ export function createChangesCopy<Rows>(options: ChangesCopyOptions<Rows>): Chan
     item: { key: groupId, value: { through, kinds: sorted } },
   })
 
-  return {
+  const withGroup: WithGroup = async (id, work) => {
+    const factory = options.indexedDB ?? globalThis.indexedDB ?? globalThis
+    const device = active.get(factory) ?? new Map<string, ActiveGroup>()
+    active.set(factory, device)
+    const key = JSON.stringify([options.name, id])
+    const group = device.get(key) ?? {
+      write: createPromiseLock(),
+      pulls: new AbortController(),
+      users: 0,
+    }
+    device.set(key, group)
+    group.users++
+    try {
+      return await work(group)
+    } finally {
+      if (--group.users === 0) device.delete(key)
+    }
+  }
+
+  // The cursor can predate kind tracking or omit scopes left by earlier app versions.
+  async function clearRows(groupId: string, replacing = new Set<string>()) {
+    const suffix = `,${JSON.stringify(groupId)}]`
+    return (await store.scopes()).filter((key) => key.endsWith(suffix) && !replacing.has(key))
+      .map((scope) => ({ op: "clear" as const, scope }))
+  }
+
+  const copy: ChangesCopy<Rows> = {
     async groupIds() {
       return (await store.read(CURSORS)).map((stored) => stored.key)
     },
@@ -400,7 +437,7 @@ export function createChangesCopy<Rows>(options: ChangesCopyOptions<Rows>): Chan
     },
     apply(groupId, change) {
       // Tombstones first: a row among the upserts is live, so its tombstone is the older change.
-      return store.batch([
+      const ops = [
         ...change.tombstones.map((gone) => ({
           op: "delete" as const,
           scope: scope(gone.kind, groupId),
@@ -414,26 +451,36 @@ export function createChangesCopy<Rows>(options: ChangesCopyOptions<Rows>): Chan
           }))
         ),
         putCursor(groupId, change.through),
-      ])
+      ]
+      return withGroup(groupId, ({ write }) => write(() => store.batch(ops)))
     },
     replace(groupId, rows, through) {
-      return store.batch([
-        ...kinds.map((kind) => ({
-          op: "replace" as const,
-          scope: scope(kind, groupId),
-          items: (rows[kind] ?? []).map((row) => ({ key: idOf(kind, row), value: row })),
-        })),
-        putCursor(groupId, through),
-      ])
+      const ops = kinds.map((kind) => ({
+        op: "replace" as const,
+        scope: scope(kind, groupId),
+        items: (rows[kind] ?? []).map((row) => ({ key: idOf(kind, row), value: row })),
+      }))
+      const replacing = new Set(ops.map((op) => op.scope))
+      return withGroup(groupId, ({ write }) =>
+        write(async () => {
+          const clear = await clearRows(groupId, replacing)
+          await store.batch([...clear, ...ops, putCursor(groupId, through)])
+        }))
     },
     drop(groupId) {
-      return store.batch([
-        ...kinds.map((kind) => ({ op: "clear" as const, scope: scope(kind, groupId) })),
-        { op: "delete", scope: CURSORS, id: groupId },
-      ])
+      return withGroup(groupId, (group) => {
+        group.pulls.abort()
+        group.pulls = new AbortController()
+        return group.write(async () => {
+          const clear = await clearRows(groupId)
+          await store.batch([...clear, { op: "delete", scope: CURSORS, id: groupId }])
+        })
+      })
     },
     clear: () => store.finish(),
   }
+  groups.set(copy, withGroup)
+  return copy
 }
 
 /** Options of {@link createChangesPull}. */
@@ -486,6 +533,11 @@ const FULL_READ_ATTEMPTS = 2
  * one group and resolves when its copy is complete through the group's current sequence. It
  * rejects, leaving the copy as it was after the last page applied, when `fetch` rejects or an answer
  * does not match the wire shape, a row does not match its kind, or a page does not move forward.
+ * With {@link createChangesCopy}, dropping a group rejects queued pulls and discards successful
+ * late answers with AbortError. A fetch already in flight can still fail, and a write already
+ * queued can finish before removal. A fresh pull waits for removal before reading the cursor.
+ * This covers handles in this module instance. Coordinate drops separately across tabs and
+ * with custom copies.
  */
 export function createChangesPull<Rows>(
   options: ChangesPullOptions<Rows>,
@@ -524,13 +576,18 @@ export function createChangesPull<Rows>(
     return { ...answer, upserts, tombstones }
   }
 
-  async function full(groupId: string, attempt = 1): Promise<ChangesPullResult> {
+  async function full(
+    groupId: string,
+    signal?: AbortSignal,
+    attempt = 1,
+  ): Promise<ChangesPullResult> {
     const rows = new Map(kinds.map((kind) => [kind, new Map<string, unknown>()]))
     let after = 0
     let pages = 0
     let fullReadSince: number | undefined
     try {
       for (;;) {
+        signal?.throwIfAborted()
         const next = await page(groupId, after, true, fullReadSince)
         pages++
         if (fullReadSince === undefined) fullReadSince = next.current
@@ -545,7 +602,7 @@ export function createChangesPull<Rows>(
       }
     } catch (error) {
       if (error instanceof CursorTooOldSignal && attempt < FULL_READ_ATTEMPTS) {
-        return await full(groupId, attempt + 1)
+        return await full(groupId, signal, attempt + 1)
       }
       if (error instanceof CursorTooOldSignal) {
         throw new Error(`The server answered "too old" to a full read of group ${groupId}`)
@@ -558,18 +615,25 @@ export function createChangesPull<Rows>(
       result[kind] = [...rows.get(kind)!.values()] as never
       upserts += result[kind].length
     }
+    signal?.throwIfAborted()
     await copy.replace(groupId, result, after)
     return { mode: "full", cursor: after, pages, upserts, tombstones: 0 }
   }
 
-  async function incremental(groupId: string, held: number): Promise<ChangesPullResult> {
+  async function incremental(
+    groupId: string,
+    held: number,
+    signal?: AbortSignal,
+  ): Promise<ChangesPullResult> {
     let after = held
     let pages = 0
     let upserts = 0
     let tombstones = 0
     try {
       for (;;) {
+        signal?.throwIfAborted()
         const next = await page(groupId, after, false)
+        signal?.throwIfAborted()
         pages++
         await copy.apply(groupId, next)
         upserts += kinds.reduce((sum, kind) => sum + next.upserts[kind].length, 0)
@@ -578,20 +642,28 @@ export function createChangesPull<Rows>(
         if (!next.more) return { mode: "incremental", cursor: after, pages, upserts, tombstones }
       }
     } catch (error) {
-      if (error instanceof CursorTooOldSignal) return await full(groupId)
+      if (error instanceof CursorTooOldSignal) return await full(groupId, signal)
       throw error
     }
   }
 
-  return (groupId) =>
-    lock(async () => {
-      // A copy at cursor 0 holds only rows a write answered with: a page from 0 carries no
-      // tombstones, so only a full read drops the rows deleted before it.
-      const held = await copy.cursor(groupId)
-      return held === undefined || held === 0
-        ? await full(groupId)
-        : await incremental(groupId, held)
-    })
+  const withGroup = groups.get(copy)
+  return (groupId) => {
+    const run = (group?: ActiveGroup) => {
+      const signal = group?.pulls.signal
+      return lock(async () => {
+        signal?.throwIfAborted()
+        // A copy at cursor 0 holds only rows a write answered with: a page from 0 carries no
+        // tombstones, so only a full read drops the rows deleted before it.
+        const read = () => copy.cursor(groupId)
+        const held = await (group ? group.write(read) : read())
+        return held === undefined || held === 0
+          ? await full(groupId, signal)
+          : await incremental(groupId, held, signal)
+      })
+    }
+    return withGroup ? withGroup(groupId, run) : run()
+  }
 }
 
 /** Internal: the server answered {@link CursorTooOld}. Never leaves this module. */

@@ -951,6 +951,83 @@ describe("createChangesCopy kinds", () => {
     return { server, open, storeCursor }
   }
 
+  for (const operation of ["drop", "replace"] as const) {
+    it(`${operation} removes rows of kinds the app stopped syncing`, async () => {
+      const { open } = device()
+      const old = open(kinds).copy
+      const rows = { notes: [note("a")], tags: [{ id: "t", name: "home" }] }
+      await old.replace("other", rows, 1)
+      await old.replace("g1", rows, 1)
+      const narrow = open(notesOnly).copy
+      if (operation === "drop") {
+        await narrow.drop("g1")
+        await narrow.drop("g1")
+      } else {
+        await narrow.replace("g1", { notes: [note("b")] }, 2)
+      }
+      const reopened = open(kinds).copy
+      expect(await reopened.read("tags", "g1")).toEqual([])
+      expect(await reopened.read("notes", "g1")).toEqual(operation === "drop" ? [] : [note("b")])
+      expect(await reopened.cursor("g1")).toBeUndefined()
+      expect(await narrow.cursor("g1")).toBe(operation === "drop" ? undefined : 2)
+      expect((await reopened.groupIds?.())?.sort()).toEqual(
+        operation === "drop" ? ["other"] : ["g1", "other"],
+      )
+      expect(await reopened.read("tags", "other")).toEqual(rows.tags)
+      expect(await reopened.cursor("other")).toBe(1)
+    })
+  }
+
+  for (const mode of ["full", "incremental"] as const) {
+    it(`drop cancels a delayed ${mode} response and a queued pull across handles`, async () => {
+      const { open, server } = device()
+      const { copy } = open(kinds)
+      server.write("notes", note("a"))
+      if (mode === "incremental") await open(kinds).pull("g1")
+      server.write("notes", note("b"))
+      const started = Promise.withResolvers<boolean>()
+      const resume = Promise.withResolvers<void>()
+      const pull = createChangesPull<Rows>({
+        copy,
+        kinds,
+        async fetch(group, after, read) {
+          started.resolve(read.full)
+          await resume.promise
+          return server.fetch(group, after, read)
+        },
+      })
+      const pending = pull("g1")
+      expect(await started.promise).toBe(mode === "full")
+      const queued = pull("g1")
+      const other = pull("other")
+      await open(notesOnly).copy.drop("g1")
+      resume.resolve()
+      const results = await Promise.allSettled([pending, queued])
+      await other
+      expect(await copy.cursor("g1")).toBeUndefined()
+      expect(await copy.read("notes", "g1")).toEqual([])
+      expect(await copy.groupIds?.()).toEqual(["other"])
+      for (const result of results) {
+        expect(result).toMatchObject({ status: "rejected", reason: { name: "AbortError" } })
+      }
+      expect(await pull("g1")).toMatchObject({ mode: "full", cursor: 2 })
+      expect(await copy.read("notes", "g1")).toEqual([note("a"), note("b")])
+    })
+  }
+
+  it("restores every row when a fresh pull starts during drop", async () => {
+    const { open, server } = device()
+    const { copy, pull } = open(kinds)
+    server.write("notes", note("a"))
+    await pull("g1")
+    server.write("notes", note("b"))
+
+    await Promise.all([copy.drop("g1"), pull("g1")])
+
+    expect(await copy.cursor("g1")).toBe(2)
+    expect(await copy.read("notes", "g1")).toEqual([note("a"), note("b")])
+  })
+
   it("lists each saved group once across reopens and kind changes until dropped", async () => {
     const { open } = device()
     const { copy } = open(notesOnly)
@@ -972,13 +1049,46 @@ describe("createChangesCopy kinds", () => {
     expect(await reopened.groupIds?.()).toEqual(["empty"])
   })
 
-  it("rejects a group listing when storage cannot open", async () => {
+  it("keeps a pull for the same group in another database", async () => {
+    const indexedDB = new IDBFactory()
+    const copy = createChangesCopy<Rows>({ name: "first", kinds, indexedDB })
+    const other = createChangesCopy<Rows>({ name: "second", kinds, indexedDB })
+    const server = fakeServer(100)
+    server.write("notes", note("a"))
+    const pull = createChangesPull<Rows>({
+      kinds,
+      copy,
+      async fetch(group, after) {
+        await other.drop(group)
+        return server.fetch(group, after)
+      },
+    })
+    await pull("g1")
+    expect(await copy.read("notes", "g1")).toEqual([note("a")])
+    expect(await other.groupIds?.()).toEqual([])
+  })
+
+  it("drops rows from an overlapping write before the cursor names their kind", async () => {
+    const { open } = device()
+    const old = open(kinds).copy
+    const narrow = open(notesOnly).copy
+    const write = old.replace("g1", { notes: [], tags: [{ id: "t", name: "home" }] }, 1)
+    await Promise.all([write, narrow.drop("g1")])
+    expect(await old.read("tags", "g1")).toEqual([])
+    expect(await old.groupIds?.()).toEqual([])
+  })
+
+  it("rejects listing, dropping and replacing when storage cannot open", async () => {
     const indexedDB = new IDBFactory()
     indexedDB.open = () => {
       throw new Error("storage unavailable")
     }
     const copy = createChangesCopy<Rows>({ name: "changes:u1", kinds, indexedDB })
     await expect(copy.groupIds?.()).rejects.toThrow("storage unavailable")
+    await expect(copy.drop("g1")).rejects.toThrow("storage unavailable")
+    await expect(copy.replace("g1", { notes: [], tags: [] }, 1)).rejects.toThrow(
+      "storage unavailable",
+    )
   })
 
   it("has no cursor and reads in full when the device has no copy", async () => {
