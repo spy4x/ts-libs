@@ -8,7 +8,6 @@ import {
   type BunServeOptions,
   type BunServer,
   type BunSocket,
-  currentServeHost,
   type NodeIncoming,
   type NodeModules,
   type NodeOutgoing,

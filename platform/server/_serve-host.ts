@@ -327,7 +327,7 @@ export function serveOver(host: ServeHost): typeof import("./serve.ts").serve {
       !(Number.isInteger(limit) && limit > 0 && limit <= LARGEST_MESSAGE_LIMIT)
     ) {
       throw new RangeError(
-        `maxWebSocketMessageBytes must be a whole number from 1 to ${LARGEST_MESSAGE_LIMIT}, not ${limit}`,
+        `maxWebSocketMessageBytes must be a whole number from 1 to ${LARGEST_MESSAGE_LIMIT}`,
       )
     }
     if (host.Deno && limit === undefined) {

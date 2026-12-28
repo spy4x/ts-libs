@@ -14,7 +14,7 @@ const LIMIT = 64 * 1024
 const TEXT = 0x1
 const CONTINUATION = 0x0
 
-/** Rejects when `promise` takes over 20 s: room for a loaded machine, milliseconds on an idle one. */
+/** Rejects when `promise` takes over 20 s: room for a loaded machine. */
 async function within<T>(what: string, promise: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<never>((_, reject) => {
@@ -77,7 +77,7 @@ async function rawSocket(port: number): Promise<TcpConnection> {
   return connection
 }
 
-/** A masked frame header without the "last piece" bit; the zero mask leaves the payload as it is. */
+/** A masked frame header without the "last piece" bit. The zero mask changes no payload byte. */
 function unfinishedFrame(opcode: number, length: number): Uint8Array {
   const header = new Uint8Array(14)
   header.set([opcode, 0x80 | 127])
@@ -107,7 +107,7 @@ async function endedByServer(connection: TcpConnection): Promise<void> {
   }
 }
 
-/** Closes the connection. Deno throws when it is closed already, as it is once the server ended it. */
+/** Closes the connection. Deno throws when it is closed already, as after the server ended it. */
 function release(connection: TcpConnection): void {
   try {
     connection.close()
