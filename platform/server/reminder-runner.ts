@@ -23,7 +23,8 @@
  *    failed source's go out on its next successful read.
  *  - A tick has a deadline (`tickTimeoutMs`, two minutes by default). A `listTasks`, `notify` or
  *    state call that has not settled by then is abandoned and reported, its abort signal fires,
- *    and the next tick runs as usual. So a call that never settles cannot stop the runner.
+ *    and the runner keeps ticking. After a `notify` timeout, the same runner starts after that
+ *    reminder if it is still due, then wraps around to retry it.
  *  - The very first run, with no stored state, starts from "now" and sends nothing older.
  *  - `stop()` clears the timer and ends a running tick: the tick's abort signal fires, the
  *    `listTasks` or `notify` in flight is no longer waited for, and nothing more is started. A
@@ -301,6 +302,7 @@ export function createReminderRunner(options: ReminderRunnerOptions): ReminderRu
   }
 
   let memory: Memory | undefined
+  let timedOutKey: string | undefined
   let running: Promise<void> | undefined
   let handle: ReturnType<TimerPort["set"]> | undefined
   let started = false
@@ -379,7 +381,20 @@ export function createReminderRunner(options: ReminderRunnerOptions): ReminderRu
     const due = tasks.flatMap((ics) => dueReminders(ics, window, reading))
       .sort((left, right) => left.at.getTime() - right.at.getTime())
 
-    for (const reminder of due) {
+    // Resume after the timeout. Repeated keys across lists must not trap us in the same cycle.
+    let pending = due
+    if (timedOutKey !== undefined) {
+      const seen = new Set<string>()
+      const unique = due.filter(({ key }) => {
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+      const start = unique.findIndex((r) => r.key === timedOutKey) + 1
+      pending = unique.slice(start).concat(unique.slice(0, start))
+      timedOutKey = undefined
+    }
+    for (const reminder of pending) {
       if (memory.sent.has(reminder.key)) continue
       let result: ReminderNotifyResult | void
       try {
@@ -387,6 +402,7 @@ export function createReminderRunner(options: ReminderRunnerOptions): ReminderRu
       } catch (error) {
         report(error, "notify")
         // Past the deadline, or after a stop, nothing more is started: the window stays open.
+        if (late.aborted) timedOutKey = reminder.key
         if (signal.aborted) return
         delivered = false
         continue
