@@ -364,6 +364,7 @@ interface InvoicePayment {
   currency: string
   paidAt: Date
   paymentTime: number
+  tied: boolean
 }
 
 /** The refund state of a charge: what a payment intent's `latest_charge` or a charge holds. */
@@ -938,7 +939,6 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       return incomplete()
     }
     let selected: InvoicePayment | null = null
-    let tied = false
     let accounted = 0
     const entries = payments?.data ?? []
     const split = entries.reduce(
@@ -982,13 +982,13 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       }
       const paymentTime = typeof seconds === "number" ? seconds * 1000 : paidAt.getTime()
       if (!Number.isFinite(new Date(paymentTime).getTime())) return incomplete()
-      if (selected && paymentTime === selected.paymentTime) tied = true
+      if (selected && paymentTime === selected.paymentTime) selected.tied = true
       if (
         selected === null ||
         (latest ? paymentTime > selected.paymentTime : paymentTime < selected.paymentTime)
       ) {
-        tied = false
         selected = {
+          tied: false,
           paymentId,
           invoiceId: invoice.id,
           amount,
@@ -998,7 +998,6 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         }
       }
     }
-    if (!latest && tied) return incomplete()
     if (
       !invoice.paid_out_of_band &&
       (latest
@@ -1075,15 +1074,19 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         if (!found.ok) return found
         const candidate = found.value
         if (candidate === null) continue
-        // On a tie keep the newer invoice for last and the older one for first.
+        // Equal times favor the older invoice for first, but cannot resolve a split tie.
         if (
           best === null ||
           (latest
             ? candidate.paymentTime > best.paymentTime
-            : candidate.paymentTime <= best.paymentTime)
+            : candidate.paymentTime < best.paymentTime ||
+              (candidate.paymentTime === best.paymentTime && !best.tied))
         ) best = candidate
       }
       if (!invoices.has_more) {
+        if (!latest && best?.tied) {
+          return failure("malformed_response", "Stripe's first payment is ambiguous")
+        }
         return best === null ? { ok: true, value: null } : await toPaidPayment(best)
       }
       const last = invoices.data.at(-1)

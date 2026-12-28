@@ -870,3 +870,45 @@ describe("the Postgres migration runner against a client built with fetch_types:
     }
   })
 })
+
+describe("PostgresMigrationDriver.withLock session setting cleanup", () => {
+  it("resets session settings before returning the reserved connection to the pool", async () => {
+    const settings = postgresSettings()
+    await requireReachable(settings.address)
+    const table = uniqueIdentifier("it_mig_reset")
+    const applicationName = table
+    const sql = createSql({ connection: settings.connection, max: 1, applicationName })
+    try {
+      const driver = new PostgresMigrationDriver({ sql, table, schema: "public" })
+      const before = await sql<{ search_path: string; app: string }[]>`
+        SELECT current_setting('search_path') AS search_path,
+               current_setting('application_name') AS app
+      `
+      assertStrictEquals(before[0].app, applicationName)
+
+      await driver.withLock(async () => {
+        await driver.createHistoryTable()
+        await driver.applyWithoutTransaction({
+          name: "0001_settings",
+          fileName: "0001_settings.no_transaction.sql",
+          sqlText: "SELECT set_config('search_path', '', false), " +
+            "set_config('statement_timeout', '1234', false)",
+          checksum: "abc",
+          withoutTransaction: true,
+        })
+      })
+
+      const after = await sql<{ search_path: string; timeout: string; app: string }[]>`
+        SELECT current_setting('search_path') AS search_path,
+               current_setting('statement_timeout') AS timeout,
+               current_setting('application_name') AS app
+      `
+      assertStrictEquals(after[0].search_path, before[0].search_path)
+      assertStrictEquals(after[0].timeout, "0")
+      assertStrictEquals(after[0].app, applicationName)
+    } finally {
+      await sql`DROP TABLE IF EXISTS ${sql(table)}`
+      await sql.end()
+    }
+  })
+})

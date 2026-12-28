@@ -160,6 +160,24 @@ describe("search ranks the exact spelling above a folded one", () => {
     }
   })
 
+  it("ten tied hits keep the late exact match first and insertion order after a typo", () => {
+    const tied = createIndex(Array.from({ length: 32 }, (_, order) => ({
+      order,
+      label: order === 31 ? "The Settings" : "The Settyngs",
+    })))
+    for (
+      const [query, correction, expected] of [
+        ["the settings", undefined, [31, 0, 1, 2, 3, 4, 5, 6, 7, 8]],
+        ["the settigns", "typo", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]],
+      ] as const
+    ) {
+      const limited = tied.search(query, { limit: 10 })
+      expect(limited.correction).toBe(correction)
+      expect(limited.hits.map((hit) => hit.entry.order)).toEqual(expected)
+      expect(limited.hits).toEqual(tied.search(query).hits.slice(0, 10))
+    }
+  })
+
   it("a query word found only inside a word is not the exact spelling", () => {
     const score = (query: string) =>
       createIndex([{ label: "Yam sajam" }]).search(query).hits[0].score

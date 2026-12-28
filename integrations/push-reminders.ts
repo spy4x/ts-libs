@@ -213,7 +213,7 @@ export interface ReminderNotifyOptions<R extends ReminderForPush = ReminderForPu
   sender: Pick<WebPushSender, "send">
   /** Whose devices get the reminders. */
   userId: string | number
-  /** Urgency, time to live and topic of each push. */
+  /** Delivery options. Either this signal or the runner's tick signal cancels the push. */
   push?: PushOptions
   /**
    * Told when a reminder that is not tried again did not reach every device: another device got
@@ -247,13 +247,13 @@ function tell(handler: ((error: Error) => void) | undefined, error: Error): void
  */
 export function createReminderNotify<R extends ReminderForPush = ReminderForPush>(
   options: ReminderNotifyOptions<R>,
-): (reminder: R) => Promise<"delivered" | "drop"> {
+): (reminder: R, signal?: AbortSignal) => Promise<"delivered" | "drop"> {
   const { sender, userId, push, onDeviceFailure, url, ...message } = options
   const fixed = typeof url === "function" ? null : url ?? null
   // Checked once, here: a URL the sender refuses would otherwise fail on every tick.
   checked({ title: titleOf("", message), url: fixed })
   checkSize(fixed)
-  return async (reminder) => {
+  return async (reminder, signal) => {
     let own = fixed
     if (typeof url === "function") {
       try {
@@ -270,7 +270,10 @@ export function createReminderNotify<R extends ReminderForPush = ReminderForPush
       }
     }
     const pushed = await reminderPushMessage(reminder, { ...message, url: own })
-    const result = await sender.send(userId, pushed, push)
+    const deliveryOptions = signal
+      ? { ...push, signal: push?.signal ? AbortSignal.any([push.signal, signal]) : signal }
+      : push
+    const result = await sender.send(userId, pushed, deliveryOptions)
     const outcome = reminderDeliveryOutcome(result)
     if (outcome === "retry") {
       throw new Error(`no device got the reminder: ${result.error || "the sender failed"}`)

@@ -356,21 +356,48 @@ describe("sendIssue", () => {
     })
   }
 
-  it("stops with the last error after three failed delivery writes", async () => {
-    const { log, input } = setup()
-    const relay = fakeSender()
-    const errors: Error[] = []
-    log.record = () => {
-      const error = new Error("disk full")
-      errors.push(error)
-      return Promise.reject(error)
-    }
-    const run = input([await row(ONE), await row(TWO)], { sender: relay.sender })
-    const error = await sendIssue(run, log).catch((e) => e)
-    expect(errors).toHaveLength(3)
-    expect(error).toBe(errors[2])
-    expect(relay.recipients()).toEqual([ONE])
-  })
+  for (const saved of [false, true]) {
+    const action = saved ? "skips a saved delivery" : "repeats an unrecorded delivery"
+    it(`${action} on recovery after three failed writes`, async () => {
+      const { log, input } = setup()
+      const relay = fakeSender()
+      const run = input([await row(ONE), await row(TWO)], { sender: relay.sender })
+      const [one] = await run.crypto.sentMarks(ONE, run.issue)
+      const [two] = await run.crypto.sentMarks(TWO, run.issue)
+      const errors: Error[] = []
+      const record = log.record
+      log.record = async (issue, recipient) => {
+        if (saved && errors.length === 0) await record(issue, recipient)
+        const error = new Error("disk full")
+        errors.push(error)
+        throw error
+      }
+      const error = await sendIssue(run, log).catch((e) => e)
+      expect(errors).toHaveLength(3)
+      expect(error).toBe(errors[2])
+      expect(relay.recipients()).toEqual([ONE])
+      const open = await log.find(run.issue)
+      expect(open?.completedAt).toBeUndefined()
+      expect(open?.recipients).toEqual(saved ? [one] : [])
+
+      log.record = record
+      const result = await sendIssue(run, log)
+      const deliveries = saved ? [ONE, TWO] : [ONE, ONE, TWO]
+      expect(relay.recipients()).toEqual(deliveries)
+      expect(result).toEqual({
+        status: "sent",
+        sent: saved ? 1 : 2,
+        failed: 0,
+        skipped: saved ? 1 : 0,
+      })
+      const closed = await log.find(run.issue)
+      expect(closed?.recipients).toEqual([one, two])
+      expect(closed?.sent).toBe(2)
+      expect(closed?.completedAt).toEqual(new Date(NOW))
+      expect((await sendIssue(run, log)).status).toBe("already-sent")
+      expect(relay.recipients()).toEqual(deliveries)
+    })
+  }
 
   it("does not mail again someone reached before a secret rotation, and mails the one missed", async () => {
     const { log, input } = setup()

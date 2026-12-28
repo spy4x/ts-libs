@@ -684,7 +684,7 @@ interface Series {
   /**
    * Visit the occurrences in order, from a period safely before `refDays` (from period 0 for
    * non-plain counted rules), until `visit` returns true (`found`), the rule ends (`ended`), or
-   * {@link SEARCH_LIMIT} periods have been visited (`limit`).
+   * the search limit is reached (`limit`), immediately for impossible yearly dates.
    */
   walk(refDays: number, visit: (date: string, days: number) => boolean): `found` | `ended` | `limit`
 }
@@ -763,6 +763,16 @@ function openSeries(rule: Rrule, options: SeriesOptions): RruleResult<Series> {
     dateOnly,
     dateInZone,
     walk(refDays, visit) {
+      if (rule.freq === RruleFreq.Yearly && rule.byMonth.length) {
+        // A leap year gives each month its maximum length, counting from either end.
+        let longest = 0
+        for (const month of rule.byMonth) longest = Math.max(longest, daysInMonth(2000, month))
+        if (
+          rule.byMonthDay.length
+            ? rule.byMonthDay.every((day) => Math.abs(day) > longest)
+            : !rule.byDay.length && fromDays(startDays).day > longest
+        ) return `limit`
+      }
       let { k, seen } = countedStart(rule, startDays, refDays, clip)
       for (let periods = 0; periods < SEARCH_LIMIT; periods++) {
         const days = periodDays(rule, startDays, k++, clip).filter((day) => day >= startDays)

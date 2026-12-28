@@ -226,12 +226,14 @@ export function createDataCache<T>(options: DataCacheOptions<T>): DataCache<T> {
   }
 
   async function applyAll(store: IDBObjectStore, ops: readonly DataCacheOp<T>[]): Promise<void> {
-    if (ops.length === 1 && ops[0].op === "put") {
-      const { scope, item } = ops[0]
-      const id = options.getId(item)
-      const row = await idbRequest(store.get([scope, id])) as Row<T> | undefined
-      const position = row?.position ?? await nextPosition(store, scope)
-      store.put({ scope, id, position, item } satisfies Row<T>)
+    // A pushed change can include a second put for its cursor. Neither needs a scope scan.
+    if (ops.length <= 2 && ops.every((step) => step.op === "put")) {
+      for (const { scope, item } of ops) {
+        const id = options.getId(item)
+        const row = await idbRequest(store.get([scope, id])) as Row<T> | undefined
+        const position = row?.position ?? await nextPosition(store, scope)
+        store.put({ scope, id, position, item } satisfies Row<T>)
+      }
       return
     }
 

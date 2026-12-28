@@ -287,12 +287,16 @@ export function createSmtpSender(
         const info = await (await resolveTransport()).sendMail(
           mailOptions(message, from, recipients.addresses, replyTo?.addresses, requestId),
         )
-        const accepted = info.accepted === undefined ? envelope : [...info.accepted]
+        let accepted = info.accepted?.slice()
         const rejected = info.rejected === undefined ? [] : [...info.rejected]
 
         // A partial send is a failure. Reporting the accepted subset as success
         // would hide the recipients who never got the mail.
         if (rejected.length > 0) {
+          if (accepted === undefined) {
+            const refused = new Set(rejected.map((address) => address.toLowerCase()))
+            accepted = envelope.filter((address) => !refused.has(address.toLowerCase()))
+          }
           logSend("rejected", to)
           return {
             ok: false,
@@ -310,7 +314,7 @@ export function createSmtpSender(
         logSend("sent", to)
         return {
           ok: true,
-          accepted,
+          accepted: accepted ?? envelope,
           duplicates: recipients.duplicates,
           messageId: info.messageId,
         }
