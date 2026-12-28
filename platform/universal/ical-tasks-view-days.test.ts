@@ -147,8 +147,22 @@ Deno.test("Upcoming reaches tomorrow through 14 days ahead and skips empty days"
   ]
   const days = upcomingView(all, now, UTC)
   expect(days.map((day) => day.date)).toEqual([`2026-10-09`, `2026-10-11`, `2026-10-22`])
-  // A date-only task sorts at 23:59 of its day, so it comes after the 08:00 one.
   expect(uids(days[0].tasks)).toEqual([`d1b`, `d1`])
+})
+
+Deno.test("late deadlines precede all-day tasks in Upcoming, Today and Overdue (#1795)", () => {
+  const tasks = [
+    dated("0", "DUE;VALUE=DATE:20261008"),
+    dated("1", "DUE:20261008T165930Z"),
+    dated("2", "DUE;VALUE=DATE:20261008"),
+    fixtureTask(task("3", "Undated", [])),
+  ]
+  const days = upcomingView(tasks, new Date("2026-10-07T12:00Z"), HO_CHI_MINH)
+  expect(days.map((day) => uids(day.tasks))).toEqual([["1", "0", "2"]])
+  const before = todayView(tasks, new Date("2026-10-08T16:59:30Z"), HO_CHI_MINH)
+  expect(uids(before.today)).toEqual(["1", "0", "2"])
+  const midnight = todayView(tasks, new Date("2026-10-08T17:00Z"), HO_CHI_MINH)
+  expect(uids(midnight.overdue)).toEqual(["1", "0", "2"])
 })
 
 Deno.test("Upcoming counts its 14 days from the viewer's today", () => {

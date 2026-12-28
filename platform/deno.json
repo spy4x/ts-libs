@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/platform",
-  "version": "1.166.0",
+  "version": "1.167.0",
   "exports": {
     ".": "./universal.ts",
     "./api": "./api/mod.ts",
@@ -70,6 +70,7 @@
     "./universal/ical-tasks-view": "./universal/ical-tasks-view.ts",
     "./universal/image-size": "./universal/image-size.ts",
     "./universal/is-record": "./universal/is-record.ts",
+    "./universal/json-stream": "./universal/json-stream.ts",
     "./universal/key-value-store": "./universal/key-value-store.ts",
     "./universal/logger": "./universal/logger.ts",
     "./universal/markdown": "./universal/markdown.ts",

@@ -872,6 +872,55 @@ describe("the Postgres migration runner against a client built with fetch_types:
 })
 
 describe("PostgresMigrationDriver.withLock session setting cleanup", () => {
+  it("retries only the failed migration on the caller's SQL-set search path", async () => {
+    const settings = postgresSettings()
+    await requireReachable(settings.address)
+    const schema = uniqueIdentifier("it_retry")
+    const table = uniqueIdentifier("it_history")
+    const subject = uniqueIdentifier("it_subject")
+    const prerequisite = uniqueIdentifier("it_source")
+    const sql = createSql({ connection: settings.connection, max: 1, applicationName: table })
+    const path = `"${schema}", public`
+    const driver = new PostgresMigrationDriver({ sql, table })
+    const session = () =>
+      sql`SELECT current_setting('search_path'), current_setting('statement_timeout')`.values()
+    const options = {
+      folder: "/migrations",
+      reader: memoryReader({
+        "0001_create.sql": `SET statement_timeout = '15s'; CREATE TABLE ${subject} (id int)`,
+        "0002_copy.sql": `SET statement_timeout = '15s';
+          INSERT INTO ${subject} SELECT id FROM ${schema}.${prerequisite}`,
+      }),
+    }
+    try {
+      await sql`CREATE SCHEMA ${sql(schema)}`
+      await sql`SELECT set_config('search_path', ${path}, false)`
+      await assertRejects(() => runMigrations(driver, options), Error, prerequisite)
+      const failed = await session()
+      const history = sql(`${schema}.${table}`)
+      assertEquals([...(await sql`SELECT name FROM ${history}`.values())], [["0001_create"]])
+
+      await sql`CREATE TABLE ${sql(`${schema}.${prerequisite}`)} AS SELECT 42 AS id`
+      const report = await runMigrations(driver, options)
+      assertEquals(report, { applied: ["0002_copy"], skipped: ["0001_create"], missing: [] })
+      assertEquals(failed[0], [path, "0"])
+      assertEquals((await session())[0], [path, "0"])
+      assertEquals([...(await sql`SELECT name FROM ${history} ORDER BY name`.values())], [
+        ["0001_create"],
+        ["0002_copy"],
+      ])
+      assertEquals([...(await sql`SELECT id FROM ${sql(`${schema}.${subject}`)}`.values())], [[42]])
+      const defaults = await sql`
+        SELECT to_regclass(${`public.${table}`}), to_regclass(${`public.${subject}`})
+      `.values()
+      assertEquals(defaults[0], [null, null])
+    } finally {
+      await sql`DROP SCHEMA IF EXISTS ${sql(schema)} CASCADE`
+      await sql`DROP TABLE IF EXISTS ${sql(`public.${table}`)}, ${sql(`public.${subject}`)}`
+      await sql.end()
+    }
+  })
+
   it("resets session settings before returning the reserved connection to the pool", async () => {
     const settings = postgresSettings()
     await requireReachable(settings.address)

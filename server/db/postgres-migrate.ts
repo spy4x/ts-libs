@@ -239,6 +239,10 @@ export interface PostgresMigrationDriverOptions {
    * one schema wants and what this driver has always done. Given, every statement names
    * the schema, which is what a test or a multi-tenant deployment needs in order to keep
    * two histories apart on one server.
+   *
+   * A SQL-set `search_path` survives retries on the same session (`max: 1` while the
+   * connection stays open). For a pool or reconnects, configure the path at connection
+   * startup or qualify both the history table and the objects in migration SQL.
    */
   schema?: string
 }
@@ -398,7 +402,8 @@ export class PostgresMigrationDriver implements MigrationDriver {
    *
    * `RESET ALL` runs after unlocking and before releasing the reserved connection, so
    * session settings changed by a migration do not leak onto later queries on that pooled
-   * connection.
+   * connection. The caller's original `search_path` is restored after the reset, even
+   * when a migration fails.
    */
   async withLock<T>(run: () => Promise<T>): Promise<T> {
     // Before the first `await`, so two runs started together cannot both pass it.
@@ -423,12 +428,18 @@ export class PostgresMigrationDriver implements MigrationDriver {
       // On the reserved connection, because the answer depends on that session's
       // `search_path` and the run is about to use that same session.
       const key = await advisoryLockKey(await this.resolvedTableRef(reserved as unknown as Sql))
+      const rows = await reserved`SHOW search_path`.values()
+      const [path] = expectRowShape("SHOW search_path", rows[0], 1)
+      if (typeof path !== "string") {
+        throw new PostgresUnexpectedRowError("SHOW search_path", "a string", path)
+      }
       await this.takeLock(reserved as unknown as Sql, key)
       try {
         return await run()
       } finally {
         await reserved`SELECT pg_advisory_unlock(${key})`
         await reserved`RESET ALL`
+        await reserved`SELECT pg_catalog.set_config('search_path', ${path}, false)`
       }
     } finally {
       this.sql = pooled

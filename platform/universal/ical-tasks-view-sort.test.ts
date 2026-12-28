@@ -1,6 +1,6 @@
 import { expect } from "@std/expect"
 import type { Task } from "@spy4x/time/ical-tasks-model"
-import { SortMode, sortTasks } from "./ical-tasks-view.ts"
+import { SortMode, sortTasks, todayView, upcomingView } from "./ical-tasks-view.ts"
 import {
   CREATION,
   CREATION_MANUAL_ORDER,
@@ -77,23 +77,67 @@ Deno.test("due order is earliest first with undated tasks last, across due kinds
   expect(order(tasks, SortMode.Due)).toEqual([`utc`, `float`, `date`, `none`])
 })
 
-Deno.test("a date-only due sorts after the timed dues of its day", () => {
+Deno.test("due and title sorts put all-day ties after the last second and before midnight", () => {
   const tasks = [
-    make(`date`, `A`, `DUE;VALUE=DATE:20261009`),
-    make(`late`, `B`, `DUE:20261009T235800Z`),
-    make(`early`, `C`, `DUE:20261009T000000Z`),
-    make(`next`, `D`, `DUE:20261010T000000Z`),
+    make("none2", "A"),
+    make("date2", "A", "DUE;VALUE=DATE:20261009"),
+    make("next", "A", "DUE:20261010T000000"),
+    make("date1", "A", "DUE;VALUE=DATE:20261009"),
+    make("last", "A", "DUE:20261009T235959"),
+    make("none1", "A"),
+    make("late", "A", "DUE;TZID=Asia/Tokyo:20261010T015930"),
   ]
-  expect(order(tasks, SortMode.Due)).toEqual([`early`, `late`, `date`, `next`])
+  const expected = ["late", "last", "date2", "date1", "next", "none2", "none1"]
+  for (const mode of [SortMode.Due, SortMode.Title]) {
+    expect(order(tasks, mode, "Asia/Ho_Chi_Minh")).toEqual(expected)
+    expect(order([], mode)).toEqual([])
+  }
+})
+
+for (
+  const [name, zone, day, timed, midnight] of [
+    ["second 23:59", "America/Santiago", "2026-04-04", "20260405T035930Z", "20260405T040000Z"],
+    ["a floating leap second", UTC, "2016-12-31", "20161231T235960", "20170101T000000"],
+  ]
+) {
+  Deno.test(`${zone}: ${name} precedes an all-day task, then comes midnight (#1813)`, () => {
+    const tasks = [
+      make("next", "A", `DUE:${midnight}`),
+      make("date", "A", `DUE;VALUE=DATE:${day.replaceAll("-", "")}`),
+      make("timed", "A", `DUE:${timed}`),
+    ]
+    const noon = new Date(`${day}T12:00Z`)
+    const yesterday = new Date(noon.getTime() - 86_400_000)
+    const uids = (tasks: Task[]) => tasks.map((task) => task.uid)
+    expect({
+      due: order(tasks, SortMode.Due, zone),
+      title: order(tasks, SortMode.Title, zone),
+      today: uids(todayView(tasks, noon, zone).today),
+      upcoming: upcomingView(tasks, yesterday, zone).map((day) => uids(day.tasks)),
+    }).toEqual({
+      due: ["timed", "date", "next"],
+      title: ["timed", "date", "next"],
+      today: ["timed", "date"],
+      upcoming: [["timed", "date"], ["next"]],
+    })
+  })
+}
+
+Deno.test("corrupt dates sort after valid days and before undated tasks", () => {
+  const valid = make("valid", "A", "DUE;VALUE=DATE:20261009")
+  const corrupt = { ...valid, uid: "corrupt", due: { ...valid.due!, date: "2025-02-30" } }
+  const tasks = [make("none", "A"), corrupt, valid]
+  for (const mode of [SortMode.Due, SortMode.Title]) {
+    expect(order(tasks, mode)).toEqual(["valid", "corrupt", "none"])
+  }
 })
 
 Deno.test("due order reads a date and a floating time in the viewer's zone", () => {
   const tasks = [
-    make(`date`, `A`, `DUE;VALUE=DATE:20261009`), // 23:59 on the 9th
+    make(`date`, `A`, `DUE;VALUE=DATE:20261009`),
     make(`utc`, `B`, `DUE:20261010T030000Z`),
   ]
-  // 23:59 on the 9th is 23:59Z in UTC, before the UTC task, and 06:59Z on the 10th in Los Angeles,
-  // after it.
+  // The UTC task falls on the 10th in UTC and the 9th in Los Angeles.
   expect(order(tasks, SortMode.Due, UTC)).toEqual([`date`, `utc`])
   expect(order(tasks, SortMode.Due, `America/Los_Angeles`)).toEqual([`utc`, `date`])
 })

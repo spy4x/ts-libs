@@ -764,9 +764,19 @@ function openSeries(rule: Rrule, options: SeriesOptions): RruleResult<Series> {
     dateInZone,
     walk(refDays, visit) {
       if (rule.freq === RruleFreq.Yearly && rule.byMonth.length) {
-        // A leap year gives each month its maximum length, counting from either end.
+        // Only February's maximum length depends on which years the interval reaches.
         let longest = 0
         for (const month of rule.byMonth) longest = Math.max(longest, daysInMonth(2000, month))
+        if (longest === 29) {
+          const first = fromDays(startDays).year % 400
+          // The Gregorian calendar repeats every 400 years. Stay inside Date's range.
+          for (let k = 0; k < 400; k++) {
+            const year = (first + k * rule.interval) % 400
+            if (k && year === first) break
+            longest = daysInMonth(2000 + year, 2)
+            if (longest === 29) break
+          }
+        }
         if (
           rule.byMonthDay.length
             ? rule.byMonthDay.every((day) => Math.abs(day) > longest)

@@ -1,8 +1,106 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
-import { CSV_DEFAULT_LIMITS, decodeTextFile, parseCsv, sniffCsv } from "./csv.ts"
+import { CSV_DEFAULT_LIMITS, decodeTextFile, parseCsv, readCsvStream, sniffCsv } from "./csv.ts"
 
 const RUSSIAN = "Дата;Сумма;Описание\n01.02.2026;-1 234,56;Ёлка\n"
+
+const encode = (text: string) => new TextEncoder().encode(text)
+
+async function* bytes(input: Uint8Array) {
+  for (const byte of input) yield Uint8Array.of(byte)
+}
+
+describe("readCsvStream", () => {
+  it("drops only the file BOM and keeps later BOM characters as field data", async () => {
+    const input = bytes(encode("\uFEFFa\n\uFEFFdata,b\n\uFEFF\n"))
+    expect(await Array.fromAsync(readCsvStream(input))).toEqual([
+      { ok: true, value: { line: 1, fields: ["a"] } },
+      { ok: true, value: { line: 2, fields: ["\uFEFFdata", "b"] } },
+      { ok: true, value: { line: 3, fields: ["\uFEFF"] } },
+    ])
+  })
+
+  it("decodes split characters and quotes and tracks lines through the last row", async () => {
+    const text = '\uFEFF\r\na;"b""c\r\nd";\r\n\n🍋;""'
+    for (const encoding of ["utf-8", "utf-16le", "utf-16be"] as const) {
+      const input = encoding === "utf-8"
+        ? encode(text)
+        : utf16(text.slice(1), encoding === "utf-16le")
+      expect(await Array.fromAsync(readCsvStream(bytes(input), { encoding, delimiter: ";" })))
+        .toEqual([
+          { ok: true, value: { line: 2, fields: ["a", 'b"c\nd', ""] } },
+          { ok: true, value: { line: 5, fields: ["🍋", ""] } },
+        ])
+    }
+  })
+
+  it("reads legacy single-byte text and CR records", async () => {
+    const input = bytes(windows1251("Ёлка\rДата\r"))
+    expect(await Array.fromAsync(readCsvStream(input, { encoding: "windows-1251" }))).toEqual([
+      { ok: true, value: { line: 1, fields: ["Ёлка"] } },
+      { ok: true, value: { line: 2, fields: ["Дата"] } },
+    ])
+  })
+
+  it("reads beyond the buffered reader's row ceiling without prefetching", async () => {
+    let closed = false
+    async function* source() {
+      try {
+        yield encode("a\n".repeat(100_001))
+        throw new Error("read beyond demand")
+      } finally {
+        closed = true
+      }
+    }
+    let rows = 0
+    for await (const result of readCsvStream(source())) {
+      if (!result.ok) throw new Error(result.error.type)
+      if (++rows === 100_001) break
+    }
+    expect(rows).toBe(100_001)
+    expect(closed).toBe(true)
+  })
+
+  it("stops at field and column limits before consuming the next chunk", async () => {
+    for (
+      const [suffix, error] of [
+        ['"x\ny', { type: "field-too-long", line: 3, maxFieldLength: 2 }],
+        ["a,b,", { type: "too-many-columns", line: 3, maxColumns: 2 }],
+      ] as const
+    ) {
+      const source = async function* () {
+        yield encode("\n\n" + suffix)
+        throw new Error("read past the limit")
+      }
+      expect(await Array.fromAsync(readCsvStream(source(), { maxFieldLength: 2, maxColumns: 2 })))
+        .toEqual([{ ok: false, error }])
+    }
+  })
+
+  it("reports the source line of a terminal syntax or row limit error", async () => {
+    for (
+      const [suffix, type] of [
+        ['"x\ny', "unclosed-quote"],
+        ['a"b\nc', "malformed"],
+        ["b\nc", "too-many-rows"],
+      ] as const
+    ) {
+      const rows = readCsvStream(bytes(encode("a\n\n" + suffix)), {
+        maxRows: type === "too-many-rows" ? 1 : undefined,
+      })
+      expect(await Array.fromAsync(rows)).toMatchObject([
+        { ok: true, value: { line: 1, fields: ["a"] } },
+        { ok: false, error: { type, line: 3 } },
+      ])
+    }
+  })
+
+  it("rejects truncated UTF-8 instead of silently replacing text", async () => {
+    await expect(Array.fromAsync(readCsvStream(bytes(Uint8Array.of(0xc3))))).rejects.toThrow(
+      TypeError,
+    )
+  })
+})
 
 /** `text` in Windows-1251: ASCII as is, `А`–`я` from 0xC0, `Ё` 0xA8, `ё` 0xB8. */
 function windows1251(text: string): Uint8Array {

@@ -68,6 +68,44 @@ if (
 }
 ```
 
+## Offer prices
+
+A second price of a plan, such as a founding price for the first buyers, is listed with an `offer`.
+Only a checkout that names the offer is billed at it, and its subscriptions report the offer. An
+offer the plan is not listed with is `unknown_plan`, never the regular price.
+
+To hold a limited place while a checkout can still be paid, set `expiresAt` (30 minutes to 24
+hours from now). Free the place once `readCheckout` answers `Expired`.
+
+```ts
+import { CheckoutStatus, createStripeBilling } from "@spy4x/billing"
+
+declare const secretKey: string
+declare function releasePlace(): Promise<void>
+
+const billing = createStripeBilling({
+  secretKey,
+  plans: [
+    { planId: "pro", priceId: "price_pro" },
+    { planId: "pro", priceId: "price_pro_founding", offer: "founding" },
+  ],
+})
+
+const checkout = await billing.createCheckout({
+  planId: "pro",
+  offer: "founding",
+  expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+  successUrl: "https://app.example.com/billing/done",
+  cancelUrl: "https://app.example.com/billing",
+})
+
+// Later, with the `checkout.value.id` you saved:
+if (checkout.ok) {
+  const state = await billing.readCheckout({ checkoutId: checkout.value.id })
+  if (state.ok && state.value.status === CheckoutStatus.Expired) await releasePlace()
+}
+```
+
 ## Promotion codes
 
 Pass `allowPromotionCodes: true` to `createCheckout` and Stripe Checkout shows a code field. Create

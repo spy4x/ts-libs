@@ -6,6 +6,16 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+### Upgrade
+
+- `serve` from `@spy4x/platform/server/serve` has a new option, `maxWebSocketMessageBytes`: the
+  largest WebSocket message a client may send, enforced while the message arrives. Set it on every
+  server that upgrades sockets, such as `128 * 1024` for an app that keeps `ConnectionRegistry`'s
+  default `maxMessageBytes` of 64 KiB. On Deno that server runs on `node:http` and `ws`, needs
+  `--allow-env=WS_NO_BUFFER_UTIL,WS_NO_UTF_8_VALIDATE`, and answers plain requests more slowly than
+  `Deno.serve`, so give the sockets a port of their own (the module's second example). An app that
+  does not set it runs as before.
+
 ## 1.165.0
 
 ### Upgrade
