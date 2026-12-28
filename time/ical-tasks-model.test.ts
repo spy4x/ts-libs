@@ -11,7 +11,6 @@ import {
   TaskStatus,
 } from "./ical-tasks-model.ts"
 import {
-  COMPLETED,
   DUE_KINDS,
   ERRANDS,
   fixtureTask,
@@ -71,18 +70,30 @@ Deno.test("a RELATED-TO of type CHILD or SIBLING does not name a parent", () => 
   expect(sibling.parentUid).toBeUndefined()
 })
 
-Deno.test("a task with no STATUS needs action, and a completed one is not open", () => {
-  expect(fixtureTask(ERRANDS[`100200303`]).status).toBe(TaskStatus.NeedsAction)
-  const done = fixtureTask(COMPLETED)
-  expect(done.status).toBe(TaskStatus.Completed)
-  expect(isOpen(done)).toBe(false)
-  expect(isOpen(fixtureTask(ERRANDS[`100200303`]))).toBe(true)
-})
+const statusCases = [
+  ["", TaskStatus.NeedsAction, true, TaskStatus.Completed],
+  ["NEEDS-ACTION", TaskStatus.NeedsAction, true, TaskStatus.Completed],
+  ["IN-PROCESS", TaskStatus.InProcess, true, TaskStatus.Completed],
+  ["COMPLETED", TaskStatus.Completed, false, TaskStatus.Completed],
+  ["CANCELLED", TaskStatus.Cancelled, false, TaskStatus.Cancelled],
+] as const
+for (const [status, expected, open, stamped] of statusCases) {
+  const lines = status ? [`STATUS:${status}`] : []
+  const label = status || "no STATUS"
+  Deno.test(`${label} without a completion timestamp reads as ${TaskStatus[expected]}`, () => {
+    const read = fixtureTask(task("1", "Call", lines))
+    expect(read.status).toBe(expected)
+    expect(isOpen(read)).toBe(open)
+  })
 
-Deno.test("a task in process is open and a cancelled one is not", () => {
-  expect(isOpen(fixtureTask(task(`1`, `Going`, [`STATUS:IN-PROCESS`])))).toBe(true)
-  expect(isOpen(fixtureTask(task(`2`, `Dropped`, [`STATUS:CANCELLED`])))).toBe(false)
-})
+  Deno.test(`${label} with a completion timestamp reads as ${TaskStatus[stamped]}`, () => {
+    const ics = task("1", "Call", [...lines, "COMPLETED:20261007T120000Z"])
+    const read = fixtureTask(ics)
+    expect(read.status).toBe(stamped)
+    expect(isOpen(read)).toBe(false)
+    expect(read.ics).toBe(ics)
+  })
+}
 
 Deno.test("a resource with no VTODO is a failure, not a throw", () => {
   const result = parseTask({
