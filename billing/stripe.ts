@@ -41,6 +41,8 @@ import {
   type BillingProvider,
   type CheckoutRequest,
   type CheckoutSession,
+  type CheckoutState,
+  CheckoutStatus,
   type PaidPayment,
   type ParseEventResult,
   type Payment,
@@ -78,8 +80,9 @@ export interface StripeBillingOptions {
    */
   webhookSecret?: string
   /**
-   * The app's plans and their Stripe price IDs. At least one; no price twice, and a plan twice only
-   * with a different {@link PlanRef.period} on each listing.
+   * The app's plans and their Stripe price IDs. At least one; no price twice, and a plan twice for
+   * one {@link PlanRef.offer} (or for none) only with a different {@link PlanRef.period} on each
+   * listing.
    */
   plans: readonly PlanRef[]
   /**
@@ -184,9 +187,14 @@ const withoutUndefined = (request: unknown): unknown =>
     ? Object.fromEntries(Object.entries(request).filter(([, value]) => value !== undefined))
     : request
 
+/** {@link PlanRef.offer} and {@link CheckoutRequest.offer}. */
+const offerSchema = type("0 < string <= 200")
+
 const checkoutRequestSchema = type({
   planId: "string > 0",
   "period?": billingPeriodSchema,
+  "offer?": offerSchema,
+  "expiresAt?": "Date",
   successUrl: "string.url",
   cancelUrl: "string.url",
   "customerId?": "string > 0",
@@ -254,6 +262,15 @@ const cancelAtPeriodEndRequestSchema = type({
   subscriptionId: STRIPE_ID,
   cancelAtPeriodEnd: "boolean",
   idempotencyKey: IDEMPOTENCY_KEY,
+})
+
+const checkoutStateRequestSchema = type({ checkoutId: STRIPE_ID })
+
+/** The part of a checkout session that `readCheckout` answers. */
+const stripeCheckoutStateSchema = type({
+  id: "string > 0",
+  status: "string",
+  subscription: "string > 0 | null",
 })
 
 const portalRequestSchema = type({
@@ -447,6 +464,13 @@ const REFUND_STATUS = new Map<string, RefundStatus>(Object.entries({
   canceled: RefundStatus.Failed,
 }))
 
+/** Stripe's checkout session statuses. */
+const CHECKOUT_STATUS = new Map<string, CheckoutStatus>(Object.entries({
+  open: CheckoutStatus.Open,
+  complete: CheckoutStatus.Complete,
+  expired: CheckoutStatus.Expired,
+}))
+
 /** Stripe's subscription statuses, each mapped to one {@link SubscriptionStatus}. */
 const STATUS = new Map<string, SubscriptionStatus>(Object.entries({
   trialing: SubscriptionStatus.Trialing,
@@ -495,7 +519,10 @@ const checkedPlans = (plans: readonly PlanRef[]): readonly PlanRef[] => {
   if (!Array.isArray(plans) || plans.length === 0) {
     throw new Error("createStripeBilling: plans must list at least one plan")
   }
-  /** The periods each plan is listed for so far; `undefined` stands for a listing without one. */
+  /**
+   * The periods each plan and offer pair is listed for so far; `undefined` stands for a listing
+   * without one.
+   */
   const periods = new Map<string, (BillingPeriod | undefined)[]>()
   const priceIds = new Set<string>()
   for (const plan of plans) {
@@ -508,7 +535,13 @@ const checkedPlans = (plans: readonly PlanRef[]): readonly PlanRef[] => {
     if (plan.period !== undefined && billingPeriodSchema(plan.period) instanceof type.errors) {
       throw new Error(`createStripeBilling: plan ${plan.planId} has an unknown period`)
     }
-    const listed = periods.get(plan.planId) ?? []
+    if (plan.offer !== undefined && offerSchema(plan.offer) instanceof type.errors) {
+      throw new Error(
+        `createStripeBilling: plan ${plan.planId} needs an offer of 1 to 200 characters`,
+      )
+    }
+    const pair = JSON.stringify([plan.planId, plan.offer])
+    const listed = periods.get(pair) ?? []
     // A plan listed again needs a new period on every listing, or checkout could not pick a price.
     if (listed.length > 0 && [...listed, plan.period].some((period) => period === undefined)) {
       throw new Error(`createStripeBilling: plan ${plan.planId} is listed twice`)
@@ -519,13 +552,14 @@ const checkedPlans = (plans: readonly PlanRef[]): readonly PlanRef[] => {
     if (priceIds.has(plan.priceId)) {
       throw new Error(`createStripeBilling: price ${plan.priceId} is mapped to two plans`)
     }
-    periods.set(plan.planId, [...listed, plan.period])
+    periods.set(pair, [...listed, plan.period])
     priceIds.add(plan.priceId)
   }
   return plans.map((plan) => ({
     planId: plan.planId,
     priceId: plan.priceId,
     ...(plan.period === undefined ? {} : { period: plan.period }),
+    ...(plan.offer === undefined ? {} : { offer: plan.offer }),
   }))
 }
 
@@ -588,6 +622,9 @@ const checkoutForm = (
     form.set("subscription_data[trial_settings][end_behavior][missing_payment_method]", "cancel")
   }
   if (request.allowPromotionCodes === true) form.set("allow_promotion_codes", "true")
+  if (request.expiresAt !== undefined) {
+    form.set("expires_at", String(Math.floor(request.expiresAt.getTime() / 1000)))
+  }
   setTax(form, request, managedPayments)
   return form
 }
@@ -650,9 +687,10 @@ const purchaseForm = (
  *
  * Throws when `secretKey` is missing or blank, when `webhookSecret` is given but blank or not a
  * string (left out is allowed), or when `plans` is empty, lacks
- * an ID, has an unknown period, maps a price twice, or lists a plan twice without a different period
- * on each listing, or when `products` lacks an ID, has one longer than 200 characters, or lists a
- * product or a price twice: each is a configuration error to catch at start-up, not on a
+ * an ID, has an unknown period or an offer that is not 1 to 200 characters, maps a price twice, or
+ * lists a plan twice for one offer without a different period on each listing, or when `products`
+ * lacks an ID, has one longer than 200 characters, or lists a product or a price twice: each is a
+ * configuration error to catch at start-up, not on a
  * customer's checkout. Every other failure is a returned result. It has every optional member of
  * {@link BillingProvider}, so a caller needs no check before the operator actions.
  */
@@ -676,7 +714,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     throw new Error("createStripeBilling: toleranceSeconds must be a positive finite number")
   }
 
-  /** The listing each configured price belongs to: the only source of a subscription's period. */
+  /** Each configured price's listing: the only source of a subscription's period and offer. */
   const planForPrice = new Map(plans.map((plan) => [plan.priceId, plan]))
 
   /** The error, with any copy of the secret key cut out before it can reach a log. */
@@ -788,6 +826,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         planId: plan?.planId ?? null,
         priceId,
         ...(plan?.period === undefined ? {} : { period: plan.period }),
+        ...(plan?.offer === undefined ? {} : { offer: plan.offer }),
         currentPeriodEnd: fromSeconds(item?.current_period_end),
         cancelAtPeriodEnd: stripe.cancel_at_period_end,
         cancelAt: fromSeconds(stripe.cancel_at),
@@ -1135,11 +1174,15 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
           "checkout request: trialWithoutPaymentMethod needs trialDays",
         )
       }
-      const listings = plans.filter((plan) => plan.planId === checked.planId)
+      const listings = plans.filter((plan) =>
+        plan.planId === checked.planId && plan.offer === checked.offer
+      )
+      const name = `plan ${JSON.stringify(checked.planId)}` +
+        (checked.offer === undefined ? "" : ` offer ${JSON.stringify(checked.offer)}`)
       if (checked.period === undefined && listings.length > 1) {
         return failure(
           "invalid_request",
-          `checkout request: plan ${JSON.stringify(checked.planId)} needs a period`,
+          `checkout request: ${name} needs a period`,
         )
       }
       const listing = checked.period === undefined
@@ -1149,8 +1192,8 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         return failure(
           "unknown_plan",
           checked.period === undefined
-            ? `plan ${JSON.stringify(checked.planId)} is not configured`
-            : `plan ${JSON.stringify(checked.planId)} is not configured for that period`,
+            ? `${name} is not configured`
+            : `${name} is not configured for that period`,
         )
       }
       const result = await postSession(
@@ -1159,6 +1202,32 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         checked.idempotencyKey,
       )
       return result.ok ? { ok: true, value: result.value satisfies CheckoutSession } : result
+    },
+
+    async readCheckout(request) {
+      const checked = checkoutStateRequestSchema(request)
+      if (checked instanceof type.errors) {
+        return failure("invalid_request", `checkout state request: ${checked.summary}`)
+      }
+      const path = `/checkout/sessions/${checked.checkoutId}`
+      const answer = await send("GET", path, undefined, undefined)
+      if (!answer.ok) return answer
+      const session = stripeCheckoutStateSchema(answer.value)
+      if (session instanceof type.errors) {
+        return failure("malformed_response", `Stripe's checkout session: ${session.summary}`)
+      }
+      const status = CHECKOUT_STATUS.get(session.status)
+      if (status === undefined) {
+        return failure(
+          "malformed_response",
+          `Stripe's checkout session: unknown status ${JSON.stringify(session.status)}`,
+        )
+      }
+      if (session.id !== checked.checkoutId) {
+        return failure("malformed_response", "Stripe answered with another checkout session")
+      }
+      const value: CheckoutState = { id: session.id, status, subscriptionId: session.subscription }
+      return { ok: true, value }
     },
 
     async createPurchaseCheckout(request) {

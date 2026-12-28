@@ -3,6 +3,7 @@ import { describe, it } from "@std/testing/bdd"
 import {
   BillingEventType,
   BillingPeriod,
+  CheckoutStatus,
   type ParseEventResult,
   RefundStatus,
   SubscriptionStatus,
@@ -3177,5 +3178,195 @@ describe("parseEvent: refunds", () => {
       "Stripe-Signature": await stripeSignature(body),
     })
     expect(result.ok === false && result.reason).toBe("unsupported_api_version")
+  })
+})
+
+describe("offer prices", () => {
+  const MONTHLY = "price_pro_monthly_0000"
+  const YEARLY = "price_pro_yearly_0000"
+  const FOUNDING_MONTHLY = "price_pro_founding_monthly_0000"
+  const FOUNDING_YEARLY = "price_pro_founding_yearly_0000"
+  const REGULAR = [
+    { planId: "pro", priceId: MONTHLY, period: BillingPeriod.Monthly },
+    { planId: "pro", priceId: YEARLY, period: BillingPeriod.Yearly },
+  ]
+  const OFFER = [
+    { planId: "pro", priceId: FOUNDING_MONTHLY, period: BillingPeriod.Monthly, offer: "founding" },
+    { planId: "pro", priceId: FOUNDING_YEARLY, period: BillingPeriod.Yearly, offer: "founding" },
+  ]
+  const request = {
+    planId: "pro",
+    successUrl: "https://app.example.com/ok",
+    cancelUrl: "https://app.example.com/no",
+  }
+
+  it("bills each period's offer price for the offer and the regular price without it", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const provider = billing({ plans: [...OFFER, ...REGULAR], fetch: fetcher })
+    for (const period of [BillingPeriod.Monthly, BillingPeriod.Yearly]) {
+      await provider.createCheckout({ ...request, period })
+      await provider.createCheckout({ ...request, period, offer: "founding" })
+    }
+    expect(calls.map((call) => formEntries(call)[1][1]))
+      .toEqual([MONTHLY, FOUNDING_MONTHLY, YEARLY, FOUNDING_YEARLY])
+  })
+
+  it("answers unknown_plan for a missing offer and never bills the regular price", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const provider = billing({ plans: [...REGULAR, OFFER[0]], fetch: fetcher })
+    for (
+      const missing of [
+        { period: BillingPeriod.Monthly, offer: "launch" },
+        { period: BillingPeriod.Yearly, offer: "founding" },
+        { offer: "launch" },
+      ]
+    ) {
+      const result = await provider.createCheckout({ ...request, ...missing })
+      expect(!result.ok && result.error.code).toBe("unknown_plan")
+    }
+    expect(calls.length).toBe(0)
+  })
+
+  it("never bills an offer price to a request without an offer", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const provider = billing({ plans: [OFFER[0]], fetch: fetcher })
+    for (const extra of [{}, { period: BillingPeriod.Monthly }]) {
+      const result = await provider.createCheckout({ ...request, ...extra })
+      expect(!result.ok && result.error.code).toBe("unknown_plan")
+    }
+    expect(calls.length).toBe(0)
+  })
+
+  it("refuses a plan listed twice for one offer and period", () => {
+    expect(() => billing({ plans: [...OFFER, { ...OFFER[0], priceId: "price_other" }] }))
+      .toThrow("plan pro is listed twice for one period")
+  })
+
+  it("refuses one price on a regular and an offer listing", () => {
+    expect(() => billing({ plans: [...REGULAR, { ...OFFER[0], priceId: MONTHLY }] }))
+      .toThrow("mapped to two plans")
+  })
+
+  it("refuses to start with an offer that is empty, over 200 characters or not a string", () => {
+    for (const offer of ["", "x".repeat(201), 1 as unknown as string]) {
+      expect(() => billing({ plans: [{ ...OFFER[0], offer }] }))
+        .toThrow("plan pro needs an offer of 1 to 200 characters")
+    }
+    expect(() => billing({ plans: [{ ...OFFER[0], offer: "x".repeat(200) }] })).not.toThrow()
+  })
+
+  it("reports the offer and period of the price a webhook's subscription bills", async () => {
+    const body = await editedFixture("customer.subscription.created", (object) => {
+      const items = object.items as { data: { price: { id: string } }[] }
+      items.data[0].price.id = FOUNDING_YEARLY
+    })
+    const event = parsedEvent(
+      await billing({ plans: [...REGULAR, ...OFFER] }).parseEvent(body, {
+        "Stripe-Signature": await stripeSignature(body),
+      }),
+    )
+    expect(event && "subscription" in event && event.subscription).toMatchObject({
+      planId: "pro",
+      offer: "founding",
+      period: BillingPeriod.Yearly,
+    })
+  })
+})
+
+describe("createCheckout with expiresAt", () => {
+  const request = { planId: "pro", ...PURCHASE_URLS }
+
+  it("sends expires_at in whole seconds, rounded down", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    await billing({ fetch: fetcher }).createCheckout({
+      ...request,
+      expiresAt: new Date(1_800_001_800_999),
+    })
+    expect(formEntries(calls[0]).filter(([key]) => key === "expires_at"))
+      .toEqual([["expires_at", "1800001800"]])
+  })
+
+  it("refuses an invalid date without calling Stripe", async () => {
+    const { calls, fetcher } = fakeFetch(sessionAnswer)
+    const result = await billing({ fetch: fetcher }).createCheckout({
+      ...request,
+      expiresAt: new Date("never"),
+    })
+    expect(!result.ok && result.error.code).toBe("invalid_request")
+    expect(calls.length).toBe(0)
+  })
+})
+
+describe("readCheckout", () => {
+  const checkoutId = "cs_test_1"
+  const session = (status: unknown, subscription: string | null = null) => ({
+    id: checkoutId,
+    status,
+    subscription,
+    url: "https://checkout.stripe.com/c/pay/cs_test_1",
+    customer_details: { email: "buyer@example.com" },
+  })
+
+  it("answers only the session's ID, status and subscription, from a plain GET", async () => {
+    for (
+      const [status, subscription, expected] of [
+        ["open", null, CheckoutStatus.Open],
+        ["complete", SUBSCRIPTION_ID, CheckoutStatus.Complete],
+        ["expired", null, CheckoutStatus.Expired],
+      ] as const
+    ) {
+      const { calls, fetcher } = scripted([json(session(status, subscription))])
+      const result = await billing({ fetch: fetcher }).readCheckout({ checkoutId })
+      expect(result).toStrictEqual({
+        ok: true,
+        value: { id: checkoutId, status: expected, subscriptionId: subscription },
+      })
+      expect(calls.map((call) => [call.init.method, call.url])).toEqual([[
+        "GET",
+        `https://api.stripe.com/v1/checkout/sessions/${checkoutId}`,
+      ]])
+      expect(calls[0].init.headers).toEqual(READ_HEADERS)
+    }
+  })
+
+  it("refuses an ID that could leave the URL path, or none, without calling Stripe", async () => {
+    const { calls, fetcher } = fakeFetch(() => json(session("open")))
+    const provider = billing({ fetch: fetcher })
+    for (const bad of ["cs_1/expire", "cs_1?expand[]=customer", "..", ""]) {
+      const result = await provider.readCheckout({ checkoutId: bad })
+      expect(!result.ok && result.error.code).toBe("invalid_request")
+    }
+    expect(calls.length).toBe(0)
+  })
+
+  it("refuses an unknown or null status, or an answer without a subscription field", async () => {
+    for (
+      const answer of [
+        session("paused"),
+        session("toString"),
+        session(null),
+        { id: checkoutId, status: "open" },
+      ]
+    ) {
+      const { fetcher } = scripted([json(answer)])
+      const result = await billing({ fetch: fetcher }).readCheckout({ checkoutId })
+      expect(!result.ok && result.error.code).toBe("malformed_response")
+    }
+  })
+
+  it("refuses another session's answer", async () => {
+    const { fetcher } = scripted([json(session("expired"))])
+    const result = await billing({ fetch: fetcher }).readCheckout({ checkoutId: "cs_test_2" })
+    expect(!result.ok && result.error.code).toBe("malformed_response")
+  })
+
+  it("reports Stripe's 404 for an unknown session as a provider error", async () => {
+    const { fetcher } = scripted([json({ error: { message: "No such session" } }, 404)])
+    const result = await billing({ fetch: fetcher }).readCheckout({ checkoutId })
+    expect(!result.ok && result.error).toEqual({
+      code: "provider_error",
+      message: "Stripe answered 404: No such session",
+      status: 404,
+    })
   })
 })
