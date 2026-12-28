@@ -645,6 +645,37 @@ describe("sendIssue", () => {
       expect((await log.find("a-post"))?.completedAt).toBeDefined()
     })
 
+    it("requeues partial and sent with failures, delivering to each recipient once", async () => {
+      const { log, input } = setup()
+      let busy = true
+      const relay = tickingRelay((to) => {
+        if (to !== THREE || !busy) return accepted(to)
+        busy = false
+        return { ...refused(to), kind: "temporary" }
+      })
+      const subscribers = [await row(ONE), await row(TWO), await row(THREE)]
+      const runs = []
+      for (let call = 0; call < 4; call++) {
+        const deadline = relay.now() + 2
+        const result = await sendIssue(
+          input(subscribers, { sender: relay.sender, now: relay.now, deadline }),
+          log,
+        )
+        const entry = await log.find("a-post")
+        expect(entry).toBeDefined()
+        runs.push({ ...result, closed: !!entry?.completedAt })
+        const requeue = result.status === "partial" ||
+          (result.status === "sent" && result.failed > 0)
+        if (!requeue) break
+      }
+      expect(runs).toEqual([
+        { status: "partial", sent: 2, failed: 0, skipped: 0, remaining: 1, closed: false },
+        { status: "sent", sent: 0, failed: 1, skipped: 2, closed: false },
+        { status: "sent", sent: 1, failed: 0, skipped: 2, closed: true },
+      ])
+      expect(relay.recipients()).toEqual([ONE, TWO, THREE, THREE])
+    })
+
     it("answers sent when the deadline passes with only reached or outside rows left", async () => {
       const { log, input } = setup()
       const failing = fakeSender((to) => to === TWO ? refused("550 mailbox full") : accepted(to))
