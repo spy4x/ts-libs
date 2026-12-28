@@ -306,3 +306,42 @@ describe("purgeDatabase against a client with a transform.row.from that adds a f
     }
   })
 })
+
+describe("purgeDatabase with partitioned tables", () => {
+  it("drops a partitioned parent table and its child partitions without error", async () => {
+    const settings = postgresSettings()
+    await requireReachable(settings.address)
+
+    const schema = uniqueIdentifier("it_purge_part")
+    const sql = createSql({ connection: settings.connection, max: 1, applicationName: schema })
+
+    try {
+      await sql`SET client_min_messages = warning`
+      await sql`CREATE SCHEMA ${sql(schema)}`
+      await sql`
+        CREATE TABLE ${sql(schema)}.events (
+          id integer NOT NULL,
+          bucket integer NOT NULL
+        ) PARTITION BY RANGE (bucket)
+      `
+      await sql`
+        CREATE TABLE ${sql(schema)}.events_p0
+        PARTITION OF ${sql(schema)}.events FOR VALUES FROM (0) TO (10)
+      `
+      await sql`
+        CREATE TABLE ${sql(schema)}.events_p1
+        PARTITION OF ${sql(schema)}.events FOR VALUES FROM (10) TO (20)
+      `
+
+      const purged = await purgeDatabase({ sql, schema, environment: { [ENV_NAME]: "test" } })
+
+      assertEquals(purged.refused, false)
+      assertEquals(await tableExists(sql, schema, "events"), false)
+      assertEquals(await tableExists(sql, schema, "events_p0"), false)
+      assertEquals(await tableExists(sql, schema, "events_p1"), false)
+    } finally {
+      await sql`DROP SCHEMA IF EXISTS ${sql(schema)} CASCADE`
+      await sql.end()
+    }
+  })
+})

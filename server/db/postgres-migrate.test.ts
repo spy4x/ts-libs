@@ -243,6 +243,7 @@ Deno.test("the lock, the run and the unlock all go through the reserved connecti
     SEARCH_PATH_PROBE,
     `ALTER TABLE "migrations" ADD COLUMN IF NOT EXISTS checksum TEXT`,
     "SELECT pg_advisory_unlock($1)",
+    "RESET ALL",
   ])
   // Nothing goes through the pool.
   assertEquals(fake.topLevel, [])
@@ -262,6 +263,7 @@ Deno.test("withLock unlocks and releases the connection when the run throws", as
     RESOLVED_SCHEMA_PROBE,
     "SELECT pg_try_advisory_lock($1) AS locked",
     "SELECT pg_advisory_unlock($1)",
+    "RESET ALL",
   ])
   assertEquals(fake.topLevel, [])
   assertEquals(fake.connections(), { reserves: 1, releases: 1 })
@@ -336,7 +338,7 @@ Deno.test("a runner that takes the lock on a later attempt runs normally", async
 
   assertStrictEquals(await driver.withLock(() => Promise.resolve("ran")), "ran")
   assertStrictEquals(fake.lockAttempts(), 3)
-  assertEquals(fake.reserved.at(-1), "SELECT pg_advisory_unlock($1)")
+  assertEquals(fake.reserved.slice(-2), ["SELECT pg_advisory_unlock($1)", "RESET ALL"])
 })
 
 Deno.test("a second run on the same driver object is refused instead of deadlocking", async () => {
@@ -453,6 +455,7 @@ Deno.test("inside the lock the transaction is sent as statements on the pinned c
     `INSERT INTO "migrations" (name, checksum) VALUES ($1, $2)`,
     "COMMIT",
     "SELECT pg_advisory_unlock($1)",
+    "RESET ALL",
   ])
 })
 
@@ -479,6 +482,7 @@ Deno.test("a migration that fails inside the lock is rolled back and never recor
     "CREATE TABLE broken (id INTEGER",
     "ROLLBACK",
     "SELECT pg_advisory_unlock($1)",
+    "RESET ALL",
   ])
 })
 
@@ -625,9 +629,9 @@ Deno.test("purgeDatabase drops every base table, schema-qualified and CASCADE", 
   assertEquals(fake.topLevel, [
     "SELECT table_name AS tablename FROM information_schema.tables WHERE table_schema = $1 AND " +
     "table_type = 'BASE TABLE'",
-    `DROP TABLE "public"."users" CASCADE`,
-    `DROP TABLE "public"."sessions" CASCADE`,
-    `DROP TABLE "public"."migrations" CASCADE`,
+    `DROP TABLE IF EXISTS "public"."users" CASCADE`,
+    `DROP TABLE IF EXISTS "public"."sessions" CASCADE`,
+    `DROP TABLE IF EXISTS "public"."migrations" CASCADE`,
   ])
 })
 
@@ -694,5 +698,5 @@ Deno.test("purgeDatabase drops a custom schema's own tables, not public's", asyn
 
   assertEquals(result, { dropped: ["users"], refused: false })
   assertEquals(fake.topLevel[0].includes("table_schema = $1"), true)
-  assertEquals(fake.topLevel[1], `DROP TABLE "tenant_1"."users" CASCADE`)
+  assertEquals(fake.topLevel[1], `DROP TABLE IF EXISTS "tenant_1"."users" CASCADE`)
 })
