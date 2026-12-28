@@ -174,12 +174,20 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
       const navigation = url === navigationHref
       if (response.status !== 200 || response.redirected) return
       if (navigation && !isHtml(response)) return
-      if (!navigation) await cache.put(url, response.clone())
+      if (!navigation) {
+        // A secondary shell URL may also be a script used by the active page.
+        if (hadOwnCache && isHtml(response)) {
+          const previous = await cache.match(url)
+          if (previous && !isHtml(previous)) return
+        }
+        await cache.put(url, response.clone())
+      }
       if (linked && isHtml(response)) {
         const html = await (navigation ? response.clone() : response).text()
         const scripts = new Set<string>()
         if (navigation) {
-          for (const [tag] of html.matchAll(/<script\s[^<>]*>/gi)) {
+          for (const [tag] of html.matchAll(/<!--.*?(?:-->|$)|<script\s[^<>]*>/gis)) {
+            if (tag.startsWith("<!--")) continue
             const path = /\ssrc="([^"#]+)/.exec(tag)?.[1]
             if (path) scripts.add(path)
           }

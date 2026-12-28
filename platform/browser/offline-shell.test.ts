@@ -564,6 +564,29 @@ describe("install", () => {
     expect(await script.response!.text()).toBe("net:/assets/new.js")
   })
 
+  it("keeps a shared script when its shell URL returns fallback HTML", async () => {
+    const active = await offlineWorker()
+    const next = setup({ shellUrls: ["/", "/assets/old.js"] }, active.stores)
+    next.net.responses.set("/", () => html(oldPage + newPage))
+    next.net.responses.set("/assets/old.js", () => html("fallback"))
+    await next.lifecycle("install")
+    await expectOldShell(active)
+  })
+
+  it("activates when a commented script is missing", async () => {
+    const active = await offlineWorker()
+    const next = setup({ cacheName: "shell-v2" }, active.stores)
+    const page = newPage + '<!-- <script src="/removed.js"></script> -->'
+    next.net.responses.set("/", () => html(page))
+    next.net.responses.set("/removed.js", () => new Response("", { status: 404 }))
+    await next.lifecycle("install")
+    await next.lifecycle("activate")
+    expect([...next.stores.keys()]).toEqual(["shell-v2"])
+    next.net.online = false
+    const result = await next.request("/", { mode: "navigate" })
+    expect(await result.response!.text()).toBe(page)
+  })
+
   it("still installs when cacheName matches the existing cache and the page fails", async () => {
     const s = setup({ cacheName: "shell-v1" })
     const oldCache = await s.scope.caches.open("shell-v1")
