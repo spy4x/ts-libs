@@ -121,7 +121,8 @@ more than one product, extracted from my own apps, with their bugs fixed on the 
   on Postgres 19 and 18; the local containers run 19.
 
 **Use it if** you build on Deno or ship a browser bundle and want small, typed primitives without a
-framework. **Skip it if** you need tested Node.js support or UI components (those live in
+framework. For Node.js or Bun, check the coverage above for your package. **Skip it if** you need
+every package tested on Node.js or Bun, or if you need UI components (those live in
 [spy4x/preact-components](https://github.com/spy4x/preact-components)).
 
 ## Quick start
