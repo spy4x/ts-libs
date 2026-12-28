@@ -25,14 +25,13 @@ import { assert, assertEquals, assertFalse, assertStringIncludes } from "@std/as
 import { describe, it } from "@std/testing/bdd"
 import { withDeadline } from "@spy4x/server/healthcheck"
 import {
-  deleteMail,
   mailpitSettings,
   requireReachable,
   RESERVED_EMAIL_DOMAIN,
   smtpSettings,
   uniqueRecipient,
   uniqueSuffix,
-  waitForMail,
+  withMail,
 } from "@integration-testing"
 import { createSmtpSender, type SmtpOptions } from "./smtp.ts"
 
@@ -78,17 +77,12 @@ describe("smtp transport against a real mail server", () => {
     const result = await sender.send({ to: recipient, subject, text: body })
     if (!result.ok) throw new Error(`SMTP send failed: ${result.error}`)
 
-    const delivered = await waitForMail(mailpit, recipient)
-    try {
-      // Everything the send reported is asserted in here as well, so a failure
-      // still reaches the cleanup below instead of leaving the message behind.
+    await withMail(mailpit, recipient, (delivered) => {
       assertEquals(result.accepted, [recipient])
       assertEquals(delivered.Subject, subject)
       assertEquals(delivered.To.map((address) => address.Address), [recipient])
       assertStringIncludes(delivered.Text, body)
-    } finally {
-      await deleteMail(mailpit, [delivered.ID])
-    }
+    })
   })
 
   it("delivers a non-ASCII subject, several recipients and both body parts", async () => {
@@ -119,8 +113,7 @@ describe("smtp transport against a real mail server", () => {
     const result = await sender.send({ to: [first, second], subject, text, html })
     if (!result.ok) throw new Error(`SMTP send failed: ${result.error}`)
 
-    const delivered = await waitForMail(mailpit, first)
-    try {
+    await withMail(mailpit, first, (delivered) => {
       assertEquals(result.accepted, [first, second])
       // Mailpit decodes the header it received, so an equal subject means the
       // encoding round-tripped rather than being avoided.
@@ -131,9 +124,7 @@ describe("smtp transport against a real mail server", () => {
       assertStringIncludes(delivered.Text, "Ihre Besprechung ist gebucht.")
       assertStringIncludes(delivered.HTML, "<strong>booked</strong>")
       assertStringIncludes(delivered.HTML, "会議は予約されました。")
-    } finally {
-      await deleteMail(mailpit, [delivered.ID])
-    }
+    })
   })
 
   it("reports a refused connection instead of hanging", async () => {
