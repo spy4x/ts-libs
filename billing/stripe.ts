@@ -997,9 +997,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     }
     if (
       !invoice.paid_out_of_band &&
-      (latest
-        ? accounted < invoice.amount_paid
-        : accounted > 0 && accounted !== invoice.amount_paid)
+      (latest ? accounted < invoice.amount_paid : accounted !== invoice.amount_paid)
     ) {
       return incomplete()
     }
