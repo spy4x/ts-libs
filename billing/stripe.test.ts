@@ -1688,6 +1688,56 @@ describe("readFirstPayment", () => {
   const later = { ...other, status_transitions: { paid_at: 50 } }
 
   for (
+    const [kind, payments] of Object.entries({
+      missing: undefined,
+      null: null,
+      empty: { data: [] },
+    })
+  ) {
+    const older = { ...other, payments }
+    for (
+      const [order, data] of Object.entries({
+        alone: [older],
+        "newer first": [invoice, older],
+        "newer last": [older, invoice],
+      })
+    ) {
+      it(`rejects ${kind} payment details (${order}) before reading a charge (#1807)`, async () => {
+        const { calls, fetcher } = scripted([
+          json({ has_more: false, data }),
+          json(await cardCharge()),
+        ])
+        const result = await billing({ fetch: fetcher }).readFirstPayment({
+          customerId: CUSTOMER_ID,
+        })
+        expect(!result.ok && result.error.code).toBe("malformed_response")
+        expect(calls.length).toBe(1)
+      })
+    }
+  }
+
+  for (
+    const [kind, older, id] of [
+      ["zero amount", { ...other, amount_paid: 0, payments: null }, "ch_first"],
+      ["external payment", { ...other, paid_out_of_band: true, payments: null }, "ch_first"],
+      ["complete payment", other, "ch_other"],
+    ] as const
+  ) {
+    it(`reads the first charge with an older ${kind} (#1807)`, async () => {
+      const { calls, fetcher } = scripted([
+        json({ has_more: false, data: [invoice, older] }),
+        json(await cardCharge()),
+      ])
+      const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+      expect(result.ok && result.value?.id).toBe(id)
+      expect(calls.map((call) => call.url)).toEqual([
+        listUrl(),
+        `https://api.stripe.com/v1/charges/${id}`,
+      ])
+    })
+  }
+
+  for (
     const [name, pages] of Object.entries({
       "after the winner": [[other, tied]],
       "before the winner": [[tied, other]],
