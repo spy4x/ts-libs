@@ -68,12 +68,13 @@ function documentFor(task: Task, value: TaskDate): IcalComponent | undefined {
 }
 
 /**
- * When a due value sorts. A date sorts at 23:59 of its day, after the timed dues of that day, as
- * Tasks.org sorts it. This is for ordering only: a date is still due the whole day.
+ * Timed dues have second precision. Sort dates at the last millisecond of the viewer's day,
+ * after every timed due and before the next midnight.
  */
 function dueSortInstant(due: TaskDate, zone: string, root?: IcalComponent): number {
   if (due.kind !== IcalDateKind.Date) return dateInstant(due, zone, root).getTime()
-  return dateInstant({ ...due, kind: IcalDateKind.Floating, time: `23:59:00` }, zone).getTime()
+  const last = dateInstant({ ...due, kind: IcalDateKind.Floating, time: "23:59:59" }, zone)
+  return last.getTime() + 999
 }
 
 /**
