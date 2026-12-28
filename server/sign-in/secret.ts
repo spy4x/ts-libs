@@ -1,8 +1,6 @@
 // Configuration-secret check shared by the sign-in set. Internal: not exported from `mod.ts`.
-//
-// This mirrors the platform's assertUsableSecret and shares its MIN_SECRET_LENGTH floor.
 
-import { MIN_SECRET_LENGTH } from "@spy4x/platform/tokens"
+import { assertUsableSecret, MIN_SECRET_LENGTH } from "@spy4x/platform/tokens"
 
 /**
  * Throws unless `value` is a printable-ASCII string of at least {@link MIN_SECRET_LENGTH}
@@ -18,17 +16,12 @@ import { MIN_SECRET_LENGTH } from "@spy4x/platform/tokens"
  *     short.
  */
 export function requireSecret(name: string, value: unknown): string {
-  if (typeof value !== "string") {
-    throw new TypeError(`${name} must be a string of at least ${MIN_SECRET_LENGTH} characters`)
-  }
-  const trimmed = value.trim()
-  let printable = true
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const code = trimmed.charCodeAt(i)
-    if (code < 0x20 || code > 0x7e) printable = false
-  }
-  if (!printable || trimmed.length < MIN_SECRET_LENGTH) {
-    throw new TypeError(`${name} must be a string of at least ${MIN_SECRET_LENGTH} characters`)
+  const message = `${name} must be a string of at least ${MIN_SECRET_LENGTH} characters`
+  if (typeof value !== "string") throw new TypeError(message)
+  try {
+    assertUsableSecret(value)
+  } catch {
+    throw new TypeError(message)
   }
   return value
 }
