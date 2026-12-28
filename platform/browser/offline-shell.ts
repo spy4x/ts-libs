@@ -18,7 +18,7 @@
  *   shell pages link to. Any other response passes through unstored, so the cache stays bounded
  *   and keeps no private data the app forgot to list in `neverCache`.
  * - If `shellUrls` lists `navigationKey` and an older `shell-*` cache exists, install rejects when
- *   it cannot store that page (network error, non-OK status, redirect, or cache write failure).
+ *   it cannot store an unredirected status 200 HTML response for that page.
  *   It keeps both the older cache and any existing cache named `cacheName`. Without an older
  *   `shell-*` cache, first installs and same-`cacheName` installs still succeed. Failed linked
  *   files and secondary shell URLs never block installation.
@@ -173,15 +173,18 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
     // navigation page when an older `shell-*` cache exists rejects so activate cannot drop it.
     await Promise.allSettled(options.shellUrls.map(async (url) => {
       const response = await scope.fetch(url, { cache: "reload" })
-      // A redirected response cannot answer a page load, so it is not kept.
-      if (!response.ok || response.redirected) return
+      const navigation = new URL(url, scope.location.origin).href === navigationHref
+      if (response.status !== 200 || response.redirected) return
+      if (navigation && !isHtml(response)) return
       await cache.put(url, response.clone())
-      if (new URL(url, scope.location.origin).href === navigationHref) storedNavigation = true
+      if (navigation) storedNavigation = true
       if (linked && isHtml(response)) {
         for (const path of linkedPaths(await response.text())) {
           // A link may resolve to another host (`/\host/x`) or into an API path.
           const target = new URL(path, scope.location.origin)
-          if (isShellUrl(target)) linkedUrls.set(target.href, target.href)
+          if (target.href !== navigationHref && isShellUrl(target)) {
+            linkedUrls.set(target.href, target.href)
+          }
         }
       }
     }))
@@ -216,7 +219,8 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
     if (!isShellRequest(request)) return
     const url = new URL(request.url)
     event.respondWith((async () => {
-      const cache = await scope.caches.open(cacheName)
+      const cache = await scope.caches.open(cacheName).catch(() => undefined)
+      if (!cache) return fetchWithRetry(request)
       const hasRange = request.headers.has("range")
       // HTML cached for a script or style is a poisoned entry (stored before a file-type check
       // existed): it is a miss, so the network answer below replaces it. A page load may be HTML,
@@ -224,7 +228,7 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
       const navigate = request.mode === "navigate"
       const mayBeHtml = navigate || (shellHrefs.has(url.href) && !request.destination)
       if (url.pathname.startsWith(assetsPrefix) && !hasRange) {
-        const cached = await cache.match(request)
+        const cached = await cache.match(request).catch(() => undefined)
         if (cached && (mayBeHtml || !isHtml(cached))) return cached
       }
       const key = navigate ? navigationKey : request
@@ -245,7 +249,7 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
         return response
       } catch (error) {
         if (hasRange) throw error
-        const cached = await cache.match(key)
+        const cached = await cache.match(key).catch(() => undefined)
         if (cached) return cached
         throw error
       }
