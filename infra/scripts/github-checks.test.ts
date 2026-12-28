@@ -224,16 +224,35 @@ describe(".github/workflows/checks.yml", () => {
 })
 
 describe(".woodpecker.yml beside the GitHub workflow", () => {
-  it("skips the moved steps, and the diff only check reads, on pull requests alone", () => {
+  it("accepts cron only on main and keeps the push, PR, metadata and tag filters", () => {
+    expect(woodpecker.when, "Restrict .woodpecker.yml to the supported events and refs.").toEqual([
+      { event: ["push", "pull_request", "cron"], branch: "main" },
+      {
+        event: "pull_request_metadata",
+        branch: "main",
+        evaluate: 'CI_PIPELINE_EVENT_REASON contains "edited" && ' +
+          'not (CI_COMMIT_MESSAGE startsWith "[WIP]")',
+      },
+      { event: "tag", ref: "refs/tags/v*" },
+    ])
+  })
+
+  it("runs the moved checks and their diff on pushes, tags and cron only", () => {
     for (const name of [...MOVED, "added-lines"]) {
-      expect({ name, when: woodpecker.steps[name].when }).toEqual({
-        name,
-        when: [{ event: ["push", "tag"] }],
-      })
+      expect(woodpecker.steps[name].when, `Run .woodpecker.yml's ${name} on push, tag and cron.`)
+        .toEqual([{ event: ["push", "tag", "cron"] }])
     }
-    const events = woodpecker.when.flatMap(({ event }) => event)
-    expect(events).toContain("push")
-    expect(events).toContain("tag")
+  })
+
+  it("reserves release steps for v* tags and keeps notification on failed releases", () => {
+    const tag = { event: "tag", ref: "refs/tags/v*" }
+    for (const name of ["tag-version", "on-main", "publish", "jsr-metadata"]) {
+      expect(woodpecker.steps[name].when, `.woodpecker.yml must limit ${name} to v* tags`).toEqual(
+        tag,
+      )
+    }
+    expect(woodpecker.steps["jsr-published"].when, "Keep .woodpecker.yml tag failure alerts.")
+      .toEqual({ ...tag, status: ["success", "failure"] })
   })
 
   it("keeps the other checks on pull requests, needing no skipped step there", () => {
@@ -264,7 +283,6 @@ describe(".woodpecker.yml beside the GitHub workflow", () => {
   it("publishes only after tag-version checks the tag against package versions", () => {
     expect([...waitsFor("publish")]).toContain("tag-version")
     const step = woodpecker.steps["tag-version"]
-    expect(step?.when).toEqual({ event: "tag", ref: "refs/tags/v*" })
     expect(step?.commands).toContain('deno task jsr:versions "$${CI_COMMIT_TAG}"')
   })
 })
