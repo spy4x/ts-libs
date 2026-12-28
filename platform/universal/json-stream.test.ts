@@ -284,7 +284,7 @@ describe("readJsonStream", () => {
   it("passes on the source's own error, not a refusal of the document", async () => {
     const broken = new Error("connection lost")
     for (const head of ["[1]", "[1,", `["a`]) {
-      async function* chunks(): AsyncGenerator<Uint8Array> {
+      const chunks = async function* (): AsyncGenerator<Uint8Array> {
         yield encode(head)
         throw broken
       }
