@@ -45,7 +45,7 @@ import { createSmtpSender, type SmtpOptions, type SmtpTransportFactory } from ".
 /** The password the adapter is configured with; no error may ever carry it. */
 const SENDER_PASSWORD = "integration-test-only"
 
-/** Greeting timeout handed to the transport by the silent-server test. */
+/** Greeting timeout the loopback greeting tests inject. */
 const GREETING_TIMEOUT_MS = 500
 
 /**

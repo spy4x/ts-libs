@@ -39,8 +39,9 @@
  *   incoming HTTP request bodies are capped at 128 MiB on Bun (whereas Deno and Node leave body
  *   limits to the handler).
  * - Without `maxWebSocketMessageBytes`, Node and Bun cap a WebSocket message at 64 MiB, and Deno
- *   applies its own limits. With it, a client whose message is too large sees its socket close with
- *   `1009`, and the server's end of that socket fires `close` with `1006`.
+ *   keeps its built-in behaviour, which has no setting for the size of a whole message. With it, a
+ *   client whose message is too large sees its socket close with `1009`, and the server's end of
+ *   that socket fires `close` with `1006`.
  * - On Bun, if `ws.send` drops a non-empty message (returns `0`), the server closes the socket
  *   (`1011`) so the client reconnects and catches up.
  *
@@ -106,8 +107,8 @@ export interface ServeOptions {
   onListen?: (addr: { hostname: string; port: number }) => void
   /**
    * The largest WebSocket message a client may send, in bytes, enforced while the message is still
-   * arriving, in one frame or in pieces. A larger one closes its socket. A whole number of 1 or
-   * more; `serve` rejects anything else.
+   * arriving, in one frame or in pieces. A larger one closes its socket. A whole number from 1 to
+   * 2147483647; `serve` rejects anything else.
    *
    * Set it on every server that upgrades sockets, somewhat above the limit the app checks itself,
    * such as `maxMessageBytes` of `ConnectionRegistry` in `@spy4x/realtime` (64 KiB), so the app

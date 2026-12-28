@@ -82,8 +82,8 @@
  *   without), and a period the plan is not listed for is `unknown_plan`. `Subscription.period` is the
  *   period of the listing that maps the price Stripe reports, never the one the checkout asked for,
  *   and is absent for a price in no `PlanRef` or in one without a period. A plan listed once may leave
- *   `period` out and behaves as before; a plan listed twice for one period, or twice with a listing
- *   that has none, throws at start-up.
+ *   `period` out; a plan listed twice for one offer (or for none) and one period, or twice for one
+ *   offer with a listing that has no period, throws at start-up.
  * - **Seats.** `updateQuantity({ subscriptionId, quantity, idempotencyKey })` sets how many seats the
  *   plan's item bills, for per-seat pricing. The change adds a charge or a credit for the rest of
  *   the current period to the next invoice; nothing is charged now (Stripe's

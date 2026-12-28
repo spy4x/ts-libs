@@ -226,7 +226,9 @@
  * - Requeue on `partial` or on `sent` with `failed > 0`.
  *   Use the same issue and log with a fresh deadline.
  *   `sent` means the run finished the list. Retryable failures keep the issue open.
- *   Permanent refusals alone and all other statuses need no retry from this worker.
+ *   Recorded permanent refusals are not failures and need no retry. On `in-progress`, check that
+ *   another worker owns this issue before you drop the job: a file lock can cover several issues.
+ *   `already-sent` and `no-subscribers` need no retry from this worker.
  * - The first run records the audience, the marks of everyone on the list then. A rerun after a
  *   partial failure mails only the audience members the log does not list as reached. A subscriber
  *   who joined later never gets an old issue. A run after a clean one answers `already-sent` and mails

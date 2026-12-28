@@ -47,7 +47,8 @@ export interface SendIssueInput {
  * What a {@link sendIssue} run did.
  *
  * Requeue when the status is `partial` or when it is `sent` with `failed > 0`. Both leave the
- * issue open. Permanent refusals alone do not require a retry.
+ * issue open. Permanent refusals recorded as `refused` do not require a retry. A log without
+ * `recordFailure` counts them as `failed`.
  *
  * - `sent`: the run went through the audience. `skipped` counts duplicates, earlier deliveries
  *   and permanent refusals, rows outside the audience and invalid addresses. `failed` counts
