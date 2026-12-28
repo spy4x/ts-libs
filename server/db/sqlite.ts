@@ -418,6 +418,7 @@ export class SqliteDb {
     this.transactions = transactions
     this.waitMilliseconds = options.transactionWaitMs ?? DEFAULT_TRANSACTION_WAIT_MS
     this.delay = options.delay ?? defaultDelay
+    schemaTransactions.set(this, (fn) => this.runTransaction(fn, true))
   }
 
   /** The path this connection was opened with, or `:memory:`. */
@@ -532,6 +533,22 @@ export class SqliteDb {
    *    transaction is open at the time and disappears with that one's rollback.
    */
   async transaction<T>(fn: (db: SqliteDb) => Promise<T>): Promise<T> {
+    return await this.runTransaction(fn, false)
+  }
+
+  /**
+   * Run `fn` inside a transaction, optionally turning `PRAGMA foreign_keys` off around
+   * the whole transaction while the connection gate is held.
+   *
+   * SQLite ignores `PRAGMA foreign_keys = OFF` once a transaction has started, so it runs
+   * before `BEGIN`; `PRAGMA foreign_key_check` runs before `COMMIT`; and
+   * `PRAGMA foreign_keys = ON` runs in `finally` before releasing the gate so no other
+   * caller on the handle can observe enforcement turned off.
+   */
+  private async runTransaction<T>(
+    fn: (db: SqliteDb) => Promise<T>,
+    disableForeignKeys: boolean,
+  ): Promise<T> {
     this.assertUsable()
     const gate = this.gate
     if (gate === null) {
@@ -542,35 +559,52 @@ export class SqliteDb {
     }
     const release = gate.claim()
     const scoped = this.createScopedHandle()
+    let restoreForeignKeys = false
+    let hasRestoreError = false
+    let restoreError: unknown
+    let result!: T
     try {
+      if (disableForeignKeys && (await scoped.foreignKeysEnabled())) {
+        await scoped.exec("PRAGMA foreign_keys = OFF")
+        restoreForeignKeys = true
+      }
       // The gate is claimed before `BEGIN` rather than after it, so two callers cannot
       // both send a `BEGIN`. It is given straight back when `BEGIN` fails, so one syntax
       // error cannot leave the connection refusing every later transaction.
       await scoped.exec(this.transactions.begin)
-    } catch (error) {
-      scoped.ended = true
-      release()
-      throw error
-    }
-    try {
-      const result = await fn(scoped)
-      await scoped.exec(this.transactions.commit)
-      return result
-    } catch (error) {
       try {
-        await scoped.exec(this.transactions.rollback)
-      } catch {
-        // The callback's error is what the caller can act on, so a rollback that failed
-        // on top of it is dropped rather than thrown in its place.
+        result = await fn(scoped)
+        if (restoreForeignKeys) {
+          await assertForeignKeysValid(scoped)
+        }
+        await scoped.exec(this.transactions.commit)
+      } catch (error) {
+        try {
+          await scoped.exec(this.transactions.rollback)
+        } catch {
+          // The callback's error is what the caller can act on, so a rollback that failed
+          // on top of it is dropped rather than thrown in its place.
+        }
+        throw error
       }
-      throw error
     } finally {
-      // The handle stops working here, and not only when the callback returns normally:
-      // a callback that stored it has no way to tell the difference, and the write it
-      // would make through a kept handle is lost either way.
-      scoped.ended = true
-      release()
+      try {
+        if (restoreForeignKeys) {
+          await scoped.exec("PRAGMA foreign_keys = ON")
+        }
+      } catch (error) {
+        restoreError = error
+        hasRestoreError = true
+      } finally {
+        // The handle stops working here, and not only when the callback returns normally:
+        // a callback that stored it has no way to tell the difference, and the write it
+        // would make through a kept handle is lost either way.
+        scoped.ended = true
+        release()
+      }
     }
+    if (hasRestoreError) throw restoreError
+    return result
   }
 
   /**
@@ -783,6 +817,23 @@ export interface SqliteSchema {
    * table created before it was `STRICT`. Omitted, the
    * schema SQL runs and any incompatibility is the engine's error.
    *
+   * When foreign key enforcement is on, {@link applySqliteSchema} disables
+   * `PRAGMA foreign_keys` before `BEGIN`, runs `PRAGMA foreign_key_check` before
+   * `COMMIT` (rolling back on any violation), and re-enables enforcement afterwards
+   * while holding the connection gate.
+   *
+   * To rebuild a parent table without breaking child foreign keys, create the new table
+   * under a temporary name, copy rows into it, drop the old table, and then rename the
+   * new table to the original name. Do **not** rename the old table first: SQLite
+   * rewrites child foreign-key references to follow the renamed table.
+   *
+   * ```sql
+   * CREATE TABLE items_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL) STRICT;
+   * INSERT INTO items_new (id, name) SELECT id, name FROM items;
+   * DROP TABLE items;
+   * ALTER TABLE items_new RENAME TO items;
+   * ```
+   *
    * Raw SQL text like {@link sql}, and for the same reason.
    */
   upgrade?: (db: SqliteDb) => Promise<void>
@@ -813,7 +864,7 @@ export async function applySqliteSchema(db: SqliteDb, schema: SqliteSchema): Pro
     await db.exec(schema.sql)
     return
   }
-  await db.transaction(async (transaction) => {
+  await runSchemaTransaction(db, async (transaction) => {
     await schema.upgrade?.(transaction)
     await transaction.exec(schema.sql)
     await assertTableExists(transaction, schema.table)
@@ -888,6 +939,21 @@ export async function removeSqliteFiles(
  * Litestream behind it. Building it now would add a permission requirement and a second
  * lock mechanism for a case nobody has. Until a project does have it, the rule is: one
  * handle per database in a process, and one process running migrations at a time.
+ *
+ * When foreign key enforcement is on, {@link applyInTransaction} disables
+ * `PRAGMA foreign_keys` before `BEGIN`, runs `PRAGMA foreign_key_check` before
+ * `COMMIT` (rolling back the migration and its history row on any violation), and
+ * re-enables enforcement afterwards while holding the connection gate. Rebuilding a
+ * parent table must create the new table under a temporary name, copy rows, drop the
+ * old table, and then rename the new table to the original name: renaming the old table
+ * first makes SQLite rewrite child foreign-key references to the old name.
+ *
+ * ```sql
+ * CREATE TABLE items_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL) STRICT;
+ * INSERT INTO items_new (id, name) SELECT id, name FROM items;
+ * DROP TABLE items;
+ * ALTER TABLE items_new RENAME TO items;
+ * ```
  */
 export class SqliteMigrationDriver implements MigrationDriver {
   private readonly db: SqliteDb
@@ -983,8 +1049,17 @@ export class SqliteMigrationDriver implements MigrationDriver {
     return rows.map((row) => ({ name: row.name, checksum: row.checksum ?? null }))
   }
 
+  /**
+   * Run `migration.sqlText` and its history insert in one transaction.
+   *
+   * When foreign key enforcement is on, it is turned off before `BEGIN`, checked with
+   * `PRAGMA foreign_key_check` before `COMMIT` (rolling back on any violation), and
+   * turned back on afterwards before releasing the connection gate. To rebuild a
+   * parent table safely, create the replacement under a temporary name, copy rows,
+   * drop the old table, and rename the replacement to the original name.
+   */
   async applyInTransaction(migration: Migration): Promise<void> {
-    await this.db.transaction(async (transaction) => {
+    await runSchemaTransaction(this.db, async (transaction) => {
       await transaction.exec(migration.sqlText)
       await transaction.execute(
         `INSERT INTO ${this.table} (name, checksum) VALUES (?, ?)`,
@@ -1013,6 +1088,40 @@ export class SqliteMigrationDriver implements MigrationDriver {
  * it. Two handles on one file have two queues, which is the limit the class documents.
  */
 const migrationQueues = new WeakMap<SqliteDb, Map<string, Promise<void>>>()
+
+/**
+ * Module-private access to {@link SqliteDb}'s foreign-key-safe transaction runner, so
+ * {@link applySqliteSchema} and {@link SqliteMigrationDriver.applyInTransaction} can
+ * disable enforcement around their transaction without adding public API to `SqliteDb`.
+ */
+const schemaTransactions = new WeakMap<
+  SqliteDb,
+  <T>(fn: (db: SqliteDb) => Promise<T>) => Promise<T>
+>()
+
+function runSchemaTransaction<T>(db: SqliteDb, fn: (db: SqliteDb) => Promise<T>): Promise<T> {
+  const run = schemaTransactions.get(db)
+  if (run === undefined) return db.transaction(fn)
+  return run(fn)
+}
+
+interface ForeignKeyViolation {
+  table: string
+  rowid: number
+  parent: string
+  fkid: number
+}
+
+/** Reject a schema transaction that left dangling foreign-key references. */
+async function assertForeignKeysValid(db: SqliteDb): Promise<void> {
+  const violations = await db.queryAll<ForeignKeyViolation>("PRAGMA foreign_key_check")
+  if (violations.length === 0) return
+  const first = violations[0]
+  const detail = `table ${first.table}, rowid ${first.rowid}, parent ${first.parent}`
+  throw new Error(
+    `SQLite foreign key check failed (${violations.length} violation(s); first: ${detail})`,
+  )
+}
 
 /** Assert a table by name exists, so an upgrade step that dropped it fails loudly. */
 async function assertTableExists(db: SqliteDb, table: string): Promise<void> {

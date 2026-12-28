@@ -45,7 +45,7 @@ function complete(text: string, options: { now: Date; timeZone?: string } = OPTI
 function assertRefused(
   text: string,
   code: CompleteTodoErrorCode,
-  options: { now: Date } = OPTIONS,
+  options: { now: Date; timeZone?: string } = OPTIONS,
 ): string | undefined {
   const { result, text: after } = complete(text, options)
   assert(!result.success, `expected a refusal with code ${code}`)
@@ -216,6 +216,15 @@ Deno.test(`a task counted from completion and due in a Windows zone name restart
   assert(after.includes(`\r\nDUE;TZID=W. Europe Standard Time:20261009T090000\r\n`), after)
 })
 
+Deno.test("a task counted from completion refuses an unreadable DUE without replacing it", () => {
+  const text = vtodo(
+    "DUE;TZID=Europe/Berlin:20260230T090000",
+    "RRULE:FREQ=DAILY",
+    "X-REPEAT-FROM:COMPLETION",
+  )
+  assertRefused(text, CompleteTodoErrorCode.UnusableDate, { now: NOW, timeZone: "Europe/Berlin" })
+})
+
 Deno.test(`a due date in a vendor time zone is refused as unusable`, async () => {
   const text = await withLine(`daily-overdue`, /DUE;TZID=[^:]*:/, `DUE;TZID=Vendor Standard Time:`)
   assertRefused(text, CompleteTodoErrorCode.UnusableDate)
@@ -284,6 +293,24 @@ function vtodo(...lines: string[]): string {
     ``,
   ].join(`\r\n`)
 }
+
+Deno.test("an unreadable DTSTART prevents a repeating task from advancing", () => {
+  const text = vtodo(
+    "DTSTART;TZID=Europe/Berlin:20260230T080000",
+    "DUE;TZID=Europe/Berlin:20260328T090000",
+    "RRULE:FREQ=DAILY;COUNT=2",
+  )
+  assertRefused(text, CompleteTodoErrorCode.UnusableDate)
+})
+
+Deno.test("without DTSTART the due date advances and COUNT decreases", () => {
+  const text = vtodo("DUE;TZID=Europe/Berlin:20260328T090000", "RRULE:FREQ=DAILY;COUNT=2")
+  const { result, text: after } = complete(text)
+  assert(result.success, result.error?.message)
+  assert(after.includes("\r\nDUE;TZID=Europe/Berlin:20260329T090000\r\n"), after)
+  assertEquals(result.output.todo.rrule, "FREQ=DAILY;COUNT=1")
+  assert(!after.includes("DTSTART"), after)
+})
 
 Deno.test(`a zoned start keeps its wall clock and its seconds across a clock change`, () => {
   // Berlin springs forward on 2026-03-29: the due date moves 23 hours, and so does the start.
@@ -360,4 +387,184 @@ Deno.test(`an absolute reminder that would move past the year 9999 keeps its tim
   const { result, text: after } = complete(text)
   assert(result.success, result.error?.message)
   assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:99991231T120000Z\r\n`), after)
+})
+
+Deno.test(`date-only weekly task across fall-back DST keeps reminder at local 09:00`, () => {
+  // 2026-10-19 is CEST (+02:00): 07:00Z = 09:00 local.
+  // 2026-10-26 is CET (+01:00): 08:00Z = 09:00 local.
+  const text = vtodo(
+    `DUE;VALUE=DATE:20261019`,
+    `RRULE:FREQ=WEEKLY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20261019T070000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text, { now: NOW, timeZone: `Europe/Berlin` })
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;VALUE=DATE:20261026\r\n`), after)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20261026T080000Z\r\n`), after)
+})
+
+Deno.test(`date-only task landing on fall-back DST Sunday keeps reminder at local 09:00`, () => {
+  // 2026-10-24 is CEST (+02:00): 07:00Z = 09:00 local.
+  // 2026-10-25 is the DST transition day (CET after 03:00): 08:00Z = 09:00 local.
+  const text = vtodo(
+    `DUE;VALUE=DATE:20261024`,
+    `RRULE:FREQ=DAILY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20261024T070000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text, { now: NOW, timeZone: `Europe/Berlin` })
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;VALUE=DATE:20261025\r\n`), after)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20261025T080000Z\r\n`), after)
+})
+
+Deno.test(`date-only weekly task across spring-forward DST keeps reminder at local 09:00`, () => {
+  // 2026-03-23 is CET (+01:00): 08:00Z = 09:00 local.
+  // 2026-03-30 is CEST (+02:00): 07:00Z = 09:00 local.
+  const text = vtodo(
+    `DUE;VALUE=DATE:20260323`,
+    `RRULE:FREQ=WEEKLY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20260323T080000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text, { now: NOW, timeZone: `Europe/Berlin` })
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;VALUE=DATE:20260330\r\n`), after)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20260330T070000Z\r\n`), after)
+})
+
+Deno.test(`a floating due time across fall-back DST uses timeZone for its reminder move`, () => {
+  const text = vtodo(
+    `DUE:20261019T090000`,
+    `RRULE:FREQ=WEEKLY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20261019T070000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text, { now: NOW, timeZone: `Europe/Berlin` })
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE:20261026T090000\r\n`), after)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20261026T080000Z\r\n`), after)
+})
+
+Deno.test(`a date-only weekly task without timeZone keeps the UTC reminder move`, () => {
+  const text = vtodo(
+    `DUE;VALUE=DATE:20261019`,
+    `RRULE:FREQ=WEEKLY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20261019T070000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text, { now: NOW })
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;VALUE=DATE:20261026\r\n`), after)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20261026T070000Z\r\n`), after)
+})
+
+Deno.test(`zoned due date keeps measuring its reminder move in its own zone`, () => {
+  const text = vtodo(
+    `DUE;TZID=America/New_York:20261019T090000`,
+    `RRULE:FREQ=WEEKLY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20261019T130000Z`,
+    `END:VALARM`,
+  )
+  const { result, text: after } = complete(text, { now: NOW, timeZone: `Europe/Berlin` })
+  assert(result.success, result.error?.message)
+  assert(after.includes(`\r\nDUE;TZID=America/New_York:20261026T090000\r\n`), after)
+  // New York has not fallen back yet on 2026-10-26, so UTC delta stays 7 days.
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20261026T130000Z\r\n`), after)
+})
+
+function customZoneCalendar(lines: string[], rrule = `FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU`): string {
+  return [
+    `BEGIN:VCALENDAR`,
+    `VERSION:2.0`,
+    `PRODID:-//test//EN`,
+    `BEGIN:VTIMEZONE`,
+    `TZID:Custom/Office`,
+    `BEGIN:STANDARD`,
+    `DTSTART:19701025T030000`,
+    `RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU`,
+    `TZOFFSETFROM:+0200`,
+    `TZOFFSETTO:+0100`,
+    `END:STANDARD`,
+    `BEGIN:DAYLIGHT`,
+    `DTSTART:19700329T020000`,
+    `RRULE:${rrule}`,
+    `TZOFFSETFROM:+0100`,
+    `TZOFFSETTO:+0200`,
+    `END:DAYLIGHT`,
+    `END:VTIMEZONE`,
+    `BEGIN:VTODO`,
+    `UID:custom-tz-1`,
+    `DTSTAMP:20260320T080000Z`,
+    `SUMMARY:Weekly office check`,
+    `STATUS:NEEDS-ACTION`,
+    ...lines,
+    `END:VTODO`,
+    `END:VCALENDAR`,
+    ``,
+  ].join(`\r\n`)
+}
+
+Deno.test(`completing a weekly task in a VTIMEZONE-only zone shifts DTSTART and alarm`, () => {
+  // 2026-03-23 is +01:00 (09:00 local = 08:00Z); 2026-03-30 is +02:00 (09:00 local = 07:00Z).
+  // DTSTART is 1 hour before DUE; alarm is 2 hours before DUE (06:00Z -> 05:00Z).
+  const text = customZoneCalendar([
+    `DTSTART;TZID=Custom/Office:20260323T080000`,
+    `DUE;TZID=Custom/Office:20260323T090000`,
+    `RRULE:FREQ=WEEKLY`,
+    `BEGIN:VALARM`,
+    `ACTION:DISPLAY`,
+    `DESCRIPTION:Reminder`,
+    `TRIGGER;VALUE=DATE-TIME:20260323T060000Z`,
+    `END:VALARM`,
+  ])
+  const { result, text: after } = complete(text, { now: NOW })
+  assert(result.success, result.error?.message)
+  assertEquals(result.output.kind, CompleteTodoKind.Advanced)
+  assert(after.includes(`\r\nDUE;TZID=Custom/Office:20260330T090000\r\n`), after)
+  assert(after.includes(`\r\nDTSTART;TZID=Custom/Office:20260330T080000\r\n`), after)
+  assert(after.includes(`\r\nTRIGGER;VALUE=DATE-TIME:20260330T050000Z\r\n`), after)
+})
+
+Deno.test(`X-REPEAT-FROM:COMPLETION in a VTIMEZONE-only zone anchors in that zone`, () => {
+  const text = customZoneCalendar([
+    `DUE;TZID=Custom/Office:20260323T090000`,
+    `RRULE:FREQ=DAILY`,
+    `X-REPEAT-FROM:COMPLETION`,
+  ])
+  // 2026-10-25T23:30:00Z is already 2026-10-26 in Custom/Office (+01:00 after fall back).
+  const { result, text: after } = complete(text, { now: new Date(`2026-10-25T23:30:00.000Z`) })
+  assert(result.success, result.error?.message)
+  assertEquals(result.output.kind, CompleteTodoKind.Advanced)
+  assert(after.includes(`\r\nDUE;TZID=Custom/Office:20261027T090000\r\n`), after)
+})
+
+Deno.test(`a repeating task with an unusable VTIMEZONE is still refused with UnusableDate`, () => {
+  const text = customZoneCalendar(
+    [
+      `DUE;TZID=Custom/Office:20260323T090000`,
+      `RRULE:FREQ=WEEKLY`,
+    ],
+    `FREQ=MONTHLY;BYMONTHDAY=1`,
+  )
+  assertRefused(text, CompleteTodoErrorCode.UnusableDate)
 })

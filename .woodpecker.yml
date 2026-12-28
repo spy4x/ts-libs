@@ -10,12 +10,13 @@
 # (#78). Tags get their own entry because a tag build has no branch to match `main` against.
 #
 # Editing the title or body of a pull request is a `pull_request_metadata` event with reason
-# `edited` (Woodpecker does not say which field changed). It runs the whole pipeline, so the
-# background lead can restart CI whose webhook was lost by editing the body (#1368). While the
-# title starts with `[WIP]` (Woodpecker sets `CI_COMMIT_MESSAGE` to the title on pull request
-# events) an edit runs nothing, so a draft's body rewrites cost no run; removing `[WIP]` runs the
-# pipeline once more on the head its last push already ran. Other metadata events (labels, review
-# requests) run nothing.
+# `edited` (Woodpecker does not say which field changed). It runs only the steps left on pull
+# requests (`jsr-exists`, `integration`, `integration-postgres-18`), and does not start GitHub's
+# run (`.github/workflows/checks.yml`). The background lead uses a body edit to restart a
+# Woodpecker run whose webhook was lost (#1368). While the title starts with `[WIP]` (Woodpecker
+# sets `CI_COMMIT_MESSAGE` to the title on pull request events) an edit runs nothing, so a draft's
+# body rewrites cost no run; removing `[WIP]` runs those Woodpecker steps once more on the head
+# its last push already ran. Other metadata events (labels, review requests) run nothing.
 when:
   - event: [push, pull_request]
     branch: main
@@ -26,29 +27,34 @@ when:
   - event: tag
     ref: refs/tags/v*
 
+# Route `now/<slug>` pull requests to the reserved `!lane=now/` CI lanes; other PRs match
+# general `lane=*` agents, and push/tag events leave CI_COMMIT_SOURCE_BRANCH empty.
+labels:
+  lane: "${CI_COMMIT_SOURCE_BRANCH:0:4}"
+
 # The integration tier's dependencies (#74). Same eight services as
 # `infra/compose.integration.yml`, same exact version pins; only the addresses
 # differ, because Woodpecker publishes a service under its own name as hostname on
 # the container's own port. The credentials are the same obviously fake literal, and
 # these containers live for one pipeline run.
 #
-# `postgres-17` is the one service the compose file does not have (#556): the tier runs
-# on Postgres 18, the version the apps move to, and once more on 17 for as long as an
-# app that imports these libraries still runs a server older than 18.
+# `postgres-18` is the one service the compose file does not have (#556): the tier runs
+# on Postgres 19, the version the apps move to, and once more on 18 for as long as an
+# app that imports these libraries still runs a server older than 19.
 #
 # A service that needs its own start command sets `entrypoint`, never `commands` (#1239).
 # `commands` runs under a shell that ignores the stop signal, so Docker killed it at the end of
 # every run and the service showed as failed (exit code 137) in green pipelines too.
 services:
   postgres:
-    image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+    image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     environment:
       POSTGRES_USER: integration-test-only
       POSTGRES_PASSWORD: integration-test-only
       POSTGRES_DB: integration-test-only
 
-  postgres-17:
-    image: postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
+  postgres-18:
+    image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
     environment:
       POSTGRES_USER: integration-test-only
       POSTGRES_PASSWORD: integration-test-only
@@ -126,14 +132,19 @@ services:
           fi
           exec stalwart --config /etc/stalwart/config.json
 
+# On a pull request `check`, `runtimes` and `vips` run on GitHub instead
+# (`.github/workflows/checks.yml`, which `infra/scripts/github-checks.test.ts` keeps in step), so
+# their `when` leaves them out here. `main` and tag builds still run them, before anything publishes.
+#
 # Unit first, integration second, which is the order issue #74 asks for: format, lint, types
 # and the unit suite fail in seconds, the integration tier takes a container start-up to fail.
-# The three integration steps share no state, so they start together once `check` is green
+# The integration steps share no state, so they start together once `check` is green
 # (#962). Woodpecker runs the steps in stages: a step with no `depends_on` goes in the first
 # stage, a step goes in the stage after the last of its dependencies, and a stage starts only
 # when the whole stage before it has ended. So every step after `added-lines` names what it
 # waits for, and a slow or failing step in the first stage would hold back or skip `check`
-# (#1238).
+# (#1238). A dependency on a step that `when` left out is a config error unless it is
+# `optional`, so on a pull request the integration steps start at once.
 #
 # Every Deno step starts in a fresh container and downloads every dependency itself, and one
 # dropped connection fails it: tag build 2491 (v1.133.0) died in `integration-postgres-17` on
@@ -145,9 +156,12 @@ steps:
   # The diff `deno task lines:check` reads (#1066): the Deno image has no git, so this step writes
   # the change against its merge base with `main` to a file. The clone has no `main` ref, as in
   # `on-main`, so it fetches one. No merge base fails the step rather than checking nothing. On a
-  # push to `main` or a tag the base is the commit itself, and the diff is empty.
+  # push to `main` or a tag the base is the commit itself, and the diff is empty. On a pull request
+  # GitHub's `check` takes the diff with its own git.
   added-lines:
     image: alpine/git:2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c
+    when:
+      - event: [push, tag]
     commands:
       - mkdir -p .volumes
       - git fetch --no-tags --depth=2147483647 origin main
@@ -157,6 +171,8 @@ steps:
   check:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
     depends_on: [added-lines]
+    when:
+      - event: [push, tag]
     environment:
       LINE_WIDTH_DIFF: .volumes/added-lines.diff
     commands:
@@ -181,6 +197,8 @@ steps:
   runtimes:
     image: docker.io/library/node:26.13.0-bookworm@sha256:fa52d1669505e29b58c042875b1d65c229e0787a3610fd52869b22b68e480853
     depends_on: [added-lines]
+    when:
+      - event: [push, tag]
     commands:
       - |
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/deno.zip https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-unknown-linux-gnu.zip
@@ -199,14 +217,14 @@ steps:
   # It shares `check`'s stage for the same reason as `runtimes`.
   jsr-exists:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
-    depends_on: [added-lines]
+    depends_on: [{ name: added-lines, optional: true }]
     commands:
       - deno task install:retry
       - deno task jsr:exists
 
   integration:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
-    depends_on: [check]
+    depends_on: [{ name: check, optional: true }]
     environment:
       TS_LIBS_IT_POSTGRES_URL: postgres://integration-test-only:integration-test-only@postgres:5432/integration-test-only
       TS_LIBS_IT_S3_ENDPOINT: http://minio:9000
@@ -224,13 +242,13 @@ steps:
       - deno task install:retry
       - deno task test:integration
 
-  # The same tier against Postgres 17 (#556). Only the Postgres address differs, so every
+  # The same tier against Postgres 18 (#556). Only the Postgres address differs, so every
   # test that talks to Postgres runs on both versions and no list of them has to be kept.
-  integration-postgres-17:
+  integration-postgres-18:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
-    depends_on: [check]
+    depends_on: [{ name: check, optional: true }]
     environment:
-      TS_LIBS_IT_POSTGRES_URL: postgres://integration-test-only:integration-test-only@postgres-17:5432/integration-test-only
+      TS_LIBS_IT_POSTGRES_URL: postgres://integration-test-only:integration-test-only@postgres-18:5432/integration-test-only
       TS_LIBS_IT_S3_ENDPOINT: http://minio:9000
       TS_LIBS_IT_GARAGE_ENDPOINT: http://garage:3900
       TS_LIBS_IT_SMTP_HOST: mailpit
@@ -252,9 +270,23 @@ steps:
   vips:
     image: antonshubin/ts-libs-ci:vips-deno2.9.7-2@sha256:72ab46b42057738014f758eff6cc109aa3cdfd0ea305870e6a87a7db75ec9458
     depends_on: [check]
+    when:
+      - event: [push, tag]
     commands:
       - deno task install:retry
       - deno task test:vips
+
+  # Fails when any workspace member's version differs from the release tag (#1546), before
+  # `publish` runs, so a tag on the wrong commit of `main` never publishes the wrong version.
+  tag-version:
+    image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
+    depends_on: [added-lines]
+    when:
+      event: tag
+      ref: refs/tags/v*
+    commands:
+      - deno task install:retry
+      - deno task jsr:versions "$${CI_COMMIT_TAG}"
 
   # Guards against an accidental release: a `v*` tag publishes to JSR with the global token, so
   # this step fails the build unless the tagged commit is already on `main` (reviewed, green CI).
@@ -263,7 +295,15 @@ steps:
   # clone is full but has no `main` ref, which is why the step fetches it.
   on-main:
     image: alpine/git:2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c
-    depends_on: [check, runtimes, jsr-exists, integration, integration-postgres-17, vips]
+    depends_on: [
+      check,
+      runtimes,
+      jsr-exists,
+      tag-version,
+      integration,
+      integration-postgres-18,
+      vips,
+    ]
     when:
       event: tag
       ref: refs/tags/v*
@@ -362,6 +402,7 @@ steps:
                     },
                     body: "The tag build failed before the checkout, so nothing was published.\n" +
                       env("CI_PIPELINE_URL"),
+                    signal: AbortSignal.timeout(15000),
                   })
                   await response.body?.cancel()
                   if (!response.ok) console.log("Warning: the ntfy notification failed with HTTP " + response.status + ".")

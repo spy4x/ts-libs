@@ -239,33 +239,95 @@ Deno.test("record: a rejected count never reaches the store", async () => {
   assertEquals(calls.read, 0)
 })
 
-Deno.test("record: a count above the ceiling is InvalidCount, at the ceiling it succeeds", async () => {
+Deno.test("record: accepts counts above 1_000_000 up to MAX_SAFE_INTEGER", async () => {
   const { meter, calls } = makeMeter({ policy: { limit: 1_000_000 } })
-  const message = "count must be an integer between 1 and 1000000"
+  const message = "count must be a positive safe integer"
 
-  // 1e9 in one call is a caller bug (a swapped argument, an unbounded batch),
-  // not a batch: it would drain a whole budget in one request.
-  for (const count of [1e9, 1_000_001]) {
+  for (
+    const count of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]
+  ) {
     const thrown = await rejectedError(() => meter.record(USER, count))
     assertInstanceOf(thrown, QuotaError)
     assertEquals(thrown.code, QuotaErrorCode.InvalidCount)
     assertEquals(thrown.message, message)
-    assertFalse(thrown.message.includes("1000001"))
-    assertFalse(thrown.message.includes("1000000000"))
+    assertFalse(thrown.message.includes("9007199254740992"))
+    assertFalse(thrown.message.includes("1.5"))
     assertFalse(thrown.message.includes("was "))
   }
   assertEquals(calls.increment, 0)
 
-  // The ceiling itself is legal, and it is spent exactly, never clamped.
-  const state = await meter.record(USER, 1_000_000)
-  assertEquals(state.used, 1_000_000)
-  assertEquals(state.limit, 1_000_000)
-  assertEquals(state.remaining, 0)
-  assertEquals(state.decision, QuotaDecision.Exhausted)
-  assertEquals(calls.increment, 1)
+  // Overspend is recorded in full: work that already happened must never be dropped.
+  const first = await meter.record(USER, 1_000_001)
+  assertEquals(first.used, 1_000_001)
+  assertEquals(first.limit, 1_000_000)
+  assertEquals(first.remaining, 0)
+  assertEquals(first.decision, QuotaDecision.Exhausted)
+
+  const big = await makeMeter({ policy: { limit: 1_000_000 } }).meter.record(USER, 1e9)
+  assertEquals(big.used, 1e9)
+  assertEquals(big.decision, QuotaDecision.Exhausted)
+
+  const max = await makeMeter({ policy: { limit: 1_000_000 } }).meter.record(
+    USER,
+    Number.MAX_SAFE_INTEGER,
+  )
+  assertEquals(max.used, Number.MAX_SAFE_INTEGER)
+  assertEquals(max.decision, QuotaDecision.Exhausted)
 })
 
-Deno.test("record: the ceiling is a limit on one call, not a cap on the counter", async () => {
+Deno.test("record: 2_000_000 against a 1_000_000 limit blocks the next reserve", async () => {
+  const { meter } = makeMeter({ policy: { limit: 1_000_000 } })
+  const recorded = await meter.record(USER, 2_000_000)
+  assertEquals(recorded.decision, QuotaDecision.Exhausted)
+  assertEquals(recorded.used, 2_000_000)
+  assertEquals(recorded.limit, 1_000_000)
+  assertEquals(recorded.remaining, 0)
+
+  const next = await meter.reserve(USER)
+  assertEquals(next.decision, QuotaDecision.Exhausted)
+  assertEquals(next.used, 2_000_000)
+  assertEquals(next.remaining, 0)
+
+  // Session principals record into the shared pool too, blocking subsequent sessions.
+  const store = inMemoryStore()
+  const policy: QuotaPolicy = { limit: 1_000_000, sessions: { poolLimit: 1_000_000 } }
+  const sessionMeter = createQuotaMeter({
+    policy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => 0,
+  })
+  const sessionRecorded = await sessionMeter.record(SESSION, 2_000_000)
+  assertEquals(sessionRecorded.decision, QuotaDecision.Exhausted)
+  assertEquals(sessionRecorded.used, 2_000_000)
+  assertEquals(await store.read(sessionPoolKey(policy, 0)), 2_000_000)
+  const otherSession = await sessionMeter.reserve({
+    kind: QuotaPrincipalKind.Session,
+    id: "other",
+  })
+  assertEquals(otherSession.decision, QuotaDecision.Exhausted)
+})
+
+Deno.test("record: unavailable service validates count before returning", async () => {
+  const { meter, calls } = makeMeter({ meteredResourceAvailable: false })
+  for (const count of [0, Number.MAX_SAFE_INTEGER + 1]) {
+    const thrown = await rejectedError(() => meter.record(USER, count))
+    assertInstanceOf(thrown, QuotaError)
+    assertEquals(thrown.code, QuotaErrorCode.InvalidCount)
+    assertEquals(thrown.message, "count must be a positive safe integer")
+  }
+  assertEquals(calls.increment, 0)
+})
+
+Deno.test("record: session without sessions policy throws before count check", async () => {
+  const { meter, calls } = makeMeter({ policy: { limit: 10 } })
+  const thrown = await rejectedError(() => meter.record(SESSION, 0))
+  assertInstanceOf(thrown, QuotaError)
+  assertEquals(thrown.code, QuotaErrorCode.SessionPrincipalNotAllowed)
+  assertEquals(calls.increment, 0)
+})
+
+Deno.test("record: consecutive large calls accumulate past the limit", async () => {
   const { meter } = makeMeter({ policy: { limit: 100 } })
   await meter.record(USER, 1_000_000)
   const state = await meter.record(USER, 1_000_000)
@@ -596,6 +658,42 @@ Deno.test("resolveQuotaPrincipal: a valid string id still resolves through the u
 
 // ── construction validation ────────────────────────────────────────────────
 
+for (
+  const [field, policy, message] of [
+    [
+      "limit",
+      (limit: number) => ({ limit }),
+      "QuotaPolicy.limit must be a non-negative safe integer",
+    ],
+    [
+      "windowSeconds",
+      (windowSeconds: number) => ({ limit: 1, windowSeconds }),
+      "QuotaPolicy.windowSeconds must be a positive safe integer when set",
+    ],
+    [
+      "sessions.poolLimit",
+      (poolLimit: number) => ({ limit: 1, sessions: { poolLimit } }),
+      "QuotaPolicy.sessions.poolLimit must be a non-negative safe integer",
+    ],
+  ] as const
+) {
+  Deno.test(`createQuotaMeter: enforces safe integer bounds for ${field} (#1682)`, () => {
+    const { store, calls } = spyStore(inMemoryStore())
+    const create = (value: number) =>
+      createQuotaMeter({ policy: policy(value), store, meteredResourceAvailable: true })
+    create(Number.MAX_SAFE_INTEGER)
+    if (field !== "windowSeconds") create(0)
+    const invalid = [Number.MAX_SAFE_INTEGER + 1, -1, 1.5]
+    if (field === "windowSeconds") invalid.push(0)
+    for (const value of invalid) {
+      const error = assertThrows(() => create(value), QuotaError)
+      assertEquals(error.code, QuotaErrorCode.InvalidPolicyLimit)
+      assertEquals(error.message, message)
+    }
+    assertEquals(calls, { read: 0, increment: 0, reserve: 0, release: 0 })
+  })
+}
+
 Deno.test("createQuotaMeter: rejects a limit that is not a non-negative safe integer", async () => {
   const store = inMemoryStore()
   for (const limit of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
@@ -664,6 +762,48 @@ Deno.test("createQuotaMeter: rejects a missing or half-wired store port", async 
   }
 })
 
+Deno.test("createQuotaMeter: reports bypassWithOwnKey after other fields and before store", () => {
+  const flag = { limit: 1, bypassWithOwnKey: "false" }
+  const window = { ...flag, windowSeconds: 0 }
+  const name = { ...window, name: "" }
+  const sessions = { ...name, sessions: { poolLimit: -1 } }
+  const flagMessage = "QuotaPolicy.bypassWithOwnKey must be a boolean when set"
+  const cases: Array<[unknown, string]> = [
+    [flag, flagMessage],
+    [{ ...flag, windowSeconds: 60, bypassWithOwnKey: 1 }, flagMessage],
+    [{ limit: 1, bypassWithOwnKey: undefined }, flagMessage],
+    [window, "QuotaPolicy.windowSeconds must be a positive safe integer when set"],
+    [name, "QuotaPolicy.name must be a non-empty trimmed single-line string when set"],
+    [sessions, "QuotaPolicy.sessions.poolLimit must be a non-negative safe integer"],
+    [{ ...sessions, limit: -1 }, "QuotaPolicy.limit must be a non-negative safe integer"],
+    [{ limit: 1 }, "QuotaStore must provide read, increment, reserve and release functions"],
+  ]
+  for (const [policy, message] of cases) {
+    const thrown = assertThrows(
+      () =>
+        createQuotaMeter({
+          policy: policy as QuotaPolicy,
+          store: {} as QuotaStore,
+          meteredResourceAvailable: true,
+        }),
+      QuotaError,
+    )
+    assertEquals(thrown.code, QuotaErrorCode.InvalidPolicyLimit)
+    assertEquals(thrown.message, message)
+  }
+})
+
+Deno.test("createQuotaMeter: accepts boolean or omitted bypassWithOwnKey", () => {
+  const policies = [
+    { limit: 1 },
+    { limit: 1, bypassWithOwnKey: true },
+    { limit: 1, bypassWithOwnKey: false },
+  ]
+  for (const policy of policies) {
+    createQuotaMeter({ policy, store: inMemoryStore(), meteredResourceAvailable: true })
+  }
+})
+
 Deno.test("QuotaError: carries a typed code and a constant message", async () => {
   const thrown = assertThrows(
     () =>
@@ -712,11 +852,17 @@ Deno.test("QuotaError: an arktype-shaped policy failure never echoes the value",
     assertFalse(thrown.message.includes("was "))
   }
 
-  const countError = await rejectedError(() => makeMeter().meter.record(USER, 1.5))
-  assertInstanceOf(countError, QuotaError)
-  assertEquals(countError.code, QuotaErrorCode.InvalidCount)
-  assertEquals(countError.message, "count must be an integer between 1 and 1000000")
-  assertFalse(countError.message.includes("1.5"))
+  const recordCountError = await rejectedError(() => makeMeter().meter.record(USER, 1.5))
+  assertInstanceOf(recordCountError, QuotaError)
+  assertEquals(recordCountError.code, QuotaErrorCode.InvalidCount)
+  assertEquals(recordCountError.message, "count must be a positive safe integer")
+  assertFalse(recordCountError.message.includes("1.5"))
+
+  const reserveCountError = await rejectedError(() => makeMeter().meter.reserve(USER, 1.5))
+  assertInstanceOf(reserveCountError, QuotaError)
+  assertEquals(reserveCountError.code, QuotaErrorCode.InvalidCount)
+  assertEquals(reserveCountError.message, "count must be an integer between 1 and 1000000")
+  assertFalse(reserveCountError.message.includes("1.5"))
 })
 
 // ── get ────────────────────────────────────────────────────────────────────
@@ -851,6 +997,45 @@ Deno.test("reserve: a count of 0, -1, 1.5 or NaN throws InvalidCount before the 
     assertEquals(await caughtCode(() => meter.reserve(USER, count)), QuotaErrorCode.InvalidCount)
   }
   assertEquals(calls.reserve, 0)
+})
+
+Deno.test("reserve: refuses counts above 1_000_000 and accepts 1_000_000", async () => {
+  const { meter, calls } = makeMeter({ policy: { limit: 1_000_000 } })
+  const message = "count must be an integer between 1 and 1000000"
+
+  for (const count of [1_000_001, 2_000_000, 1e9]) {
+    const thrown = await rejectedError(() => meter.reserve(USER, count))
+    assertInstanceOf(thrown, QuotaError)
+    assertEquals(thrown.code, QuotaErrorCode.InvalidCount)
+    assertEquals(thrown.message, message)
+    assertFalse(thrown.message.includes("1000001"))
+    assertFalse(thrown.message.includes("2000000"))
+    assertFalse(thrown.message.includes("1000000000"))
+    assertFalse(thrown.message.includes("was "))
+  }
+  assertEquals(calls.reserve, 0)
+
+  const state = await meter.reserve(USER, 1_000_000)
+  assertEquals(state.decision, QuotaDecision.Allowed)
+  assertEquals(state.used, 1_000_000)
+  assertEquals(calls.reserve, 1)
+})
+
+Deno.test("release: refuses counts above 1_000_000 and accepts 1_000_000", async () => {
+  const { meter, calls } = makeMeter({ policy: { limit: 1_000_000 } })
+  const message = "count must be an integer between 1 and 1000000"
+
+  const thrown = await rejectedError(() => meter.release(USER, 1_000_001))
+  assertInstanceOf(thrown, QuotaError)
+  assertEquals(thrown.code, QuotaErrorCode.InvalidCount)
+  assertEquals(thrown.message, message)
+  assertFalse(thrown.message.includes("1000001"))
+  assertEquals(calls.release, 0)
+
+  await meter.reserve(USER, 1_000_000)
+  const state = await meter.release(USER, 1_000_000)
+  assertEquals(state.used, 0)
+  assertEquals(calls.release, 1)
 })
 
 // ── release: the refund ────────────────────────────────────────────────────
@@ -1420,4 +1605,199 @@ Deno.test("release: with reservedAt, a failing current-window read propagates af
   // the own counter) can never be over-credited by a retry when reservedAt is in play.
   assertEquals(await store.read(quotaKey(SESSION, policy, 0)), 0)
   assertEquals(await store.read(sessionPoolKey(policy, 0)), 0)
+})
+
+// ── named quotas ───────────────────────────────────────────────────────────
+
+Deno.test("named quotas: fixed-window quotas in one store count separately", async () => {
+  const store = inMemoryStore()
+  let nowMs = 0
+  const exportsPolicy: QuotaPolicy = { name: "exports", limit: 3, windowSeconds: 60 }
+  const invitesPolicy: QuotaPolicy = { name: "invites", limit: 5, windowSeconds: 60 }
+  const exportsMeter = createQuotaMeter({
+    policy: exportsPolicy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => nowMs,
+  })
+  const invitesMeter = createQuotaMeter({
+    policy: invitesPolicy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => nowMs,
+  })
+
+  const reserved = await exportsMeter.reserve(USER, 2)
+  assertEquals(reserved.decision, QuotaDecision.Allowed)
+  assertEquals(reserved.used, 2)
+
+  // Invites is completely unaffected by exports' reservation.
+  assertEquals((await invitesMeter.check(USER)).used, 0)
+  assertEquals((await invitesMeter.get(USER)).remaining, 5)
+
+  await invitesMeter.record(USER, 4)
+  assertEquals((await invitesMeter.get(USER)).used, 4)
+  assertEquals((await exportsMeter.get(USER)).used, 2)
+
+  // Roll past the window boundary and refund exports' w0 reservation using reservedAt.
+  nowMs = 60_000
+  await exportsMeter.release(USER, 1, { reservedAt: reserved.reservedAt })
+  assertEquals(await store.read(quotaKey(USER, exportsPolicy, 0)), 1)
+  assertEquals(await store.read(quotaKey(USER, invitesPolicy, 0)), 4)
+  assertEquals(await store.read(quotaKey(USER, exportsPolicy, 60_000)), 0)
+})
+
+Deno.test("named quotas: two lifetime quotas in one store count separately", async () => {
+  const store = inMemoryStore()
+  const alphaPolicy: QuotaPolicy = { name: "alpha", limit: 2 }
+  const betaPolicy: QuotaPolicy = { name: "beta", limit: 4 }
+  const alpha = createQuotaMeter({
+    policy: alphaPolicy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => 0,
+  })
+  const beta = createQuotaMeter({
+    policy: betaPolicy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => 0,
+  })
+
+  assertEquals((await alpha.reserve(USER, 2)).decision, QuotaDecision.Allowed)
+  assertEquals((await alpha.reserve(USER, 1)).decision, QuotaDecision.Exhausted)
+
+  const betaState = await beta.check(USER)
+  assertEquals(betaState.decision, QuotaDecision.Allowed)
+  assertEquals(betaState.used, 0)
+  assertEquals(betaState.remaining, 4)
+  assertEquals(quotaKey(USER, alphaPolicy, 0).window, "alpha:all")
+  assertEquals(quotaKey(USER, betaPolicy, 0).window, "beta:all")
+})
+
+Deno.test("named quotas: session counters and pools stay separate per name", async () => {
+  const store = inMemoryStore()
+  const chatPolicy: QuotaPolicy = {
+    name: "chat",
+    limit: 2,
+    windowSeconds: 60,
+    sessions: { poolLimit: 2 },
+  }
+  const searchPolicy: QuotaPolicy = {
+    name: "search",
+    limit: 2,
+    windowSeconds: 60,
+    sessions: { poolLimit: 2 },
+  }
+  const chat = createQuotaMeter({
+    policy: chatPolicy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => 0,
+  })
+  const search = createQuotaMeter({
+    policy: searchPolicy,
+    store,
+    meteredResourceAvailable: true,
+    now: () => 0,
+  })
+
+  assertEquals((await chat.reserve(SESSION, 2)).decision, QuotaDecision.Allowed)
+  assertEquals(await store.read(quotaKey(SESSION, chatPolicy, 0)), 2)
+  assertEquals(await store.read(sessionPoolKey(chatPolicy, 0)), 2)
+
+  // Another session on `chat` is blocked by chat's pool...
+  const otherSession = { kind: QuotaPrincipalKind.Session, id: "session-2" }
+  assertEquals((await chat.reserve(otherSession, 1)).decision, QuotaDecision.Exhausted)
+
+  // ...while both the same session and another session on `search` are unaffected.
+  assertEquals(await store.read(quotaKey(SESSION, searchPolicy, 0)), 0)
+  assertEquals(await store.read(sessionPoolKey(searchPolicy, 0)), 0)
+  assertEquals((await search.reserve(SESSION, 1)).decision, QuotaDecision.Allowed)
+  assertEquals((await search.reserve(otherSession, 1)).decision, QuotaDecision.Allowed)
+  assertEquals(sessionPoolKey(chatPolicy, 0), {
+    principal: SESSION_POOL_PRINCIPAL,
+    window: "chat:w0",
+  })
+  assertEquals(sessionPoolKey(searchPolicy, 0), {
+    principal: SESSION_POOL_PRINCIPAL,
+    window: "search:w0",
+  })
+})
+
+Deno.test("named quotas: unnamed policies keep legacy keys without collisions", () => {
+  const unnamedOmitted: QuotaPolicy = { limit: 1 }
+  const unnamedUndefined: QuotaPolicy = { limit: 1, name: undefined }
+  const windowedUnnamed: QuotaPolicy = { limit: 1, windowSeconds: 60 }
+
+  assertEquals(quotaKey(USER, unnamedOmitted, 0).window, "all")
+  assertEquals(quotaKey(USER, unnamedUndefined, 0).window, "all")
+  assertEquals(sessionPoolKey(unnamedOmitted, 0).window, "all")
+  assertEquals(sessionPoolKey(unnamedUndefined, 0).window, "all")
+  assertEquals(quotaKey(USER, windowedUnnamed, 0).window, "w0")
+  assertEquals(sessionPoolKey(windowedUnnamed, 0).window, "w0")
+
+  // Adversarial names and colons must all stay distinct from unnamed and each other.
+  const keys = [
+    quotaKey(USER, unnamedOmitted, 0).window,
+    quotaKey(USER, { limit: 1, name: "all" }, 0).window,
+    quotaKey(USER, { limit: 1, name: "w0" }, 0).window,
+    quotaKey(USER, { limit: 1, name: "session-pool" }, 0).window,
+    quotaKey(USER, { limit: 1, name: "ai:chat" }, 0).window,
+    quotaKey(USER, { limit: 1, name: "ai:chat:pro" }, 0).window,
+    quotaKey(USER, windowedUnnamed, 0).window,
+    quotaKey(USER, { limit: 1, windowSeconds: 60, name: "all" }, 0).window,
+    quotaKey(USER, { limit: 1, windowSeconds: 60, name: "w0" }, 0).window,
+    quotaKey(USER, { limit: 1, windowSeconds: 60, name: "ai:chat" }, 0).window,
+    quotaKey(USER, { limit: 1, windowSeconds: 60, name: "ai:chat:pro" }, 0).window,
+  ]
+  assertEquals(new Set(keys).size, keys.length)
+})
+
+Deno.test("named quotas: createQuotaMeter rejects invalid policy.name", () => {
+  const store = inMemoryStore()
+  const invalidNames: unknown[] = [
+    "",
+    "   ",
+    "\t",
+    " exports",
+    "exports ",
+    "a\nb",
+    "a\rb",
+    123,
+    null,
+  ]
+  const expectedMessage = "QuotaPolicy.name must be a non-empty trimmed single-line string when set"
+  for (const name of invalidNames) {
+    const thrown = assertThrows(
+      () =>
+        createQuotaMeter({
+          policy: { limit: 1, name } as QuotaPolicy,
+          store,
+          meteredResourceAvailable: true,
+        }),
+      QuotaError,
+    )
+    assertInstanceOf(thrown, QuotaError)
+    assertEquals(thrown.code, QuotaErrorCode.InvalidPolicyLimit)
+    assertEquals(thrown.message, expectedMessage)
+    assertFalse(thrown.message.includes("was "))
+    if (typeof name === "string" && name.trim().length > 0) {
+      assertFalse(thrown.message.includes(name))
+    }
+    if (name === 123) {
+      assertFalse(thrown.message.includes("123"))
+    }
+  }
+})
+
+Deno.test("named quotas: blank names fall back to the unnamed bucket in helpers", () => {
+  for (const name of ["", "   "]) {
+    const lifetime: QuotaPolicy = { limit: 1, name }
+    const windowed: QuotaPolicy = { limit: 1, windowSeconds: 60, name }
+    assertEquals(quotaKey(USER, lifetime, 0).window, "all")
+    assertEquals(sessionPoolKey(lifetime, 0).window, "all")
+    assertEquals(quotaKey(USER, windowed, 0).window, "w0")
+    assertEquals(sessionPoolKey(windowed, 0).window, "w0")
+  }
 })

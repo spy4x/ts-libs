@@ -6,11 +6,12 @@
  * reason the rest of the repository owns its small adapters.
  *
  * Mailpit accepts a message over SMTP and indexes it a moment later, so a test that
- * asks once right after `send()` resolves finds nothing. {@link waitForMail} polls
- * for a bounded time and then fails with the address it searched for; it never
+ * asks once right after `send()` resolves finds nothing. {@link withMail} polls
+ * for a bounded time and then fails on timeout; it never
  * returns "no mail" as a pass.
  */
 
+import { sleep } from "@spy4x/platform/universal/async"
 import type { MailpitSettings } from "./services.ts"
 
 /** One row of a Mailpit listing. Only the fields a test reads are described. */
@@ -36,83 +37,69 @@ export interface MailpitMessage extends MailpitSummary {
   HTML: string
 }
 
-/** How long {@link waitForMail} keeps asking. Mailpit indexes in milliseconds. */
-const POLL_ATTEMPTS = 50
+const TIMEOUT_MS = 5000
 const POLL_INTERVAL_MS = 100
 
-async function readJson<T>(response: Response, what: string): Promise<T> {
+async function checkResponse(response: Response, what: string): Promise<void> {
   if (!response.ok) {
     const detail = await response.text().catch(() => "")
     throw new Error(`Mailpit ${what} failed with HTTP ${response.status}: ${detail.slice(0, 200)}`)
   }
-  return await response.json() as T
 }
 
 /**
- * Search Mailpit and return the matching summaries.
- *
- * `query` is Mailpit's own search syntax; `to:someone@ts-libs.test` is the one an
- * isolated test wants, because its recipient is unique to the run.
+ * Poll for an exact recipient match and check the delivered message. The lookup
+ * deadline covers every search and the full message read, including their bodies.
+ * Once the search identifies our message, cleanup gets its own deadline even if
+ * reading or checking the message fails.
  */
-export async function searchMail(
-  settings: MailpitSettings,
-  query: string,
-): Promise<MailpitSummary[]> {
-  const url = new URL("/api/v1/search", settings.baseUrl)
-  url.searchParams.set("query", query)
-  const body = await readJson<{ messages: MailpitSummary[] }>(await fetch(url), "search")
-  return body.messages
-}
-
-/**
- * Wait until exactly one message addressed to `recipient` has arrived, and return it
- * in full.
- *
- * Fails with the recipient and the number of attempts when nothing arrives: an
- * integration test that cannot find its own mail has found a bug or a broken
- * environment, and either way it must go red.
- */
-export async function waitForMail(
+export async function withMail(
   settings: MailpitSettings,
   recipient: string,
-): Promise<MailpitMessage> {
-  for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt++) {
-    const found = await searchMail(settings, `to:${recipient}`)
-    if (found.length > 0) return await readMail(settings, found[0].ID)
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
+  check: (message: MailpitMessage) => void | Promise<void>,
+): Promise<void> {
+  const signal = AbortSignal.timeout(TIMEOUT_MS)
+  const url = new URL("/api/v1/search", settings.baseUrl)
+  url.searchParams.set("query", `to:${recipient}`)
+  while (true) {
+    signal.throwIfAborted()
+    const response = await fetch(url, { signal })
+    await checkResponse(response, "search")
+    const { messages }: { messages: MailpitSummary[] } = await response.json()
+    // An empty ID list tells Mailpit to delete the entire mailbox.
+    const id = messages.find((mail) =>
+      typeof mail.ID === "string" && mail.ID.trim() !== "" &&
+      mail.To.some((to) => to.Address === recipient)
+    )?.ID
+    if (!id) {
+      signal.throwIfAborted()
+      await sleep(POLL_INTERVAL_MS)
+      continue
+    }
+
+    let passed = false
+    try {
+      const message = new URL(`/api/v1/message/${encodeURIComponent(id)}`, settings.baseUrl)
+      const read = await fetch(message, { signal })
+      await checkResponse(read, `message ${id}`)
+      await check(await read.json())
+      passed = true
+    } finally {
+      await deleteMail(settings, id).catch((error) => {
+        if (passed) throw error
+      })
+    }
+    return
   }
-  throw new Error(
-    `No mail for ${recipient} arrived at Mailpit (${settings.baseUrl}) within ` +
-      `${(POLL_ATTEMPTS * POLL_INTERVAL_MS) / 1000}s.`,
-  )
 }
 
-/** Read one message in full, including its text and HTML parts. */
-export async function readMail(
-  settings: MailpitSettings,
-  id: string,
-): Promise<MailpitMessage> {
-  const url = new URL(`/api/v1/message/${encodeURIComponent(id)}`, settings.baseUrl)
-  return await readJson<MailpitMessage>(await fetch(url), `message ${id}`)
-}
-
-/**
- * Delete the given messages, and only those.
- *
- * Mailpit's `DELETE /api/v1/messages` with an empty id list deletes *everything*, so
- * an empty list returns early instead: a cleanup step must never wipe the mailbox a
- * parallel run is reading.
- */
-export async function deleteMail(settings: MailpitSettings, ids: readonly string[]): Promise<void> {
-  if (ids.length === 0) return
+async function deleteMail(settings: MailpitSettings, id: string): Promise<void> {
   const response = await fetch(new URL("/api/v1/messages", settings.baseUrl), {
     method: "DELETE",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ IDs: [...ids] }),
+    body: JSON.stringify({ IDs: [id] }),
   })
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "")
-    throw new Error(`Mailpit delete failed with HTTP ${response.status}: ${detail.slice(0, 200)}`)
-  }
+  await checkResponse(response, "delete")
   await response.body?.cancel().catch(() => {})
 }

@@ -150,8 +150,18 @@ export class FakeClock implements TimerClock {
   }
 }
 
+/** Options for {@link FakeSocket}. */
+export interface FakeSocketOptions {
+  /**
+   * Enforce the close codes a browser `WebSocket.close()` accepts: `1000` or `3000..4999`.
+   *
+   * Defaults to `false` so server-side tests (which legitimately close with `1001`) keep working.
+   */
+  clientCloseCodes?: boolean
+}
+
 /** Options for {@link FakeSocketFactory}. */
-export interface FakeSocketFactoryOptions {
+export interface FakeSocketFactoryOptions extends FakeSocketOptions {
   /**
    * Whether a created socket opens immediately.
    *
@@ -172,13 +182,15 @@ export class FakeSocket implements ManagedSocket {
   readonly #openHandlers = new Set<() => void>()
   readonly #messageHandlers = new Set<(data: string) => void>()
   readonly #closeHandlers = new Set<(info: SocketCloseInfo) => void>()
+  readonly #clientCloseCodes: boolean
   #state: SocketState = SocketState.Connecting
   #sendError: Error | null = null
   #bufferedAmount = 0
 
   /** Creates a socket for `url`, still connecting. */
-  constructor(url: string) {
+  constructor(url: string, options: FakeSocketOptions = {}) {
     this.url = url
+    this.#clientCloseCodes = options.clientCloseCodes ?? false
   }
 
   /** Where the socket is in its life. */
@@ -228,6 +240,15 @@ export class FakeSocket implements ManagedSocket {
    * `abnormal: true` with code 1006, as a real socket does (browsers say 1006, Deno says 0).
    */
   close(code = 1000, reason = ""): void {
+    if (
+      this.#clientCloseCodes &&
+      !(Number.isInteger(code) && (code === 1000 || (code >= 3000 && code <= 4999)))
+    ) {
+      throw new DOMException(
+        `The close code must be either 1000 or in the range of 3000 to 4999: received ${code}`,
+        "InvalidAccessError",
+      )
+    }
     this.closeCalls.push({ code, reason })
     if (this.#state === SocketState.Closing || this.#state === SocketState.Closed) return
     // A close before the connection opened never completes a handshake, so a real socket reports it
@@ -302,15 +323,17 @@ export class FakeSocketFactory {
   /** Every socket opened, in order. */
   readonly sockets: FakeSocket[] = []
   readonly #autoOpen: boolean
+  readonly #clientCloseCodes: boolean
 
   /** Creates a factory; its sockets open on their own unless `autoOpen` is false. */
   constructor(options: FakeSocketFactoryOptions = {}) {
     this.#autoOpen = options.autoOpen ?? true
+    this.#clientCloseCodes = options.clientCloseCodes ?? false
   }
 
   /** Opens a {@link FakeSocket} for `url` and keeps it in `sockets`. */
   open(url: string): FakeSocket {
-    const socket = new FakeSocket(url)
+    const socket = new FakeSocket(url, { clientCloseCodes: this.#clientCloseCodes })
     this.sockets.push(socket)
     if (this.#autoOpen) socket.openFromPeer()
     return socket

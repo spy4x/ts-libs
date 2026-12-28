@@ -293,6 +293,28 @@ Deno.test("does not post again after an unreadable 2xx answer, and says the post
   assertStringIncludes(result.error, "the post may exist")
 })
 
+Deno.test("an uploaded file and a link picture keep only a blob's documented fields", async () => {
+  const blob = {
+    $type: "blob",
+    ref: { $link: "bafkrei-x" },
+    mimeType: "image/png",
+    size: 1,
+  } as const
+  const extra = JSON.parse(`{"debug":"${JWT}","constructor":"${JWT}","__proto__":"${JWT}"}`)
+  const padded: BlueskyBlob = { ...extra, ...blob, ref: { ...extra, ...blob.ref } }
+  const uploaded = await uploadBlueskyBlob({
+    session: SESSION,
+    data: new Uint8Array([1]),
+    mimeType: "image/png",
+    fetch: stub(() => json({ blob: padded })).fetcher,
+  })
+  const { calls, fetcher } = stub(created)
+  const link = { ...CARD, thumbBlob: padded }
+  await postBlueskyLink({ session: SESSION, text: "Hi", link, fetch: fetcher })
+  const { record } = calls[0].body as { record: { embed: { external: { thumb: unknown } } } }
+  assertEquals([uploaded.output, record.embed.external.thumb], [blob, blob])
+})
+
 Deno.test("keeps the access token out of an upload error", async () => {
   const { fetcher } = stub(() => json({ error: "ExpiredToken", message: `bad ${JWT}` }, 400))
   const result = await uploadBlueskyBlob({
@@ -496,6 +518,54 @@ Deno.test("skips another author's post that the actor reposted", async () => {
 
 Deno.test("stops after maxPages and answers not found", async () => {
   const { calls, fetcher } = stub(() => json({ cursor: "next", feed: [item("a", plain)] }))
+  const result = await findBlueskyPostByLink({ actor: DID, uri: LINK, maxPages: 2, fetch: fetcher })
+  assertEquals(result, { success: true, output: null, error: "" })
+  assertEquals(calls.length, 2)
+})
+
+Deno.test("keeps paging past an empty feed page when a cursor is present", async () => {
+  const { calls, fetcher } = stub((n) =>
+    n === 1 ? json({ cursor: "c1", feed: [] }) : json({ feed: [item("c", carded(LINK))] })
+  )
+  const result = await findBlueskyPostByLink({ actor: DID, uri: LINK, fetch: fetcher })
+  assertEquals(result, {
+    success: true,
+    output: {
+      uri: `at://${DID}/app.bsky.feed.post/c`,
+      cid: "cid-c",
+      url: `https://bsky.app/profile/${DID}/post/c`,
+    },
+    error: "",
+  })
+  assertEquals(calls.length, 2)
+  assertEquals(
+    calls[1].url,
+    `https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=${
+      encodeURIComponent(DID)
+    }&limit=100&cursor=c1`,
+  )
+})
+
+Deno.test("stops on an empty feed page when cursor is absent or empty", async () => {
+  const absent = stub(() => json({ feed: [] }))
+  assertEquals(await findBlueskyPostByLink({ actor: DID, uri: LINK, fetch: absent.fetcher }), {
+    success: true,
+    output: null,
+    error: "",
+  })
+  assertEquals(absent.calls.length, 1)
+
+  const empty = stub(() => json({ cursor: "", feed: [] }))
+  assertEquals(await findBlueskyPostByLink({ actor: DID, uri: LINK, fetch: empty.fetcher }), {
+    success: true,
+    output: null,
+    error: "",
+  })
+  assertEquals(empty.calls.length, 1)
+})
+
+Deno.test("stops after maxPages of empty feed pages with cursors", async () => {
+  const { calls, fetcher } = stub(() => json({ cursor: "next", feed: [] }))
   const result = await findBlueskyPostByLink({ actor: DID, uri: LINK, maxPages: 2, fetch: fetcher })
   assertEquals(result, { success: true, output: null, error: "" })
   assertEquals(calls.length, 2)

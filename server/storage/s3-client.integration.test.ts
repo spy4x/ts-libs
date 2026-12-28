@@ -13,6 +13,7 @@ import {
   deleteObject,
   ensureBucket,
   garageSettings,
+  putPart,
   requireReachable,
   type S3Settings,
   s3Settings,
@@ -166,10 +167,7 @@ for (const [name, settingsOf] of STORES) {
         const etags: string[] = []
         for (const [index, body] of parts.entries()) {
           const url = await storage.presignUploadPart(settings.bucket, key, uploadId, index + 1)
-          const put = await fetch(url, { method: "PUT", body })
-          await put.body?.cancel()
-          assertEquals(put.status, 200)
-          etags.push(put.headers.get("etag") ?? "")
+          etags.push(await putPart(name, index + 1, url, body))
         }
 
         const listed = await storage.listParts(settings.bucket, key, uploadId)
@@ -209,21 +207,27 @@ for (const [name, settingsOf] of STORES) {
       const storage = await connect(settings)
       const key = `${uniqueKeyPrefix("s3client")}/aborted.mp4`
       const uploadId = await storage.createMultipartUpload(settings.bucket, key)
+      let aborted = false
+      let passed = false
 
       try {
-        const put = await fetch(
-          await storage.presignUploadPart(settings.bucket, key, uploadId, 1),
-          { method: "PUT", body: new Uint8Array(10) },
-        )
-        await put.body?.cancel()
-        assertEquals(put.status, 200)
+        const url = await storage.presignUploadPart(settings.bucket, key, uploadId, 1)
+        await putPart(name, 1, url, new Uint8Array(10))
         assertEquals((await storage.listParts(settings.bucket, key, uploadId)).length, 1)
 
         await storage.abortMultipartUpload(settings.bucket, key, uploadId)
+        aborted = true
         await assertRejects(() => storage.listParts(settings.bucket, key, uploadId))
         assertEquals(await storage.head(settings.bucket, key), null)
+        passed = true
       } finally {
-        await deleteObject(settings, key)
+        // Deleting the key leaves multipart parts behind. Preserve the original test failure.
+        if (!aborted) {
+          await storage.abortMultipartUpload(settings.bucket, key, uploadId).catch(() => {})
+        }
+        const deletion = deleteObject(settings, key)
+        if (passed) await deletion
+        else await deletion.catch(() => {})
       }
     })
 

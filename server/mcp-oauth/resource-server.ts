@@ -24,8 +24,9 @@ const TEXT_PLAIN = "text/plain; charset=UTF-8"
 /**
  * The canonical form of a resource URL (RFC 8707, as the MCP spec uses it): parsed by `URL`, so
  * scheme and host are lower case and a default port is dropped, and without the trailing `/` of a
- * bare origin. `https:` is required, except `http:` on a loopback host for local development.
- * Returns `undefined` for anything else, and for a URL with a fragment or user info.
+ * bare origin. `https:` is required, except `http:` on a loopback host or a name under `.localhost`
+ * (RFC 6761 keeps those on the machine), for local development. Redirect URIs do not get the second
+ * exception. Returns `undefined` for anything else, and for a URL with a fragment or user info.
  */
 export function canonicalResource(value: string): string | undefined {
   let url: URL
@@ -34,7 +35,8 @@ export function canonicalResource(value: string): string | undefined {
   } catch {
     return undefined
   }
-  const scheme = url.protocol === "https:" || isLoopbackRedirect(url)
+  const scheme = url.protocol === "https:" || isLoopbackRedirect(url) ||
+    (url.protocol === "http:" && url.hostname.endsWith(".localhost"))
   if (!scheme || url.hash !== "" || value.includes("#")) return undefined
   if (url.username !== "" || url.password !== "") return undefined
   return url.pathname === "/" && url.search === "" ? url.origin : url.href

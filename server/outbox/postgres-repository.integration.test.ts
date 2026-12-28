@@ -975,6 +975,73 @@ describe("given-up events against a real server", () => {
     })
   }
 
+  it("markProcessed writes no next run while another run of the same job waits", async () => {
+    await withOutboxSchema(async (sql) => {
+      const first = await scheduleOutboxEvent(sql, NIGHTLY, { inMs: 0 })
+      const repository = new PostgresOutboxRepository(sql)
+      await repository.claimBatch(10, 1, 60)
+      await scheduleOutboxEvent(sql, NIGHTLY, { inMs: DAY_MS })
+
+      await repository.markProcessed(first, 86_400)
+
+      const rows = await rowStates(sql)
+      assertEquals(rows.map((row) => [row.done, row.error, row.hours]), [
+        [true, null, 0],
+        [false, null, 24],
+      ])
+    })
+  })
+
+  it("markProcessed closes the row when another run already waits at the same slot", async () => {
+    await withOutboxSchema(async (sql) => {
+      const first = await scheduleOutboxEvent(sql, NIGHTLY, { inMs: 0 })
+      const repository = new PostgresOutboxRepository(sql)
+      await repository.claimBatch(10, 1, 60)
+      const slot = new Date(Date.now() + DAY_MS)
+      await scheduleOutboxEvent(sql, NIGHTLY, { at: slot })
+
+      await repository.markProcessed(first, { at: slot })
+
+      const rows = await rowStates(sql)
+      assertEquals(rows.map((row) => [row.done, row.error, row.hours]), [
+        [true, null, 0],
+        [false, null, 24],
+      ])
+    })
+  })
+
+  for (
+    const [what, waiting] of [
+      ["of another kind", { ...NIGHTLY, eventKind: "nightly.report" }],
+      ["of another aggregate type", { ...NIGHTLY, aggregateType: "report" }],
+      ["of another aggregate", { ...NIGHTLY, aggregateId: ROW_A }],
+      ["that is already processed", null],
+    ] as const
+  ) {
+    it(`markProcessed writes the next run when the only other run is one ${what}`, async () => {
+      await withOutboxSchema(async (sql) => {
+        const first = await scheduleOutboxEvent(sql, NIGHTLY, { inMs: 0 })
+        const repository = new PostgresOutboxRepository(sql)
+        await repository.claimBatch(10, 1, 60)
+        if (waiting === null) {
+          const earlier = await scheduleOutboxEvent(sql, NIGHTLY, { inMs: DAY_MS })
+          await repository.markProcessed(earlier)
+        } else {
+          await scheduleOutboxEvent(sql, waiting, { inMs: DAY_MS })
+        }
+
+        await repository.markProcessed(first, 86_400)
+
+        const next = await sql`
+          SELECT 1 FROM outbox_events
+          WHERE event_kind = ${NIGHTLY.eventKind} AND aggregate_type = ${NIGHTLY.aggregateType}
+            AND aggregate_id = ${NIGHTLY.aggregateId} AND processed_at IS NULL
+        `
+        assertEquals(next.length, 1)
+      })
+    })
+  }
+
   it("findLost returns only an unprocessed row out of attempts whose lease ran out", async () => {
     await withOutboxSchema(async (sql) => {
       const ids = {

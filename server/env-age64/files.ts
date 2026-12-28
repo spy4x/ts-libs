@@ -10,6 +10,7 @@
 
 import { identityToRecipient } from "@age/age-encryption"
 import { dirname, join } from "@std/path"
+import { denoFileSystem } from "@spy4x/platform/server/deno-fs"
 import {
   decryptValue,
   encryptValue,
@@ -153,8 +154,9 @@ async function assertRegularOrMissing(path: string): Promise<void> {
 
 /**
  * Write `content` to `path` atomically: through a same-directory temp file, `chmod`ped to `mode`,
- * then renamed over the destination. Refuses outright when `path` exists and is a symlink or any
- * non-regular file — the rename would otherwise silently replace whatever that pointed to.
+ * flushed to disk, renamed over the destination, and its parent folder flushed after the rename.
+ * Refuses outright when `path` exists and is a symlink or any non-regular file — the rename would
+ * otherwise silently replace whatever that pointed to.
  */
 export async function atomicWrite(path: string, content: string, mode: number): Promise<void> {
   await assertRegularOrMissing(path)
@@ -162,9 +164,12 @@ export async function atomicWrite(path: string, content: string, mode: number): 
   try {
     await Deno.writeTextFile(tempPath, content)
     await Deno.chmod(tempPath, mode)
+    await denoFileSystem.sync?.(tempPath)
     await Deno.rename(tempPath, path)
+    await denoFileSystem.sync?.(dirname(path))
   } finally {
-    await Deno.remove(tempPath).catch(() => {}) // already renamed, or the write/chmod itself failed
+    // Already renamed, or the write/chmod/sync itself failed.
+    await Deno.remove(tempPath).catch(() => {})
   }
 }
 
@@ -215,7 +220,8 @@ export interface GenerateAgeKeyResult {
 }
 
 /**
- * Generate a fresh identity and write it to `<root>/.age/key.txt`, mode `0600`.
+ * Generate a fresh identity and write it to `<root>/.age/key.txt`, mode `0600`. The temp file is
+ * flushed to disk before `Deno.link`, and `.age` is flushed after it succeeds.
  *
  * Refuses to overwrite an existing key — losing the only copy of an identity is unrecoverable —
  * and the check is race-free: the temp file is linked (not renamed) into place, and
@@ -244,6 +250,7 @@ export async function generateAgeKey(root: string): Promise<GenerateAgeKeyResult
   try {
     await Deno.writeTextFile(tempPath, keyFileContent)
     await Deno.chmod(tempPath, 0o600)
+    await denoFileSystem.sync?.(tempPath)
     try {
       await Deno.link(tempPath, path)
     } catch (error) {
@@ -252,6 +259,7 @@ export async function generateAgeKey(root: string): Promise<GenerateAgeKeyResult
       }
       throw error
     }
+    await denoFileSystem.sync?.(dir)
   } finally {
     await Deno.remove(tempPath).catch(() => {})
   }

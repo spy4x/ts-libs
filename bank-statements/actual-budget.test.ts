@@ -533,6 +533,40 @@ Deno.test("an account or category named with over 10,000 characters is left out,
   assertEquals(history.rowErrors.map(({ line }) => line), [1, 5, 6])
 })
 
+Deno.test("a group over 10,000 characters rejects direct and merged category rows", async () => {
+  const atCap = "x".repeat(10_000)
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      UPDATE category_groups SET name = '${atCap}' WHERE id = 'g2';
+      UPDATE category_groups SET name = '${atCap}x' WHERE id = 'g1';
+    `,
+    ),
+  )
+  assertEquals(history.categories, [{ name: "Rent", group: atCap }])
+  assertEquals(history.entries.map(({ category }) => category), ["Rent"])
+  const reason = "a name or note is over 10000 characters"
+  assertEquals(history.rowErrors, [{ line: 3, reason }, { line: 4, reason }])
+})
+
+Deno.test("missing and empty groups keep their categories and entries", async () => {
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      DELETE FROM category_groups WHERE id = 'g2';
+      UPDATE category_groups SET name = '' WHERE id = 'g1';
+    `,
+    ),
+  )
+  assertEquals(history.categories.map(({ name }) => name), ["Groceries", "Restaurants", "Rent"])
+  assertEquals(history.entries.map(({ category }) => category), [
+    "Rent",
+    "Groceries",
+    "Restaurants",
+  ])
+  assertEquals(history.rowErrors, [])
+})
+
 Deno.test("a file that is not a zip is refused whole", async () => {
   for (const bytes of [new TextEncoder().encode("date,amount\n2024-03-01,1\n"), new Uint8Array()]) {
     assertEquals(
@@ -863,6 +897,346 @@ Deno.test("a transaction without an amount reads as 0, as Actual reads it", asyn
   )
   assertEquals(history.rowErrors, [])
   assertEquals(history.entries.find((entry) => entry.sourceId === "t1")?.amount, 0)
+})
+
+/**
+ * A SQLite database of 65,536-byte pages with `sql`, where the leaf cell in `transactions` holding
+ * `marker` is pointed to `extra` more times in the page's cell pointer array.
+ */
+function aliasedTransactionsDb(sql: string, marker: string, extra: number): Uint8Array {
+  const db = new SQL.Database()
+  let file: Uint8Array
+  let rootPage: number
+  try {
+    db.run("PRAGMA page_size = 65536;" + SCHEMA + sql)
+    rootPage = Number(
+      db.exec("SELECT rootpage FROM sqlite_master WHERE name = 'transactions'")[0].values[0][0],
+    )
+    file = db.export()
+  } finally {
+    db.close()
+  }
+  const view = new DataView(file.buffer)
+  const rawPageSize = view.getUint16(16)
+  const pageSize = rawPageSize === 1 ? 65536 : rawPageSize
+  const pageStart = (rootPage - 1) * pageSize
+  if (file[pageStart] !== 0x0d) throw new Error(`transactions root page ${rootPage} is not a leaf`)
+  const cellCount = view.getUint16(pageStart + 3)
+  const rawContentStart = view.getUint16(pageStart + 5)
+  const contentStart = rawContentStart === 0 ? pageSize : rawContentStart
+  const needle = new TextEncoder().encode(marker)
+  let targetPtr = -1
+  for (let i = 0; i < cellCount; i++) {
+    const ptr = view.getUint16(pageStart + 8 + 2 * i)
+    const slice = file.subarray(pageStart + ptr, pageStart + Math.min(pageSize, ptr + 256))
+    for (let j = 0; j + needle.length <= slice.length; j++) {
+      if (needle.every((byte, k) => slice[j + k] === byte)) {
+        targetPtr = ptr
+        break
+      }
+    }
+    if (targetPtr !== -1) break
+  }
+  if (targetPtr === -1) throw new Error(`no cell holds ${marker}`)
+  const totalCells = cellCount + extra
+  if (8 + 2 * totalCells > contentStart) {
+    throw new Error(`not enough space on leaf page for ${totalCells} cells`)
+  }
+  view.setUint16(pageStart + 3, totalCells)
+  for (let i = 0; i < extra; i++) {
+    view.setUint16(pageStart + 8 + 2 * (cellCount + i), targetPtr)
+  }
+  return file
+}
+
+/** Current JS heap usage in bytes across Deno, Node and Bun. */
+function heapUsed(): number {
+  const runtime = globalThis as {
+    Deno?: { memoryUsage(): { heapUsed: number } }
+    process?: { memoryUsage(): { heapUsed: number } }
+  }
+  return runtime.Deno?.memoryUsage().heapUsed ?? runtime.process?.memoryUsage().heapUsed ?? 0
+}
+
+Deno.test("many rows sharing a 500k-char note become row errors without copying", async () => {
+  const file = aliasedTransactionsDb(
+    BUDGET + `UPDATE transactions SET notes = '${"n".repeat(500_000)}' WHERE id = 't1';`,
+    "nnnnnnnn",
+    199,
+  )
+  const zip = await zipOf([{ name: "db.sqlite", data: file }])
+  const before = heapUsed()
+  const history = await parseActualBudget(zip)
+  const heapDelta = heapUsed() - before
+  const noteErrors = history.rowErrors.filter(
+    (error) => error.reason === "a name or note is over 10000 characters",
+  )
+  assertEquals(noteErrors.length, 200)
+  assertEquals(
+    heapDelta < 25 * 1024 * 1024,
+    true,
+    `heapUsed grew by ${Math.round(heapDelta / 1024 / 1024)} MiB`,
+  )
+})
+
+Deno.test("many rows sharing a 10k-char note past MAX_TOTAL_TEXT are refused", async () => {
+  const file = aliasedTransactionsDb(
+    BUDGET + `UPDATE transactions SET notes = '${"m".repeat(10_000)}' WHERE id = 't1';`,
+    "mmmmmmmm",
+    3_400,
+  )
+  const zip = await zipOf([{ name: "db.sqlite", data: file }])
+  const error = await refused(zip, "too-large")
+  assertEquals(error.message, `budget text is over ${32 * 1024 * 1024} characters`)
+})
+
+Deno.test("an overlong non-name/note cell is refused", async () => {
+  const longId = "a".repeat(10_001)
+  const zip = exportOf(BUDGET + `UPDATE accounts SET id = '${longId}' WHERE id = 'a1';`)
+  const error = await refused(zip, "too-large")
+  assertEquals(error.message, "accounts holds a cell over 10000 characters")
+})
+
+Deno.test("an overlong or blob currency preference is ignored", async () => {
+  for (
+    const valueSql of [
+      `'${"U".repeat(100_000)}'`,
+      `X'${"55".repeat(100_000)}'`,
+    ]
+  ) {
+    const zip = await exportOf(
+      BUDGET.replace("'EUR'", valueSql),
+    )
+    await refused(zip, "unsupported")
+    const history = await parseActualBudget(zip, { currency: "USD" })
+    assertEquals(history.entries[0].currency, "USD")
+  }
+})
+
+Deno.test("huge blobs in notes, name, amount, date and tombstone read as empty/null", async () => {
+  const bigBlob = `zeroblob(100000)`
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      UPDATE accounts SET name = ${bigBlob}, tombstone = ${bigBlob} WHERE id = 'a2';
+      UPDATE transactions SET notes = ${bigBlob} WHERE id = 't2/1';
+      UPDATE transactions SET amount = ${bigBlob} WHERE id = 't1';
+      UPDATE transactions SET date = ${bigBlob} WHERE id = 't2/2';
+    `,
+    ),
+  )
+  assertEquals(history.accounts.map(({ name }) => name), ["Checking", ""])
+  assertEquals(history.entries.find(({ sourceId }) => sourceId === "t2/1")?.notes, undefined)
+  assertEquals(history.rowErrors, [
+    { line: 1, reason: `amount "" is not a whole number of hundredths` },
+    { line: 6, reason: `date "" is not YYYYMMDD` },
+  ])
+})
+
+Deno.test("overlong text in amount and date produces the truncated row error", async () => {
+  const longAmount = "a".repeat(200)
+  const longDate = "b".repeat(200)
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      UPDATE transactions SET amount = '${longAmount}' WHERE id = 't1';
+      UPDATE transactions SET date = '${longDate}' WHERE id = 't2/2';
+    `,
+    ),
+  )
+  assertEquals(history.rowErrors, [
+    { line: 1, reason: `amount "${"a".repeat(40)}…" is not a whole number of hundredths` },
+    { line: 6, reason: `date "${"b".repeat(40)}…" is not YYYYMMDD` },
+  ])
+})
+
+Deno.test("multi-byte UTF-8 notes respect the 10,000 UTF-16 code-unit boundary", async () => {
+  const bmp = "あ".repeat(10_000)
+  const emojiOk = "😀".repeat(5_000)
+  const emojiOver = "😀".repeat(5_001)
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      UPDATE transactions SET notes = '${bmp}' WHERE id = 't1';
+      UPDATE transactions SET notes = '${emojiOk}' WHERE id = 't2/1';
+      UPDATE transactions SET notes = '${emojiOver}' WHERE id = 't2/2';
+    `,
+    ),
+  )
+  assertEquals(history.entries.find(({ sourceId }) => sourceId === "t1")?.notes?.length, 10_000)
+  assertEquals(history.entries.find(({ sourceId }) => sourceId === "t2/1")?.notes?.length, 10_000)
+  assertEquals(history.rowErrors, [
+    { line: 4, reason: "a name or note is over 10000 characters" },
+  ])
+})
+
+Deno.test("two accounts of one name differ in entries and transfers", async () => {
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      INSERT INTO accounts (id, name, offbudget, sort_order, tombstone) VALUES
+        ('a4', 'Savings', 0, 2, 0);
+      INSERT INTO payees (id, name, transfer_acct, tombstone) VALUES
+        ('pt4', '', 'a4', 0);
+      INSERT INTO payee_mapping VALUES ('pt4', 'pt4');
+      INSERT INTO transactions
+        (id, isParent, isChild, acct, category, amount, description, notes, date, parent_id,
+         transferred_id, tombstone) VALUES
+        ('t10', 0, 0, 'a2', 'c1', -1000, 'p1', NULL, 20240305, NULL, NULL, 0),
+        ('t11', 0, 0, 'a4', 'c1', -2000, 'p1', NULL, 20240306, NULL, NULL, 0),
+        ('t12', 0, 0, 'a2', NULL, -5000, 'pt4', NULL, 20240307, NULL, 't13', 0),
+        ('t13', 0, 0, 'a4', NULL, 5000, 'pt1', NULL, 20240307, NULL, 't12', 0),
+        ('t14', 0, 0, 'a4', NULL, -3000, 'pt1', NULL, 20240308, NULL, 't15', 0),
+        ('t15', 0, 0, 'a2', NULL, 3000, 'pt4', NULL, 20240308, NULL, 't14', 0),
+        ('t16', 0, 0, 'a1', NULL, -4000, 'pt4', NULL, 20240309, NULL, NULL, 0);
+    `,
+    ),
+  )
+  assertEquals(history.rowErrors, [])
+  assertEquals(
+    history.accounts.map(({ name }) => name),
+    ["Checking", "Savings", "Savings (2)"],
+  )
+  const entry = (id: string) => history.entries.find(({ sourceId }) => sourceId === id)
+  assertEquals(entry("t10")?.account, "Savings")
+  assertEquals(entry("t11")?.account, "Savings (2)")
+  assertEquals(
+    [entry("t16")?.account, entry("t16")?.payee, entry("t16")?.description],
+    ["Checking", "Savings (2)", "Savings (2)"],
+  )
+  assertEquals(
+    history.transfers.filter(({ sourceId }) => sourceId === "t12" || sourceId === "t14").map(
+      ({ sourceId, from, to, amount }) => ({ sourceId, from, to, amount }),
+    ),
+    [
+      { sourceId: "t12", from: "Savings", to: "Savings (2)", amount: 5000 },
+      { sourceId: "t14", from: "Savings (2)", to: "Savings", amount: 3000 },
+    ],
+  )
+})
+
+Deno.test("three live accounts of one name get sequential suffixes", async () => {
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      INSERT INTO accounts (id, name, sort_order, tombstone) VALUES
+        ('a4', 'Savings', 2, 0),
+        ('a5', 'Savings', 2, 0);
+    `,
+    ),
+  )
+  assertEquals(
+    history.accounts.map(({ name }) => name),
+    ["Checking", "Savings", "Savings (2)", "Savings (3)"],
+  )
+})
+
+Deno.test("duplicate suffix skips a literal suffixed name sorted before or after", async () => {
+  for (const order of [0.5, 9]) {
+    const history = await parseActualBudget(
+      await exportOf(
+        BUDGET + `
+        INSERT INTO accounts (id, name, sort_order, tombstone) VALUES
+          ('a4', 'Savings', 2, 0),
+          ('a5', 'Savings (2)', ${order}, 0);
+        INSERT INTO transactions (id, acct, amount, description, date) VALUES
+          ('t10', 'a4', -100, 'p1', 20240305),
+          ('t11', 'a5', -200, 'p1', 20240306);
+      `,
+      ),
+    )
+    const expected = order < 2
+      ? ["Savings (2)", "Checking", "Savings", "Savings (3)"]
+      : ["Checking", "Savings", "Savings (3)", "Savings (2)"]
+    assertEquals(history.accounts.map(({ name }) => name), expected)
+    assertEquals(history.entries.find(({ sourceId }) => sourceId === "t10")?.account, "Savings (3)")
+    assertEquals(history.entries.find(({ sourceId }) => sourceId === "t11")?.account, "Savings (2)")
+  }
+})
+
+Deno.test("deleted accounts do not rename live accounts or reserve suffixes", async () => {
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      INSERT INTO accounts (id, name, sort_order, tombstone) VALUES
+        ('a0', 'Checking', 0, 1),
+        ('a4', 'Savings', 2, 0),
+        ('a5', 'Savings (2)', 3, 1);
+    `,
+    ),
+  )
+  assertEquals(
+    history.accounts.map(({ name }) => name),
+    ["Checking", "Savings", "Savings (2)"],
+  )
+})
+
+Deno.test("empty account names disambiguate with (2) and skip an existing (2)", async () => {
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      INSERT INTO accounts (id, name, sort_order, tombstone) VALUES
+        ('a4', '', 4, 0),
+        ('a5', NULL, 5, 0),
+        ('a6', '(2)', 6, 0);
+    `,
+    ),
+  )
+  assertEquals(
+    history.accounts.map(({ name }) => name),
+    ["Checking", "Savings", "", "(3)", "(2)"],
+  )
+})
+
+Deno.test("duplicate names at MAX_TEXT keep valid rows and overlong ones fail", async () => {
+  const atCap = "s".repeat(10_000)
+  const overCap = "o".repeat(10_001)
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      INSERT INTO accounts (id, name, sort_order, tombstone) VALUES
+        ('a4', '${atCap}', 4, 0),
+        ('a5', '${atCap}', 5, 0),
+        ('a6', '${overCap}', 6, 0),
+        ('a7', '${overCap}', 7, 0);
+      INSERT INTO transactions (id, acct, amount, description, date) VALUES
+        ('t10', 'a4', -100, 'p1', 20240305),
+        ('t11', 'a5', -200, 'p1', 20240306),
+        ('t12', 'a6', -300, 'p1', 20240307),
+        ('t13', 'a7', -400, 'p1', 20240308);
+    `,
+    ),
+  )
+  assertEquals(
+    history.accounts.map(({ name }) => name),
+    ["Checking", "Savings", atCap, `${atCap} (2)`],
+  )
+  assertEquals(history.entries.find(({ sourceId }) => sourceId === "t10")?.account, atCap)
+  assertEquals(history.entries.find(({ sourceId }) => sourceId === "t11")?.account, `${atCap} (2)`)
+  assertEquals(
+    history.rowErrors,
+    [
+      { line: 9, reason: "a name or note is over 10000 characters" },
+      { line: 10, reason: "a name or note is over 10000 characters" },
+    ],
+  )
+})
+
+Deno.test("two thousand accounts of one name parse sequentially in linear time", async () => {
+  const count = 2000
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      INSERT INTO accounts (id, name, sort_order, tombstone)
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${count - 1})
+        SELECT printf('dup%04d', i), 'Savings', 10 + i, 0 FROM n;
+    `,
+    ),
+  )
+  assertEquals(history.accounts.length, 1 + count)
+  assertEquals(history.accounts[1].name, "Savings")
+  assertEquals(history.accounts[2].name, "Savings (2)")
+  assertEquals(history.accounts[count].name, `Savings (${count})`)
 })
 
 Deno.test("the main entry imports no sql.js and no Actual Budget reader, and app-exports loads sql.js only when called", async () => {

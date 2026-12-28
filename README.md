@@ -22,7 +22,7 @@
 ```ts
 import { type } from "arktype"
 import { validate } from "@spy4x/validation"
-import { zonedDateTime } from "@spy4x/time/tz"
+import { resolveWallClock, WallClockKind } from "@spy4x/time/tz"
 import { createFormatters } from "@spy4x/time/format"
 import { createSmtpSender } from "@spy4x/email/smtp"
 
@@ -36,14 +36,31 @@ const mail = createSmtpSender({
 })
 
 Deno.serve(async (request) => {
-  const { error, data } = validate(Booking, await request.json())
+  let body: unknown
+  try {
+    body = await request.json()
+  } catch (cause) {
+    if (!(cause instanceof SyntaxError)) throw cause
+    return new Response("Invalid JSON", { status: 400 })
+  }
+  const { error, data } = validate(Booking, body)
   if (error) return Response.json(error.errors, { status: 400 })
 
   const zone = "Europe/Berlin"
+  let slot
+  try {
+    slot = resolveWallClock(data.date, data.time, zone)
+  } catch (cause) {
+    if (!(cause instanceof RangeError)) throw cause
+    return new Response("Invalid date or time", { status: 400 })
+  }
+  if (slot.kind === WallClockKind.Gap) {
+    return new Response("That time does not exist in Berlin", { status: 400 })
+  }
   const when = createFormatters({ locale: "en-GB", timeZone: zone })
-    .dateTime(zonedDateTime(data.date, data.time, zone), "full")
+    .dateTime(slot.instant, "full")
   const sent = await mail.send({ to: [data.email], subject: "Booked", text: `See you ${when}.` })
-  return sent.ok ? new Response("Booked") : new Response(sent.error, { status: 502 })
+  return sent.ok ? new Response("Booked") : new Response("Could not send email", { status: 502 })
 })
 ```
 
@@ -89,7 +106,7 @@ more than one product, extracted from my own apps, with their bugs fixed on the 
 - **Runs where the code allows.** Every package is tested on Deno. The unit tests of
   `@spy4x/bank-statements`, `@spy4x/net`, `@spy4x/search`, `@spy4x/time`, `@spy4x/validation` and
   the `server`, `universal` and `rate-limit` parts of `@spy4x/platform`, and the `@spy4x/server`
-  files written for every runtime (the SQLite helpers and the file subscriber store), also run on
+  files written for every runtime (the SQLite helpers), also run on
   Node and Bun in CI, apart from the files and tests that need Deno itself, that only measure time,
   or that fail on Node or Bun today, such as a request with a stream body on Node
   ([the list, with each reason](infra/scripts/test-runtimes.ts)). `@spy4x/bank-statements`,
@@ -101,7 +118,7 @@ more than one product, extracted from my own apps, with their bugs fixed on the 
   ones (arktype, Hono, Postgres) are pinned to exact versions.
 - **Tested against the real thing.** Unit tests use fakes; an integration tier runs against a real
   Postgres, S3-compatible stores, mail servers, Redis and CalDAV servers, and fails instead of skipping. CI runs it
-  on Postgres 18 and 17; the local containers run 18.
+  on Postgres 19 and 18; the local containers run 19.
 
 **Use it if** you build on Deno or ship a browser bundle and want small, typed primitives without a
 framework. **Skip it if** you need tested Node.js support or UI components (those live in

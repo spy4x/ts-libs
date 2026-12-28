@@ -95,7 +95,7 @@ interface StoredKeyRow {
   commandName: string
   requestHash: string
   status: number
-  result: unknown
+  result: string | null
   leaseExpired: boolean
 }
 
@@ -148,7 +148,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore<IdempotencyUse
             command_name AS "commandName",
             request_hash AS "requestHash",
             status,
-            result,
+            result::text AS result,
             updated_at < now() - (${this.leaseSeconds}::double precision * INTERVAL '1 second')
               AS "leaseExpired"
           FROM idempotency_keys
@@ -159,7 +159,9 @@ export class PostgresIdempotencyStore implements IdempotencyStore<IdempotencyUse
       if (row.commandName !== commandName || row.requestHash !== requestHash) {
         return { status: "reused" }
       }
-      if (row.status === DONE) return { status: "replay", result: row.result }
+      if (row.status === DONE) {
+        return { status: "replay", result: row.result === null ? null : JSON.parse(row.result) }
+      }
       if (!row.leaseExpired) return { status: "in_progress" }
 
       // The first run died. Only one retry may take its claim over. The takeover restarts the

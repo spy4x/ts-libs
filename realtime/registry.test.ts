@@ -526,6 +526,316 @@ describe("ConnectionRegistry limits", () => {
     expect(delivered).toBe(1)
     expect(factory.latest.frames()).toEqual([{ kind: "server.ping" }])
   })
+
+  it("delivers request answers while bufferedAmount is between soft and hard limits", async () => {
+    const { registry, factory } = createHarness(true, {
+      maxBufferedBytes: 1_000,
+      maxHardBufferedBytes: 4_000,
+    })
+    registry.onRequest(() => ({ ok: true }))
+    registry.attach("user-1", factory.open("wss://api.example.test/ws"))
+    factory.latest.setBufferedAmount(2_000)
+
+    factory.latest.receive(queryFrame("r1"))
+    await drainMicrotasks()
+
+    expect(factory.latest.frames()).toEqual([
+      { kind: "server.result", requestId: "r1", payload: { ok: true } },
+    ])
+    expect(registry.count()).toBe(1)
+  })
+
+  it("delivers request errors and acks between soft and hard limits", async () => {
+    const { registry, factory } = createHarness(true, {
+      maxBufferedBytes: 1_000,
+      maxHardBufferedBytes: 4_000,
+    })
+    registry.onRequest(() => {
+      throw new RealtimeRequestError("conflict", "stale")
+    })
+    const handle = registry.attach("user-1", factory.open("wss://api.example.test/ws"))!
+    factory.latest.setBufferedAmount(2_000)
+
+    factory.latest.receive(commandFrame("r1"))
+    await drainMicrotasks()
+    const acked = registry.send(handle.id, { kind: "server.ack", ackId: "a1" })
+
+    expect(acked).toBe(true)
+    expect(factory.latest.frames()).toEqual([
+      { kind: "server.error", requestId: "r1", code: "conflict", message: "stale" },
+      { kind: "server.ack", ackId: "a1" },
+    ])
+    expect(registry.count()).toBe(1)
+  })
+
+  it("answers client pings while bufferedAmount is between soft and hard limits", () => {
+    const { registry, factory } = createHarness(true, {
+      maxBufferedBytes: 1_000,
+      maxHardBufferedBytes: 4_000,
+    })
+    registry.attach("user-1", factory.open("wss://api.example.test/ws"))
+    factory.latest.setBufferedAmount(2_000)
+
+    factory.latest.receive(pingFrame("p-1"))
+
+    expect(factory.latest.frames()).toEqual([{ kind: "server.pong", id: "p-1" }])
+    expect(registry.count()).toBe(1)
+  })
+
+  it("reaps with BufferOverflow past the hard limit on result, error, ack, and pong", async () => {
+    const cases: {
+      name: string
+      trigger: (
+        registry: ConnectionRegistry,
+        socketId: string,
+        socket: FakeSocketFactory["latest"],
+      ) => Promise<void> | void
+    }[] = [
+      {
+        name: "server.result",
+        trigger: async (registry, _socketId, socket) => {
+          registry.onRequest(() => ({ ok: true }))
+          socket.receive(queryFrame("r1"))
+          await drainMicrotasks()
+        },
+      },
+      {
+        name: "server.error",
+        trigger: async (registry, _socketId, socket) => {
+          registry.onRequest(() => {
+            throw new RealtimeRequestError("conflict", "stale")
+          })
+          socket.receive(queryFrame("r1"))
+          await drainMicrotasks()
+        },
+      },
+      {
+        name: "server.ack",
+        trigger: (registry, socketId) => {
+          expect(registry.send(socketId, { kind: "server.ack", ackId: "a1" })).toBe(false)
+        },
+      },
+      {
+        name: "server.pong",
+        trigger: (_registry, _socketId, socket) => {
+          socket.receive(pingFrame("p-1"))
+        },
+      },
+    ]
+
+    for (const item of cases) {
+      const { registry, factory } = createHarness(true, {
+        maxBufferedBytes: 1_000,
+        maxHardBufferedBytes: 4_000,
+      })
+      const closed: RegistryCloseInfo[] = []
+      registry.onClose((_handle, info) => closed.push(info))
+      const handle = registry.attach("user-1", factory.open("wss://api.example.test/ws"))!
+      factory.latest.setBufferedAmount(4_001)
+
+      await item.trigger(registry, handle.id, factory.latest)
+
+      expect(registry.count()).toBe(0)
+      expect(factory.latest.sent).toEqual([])
+      expect(closed).toEqual([{
+        reason: CloseReason.BufferOverflow,
+        code: 1001,
+        detail: "buffered 4001 bytes exceeds the 4000 byte hard limit",
+      }])
+    }
+  })
+
+  it(
+    "aborts remaining in-flight requests and sends no fallback error on BufferOverflow",
+    async () => {
+      const { registry, factory } = createHarness(true, {
+        maxBufferedBytes: 1_000,
+        maxHardBufferedBytes: 4_000,
+      })
+      let finishFirst: (value: string) => void = () => {}
+      let secondSignal: AbortSignal | undefined
+      registry.onRequest((context) => {
+        if (context.requestId === "r1") {
+          return new Promise<string>((resolve) => {
+            finishFirst = resolve
+          })
+        }
+        secondSignal = context.signal
+        return new Promise(() => {})
+      })
+      const closed: RegistryCloseInfo[] = []
+      registry.onClose((_handle, info) => closed.push(info))
+      registry.attach("user-1", factory.open("wss://api.example.test/ws"))
+      factory.latest.receive(queryFrame("r1"))
+      factory.latest.receive(queryFrame("r2"))
+      factory.latest.setBufferedAmount(5_000)
+
+      finishFirst("done")
+      await drainMicrotasks()
+
+      expect(registry.count()).toBe(0)
+      expect(secondSignal?.aborted).toBe(true)
+      expect(factory.latest.sent).toEqual([])
+      expect(closed.map((info) => info.reason)).toEqual([CloseReason.BufferOverflow])
+    },
+  )
+
+  it("skips server.ping and change.hint past maxBufferedBytes without closing", () => {
+    const { registry, factory } = createHarness(true, { maxBufferedBytes: 1_000 })
+    const handle = registry.attach("user-1", factory.open("wss://api.example.test/ws"))!
+    factory.latest.setBufferedAmount(1_001)
+
+    const pingSent = registry.send(handle.id, { kind: "server.ping" })
+    const hintSent = registry.send(handle.id, {
+      kind: "change.hint",
+      groupId: "g1",
+      sequence: 5,
+    })
+
+    expect(pingSent).toBe(false)
+    expect(hintSent).toBe(false)
+    expect(factory.latest.sent).toEqual([])
+    expect(registry.count()).toBe(1)
+  })
+
+  it("flushes a skipped change.hint on the next heartbeat once the buffer drains", async () => {
+    const { clock, registry, factory } = createHarness(true, { maxBufferedBytes: 1_000 })
+    const handle = registry.attach("user-1", factory.open("wss://api.example.test/ws"))!
+    factory.latest.setBufferedAmount(2_000)
+    expect(
+      registry.send(handle.id, {
+        kind: "change.hint",
+        groupId: "g1",
+        aggregate: "note",
+        sequence: 7,
+      }),
+    ).toBe(false)
+
+    factory.latest.setBufferedAmount(0)
+    await clock.advance(HEARTBEAT_INTERVAL_MS)
+
+    expect(factory.latest.frames()).toEqual([
+      { kind: "change.hint", groupId: "g1", aggregate: "note", sequence: 7 },
+      { kind: "server.ping" },
+    ])
+  })
+
+  it("coalesces skipped hints per group to the newest sequence", async () => {
+    const { clock, registry, factory } = createHarness(true, { maxBufferedBytes: 1_000 })
+    const handle = registry.attach("user-1", factory.open("wss://api.example.test/ws"))!
+    factory.latest.setBufferedAmount(2_000)
+    registry.send(handle.id, { kind: "change.hint", groupId: "g1", sequence: 3 })
+    registry.send(handle.id, { kind: "change.hint", groupId: "g1", sequence: 9 })
+    registry.send(handle.id, { kind: "change.hint", groupId: "g1", sequence: 5 })
+
+    factory.latest.setBufferedAmount(0)
+    await clock.advance(HEARTBEAT_INTERVAL_MS)
+
+    const hints = factory.latest.frames().filter((frame) => isKind(frame, "change.hint"))
+    expect(hints).toEqual([{ kind: "change.hint", groupId: "g1", sequence: 9 }])
+  })
+
+  it("clears a pending hint when a newer or equal hint is delivered directly", async () => {
+    const { clock, registry, factory } = createHarness(true, { maxBufferedBytes: 1_000 })
+    const handle = registry.attach("user-1", factory.open("wss://api.example.test/ws"))!
+    factory.latest.setBufferedAmount(2_000)
+    registry.send(handle.id, { kind: "change.hint", groupId: "g1", sequence: 4 })
+
+    factory.latest.setBufferedAmount(0)
+    expect(registry.send(handle.id, { kind: "change.hint", groupId: "g1", sequence: 4 })).toBe(
+      true,
+    )
+    await clock.advance(HEARTBEAT_INTERVAL_MS)
+
+    const hints = factory.latest.frames().filter((frame) => isKind(frame, "change.hint"))
+    expect(hints).toEqual([{ kind: "change.hint", groupId: "g1", sequence: 4 }])
+  })
+
+  it("stops flushing pending hints when bufferedAmount rises again mid-flush", async () => {
+    const { clock, registry, factory } = createHarness(true, { maxBufferedBytes: 1_000 })
+    const socket = factory.open("wss://api.example.test/ws")
+    const handle = registry.attach("user-1", socket)!
+    socket.setBufferedAmount(2_000)
+    registry.send(handle.id, { kind: "change.hint", groupId: "g1", sequence: 1 })
+    registry.send(handle.id, { kind: "change.hint", groupId: "g2", sequence: 1 })
+
+    const originalSend = socket.send.bind(socket)
+    let flushed = 0
+    socket.send = (data: string) => {
+      originalSend(data)
+      if (++flushed === 1) socket.setBufferedAmount(2_000)
+    }
+
+    socket.setBufferedAmount(0)
+    await clock.advance(HEARTBEAT_INTERVAL_MS)
+    const afterFirstBeat = socket.frames().filter((frame) => isKind(frame, "change.hint"))
+    expect(afterFirstBeat).toEqual([{ kind: "change.hint", groupId: "g1", sequence: 1 }])
+
+    socket.setBufferedAmount(0)
+    await clock.advance(HEARTBEAT_INTERVAL_MS)
+    const afterSecondBeat = socket.frames().filter((frame) => isKind(frame, "change.hint"))
+    expect(afterSecondBeat).toEqual([
+      { kind: "change.hint", groupId: "g1", sequence: 1 },
+      { kind: "change.hint", groupId: "g2", sequence: 1 },
+    ])
+  })
+
+  it("bounds pending hints to 1,000 groups by evicting the oldest", async () => {
+    const { clock, registry, factory } = createHarness(true, { maxBufferedBytes: 1_000 })
+    const handle = registry.attach("user-1", factory.open("wss://api.example.test/ws"))!
+    factory.latest.setBufferedAmount(2_000)
+    for (let i = 0; i < 1_050; i++) {
+      registry.send(handle.id, { kind: "change.hint", groupId: `g-${i}`, sequence: 1 })
+    }
+
+    factory.latest.setBufferedAmount(0)
+    await clock.advance(HEARTBEAT_INTERVAL_MS)
+
+    const hints = factory.latest.frames().filter((frame) => isKind(frame, "change.hint")) as {
+      groupId: string
+    }[]
+    expect(hints.length).toBe(1_000)
+    expect(hints[0]?.groupId).toBe("g-50")
+    expect(hints.at(-1)?.groupId).toBe("g-1049")
+  })
+
+  it("clamps maxHardBufferedBytes below maxBufferedBytes up to maxBufferedBytes", () => {
+    const { registry, factory } = createHarness(true, {
+      maxBufferedBytes: 1_000,
+      maxHardBufferedBytes: 500,
+    })
+    const closed: RegistryCloseInfo[] = []
+    registry.onClose((_handle, info) => closed.push(info))
+    const handle = registry.attach("user-1", factory.open("wss://api.example.test/ws"))!
+    factory.latest.setBufferedAmount(1_000)
+
+    expect(registry.send(handle.id, { kind: "server.ack", ackId: "a1" })).toBe(true)
+    factory.latest.setBufferedAmount(1_001)
+    expect(registry.send(handle.id, { kind: "server.ack", ackId: "a2" })).toBe(false)
+    expect(closed).toEqual([{
+      reason: CloseReason.BufferOverflow,
+      code: 1001,
+      detail: "buffered 1001 bytes exceeds the 1000 byte hard limit",
+    }])
+  })
+
+  it("treats exact soft and hard limits as inclusive", () => {
+    const { registry, factory } = createHarness(true, {
+      maxBufferedBytes: 1_000,
+      maxHardBufferedBytes: 4_000,
+    })
+    const handle = registry.attach("user-1", factory.open("wss://api.example.test/ws"))!
+    factory.latest.setBufferedAmount(1_000)
+    expect(registry.send(handle.id, { kind: "server.ping" })).toBe(true)
+    expect(registry.send(handle.id, { kind: "change.hint", groupId: "g1", sequence: 1 })).toBe(
+      true,
+    )
+
+    factory.latest.setBufferedAmount(4_000)
+    expect(registry.send(handle.id, { kind: "server.ack", ackId: "a1" })).toBe(true)
+    factory.latest.receive(pingFrame("p-1"))
+    expect(registry.count()).toBe(1)
+  })
 })
 
 function commandFrame(id: string, extra: Record<string, unknown> = {}): string {

@@ -10,6 +10,7 @@ import {
   parseAcceptLanguage,
   pseudoLocalize,
   textDirection,
+  type Translator,
 } from "./i18n.ts"
 
 /** Shaped like a JSON import: plain `string` values, no literal types. */
@@ -316,6 +317,101 @@ describe("createTranslator", () => {
   it("gives the text direction of its language", () => {
     expect(translator("ar", ar).dir).toBe("rtl")
     expect(translator("ru", ru).dir).toBe("ltr")
+  })
+
+  it("reports whether a catalog source defines a key without calling onMissing", () => {
+    const withTranslation = translator("de", { "notes.empty": "Noch keine Notizen" })
+    expect(withTranslation.has?.("notes.empty")).toBe(true)
+    expect(withTranslation.has?.("notes.by")).toBe(true)
+    expect(withTranslation.has?.("notes.nope")).toBe(false)
+    expect(withTranslation.missing).toEqual([])
+
+    const withoutTranslation = translator("en")
+    expect(withoutTranslation.has?.("notes.empty")).toBe(true)
+    expect(withoutTranslation.has?.("notes.nope")).toBe(false)
+    expect(withoutTranslation.missing).toEqual([])
+  })
+
+  it("reports true when a message text equals its key", () => {
+    const missing: string[] = []
+    const tr = createTranslator<string>({
+      language: "de",
+      catalogs: [{ source: { foo: "foo", bar: "bar" }, translation: { foo: "foo" } }],
+      onMissing: (key) => missing.push(key),
+    })
+    expect(tr.has?.("foo")).toBe(true)
+    expect(tr.has?.("bar")).toBe(true)
+    expect(missing).toEqual([])
+  })
+
+  it("reports false for a key present only in translation without calling onMissing", () => {
+    const missing: string[] = []
+    const tr = createTranslator<string>({
+      language: "de",
+      catalogs: [{ source: { known: "Known" }, translation: { extra: "Extra" } }],
+      onMissing: (key) => missing.push(key),
+    })
+    expect(tr.has?.("extra")).toBe(false)
+    expect(tr.has?.("known")).toBe(true)
+    expect(missing).toEqual([])
+  })
+
+  it("reports true when a source key has an empty or empty-object translation", () => {
+    const missing: string[] = []
+    const tr = createTranslator<string>({
+      language: "de",
+      catalogs: [{
+        source: { empty: "Empty", plural: { one: "{count} item", other: "{count} items" } },
+        translation: { empty: "", plural: {} },
+      }],
+      onMissing: (key) => missing.push(key),
+    })
+    expect(tr.has?.("empty")).toBe(true)
+    expect(tr.has?.("plural")).toBe(true)
+    expect(missing).toEqual([])
+  })
+
+  it("checks all catalogs and returns false for empty catalogs", () => {
+    const missing: string[] = []
+    const layered = createTranslator<string>({
+      language: "en",
+      catalogs: [{ source: { "ui.a": "A" } }, { source: { "ui.b": "B" } }],
+      onMissing: (key) => missing.push(key),
+    })
+    expect(layered.has?.("ui.a")).toBe(true)
+    expect(layered.has?.("ui.b")).toBe(true)
+    expect(layered.has?.("ui.c")).toBe(false)
+
+    const empty = createTranslator<string>({
+      language: "en",
+      catalogs: [],
+      onMissing: (key) => missing.push(key),
+    })
+    expect(empty.has?.("ui.a")).toBe(false)
+    expect(missing).toEqual([])
+  })
+
+  it("reports false for prototype property names without calling onMissing", () => {
+    const missing: string[] = []
+    const tr = createTranslator<string>({
+      language: "en",
+      catalogs: [{ source: { hi: "Hi" } }],
+      onMissing: (key) => missing.push(key),
+    })
+    expect(tr.has?.("constructor")).toBe(false)
+    expect(tr.has?.("toString")).toBe(false)
+    expect(tr.has?.("__proto__")).toBe(false)
+    expect(missing).toEqual([])
+  })
+
+  it("keeps has optional for custom Translator implementations", () => {
+    const custom: Translator<"ok"> = {
+      language: "en",
+      dir: "ltr",
+      t: (key) => key,
+      parts: (key) => [key],
+    }
+    expect(custom.has).toBeUndefined()
   })
 })
 

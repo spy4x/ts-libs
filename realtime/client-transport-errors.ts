@@ -86,6 +86,19 @@ export class PullTimeoutError extends Error {
   }
 }
 
+/** The reconnect gate did not settle inside `gateTimeoutMs`. */
+export class GateTimeoutError extends Error {
+  /** How long the transport waited for the gate, in milliseconds. */
+  readonly timeoutMs: number
+
+  /** Names how long the transport waited for the reconnect gate. */
+  constructor(timeoutMs: number) {
+    super(`reconnect gate did not settle within ${timeoutMs}ms`)
+    this.name = "GateTimeoutError"
+    this.timeoutMs = timeoutMs
+  }
+}
+
 /** The reconnect gate refused. Reconnecting stops until `connect()` is called again. */
 export class AuthGateError extends Error {
   /** `reason` is the gate's own reason for refusing; it ends the message. */

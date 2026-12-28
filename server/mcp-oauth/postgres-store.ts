@@ -84,6 +84,10 @@ export class PostgresOAuthStore implements OAuthStore {
     await write(this.#sql, "code", key, record, record.expiresAt)
   }
 
+  findCode(key: string): Promise<CodeRecord | undefined> {
+    return read(this.#sql, "code", key)
+  }
+
   consumeCode(key: string): Promise<CodeRecord | undefined> {
     return this.#consume("code", key)
   }

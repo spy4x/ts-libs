@@ -40,7 +40,11 @@
  * 64 KB string) is treated as if the header were absent. Every address that comes back is in one
  * canonical spelling, and an IPv4-mapped IPv6 address comes back as IPv4, so two spellings of one
  * client share a bucket. {@link ClientIpOptions.trustedProxies} narrows the trust further: the
- * header is read only when the connection came from one of the listed ranges.
+ * header is read only when the connection came from one of the listed ranges. For
+ * `X-Forwarded-For`, setting `trustedProxies` also walks the list from the right and returns the
+ * first address outside those ranges (handling proxies that append to the header); without
+ * `trustedProxies`, the first hop is read, which assumes the proxy rewrites the header instead of
+ * appending to it.
  *
  * **Only an address is accepted.** A trusted header's first hop counts only when it is exactly one IPv4
  * or IPv6 address; anything else (a port, brackets, a zone id, a hostname, a 64 KB string) is treated as
@@ -51,9 +55,15 @@
  *
  * **Trusting a header only from known proxies.** The `trustedProxies` option lists CIDR
  * ranges. The header is then read only when the peer address lies inside one of them; any other
- * peer, and a request with no peer address, is keyed on its own address. An empty list trusts no one,
- * and a malformed range throws a `RangeError` on every call, so a typo shows up on the first request.
- * This is what makes `CF-Connecting-IP` safe on a server that is also reachable around Cloudflare:
+ * peer, and a request with no peer address, is keyed on its own address. When reading
+ * `X-Forwarded-For` with `trustedProxies` set, the comma-separated list is walked from the right
+ * and the first address outside `trustedProxies` is returned. If every hop lies inside
+ * `trustedProxies`, or if a hop on the trusted side is empty or not an IP address, `clientIp` stops
+ * walking and falls back to the next source (`remoteAddr`, or `X-Real-IP` then `remoteAddr` in the
+ * deprecated `trustedProxy: true` form). Without `trustedProxies`, the first hop is read. An empty
+ * list trusts no one, and a malformed range throws a `RangeError` on every call, so a typo shows
+ * up on the first request. This is what makes `CF-Connecting-IP` safe on a server that is also
+ * reachable around Cloudflare:
  *
  * ```ts
  * import { CLOUDFLARE_IP_RANGES } from "@spy4x/net/ip"
@@ -192,9 +202,15 @@ export interface ClientIpOptions {
   /**
    * CIDR ranges of the proxies allowed to set the trusted header, for example Cloudflare's
    * published ranges. When given, the header is read only if the peer address lies inside one of
-   * them; any other peer, or no peer address at all, gets its own address back. An empty list
-   * trusts no one. A malformed range throws a `RangeError` on every call (see `ipInRanges` in
-   * `@spy4x/net/ip`). Left out, the header is trusted from any peer, as before.
+   * them; any other peer, or no peer address at all, gets its own address back. For
+   * `X-Forwarded-For`, the list is also walked from the right to return the first address outside
+   * these ranges (handling proxies that append to the header). If every hop is inside these ranges,
+   * or a hop on the trusted side is empty or not an IP address, `clientIp` falls back to the next
+   * source (`remoteAddr`, or `X-Real-IP` then `remoteAddr` with deprecated `trustedProxy: true`).
+   * An empty list trusts no one. A malformed range throws a `RangeError` on every call (see
+   * `ipInRanges` in `@spy4x/net/ip`). Left out, the header is trusted from any peer and
+   * `X-Forwarded-For` reads the first hop, assuming the proxy rewrites the header rather than
+   * appending to it.
    */
   trustedProxies?: readonly string[]
 }
@@ -207,10 +223,12 @@ export interface ClientIpSourceOptions extends ClientIpOptions {
    */
   remoteAddr?: string
   /**
-   * The one proxy header to read, its first hop, before falling back to `remoteAddr`; the other
-   * two headers are never consulted. Name the header the proxy in front actually rewrites (see the
-   * module doc). `false`, the default, reads no header. `true` is not accepted here and throws a
-   * `TypeError`: it trusts all three headers, which no single proxy rewrites.
+   * The one proxy header to read before falling back to `remoteAddr`; the other two headers are
+   * never consulted. Reads the first hop, except for `"x-forwarded-for"` with `trustedProxies`
+   * set, which walks from the right and returns the first address outside `trustedProxies`. Name
+   * the header the proxy in front actually rewrites or appends to (see the module doc). `false`,
+   * the default, reads no header. `true` is not accepted here and throws a `TypeError`: it trusts
+   * all three headers, which no single proxy rewrites.
    */
   trustedProxy?: TrustedProxyHeader | false
 }
@@ -226,15 +244,40 @@ function firstHop(value: string | null): string | undefined {
 }
 
 /**
+ * Resolve the client IP from an `X-Forwarded-For` header. When `trustedProxies` is omitted, reads
+ * the first hop. When `trustedProxies` is set, walks from the right and returns the first address
+ * outside those ranges, stopping on any empty or invalid hop on the trusted side.
+ */
+function forwardedForHop(
+  value: string | null,
+  trustedProxies: readonly string[] | undefined,
+): string | undefined {
+  if (trustedProxies === undefined) return firstHop(value)
+  if (value === null) return undefined
+  let end = value.length
+  while (true) {
+    const comma = end === 0 ? -1 : value.lastIndexOf(",", end - 1)
+    const normalized = normalizeIp(value.slice(comma + 1, end).trim())
+    if (normalized === null) return undefined
+    if (!ipInRanges(normalized, trustedProxies)) return normalized
+    if (comma === -1) return undefined
+    end = comma
+  }
+}
+
+/**
  * Resolve the client IP for a request: `clientIp(req, { remoteAddr, trustedProxy: "x-real-ip" })`.
  *
  * With `trustedProxy` left out or `false`, only `remoteAddr` counts. With a
- * {@link TrustedProxyHeader}, that header's first hop counts, then `remoteAddr`; the other two
- * headers are never consulted. `X-Forwarded-For` is read hop by hop, never as a whole string — a
- * list is `<client>, <proxy>, ...`, so the first hop is the client and the remaining hops are
- * proxy-chain noise. A header whose first hop is empty or is not exactly one IP address counts as
- * absent and falls through to `remoteAddr`, so a forged value can neither mint a bucket of its own
- * nor carry a port or a 64 KB string into the limiter's memory.
+ * {@link TrustedProxyHeader}, that header is read, then `remoteAddr`; the other two headers are
+ * never consulted. `X-Forwarded-For` is read hop by hop, never as a whole string: when
+ * `trustedProxies` is omitted, the first hop is returned (assuming the proxy rewrites the header);
+ * when `trustedProxies` is set, the list is walked from the right and the first address outside
+ * `trustedProxies` is returned (handling proxies that append to the header). If every hop belongs
+ * to `trustedProxies`, or if a hop on the trusted side is empty or not exactly one IP address,
+ * `clientIp` falls back to the next source (`remoteAddr`, or `X-Real-IP` then `remoteAddr` in the
+ * deprecated `trustedProxy: true` form). A header whose selected hop is empty or is not exactly one
+ * IP address counts as absent and falls through, so it carries neither a port nor a large string.
  *
  * The result is canonical (`normalizeIp` from `@spy4x/net/ip`): `::ffff:192.0.2.1` and `192.0.2.1`
  * are one client, and so are `2001:DB8::1` and `2001:db8::1`. A `remoteAddr` that is not an IP
@@ -301,13 +344,16 @@ export function clientIp(
     const cf = firstHop(req.headers.get(CONNECTING_IP))
     if (cf !== undefined) return cf
 
-    const xff = firstHop(req.headers.get(FORWARDED_FOR))
+    const xff = forwardedForHop(req.headers.get(FORWARDED_FOR), trustedProxies)
     if (xff !== undefined) return xff
 
     const real = firstHop(req.headers.get(REAL_IP))
     if (real !== undefined) return real
   } else if (fromTrustedPeer && typeof trustedProxy === "string") {
-    const only = firstHop(req.headers.get(trustedProxy))
+    const raw = req.headers.get(trustedProxy)
+    const only = trustedProxy === FORWARDED_FOR
+      ? forwardedForHop(raw, trustedProxies)
+      : firstHop(raw)
     if (only !== undefined) return only
   }
 

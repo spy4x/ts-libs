@@ -756,6 +756,76 @@ describe("nodeSpawner", () => {
     await runCommand(["tool"], { spawn, signal: new AbortController().signal })
     expect(calls[0].options.signal).toBeUndefined()
   })
+
+  it("rejects with the spawn error when pipes are null", async () => {
+    let unhandledError: unknown
+    const listeners: Record<string, ((...args: unknown[]) => void)[]> = {}
+    const order: string[] = []
+    const node: NodeChildProcess = {
+      signals: { SIGTERM: 15, SIGKILL: 9 },
+      spawn() {
+        queueMicrotask(() => {
+          const error = new Error("spawn tool EMFILE")
+          if (!listeners.error?.length) {
+            unhandledError = error
+            return
+          }
+          for (const listener of listeners.error) listener(error)
+        })
+        return {
+          pid: undefined,
+          get stdout() {
+            order.push("stdout")
+            return null
+          },
+          get stderr() {
+            order.push("stderr")
+            return null
+          },
+          on(event: string, listener: (...args: never[]) => void) {
+            if (event === "error") order.push("error")
+            ;(listeners[event] ??= []).push(listener as (...args: unknown[]) => void)
+          },
+        } as ReturnType<NodeChildProcess["spawn"]>
+      },
+    }
+    const spawn = nodeSpawner(() => Promise.resolve(node))
+    await expect(spawn("tool", { args: [], stdout: "piped", stderr: "piped" }).output()).rejects
+      .toThrow("spawn tool EMFILE")
+    expect(unhandledError).toBeUndefined()
+    expect(order[0]).toBe("error")
+  })
+
+  it("handles undefined stdout and stderr, including abort cutShort", async () => {
+    const listeners: Record<string, ((...args: unknown[]) => void)[]> = {}
+    const node: NodeChildProcess = {
+      signals: { SIGTERM: 15, SIGKILL: 9 },
+      spawn() {
+        return {
+          pid: 9,
+          stdout: undefined,
+          stderr: undefined,
+          kill: () => {},
+          on(event: string, listener: (...args: never[]) => void) {
+            ;(listeners[event] ??= []).push(listener as (...args: unknown[]) => void)
+          },
+        } as ReturnType<NodeChildProcess["spawn"]>
+      },
+    }
+    const spawn = nodeSpawner(() => Promise.resolve(node))
+    const controller = new AbortController()
+    const pending = runCommand(["tool"], { spawn, signal: controller.signal })
+    await tick()
+    controller.abort()
+    for (const listener of listeners.exit ?? []) listener(null, "SIGTERM")
+    expect(await settled(pending)).toEqual({
+      success: false,
+      code: 143,
+      stdout: "",
+      stderr: "",
+      signal: "SIGTERM",
+    })
+  })
 })
 
 describe("runCommand without an injected spawner", () => {

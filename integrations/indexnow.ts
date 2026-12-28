@@ -10,7 +10,9 @@
  *  - Every address must be an `http`/`https` URL on `host`; the engine would answer `422` anyway.
  *  - The request is bounded by `AbortSignal.timeout`.
  *  - The function never throws, and the answer's body is never read. `200` and `202` (key not yet
- *    checked) succeed; any other status fails with the status and what IndexNow says it means.
+ *    checked) succeed; redirects (`3xx` and `opaqueredirect`) are not followed and fail closed
+ *    without naming `Location`; any other status fails with the status and what IndexNow says it
+ *    means.
  *  - The key is not a secret: the site serves it in a public file, so it may appear in `error`.
  *
  * `submitIndexNow({ host, key, keyLocation?, urls, fetch?, requestTimeoutMs? })` posts up to 10,000
@@ -20,15 +22,17 @@
  * - **Checks first.** The key must be 8 to 128 letters, digits and dashes; every URL and the
  *   `keyLocation` must be `http`/`https` on `host`; more than 10,000 URLs is refused, not split. A
  *   refused call sends no request.
- * - **Answers.** `200`, and `202` (key not yet checked), succeed. Any other status fails with the
- *   status and IndexNow's meaning for it (`403`: the key file is missing or does not hold the key).
- *   The body is never read.
+ * - **Answers.** `200`, and `202` (key not yet checked), succeed. Redirects (`3xx` and
+ *   `opaqueredirect`) are not followed and fail closed without naming `Location`. Any other status
+ *   fails with the status and IndexNow's meaning for it (`403`: the key file is missing or does not
+ *   hold the key). The body is never read.
  * - **Timeout.** The request runs under `AbortSignal.timeout(requestTimeoutMs)`, 10 s by default.
  * - **Fail open.** Callers log `error` and carry on: a missed ping only delays crawling.
  *
  * @module
  */
 
+import { readRedirectFailure } from "./_redirect.ts"
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   describeTransportError,
@@ -148,8 +152,11 @@ export const submitIndexNow = async (options: IndexNowOptions): Promise<IndexNow
         ...(keyLocation === undefined ? {} : { keyLocation }),
         urlList: urls,
       }),
+      redirect: "manual",
       signal: AbortSignal.timeout(requestTimeoutMs),
     })
+    const redirected = await readRedirectFailure(response)
+    if (redirected !== undefined) return failure(`submission failed (${redirected})`)
     await releaseResponseBody(response)
     if (response.status === 200 || response.status === 202) {
       return { success: true, output: `submitted ${urls.length} URL(s)`, error: "" }

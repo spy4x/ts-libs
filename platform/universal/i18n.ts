@@ -123,6 +123,8 @@ export interface Translator<Key extends string> {
   t(key: Key, values?: MessageValues): string
   /** The message as text and tag spans, values inserted. Nothing in it is HTML. */
   parts(key: Key, values?: MessageValues): MessagePart[]
+  /** True when one of the translator's catalogs defines `key`; never calls `onMissing`. */
+  has?(key: string): boolean
 }
 
 /** Locales kept per cache; an app uses a handful, so the oldest is dropped past this. */
@@ -223,6 +225,9 @@ export function createTranslator<Key extends string = string>(
   return {
     language,
     dir,
+    has(key) {
+      return catalogs.some(({ source }) => Object.hasOwn(source, key))
+    },
     t(key, values) {
       return insert(template(key, values).replace(TAG, "$2"), values)
     },

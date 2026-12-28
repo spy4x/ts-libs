@@ -59,8 +59,9 @@
  *
  * - **Checked first, no request on a refusal:** a UUID `websiteId`, an `http`/`https` `baseUrl` and
  *   a `name` of 1 to 50 characters (`UMAMI_EVENT_NAME_MAX`; Umami cuts a longer one silently).
- * - **A 2xx answer is a success**; Umami's body is not read. Umami also answers 200 to a request it
- *   takes for a bot, and drops that event.
+ * - **A 2xx answer is a success**; Umami's body is not read. Redirects (`3xx` and `opaqueredirect`)
+ *   are not followed and fail closed without naming `Location`. Umami also answers 200 to a request
+ *   it takes for a bot, and drops that event.
  * - Shape checked against `src/app/api/send/route.ts`, its `request-schema.ts` and
  *   `FIELD_LENGTH.eventName` in `src/lib/constants.ts` (v3.5.1).
  *

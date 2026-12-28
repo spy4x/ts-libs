@@ -26,8 +26,8 @@
  *   live in an injected {@link KeyValueStore}, read lazily, never at import time.
  * - Reconnect is exponential with jitter and a cap.
  * - Every timer is injected, so nothing here sleeps and every deadline below is asserted.
- * - A failed reconnect gate stops the loop; a gate that throws is retried
- *   on the next backoff step rather than treated as consent.
+ * - A failed reconnect gate stops the loop; a gate that throws or exceeds `gateTimeoutMs` is
+ *   retried on the next backoff step rather than treated as consent.
  * - A hint's sequence is not trusted as "received" on arrival: the
  *   position moves forward only once the pull it triggers has actually succeeded.
  * - A reconnect always pulls every group the client holds a cursor for: otherwise a quiet
@@ -192,6 +192,7 @@ export {
   AuthGateError,
   ConnectionLostError,
   ConnectTimeoutError,
+  GateTimeoutError,
   PongTimeoutError,
   PullTimeoutError,
   RequestTimeoutError,

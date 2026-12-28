@@ -1,5 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import type { KeyValueStore } from "../universal/key-value-store.ts"
 import { memoryStorage } from "./storage.ts"
 import { type PersistentStorageManager, requestPersistentStorage } from "./persistent-storage.ts"
@@ -140,6 +141,86 @@ describe("requestPersistentStorage", () => {
         if (original) Object.defineProperty(globalThis, "localStorage", original)
         else delete (globalThis as { localStorage?: unknown }).localStorage
       }
+    })
+
+    function withMatchMedia(
+      impl: (query: string) => { matches: boolean },
+      run: () => Promise<void>,
+    ): Promise<void> {
+      return withProperties(globalThis as { matchMedia?: typeof impl }, { matchMedia: impl }, run)
+    }
+
+    it("asks a second time once installed, and not a third time while installed", async () => {
+      const notes = memoryStorage()
+      const fake = storage(false, false)
+
+      await withMatchMedia(() => ({ matches: false }), async () => {
+        expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+        expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+        expect(fake.asked).toBe(1)
+        expect(notes.getItem(KEY)).toBe("1")
+      })
+
+      await withMatchMedia(
+        (query) => ({ matches: query === "(display-mode: standalone)" }),
+        async () => {
+          expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+          expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+          expect(fake.asked).toBe(2)
+          expect(notes.getItem(KEY)).toBe("standalone")
+        },
+      )
+    })
+
+    it("asks only once when first run installed, and not again in a browser tab", async () => {
+      const notes = memoryStorage()
+      const fake = storage(false, false)
+
+      await withMatchMedia(
+        (query) => ({ matches: query === "(display-mode: standalone)" }),
+        async () => {
+          expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+          expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+          expect(fake.asked).toBe(1)
+          expect(notes.getItem(KEY)).toBe("standalone")
+        },
+      )
+
+      await withMatchMedia(() => ({ matches: false }), async () => {
+        expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+        expect(fake.asked).toBe(1)
+        expect(notes.getItem(KEY)).toBe("standalone")
+      })
+    })
+
+    it(
+      "returns true without asking or rewriting when already persisted while installed",
+      async () => {
+        const notes = memoryStorage({ [KEY]: "1" })
+        const fake = storage(true, false)
+
+        await withMatchMedia(
+          (query) => ({ matches: query === "(display-mode: standalone)" }),
+          async () => {
+            expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(true)
+            expect(fake.asked).toBe(0)
+            expect(notes.getItem(KEY)).toBe("1")
+          },
+        )
+      },
+    )
+
+    it("asks once and records a tab visit when matchMedia throws", async () => {
+      const notes = memoryStorage()
+      const fake = storage(false, false)
+
+      await withMatchMedia(() => {
+        throw new Error("matchMedia failed")
+      }, async () => {
+        expect(await requestPersistentStorage(fake, { key: KEY, store: notes })).toBe(false)
+        expect(fake.asked).toBe(1)
+        expect(notes.getItem(KEY)).toBe("1")
+      })
     })
   })
 })

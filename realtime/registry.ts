@@ -14,11 +14,12 @@
  * - **Direction is enforced.** A client frame that decodes as a server frame is dropped as
  *   malformed instead of being dispatched.
  * - **Three limits.** `attach` refuses past `maxConnectionsPerUser`, `#receive` measures a frame
- *   before decoding it and reaps the connection past `maxMessageBytes`, and `#deliver` skips a send
- *   past `maxBufferedBytes` instead of queueing without bound. All three limits are this package's
- *   own — the upgrade handler, rate limiting per IP and anything else the surrounding server does
- *   is outside it, same as the rest of the sync protocol (see the module doc, "Explicitly
- *   not implemented").
+ *   before decoding it and reaps the connection past `maxMessageBytes`, and `#deliver` skips
+ *   `server.ping` and coalesces `change.hint` past `maxBufferedBytes` while keeping answers, acks
+ *   and pongs up to `maxHardBufferedBytes`, past which it reaps the connection. All three limits
+ *   are this package's own — the upgrade handler, rate limiting per IP and anything else the
+ *   surrounding server does is outside it, same as the rest of the sync protocol (see the module
+ *   doc, "Explicitly not implemented").
  * - **Requests are bounded, correlated and never dispatched by the registry.** A `client.command`
  *   or `client.query` is handed to the one dispatcher registered with
  *   {@link ConnectionRegistry.onRequest}; the registry only enforces `maxInFlightRequests` per
@@ -115,6 +116,7 @@ import {
   createJsonCodec,
   createResult,
   type MessageCodec,
+  type ServerHintMessage,
   type ServerMessage,
 } from "./codec.ts"
 import { callListener } from "./listener-guard.ts"
@@ -134,6 +136,8 @@ export enum CloseReason {
   Shutdown = 4,
   /** An inbound frame exceeded `maxMessageBytes`. */
   MessageTooLarge = 5,
+  /** Outbound buffered bytes exceeded `maxHardBufferedBytes` when sending a non-skippable frame. */
+  BufferOverflow = 6,
 }
 
 /** Identifies one socket of one user. */
@@ -228,8 +232,17 @@ export interface ConnectionRegistryOptions {
   maxConnectionsPerUser?: number
   /** UTF-8 bytes one inbound frame may carry before it is refused unread. */
   maxMessageBytes?: number
-  /** Bytes queued on a socket, past which a send to it is skipped instead of queued further. */
+  /**
+   * Bytes queued on a socket, past which `server.ping` is skipped and `change.hint` is coalesced
+   * until the buffer drains instead of queueing further.
+   */
   maxBufferedBytes?: number
+  /**
+   * Hard cap on bytes queued on a socket, past which sending a non-skippable frame (request
+   * answers, acks, pongs) closes the connection with {@link CloseReason.BufferOverflow}. Defaults
+   * to `4 * maxBufferedBytes` and is clamped to at least `maxBufferedBytes`.
+   */
+  maxHardBufferedBytes?: number
   /** Requests one connection may have unanswered at once. Beyond it a request gets `rate_limited`. */
   maxInFlightRequests?: number
   /** Milliseconds a dispatcher may take before the client is answered `timeout`. */
@@ -266,6 +279,8 @@ interface Connection {
   readonly unsubscribes: Unsubscribe[]
   /** Unanswered request ids, each with the timer that will answer `timeout`. */
   readonly inFlight: Map<string, InFlightRequest>
+  /** Newest skipped `change.hint` per group id, flushed on heartbeat once the buffer drains. */
+  readonly pendingHints: Map<string, ServerHintMessage>
 }
 
 interface InFlightRequest {
@@ -279,8 +294,12 @@ const DEFAULT_LIVENESS_TIMEOUT_MS = 90_000
 const DEFAULT_MAX_CONNECTIONS_PER_USER = 20
 /** Protocol frames are a handful of fields; 64 KiB comfortably fits a `client.sync` with many cursors. */
 const DEFAULT_MAX_MESSAGE_BYTES = 64 * 1024
-/** Past this, a socket is presumed to have a peer that stopped reading; sends to it are skipped. */
+/** Past this, pings are skipped and hints are coalesced until the socket drains. */
 const DEFAULT_MAX_BUFFERED_BYTES = 1_000_000
+/** Multiplier for the default hard send-buffer cap when `maxHardBufferedBytes` is omitted. */
+const DEFAULT_HARD_BUFFERED_MULTIPLIER = 4
+/** Maximum distinct groups remembered per connection while its send buffer is backed up. */
+const MAX_PENDING_HINTS = 1_000
 /** Enough for a screen's worth of parallel calls. Counts unanswered requests, see `maxInFlightRequests`. */
 const DEFAULT_MAX_IN_FLIGHT_REQUESTS = 16
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
@@ -301,6 +320,7 @@ export class ConnectionRegistry {
   readonly #maxConnectionsPerUser: number
   readonly #maxMessageBytes: number
   readonly #maxBufferedBytes: number
+  readonly #maxHardBufferedBytes: number
   readonly #maxInFlightRequests: number
   readonly #requestTimeoutMs: number
   readonly #onRequestError: ConnectionRegistryOptions["onRequestError"]
@@ -327,6 +347,10 @@ export class ConnectionRegistry {
       DEFAULT_MAX_CONNECTIONS_PER_USER
     this.#maxMessageBytes = options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES
     this.#maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES
+    this.#maxHardBufferedBytes = Math.max(
+      this.#maxBufferedBytes,
+      options.maxHardBufferedBytes ?? this.#maxBufferedBytes * DEFAULT_HARD_BUFFERED_MULTIPLIER,
+    )
     this.#maxInFlightRequests = Math.max(
       1,
       options.maxInFlightRequests ?? DEFAULT_MAX_IN_FLIGHT_REQUESTS,
@@ -372,6 +396,7 @@ export class ConnectionRegistry {
       announced: false,
       unsubscribes: [],
       inFlight: new Map(),
+      pendingHints: new Map(),
     }
 
     connection.unsubscribes.push(
@@ -720,24 +745,50 @@ export class ConnectionRegistry {
     // answer itself is never retried.
     const generic = message.kind === "server.error" && message.code === "internal" &&
       message.message === "internal error"
-    if (!generic && connection.socket.state === SocketState.Open) {
+    if (
+      !generic && this.#connections.has(connection.id) &&
+      connection.socket.state === SocketState.Open
+    ) {
       this.#deliver(connection, createError(requestId, "internal", "internal error"))
     }
   }
 
   /**
-   * Encode and send, reaping the socket when the send throws.
+   * Encode and send, reaping the socket when the send throws or overflows the hard buffer cap.
    *
-   * A send is skipped — not queued — once `bufferedAmount` reports more than `maxBufferedBytes`
-   * still waiting to leave the socket, so a client that stopped reading cannot grow the queue. This is safe for a hint the same way a dropped frame always
-   * is: the client notices the gap itself and pulls, so skipping one delivery costs a redundant
-   * pull, never divergence. `bufferedAmount` is optional on the port, so an adapter that cannot
-   * report it — `FakeSocket` unless a test calls `setBufferedAmount` — is never throttled here.
+   * Past `maxBufferedBytes`, `server.ping` is skipped and `change.hint` is coalesced per group in
+   * `pendingHints` (up to {@link MAX_PENDING_HINTS} groups, evicting the oldest) so quiet groups
+   * catch up on the next heartbeat once the buffer drains. Request answers, acks and pongs still
+   * go through until `bufferedAmount` exceeds `maxHardBufferedBytes`, at which point the socket
+   * is reaped with {@link CloseReason.BufferOverflow}. `bufferedAmount` is optional on the port,
+   * so an adapter that cannot report it — `FakeSocket` unless a test calls `setBufferedAmount` —
+   * is never throttled here.
    */
   #deliver(connection: Connection, message: ServerMessage): boolean {
     if (connection.socket.state !== SocketState.Open) return false
     const buffered = connection.socket.bufferedAmount
-    if (buffered !== undefined && buffered > this.#maxBufferedBytes) return false
+    if (buffered !== undefined && buffered > this.#maxBufferedBytes) {
+      if (message.kind === "server.ping") return false
+      if (message.kind === "change.hint") {
+        const existing = connection.pendingHints.get(message.groupId)
+        if (!existing || message.sequence >= existing.sequence) {
+          if (!existing && connection.pendingHints.size >= MAX_PENDING_HINTS) {
+            const oldest = connection.pendingHints.keys().next().value
+            if (oldest !== undefined) connection.pendingHints.delete(oldest)
+          }
+          connection.pendingHints.set(message.groupId, message)
+        }
+        return false
+      }
+      if (buffered > this.#maxHardBufferedBytes) {
+        this.#reap(
+          connection,
+          CloseReason.BufferOverflow,
+          `buffered ${buffered} bytes exceeds the ${this.#maxHardBufferedBytes} byte hard limit`,
+        )
+        return false
+      }
+    }
     let frame: string
     try {
       frame = this.#codec.encode(message)
@@ -751,6 +802,12 @@ export class ConnectionRegistry {
     }
     try {
       connection.socket.send(frame)
+      if (message.kind === "change.hint") {
+        const pending = connection.pendingHints.get(message.groupId)
+        if (pending && pending.sequence <= message.sequence) {
+          connection.pendingHints.delete(message.groupId)
+        }
+      }
       return true
     } catch (error) {
       this.#reap(connection, CloseReason.SendFailed, describeError(error))
@@ -778,6 +835,7 @@ export class ConnectionRegistry {
       request.abort.abort()
     }
     connection.inFlight.clear()
+    connection.pendingHints.clear()
     try {
       connection.socket.close(closeCodeFor(reason), reasonText(reason))
     } catch {
@@ -851,7 +909,22 @@ export class ConnectionRegistry {
         )
         continue
       }
+      this.#flushPendingHints(connection)
+      if (!this.#connections.has(connection.id)) continue
       this.#deliver(connection, { kind: "server.ping" })
+    }
+  }
+
+  /** Deliver coalesced hints skipped while backed up, stopping if the buffer fills again. */
+  #flushPendingHints(connection: Connection): void {
+    if (connection.pendingHints.size === 0) return
+    for (const [groupId, hint] of [...connection.pendingHints.entries()]) {
+      if (!this.#connections.has(connection.id)) return
+      if (connection.socket.state !== SocketState.Open) return
+      const buffered = connection.socket.bufferedAmount
+      if (buffered !== undefined && buffered > this.#maxBufferedBytes) return
+      connection.pendingHints.delete(groupId)
+      this.#deliver(connection, hint)
     }
   }
 }
@@ -871,6 +944,7 @@ function reasonText(reason: CloseReason): string {
     [CloseReason.SendFailed]: "send failed",
     [CloseReason.Shutdown]: "server shutdown",
     [CloseReason.MessageTooLarge]: "message too large",
+    [CloseReason.BufferOverflow]: "send buffer overflow",
   }
   return names[reason] ?? "closed"
 }

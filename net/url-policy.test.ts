@@ -519,6 +519,43 @@ describe("validatePublicUrl", () => {
       "Invalid domain",
     )
   })
+
+  it("rejects hostnames over 254 characters without calling DNS", async () => {
+    const lookups: string[] = []
+    const resolver = {
+      resolve(host: string) {
+        lookups.push(host)
+        return Promise.resolve(["93.184.216.34"])
+      },
+    }
+    const over255 = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(63)}`
+    assertEquals(over255.length, 255)
+    for (
+      const host of [
+        `${".".repeat(100_000)}a`,
+        `${"a".repeat(100_000)}.example`,
+        over255,
+      ]
+    ) {
+      const error = await assertRejects(
+        () => validatePublicUrl(`https://${host}/`, { resolver }),
+        UrlValidationError,
+        "Hostname is too long",
+      )
+      assertEquals(error.code, "invalid_hostname")
+    }
+    assertEquals(lookups, [])
+  })
+
+  it("accepts a valid 254-character hostname", async () => {
+    const host254 = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(62)}`
+    assertEquals(host254.length, 254)
+    const resolver = staticResolver({ [host254]: ["93.184.216.34"] })
+    assertEquals(
+      await validatePublicUrl(`https://${host254}/`, { resolver }),
+      `https://${host254}/`,
+    )
+  })
 })
 
 describe("defaultResolver", () => {
@@ -995,5 +1032,12 @@ describe("isLocalHostname", () => {
     for (const host of ["example.com", "mylocalhost", "notlocal.example", "notlocalhost.example"]) {
       assertEquals(isLocalHostname(host), false, host)
     }
+  })
+
+  it("handles empty, dots-only, and long dot-padded hostnames", () => {
+    assertEquals(isLocalHostname(""), false)
+    assertEquals(isLocalHostname("..."), false)
+    assertEquals(isLocalHostname(`${".".repeat(100_000)}a`), false)
+    assertEquals(isLocalHostname(`localhost${".".repeat(100_000)}`), true)
   })
 })

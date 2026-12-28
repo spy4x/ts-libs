@@ -54,6 +54,14 @@ export function redirectUriMatches(requested: string, registered: string): boole
   return requested === registered
 }
 
+/** Is this an absolute `https:` or `http:` loopback URL, without a fragment or user info? */
+export function isSafeRedirectUri(uri: string): boolean {
+  const url = parse(uri)
+  return url !== undefined && url.hash === "" && !uri.includes("#") &&
+    url.username === "" && url.password === "" &&
+    (url.protocol === "https:" || isLoopbackRedirect(url))
+}
+
 /**
  * Check a redirect allowlist at startup: every entry must be an absolute `https:` URL or an
  * `http:` loopback URL, without a fragment or user info.
@@ -63,11 +71,7 @@ export function redirectUriMatches(requested: string, registered: string): boole
 export function assertRedirectAllowlist(uris: readonly string[]): void {
   if (uris.length === 0) throw new TypeError("redirectUris must list at least one URI")
   for (const uri of uris) {
-    const url = parse(uri)
-    const allowed = url !== undefined && url.hash === "" && !uri.includes("#") &&
-      url.username === "" && url.password === "" &&
-      (url.protocol === "https:" || isLoopbackRedirect(url))
-    if (!allowed) {
+    if (!isSafeRedirectUri(uri)) {
       throw new TypeError(`redirect URI ${uri} must be https, or http on a loopback host`)
     }
   }

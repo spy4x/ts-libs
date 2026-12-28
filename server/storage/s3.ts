@@ -1,8 +1,10 @@
+import { escapeXml } from "@spy4x/platform/universal/xml"
 import { StorageError } from "./errors.ts"
 import { createObjectFs } from "./fs.ts"
 import { assertBucket, assertDestinationPath, encodeS3Path, resolveObjectKey } from "./paths.ts"
 import type { FileStorage, ObjectFs, PresignOptions, UploadBody } from "./ports.ts"
 import {
+  assertS3Endpoint,
   DEFAULT_EXPIRES_IN_SECONDS,
   MAX_PRESIGN_EXPIRES_IN_SECONDS,
   type PresignRequest,
@@ -147,7 +149,10 @@ export interface S3StorageConfig {
   secretAccessKey: string
   /** The session token of temporary credentials, when there is one. */
   sessionToken?: string
-  /** Custom endpoint, e.g. `http://127.0.0.1:9000` for MinIO. */
+  /**
+   * Custom endpoint, e.g. `http://127.0.0.1:9000` for MinIO. Must be an HTTP(S) origin with no
+   * path, query or fragment (passing one throws `StorageError` with `invalid_config`).
+   */
   endpoint?: string
   /** Force `endpoint/bucket/key` addressing instead of `bucket.endpoint/key`. */
   forcePathStyle?: boolean
@@ -192,8 +197,9 @@ export class S3Storage implements FileStorage {
   /**
    * Checks `config` and keeps it.
    *
-   * @throws StorageError `invalid_config` when the region or the credentials are empty or `timeoutMs`
-   *   is out of range, and `invalid_expiry` when `expiresIn` is out of range.
+   * @throws StorageError `invalid_config` when the region or the credentials are empty, `endpoint`
+   *   is invalid or carries a path, query or fragment, or `timeoutMs` is out of range, and
+   *   `invalid_expiry` when `expiresIn` is out of range.
    */
   constructor(config: S3StorageConfig) {
     if (config.region.length === 0) {
@@ -202,6 +208,7 @@ export class S3Storage implements FileStorage {
     if (config.accessKeyId.length === 0 || config.secretAccessKey.length === 0) {
       throw new StorageError("invalid_config", "S3 credentials are required for the s3 provider")
     }
+    if (config.endpoint !== undefined) assertS3Endpoint(config.endpoint)
     const expiresIn = config.expiresIn ?? DEFAULT_EXPIRES_IN_SECONDS
     if (
       !Number.isInteger(expiresIn) || expiresIn < 1 ||
@@ -449,7 +456,7 @@ export class S3Storage implements FileStorage {
     })
   }
 
-  /** Delete one object. Deleting an object that is not there succeeds. */
+  /** Delete one object. Deleting an object that is not there succeeds; a missing bucket throws. */
   async delete(bucket: string, path: string, options?: S3CallOptions): Promise<void> {
     await this.withDeadline("delete", bucket, path, options, async (signal) => {
       const address = this.addressFor(bucket, path)
@@ -461,10 +468,7 @@ export class S3Storage implements FileStorage {
         bucket,
         path,
       )
-      if (!response.ok && response.status !== 404) {
-        throw await this.failure("delete", response, bucket, path)
-      }
-      await response.body?.cancel().catch(() => {})
+      await this.ensureDeleted("delete", response, bucket, path)
     })
   }
 
@@ -630,13 +634,23 @@ export class S3Storage implements FileStorage {
     ) {
       throw new StorageError("invalid_config", "parts must not repeat a part number")
     }
-    const body = `<CompleteMultipartUpload>${
-      sorted.map((part) =>
-        `<Part><PartNumber>${part.partNumber}</PartNumber><ETag>${
-          escapeXml(part.etag)
-        }</ETag></Part>`
-      ).join("")
-    }</CompleteMultipartUpload>`
+    let body: string
+    try {
+      body = `<CompleteMultipartUpload>${
+        sorted.map((part) =>
+          `<Part><PartNumber>${part.partNumber}</PartNumber><ETag>${
+            escapeXml(part.etag)
+          }</ETag></Part>`
+        ).join("")
+      }</CompleteMultipartUpload>`
+    } catch (error) {
+      // escapeXml throws RangeError for a character XML cannot carry (U+0001, a lone surrogate).
+      if (!(error instanceof RangeError)) throw error
+      throw new StorageError("invalid_config", `etag: ${error.message}`, {
+        operation,
+        cause: error,
+      })
+    }
     await this.withDeadline(operation, bucket, path, options, async (signal) => {
       const url = await this.presign("POST", address, { query: { uploadId } })
       const response = await this.fetchOrFail(
@@ -656,7 +670,7 @@ export class S3Storage implements FileStorage {
 
   /**
    * Stop a multipart upload and free its stored parts (AbortMultipartUpload). Aborting an
-   * upload that is already gone succeeds, so a retried abort does no harm.
+   * upload that is already gone succeeds, so a retried abort does no harm; a missing bucket throws.
    */
   async abortMultipartUpload(
     bucket: string,
@@ -676,10 +690,7 @@ export class S3Storage implements FileStorage {
         bucket,
         path,
       )
-      if (!response.ok && response.status !== 404) {
-        throw await this.failure(operation, response, bucket, path)
-      }
-      await response.body?.cancel().catch(() => {})
+      await this.ensureDeleted(operation, response, bucket, path)
     })
   }
 
@@ -812,6 +823,42 @@ export class S3Storage implements FileStorage {
   }
 
   /**
+   * Accept a 2xx reply or a 404 whose body is not `NoSuchBucket` (e.g. `NoSuchKey`, `NoSuchUpload`,
+   * empty or non-XML), and throw a `StorageError` for every other failure including a missing
+   * bucket or a 404 whose response body cannot be read.
+   */
+  private async ensureDeleted(
+    operation: string,
+    response: Response,
+    bucket: string,
+    path: string,
+  ): Promise<void> {
+    if (response.ok) {
+      await response.body?.cancel().catch(() => {})
+      return
+    }
+    if (response.status === 404) {
+      let bytes: Uint8Array
+      try {
+        bytes = await readBody(response, MAX_ERROR_BODY_BYTES)
+      } catch {
+        throw new StorageError(
+          "request_failed",
+          `${operation} failed for ${bucket}/${path} with HTTP 404: ` +
+            "the error response body could not be read",
+          { operation, status: 404 },
+        )
+      }
+      const body = new TextDecoder().decode(bytes)
+      if (xmlField(body, "Code") === "NoSuchBucket") {
+        throw this.failureFromBody(operation, response.status, body, bucket, path)
+      }
+      return
+    }
+    throw await this.failure(operation, response, bucket, path)
+  }
+
+  /**
    * Read the response body once and turn a non-2xx reply into a `StorageError`.
    *
    * Only the S3 error `<Code>` and `<Message>` reach the message: the rest of
@@ -829,6 +876,17 @@ export class S3Storage implements FileStorage {
   ): Promise<StorageError> {
     const bytes = await readBody(response, MAX_ERROR_BODY_BYTES).catch(() => new Uint8Array(0))
     const body = new TextDecoder().decode(bytes)
+    return this.failureFromBody(operation, response.status, body, bucket, path)
+  }
+
+  /** Build a `StorageError` from an already-read error response body. */
+  private failureFromBody(
+    operation: string,
+    status: number,
+    body: string,
+    bucket: string,
+    path: string,
+  ): StorageError {
     const fields = [xmlField(body, "Code"), xmlField(body, "Message")]
       .filter((part) => part !== undefined)
     // An S3 `<Error>` without the two fields still carries the string to sign: no excerpt of it.
@@ -836,8 +894,8 @@ export class S3Storage implements FileStorage {
     const suffix = detail === "" ? "" : `: ${detail.slice(0, ERROR_EXCERPT_LENGTH)}`
     return new StorageError(
       "request_failed",
-      `${operation} failed for ${bucket}/${path} with HTTP ${response.status}${suffix}`,
-      { operation, status: response.status },
+      `${operation} failed for ${bucket}/${path} with HTTP ${status}${suffix}`,
+      { operation, status },
     )
   }
 
@@ -973,18 +1031,6 @@ function parseListPage(xml: string): S3ListPage {
   const truncated = xmlField(xml, "IsTruncated") === "true"
   const token = xmlField(xml, "NextContinuationToken")
   return truncated && token !== undefined ? { objects, continuationToken: token } : { objects }
-}
-
-/** Escape the five characters XML text must not carry raw. */
-function escapeXml(text: string): string {
-  const entities: Record<string, string> = {
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&apos;",
-  }
-  return text.replace(/[&<>"']/g, (char) => entities[char])
 }
 
 /**

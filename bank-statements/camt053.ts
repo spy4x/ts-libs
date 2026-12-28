@@ -112,7 +112,9 @@ export function parseCamt053(
     const currency = attribute(child(entry, ns, "Amt"), "Ccy")
     const entryMemo = text1(entry, ns, "AddtlNtryInf")
     const reference = text1(entry, ns, "AcctSvcrRef") || text1(entry, ns, "NtryRef")
-    const transactions = childElements(child(entry, ns, "NtryDtls"), ns, "TxDtls")
+    const transactions = childElements(entry, ns, "NtryDtls").flatMap((details) =>
+      childElements(details, ns, "TxDtls")
+    )
     const split = transactions.length > 1
       ? splitAmounts(transactions, ns, text1(entry, ns, "CdtDbtInd"), currency, amount.value)
       : [amount.value]

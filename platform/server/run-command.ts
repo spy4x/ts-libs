@@ -172,8 +172,14 @@ export interface NodeChildProcess {
     /** The child's own kill: the abort without `killGroup`, and when the group kill is refused. */
     kill?(signal: OsSignal): void
     /** `destroy` closes our end, used when an abort stops the wait for the pipes. */
-    stdout: { on(event: "data", listener: (chunk: Uint8Array) => void): void; destroy?(): void }
-    stderr: { on(event: "data", listener: (chunk: Uint8Array) => void): void; destroy?(): void }
+    stdout?: {
+      on(event: "data", listener: (chunk: Uint8Array) => void): void
+      destroy?(): void
+    } | null
+    stderr?: {
+      on(event: "data", listener: (chunk: Uint8Array) => void): void
+      destroy?(): void
+    } | null
     on(event: "error", listener: (error: Error) => void): void
     on(
       event: "exit" | "close",
@@ -310,6 +316,8 @@ export function nodeSpawner(load = loadNodeChildProcess): CommandSpawner {
           // Node's own `signal` option sends `SIGTERM` only, so `killOnAbort` takes the signal.
           ...(options.killGroup ? { detached: true } : {}),
         })
+        // Attach before touching pipes or arming abort so an early error never goes unhandled.
+        child.on("error", reject)
         const killLeader = (name: OsSignal) => {
           try {
             child.kill?.(name)
@@ -327,9 +335,8 @@ export function nodeSpawner(load = loadNodeChildProcess): CommandSpawner {
         }
         const stdout: Uint8Array[] = []
         const stderr: Uint8Array[] = []
-        child.stdout.on("data", (chunk) => stdout.push(chunk))
-        child.stderr.on("data", (chunk) => stderr.push(chunk))
-        child.on("error", reject)
+        child.stdout?.on("data", (chunk) => stdout.push(chunk))
+        child.stderr?.on("data", (chunk) => stderr.push(chunk))
         // An abort while the child ran is a failure, even when it trapped the signal and exited 0.
         let abortedAtExit = false
         const result = (code: number | null, signal: string | null): RunCommandOutput => ({
@@ -344,8 +351,8 @@ export function nodeSpawner(load = loadNodeChildProcess): CommandSpawner {
         let exited: [number | null, string | null] | undefined
         cutShort = () => {
           if (!exited || !options.signal?.aborted) return
-          child.stdout.destroy?.()
-          child.stderr.destroy?.()
+          child.stdout?.destroy?.()
+          child.stderr?.destroy?.()
           resolve(result(...exited))
         }
         options.signal?.addEventListener("abort", cutShort)

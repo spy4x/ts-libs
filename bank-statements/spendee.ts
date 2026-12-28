@@ -40,9 +40,10 @@ const TYPES: Record<string, { sign: 1 | -1; transfer: boolean }> = {
  * - `Amount` is read as a size; the sign comes from `Type`: `Expense` and `Outgoing Transfer` are
  *   money out, `Income` and `Incoming Transfer` money in. Another type is a row error.
  * - Transfers: an `Outgoing Transfer` and an `Incoming Transfer` with the same `Date` cell (Spendee
- *   writes one time for both halves) on different wallets become one transfer from the outgoing
- *   wallet, with the received amount as `foreignAmount` when the currencies differ. A half without
- *   the other (its wallet exported to another file) is an entry on its wallet.
+ *   writes one time for both halves) on different wallets, and equal amounts when in the same
+ *   currency, become one transfer from the outgoing wallet, with the received amount as
+ *   `foreignAmount` when the currencies differ. A half without the other (its wallet exported to
+ *   another file) is an entry on its wallet.
  * - `description` and `notes` are the note; `tags` the comma-separated labels without a leading
  *   `#`; `Category name` the category, except on a transfer's halves: moving money is no spending.
  *   `Author` is not read.

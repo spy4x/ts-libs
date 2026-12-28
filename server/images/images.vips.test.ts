@@ -126,4 +126,26 @@ describe("processImage with the real vips", () => {
     assertEquals(second, first)
     assertEquals(await Promise.all(second.output!.map(({ path }) => Deno.readFile(path))), bytes)
   })
+
+  it("refuses a 100x16384 PNG without encoding any variant", async () => {
+    const tall = `${folder}/tall-16384.png`
+    await run("vips", "black", tall, "100", "16384", "--bands", "3")
+    const out = `${folder}/tall-16384-out`
+    await Deno.mkdir(out)
+    const result = await processImage(tall, out, { widths: [100] })
+    assertEquals(result, { success: false, error: ImageRefusal.TooLarge })
+    assertEquals([...Deno.readDirSync(out)], [])
+  })
+
+  it("encodes a 100x16383 PNG to AVIF and WebP variants", async () => {
+    const tall = `${folder}/tall-16383.png`
+    await run("vips", "black", tall, "100", "16383", "--bands", "3")
+    const out = `${folder}/tall-16383-out`
+    await Deno.mkdir(out)
+    const result = await processImage(tall, out, { widths: [100] })
+    assertEquals(result.output?.map(({ type, width, height }) => [type, width, height]), [
+      ["image/avif", 100, 16383],
+      ["image/webp", 100, 16383],
+    ])
+  })
 })

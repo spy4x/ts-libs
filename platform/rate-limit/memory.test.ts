@@ -494,6 +494,56 @@ describe("MemoryRateLimiter", () => {
     assertEquals(walks, 1)
   })
 
+  it("sweeps after SWEEP_EVERY_CHECKS checks while fewer buckets than that are held", () => {
+    const { clock, advance } = fakeClock()
+    let sweeps = 0
+    const limiter = new MemoryRateLimiter({
+      windowMs: 60_000,
+      limit: 1,
+      idleMs: 0,
+      clock,
+      onSweep: () => {
+        sweeps += 1
+      },
+    })
+    for (let i = 0; i < 10; i++) limiter.check(`key-${i}`)
+    advance(100)
+    for (let i = 0; i < 501; i++) limiter.check(`key-${i % 10}`)
+    assertEquals(sweeps, 0)
+    limiter.check("key-1")
+    assertEquals(sweeps, 1)
+  })
+
+  it("keeps sweep entries per check constant past SWEEP_EVERY_CHECKS buckets", () => {
+    const { clock, advance } = fakeClock()
+    const keyCount = 4_000
+    const checkCount = 4_000
+    const limiter = new MemoryRateLimiter({ windowMs: 60_000, limit: 1, clock })
+    for (let i = 0; i < keyCount; i++) limiter.check(`held-${i}`)
+    // Reset the sweep counter so only the measurement loop's automatic sweeps are counted.
+    limiter.sweep()
+    const buckets = (limiter as unknown as { buckets: Map<string, unknown> }).buckets
+    let visited = 0
+    const entries = buckets[Symbol.iterator].bind(buckets)
+    buckets[Symbol.iterator] = () => {
+      const iter = entries()
+      const next = iter.next.bind(iter)
+      iter.next = () => {
+        const result = next()
+        if (!result.done) visited += 1
+        return result
+      }
+      return iter
+    }
+    for (let i = 0; i < checkCount; i++) {
+      limiter.check(`held-${i % keyCount}`)
+      if (i % 100 === 0) advance(1)
+    }
+    const perCheck = visited / checkCount
+    assertEquals(visited, keyCount)
+    assertEquals(perCheck <= 2, true, `expected <= 2 entries/check, got ${perCheck}`)
+  })
+
   it("refuses a maxBuckets that is not a whole number of at least one", () => {
     for (const maxBuckets of [0, -1, 1.5, Number.NaN, Number.NEGATIVE_INFINITY]) {
       let message = ""

@@ -175,8 +175,11 @@ export const httpsOrigin = (input: unknown): string | undefined => {
   }
 }
 
-/** Printable ASCII without spaces, so `Headers` cannot throw on it. */
-export const TOKEN_SHAPE = /^[\x21-\x7E]+$/
+/**
+ * Printable ASCII without spaces, so `Headers` cannot throw on it, and short enough that
+ * {@link redactSecret} can always build its pattern.
+ */
+export const TOKEN_SHAPE = /^[\x21-\x7E]{1,8192}$/
 
 /** Checks the transport settings; returns the transport, or the reason it cannot be built. */
 export const createJsonTransport = (
@@ -204,7 +207,14 @@ export const createJsonTransport = (
   return transport
 }
 
-const describeHttpFailure = async (response: Response, request: JsonRequest) => {
+/**
+ * `<service> answered HTTP <status>` with the provider's own message, cleaned of every secret. The
+ * body is read under a cap or released; never throws.
+ */
+export const describeHttpFailure = async (
+  response: Response,
+  request: Pick<JsonRequest, "service" | "secrets" | "redactAs" | "detail" | "hints">,
+): Promise<string> => {
   let detail = ""
   if (request.detail === null) {
     await releaseResponseBody(response).catch(() => undefined)

@@ -3,11 +3,12 @@
 // Tasks.org tasks (rule text only). Deterministic: explicit zones, no host clock.
 
 import { assert, assertEquals } from "@std/assert"
-import { IcalDateKind, type IcalDateValue, resolveInstant } from "./ical.ts"
+import { IcalDateKind, type IcalDateValue, parseIcal, resolveInstant } from "./ical.ts"
 import {
   describeRrule,
   formatRrule,
   nextOccurrence,
+  occurrencesBetween,
   parseRrule,
   type Rrule,
   RruleErrorCode,
@@ -684,9 +685,14 @@ Deno.test(`nextOccurrence follows Tasks.org's chains of completions around month
   ])
 })
 
-Deno.test(`nextOccurrence walks a huge COUNT from year 1 without zone maths per day`, () => {
-  // About 740,000 days are counted. With zone maths on every day this takes minutes; without, a
-  // second or two. The 10-second bound leaves room for a loaded CI machine.
+function utcDay(year: number, month: number, day: number): number {
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, day)
+  date.setUTCHours(0, 0, 0, 0)
+  return date.getTime() / 86_400_000
+}
+
+Deno.test(`nextOccurrence skips ahead for a huge plain daily COUNT from year 1`, () => {
   const began = performance.now()
   const result = nextOccurrence(rule(`FREQ=DAILY;COUNT=1000000`), {
     start: berlin(`0001-01-01`),
@@ -694,7 +700,138 @@ Deno.test(`nextOccurrence walks a huge COUNT from year 1 without zone maths per 
   })
   assert(result.success)
   assertEquals(label(result.output), `2026-10-09T09:00:00[Europe/Berlin]`)
-  assert(performance.now() - began < 10_000, `took ${performance.now() - began} ms`)
+  assert(performance.now() - began < 500, `took ${performance.now() - began} ms`)
+})
+
+Deno.test(`nextOccurrence stops at exact COUNT for plain daily rules from centuries ago`, () => {
+  const span = utcDay(2026, 10, 9) - utcDay(1, 1, 1)
+  for (const interval of [1, 3]) {
+    const targetPeriods = Math.floor(span / interval)
+    const exactCount = targetPeriods + 1
+    const lastDate = new Date((utcDay(1, 1, 1) + targetPeriods * interval) * 86_400_000)
+      .toISOString()
+      .slice(0, 10)
+    const afterDate = new Date((utcDay(1, 1, 1) + targetPeriods * interval - 1) * 86_400_000)
+      .toISOString()
+      .slice(0, 10)
+    const start = utc(`0001-01-01`)
+    const after = new Date(`${afterDate}T12:00:00Z`)
+    const began = performance.now()
+    const hit = nextOccurrence(rule(`FREQ=DAILY;INTERVAL=${interval};COUNT=${exactCount}`), {
+      start,
+      after,
+    })
+    const miss = nextOccurrence(rule(`FREQ=DAILY;INTERVAL=${interval};COUNT=${exactCount - 1}`), {
+      start,
+      after,
+    })
+    assert(hit.success && miss.success)
+    assertEquals(label(hit.output), `${lastDate}T09:00:00Z`, `interval ${interval}`)
+    assertEquals(miss.output, null, `interval ${interval}`)
+    assert(
+      performance.now() - began < 500,
+      `interval ${interval} took ${performance.now() - began} ms`,
+    )
+  }
+})
+
+Deno.test(`nextOccurrence stops at exact COUNT for plain weekly rules from centuries ago`, () => {
+  // 0001-01-01 is Monday; 0001-01-06 is Saturday; 0001-01-07 is Sunday.
+  const cases = [
+    {
+      name: `BYDAY preceding start weekday in week 0`,
+      text: `FREQ=WEEKLY;BYDAY=MO,WE,FR`,
+      start: utc(`0001-01-03`), // Wednesday: MO is skipped in week 0 -> 2 in week 0
+      interval: 1,
+      weekStartDay: utcDay(1, 1, 1), // MO
+      firstWeekCount: 2, // WE, FR
+      perPeriod: 3,
+      weekOffsets: [0, 2, 4], // MO, WE, FR
+    },
+    {
+      name: `INTERVAL > 1 with BYDAY`,
+      text: `FREQ=WEEKLY;INTERVAL=3;BYDAY=TU,TH`,
+      start: utc(`0001-01-03`), // Wednesday: TU skipped in week 0 -> 1 in week 0
+      interval: 3,
+      weekStartDay: utcDay(1, 1, 1), // MO
+      firstWeekCount: 1, // TH
+      perPeriod: 2,
+      weekOffsets: [1, 3], // TU, TH
+    },
+    {
+      name: `WKST=SU starting on Saturday`,
+      text: `FREQ=WEEKLY;WKST=SU;BYDAY=MO,SA,SU`,
+      start: utc(`0001-01-06`), // Saturday: SU, MO skipped in week 0 -> 1 in week 0
+      interval: 1,
+      weekStartDay: utcDay(1, 1, 1) - 1, // Sunday 0000-12-31
+      firstWeekCount: 1, // SA
+      perPeriod: 3,
+      weekOffsets: [0, 1, 6], // SU, MO, SA
+    },
+    {
+      name: `WKST=SU starting on Sunday`,
+      text: `FREQ=WEEKLY;WKST=SU;BYDAY=MO,SA,SU`,
+      start: utc(`0001-01-07`), // Sunday: all 3 in week 0
+      interval: 1,
+      weekStartDay: utcDay(1, 1, 7), // Sunday 0001-01-07
+      firstWeekCount: 3, // SU, MO, SA
+      perPeriod: 3,
+      weekOffsets: [0, 1, 6], // SU, MO, SA
+    },
+  ]
+  const refDay = utcDay(2026, 10, 9)
+  for (const c of cases) {
+    const k = Math.floor((refDay - c.weekStartDay) / (7 * c.interval))
+    const lastDay = c.weekStartDay + 7 * c.interval * k + c.weekOffsets[0]!
+    const exactCount = c.firstWeekCount + (k - 1) * c.perPeriod + 1
+    const lastDate = new Date(lastDay * 86_400_000).toISOString().slice(0, 10)
+    const after = new Date((lastDay - 1) * 86_400_000 + 12 * 3_600_000)
+    const began = performance.now()
+    const hit = nextOccurrence(rule(`${c.text};COUNT=${exactCount}`), { start: c.start, after })
+    const miss = nextOccurrence(rule(`${c.text};COUNT=${exactCount - 1}`), {
+      start: c.start,
+      after,
+    })
+    assert(hit.success && miss.success, c.name)
+    assertEquals(label(hit.output), `${lastDate}T09:00:00Z`, c.name)
+    assertEquals(miss.output, null, c.name)
+    assert(performance.now() - began < 500, `${c.name} took ${performance.now() - began} ms`)
+  }
+})
+
+Deno.test(`nextOccurrence fails with SearchLimit for non-plain counted rules`, () => {
+  const cases: [string, IcalDateValue, string][] = [
+    [`FREQ=DAILY;BYMONTH=1;COUNT=1000000`, utc(`0001-01-01`), `2026-10-08T12:00:00Z`],
+    [`FREQ=MONTHLY;BYMONTHDAY=1;COUNT=1000000`, utc(`0001-01-01`), `9999-01-01T12:00:00Z`],
+  ]
+  for (const [text, start, after] of cases) {
+    const result = nextOccurrence(rule(text), { start, after: new Date(after) })
+    assert(!result.success, text)
+    assertEquals(result.error.code, RruleErrorCode.SearchLimit, text)
+  }
+})
+
+Deno.test(`nextOccurrence keeps exact last occurrence for normal COUNT rules`, () => {
+  const cases: [string, IcalDateValue, string, string][] = [
+    [`FREQ=DAILY;COUNT=5`, utc(`2026-01-01`), `2026-01-04T12:00:00Z`, `2026-01-05T09:00:00Z`],
+    [`FREQ=DAILY;COUNT=5`, utc(`2026-01-01`), `2026-01-05T09:00:00Z`, `none`],
+    [
+      `FREQ=WEEKLY;BYDAY=MO,WE;COUNT=3`,
+      utc(`2026-01-07`),
+      `2026-01-12T12:00:00Z`,
+      `2026-01-14T09:00:00Z`,
+    ],
+    [`FREQ=WEEKLY;BYDAY=MO,WE;COUNT=3`, utc(`2026-01-07`), `2026-01-14T09:00:00Z`, `none`],
+    [`FREQ=MONTHLY;COUNT=3`, utc(`2026-01-15`), `2026-02-15T12:00:00Z`, `2026-03-15T09:00:00Z`],
+    [`FREQ=MONTHLY;COUNT=3`, utc(`2026-01-15`), `2026-03-15T09:00:00Z`, `none`],
+    [`FREQ=YEARLY;COUNT=3`, utc(`2026-05-01`), `2027-05-01T12:00:00Z`, `2028-05-01T09:00:00Z`],
+    [`FREQ=YEARLY;COUNT=3`, utc(`2026-05-01`), `2028-05-01T09:00:00Z`, `none`],
+  ]
+  for (const [text, start, after, expected] of cases) {
+    const result = nextOccurrence(rule(text), { start, after: new Date(after) })
+    assert(result.success, text)
+    assertEquals(label(result.output), expected, `${text} after ${after}`)
+  }
 })
 
 Deno.test(`nextOccurrence reads a UTC start against a far-east zone without skipping a day`, () => {
@@ -707,7 +844,7 @@ Deno.test(`nextOccurrence reads a UTC start against a far-east zone without skip
 })
 
 Deno.test(`nextOccurrence skips ahead without changing the answer`, () => {
-  // A COUNT rule is walked from its start; the same rule without COUNT is jumped to `after`.
+  // With and without COUNT, every frequency produces the same occurrence after `after`.
   for (
     const text of [
       `FREQ=DAILY;INTERVAL=7`,
@@ -1014,4 +1151,311 @@ Deno.test(`nextOccurrence finds no occurrence after an instant past the year 999
     after: new Date(`+010000-01-01T00:00:00Z`),
   })
   assertEquals(result, { success: true, output: null, error: null })
+})
+
+// ---- BYDAY deduplication (#1538) ---------------------------------------------------------------
+
+Deno.test(`BYDAY=MO,MO with COUNT=10 gives ten distinct Mondays and formats once`, () => {
+  const parsed = rule(`FREQ=WEEKLY;BYDAY=MO,MO;COUNT=10`)
+  assertEquals(parsed.byDay, [{ weekday: RruleWeekday.Monday }])
+  assertEquals(written(parsed), `FREQ=WEEKLY;COUNT=10;INTERVAL=1;BYDAY=MO`)
+  assertEquals(describeRrule(parsed), `Weekly on Mon, 10 times`)
+
+  const start = utc(`2026-01-05`)
+  const listed = occurrencesBetween(parsed, {
+    start,
+    from: new Date(`2026-01-01T00:00:00Z`),
+    to: new Date(`2026-06-01T00:00:00Z`),
+  })
+  assert(listed.success)
+  assertEquals(
+    listed.output.map((value) => value.date),
+    [
+      `2026-01-05`,
+      `2026-01-12`,
+      `2026-01-19`,
+      `2026-01-26`,
+      `2026-02-02`,
+      `2026-02-09`,
+      `2026-02-16`,
+      `2026-02-23`,
+      `2026-03-02`,
+      `2026-03-09`,
+    ],
+  )
+
+  const tenth = nextOccurrence(parsed, { start, after: new Date(`2026-03-02T09:00:00Z`) })
+  assert(tenth.success)
+  assertEquals(label(tenth.output), `2026-03-09T09:00:00Z`)
+  const done = nextOccurrence(parsed, { start, after: new Date(`2026-03-09T09:00:00Z`) })
+  assert(done.success)
+  assertEquals(done.output, null)
+})
+
+Deno.test(`parseRrule deduplicates BYDAY case-insensitively and preserves first order`, () => {
+  const lower = rule(`FREQ=WEEKLY;BYDAY=mo,MO`)
+  assertEquals(lower.byDay, [{ weekday: RruleWeekday.Monday }])
+  assertEquals(written(lower), `FREQ=WEEKLY;INTERVAL=1;BYDAY=MO`)
+
+  const ordered = rule(`FREQ=WEEKLY;BYDAY=TH,MO,TH`)
+  assertEquals(ordered.byDay, [
+    { weekday: RruleWeekday.Thursday },
+    { weekday: RruleWeekday.Monday },
+  ])
+  assertEquals(written(ordered), `FREQ=WEEKLY;INTERVAL=1;BYDAY=TH,MO`)
+})
+
+Deno.test(`parseRrule deduplicates monthly ordinal BYDAY entries`, () => {
+  const repeated = rule(`FREQ=MONTHLY;BYDAY=1MO,1MO`)
+  assertEquals(repeated.byDay, [{ weekday: RruleWeekday.Monday, ordinal: 1 }])
+  assertEquals(written(repeated), `FREQ=MONTHLY;INTERVAL=1;BYDAY=1MO`)
+  assertEquals(describeRrule(repeated), `Monthly on the first Monday`)
+  const listed = occurrencesBetween(repeated, {
+    start: utc(`2026-01-05`),
+    from: new Date(`2026-01-01T00:00:00Z`),
+    to: new Date(`2026-03-31T23:59:59Z`),
+  })
+  assert(listed.success)
+  assertEquals(listed.output.map((value) => value.date), [`2026-01-05`, `2026-02-02`, `2026-03-02`])
+
+  const plus = rule(`FREQ=MONTHLY;BYDAY=+1MO,1MO`)
+  assertEquals(plus.byDay, [{ weekday: RruleWeekday.Monday, ordinal: 1 }])
+  assertEquals(written(plus), `FREQ=MONTHLY;INTERVAL=1;BYDAY=1MO`)
+
+  const negative = rule(`FREQ=MONTHLY;BYDAY=-1FR,-1FR`)
+  assertEquals(negative.byDay, [{ weekday: RruleWeekday.Friday, ordinal: -1 }])
+  assertEquals(written(negative), `FREQ=MONTHLY;INTERVAL=1;BYDAY=-1FR`)
+})
+
+Deno.test(`parseRrule keeps distinct ordinals and ordinal vs plain on the same weekday`, () => {
+  const firstAndLast = rule(`FREQ=MONTHLY;BYDAY=1MO,-1MO`)
+  assertEquals(firstAndLast.byDay, [
+    { weekday: RruleWeekday.Monday, ordinal: 1 },
+    { weekday: RruleWeekday.Monday, ordinal: -1 },
+  ])
+  assertEquals(written(firstAndLast), `FREQ=MONTHLY;INTERVAL=1;BYDAY=1MO,-1MO`)
+  const pairDates = occurrencesBetween(firstAndLast, {
+    start: utc(`2026-01-05`),
+    from: new Date(`2026-01-01T00:00:00Z`),
+    to: new Date(`2026-02-28T23:59:59Z`),
+  })
+  assert(pairDates.success)
+  assertEquals(pairDates.output.map((value) => value.date), [
+    `2026-01-05`,
+    `2026-01-26`,
+    `2026-02-02`,
+    `2026-02-23`,
+  ])
+
+  const ordinalAndPlain = rule(`FREQ=MONTHLY;BYDAY=1MO,MO`)
+  assertEquals(ordinalAndPlain.byDay, [
+    { weekday: RruleWeekday.Monday, ordinal: 1 },
+    { weekday: RruleWeekday.Monday },
+  ])
+  assertEquals(written(ordinalAndPlain), `FREQ=MONTHLY;INTERVAL=1;BYDAY=1MO,MO`)
+  const janDates = occurrencesBetween(ordinalAndPlain, {
+    start: utc(`2026-01-05`),
+    from: new Date(`2026-01-01T00:00:00Z`),
+    to: new Date(`2026-01-31T23:59:59Z`),
+  })
+  assert(janDates.success)
+  assertEquals(janDates.output.map((value) => value.date), [
+    `2026-01-05`,
+    `2026-01-12`,
+    `2026-01-19`,
+    `2026-01-26`,
+  ])
+})
+
+Deno.test(`parseRrule still rejects malformed BYDAY entries after a duplicate`, () => {
+  for (const text of [`FREQ=WEEKLY;BYDAY=MO,MO,XX`, `FREQ=MONTHLY;BYDAY=1MO,1MO,6MO`]) {
+    const result = parseRrule(text)
+    assert(!result.success, text)
+    assertEquals(result.error.code, RruleErrorCode.Malformed, text)
+    assertEquals(result.error.part, `BYDAY`, text)
+  }
+})
+
+Deno.test(`weekly stepping deduplicates repeated byDay entries in a hand-constructed Rrule`, () => {
+  const handBuilt: Rrule = {
+    freq: RruleFreq.Weekly,
+    interval: 1,
+    byDay: [{ weekday: RruleWeekday.Monday }, { weekday: RruleWeekday.Monday }],
+    byMonthDay: [],
+    byMonth: [],
+    count: 10,
+    weekStart: RruleWeekday.Monday,
+  }
+  const start = utc(`2026-01-05`)
+  const listed = occurrencesBetween(handBuilt, {
+    start,
+    from: new Date(`2026-01-01T00:00:00Z`),
+    to: new Date(`2026-06-01T00:00:00Z`),
+  })
+  assert(listed.success)
+  assertEquals(
+    listed.output.map((value) => value.date),
+    [
+      `2026-01-05`,
+      `2026-01-12`,
+      `2026-01-19`,
+      `2026-01-26`,
+      `2026-02-02`,
+      `2026-02-09`,
+      `2026-02-16`,
+      `2026-02-23`,
+      `2026-03-02`,
+      `2026-03-09`,
+    ],
+  )
+  const tenth = nextOccurrence(handBuilt, { start, after: new Date(`2026-03-02T09:00:00Z`) })
+  assert(tenth.success)
+  assertEquals(label(tenth.output), `2026-03-09T09:00:00Z`)
+  const done = nextOccurrence(handBuilt, { start, after: new Date(`2026-03-09T09:00:00Z`) })
+  assert(done.success)
+  assertEquals(done.output, null)
+})
+
+function customZoneCalendar(tzid = `Custom/Office`, rrule = `FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU`) {
+  const parsed = parseIcal(
+    [
+      `BEGIN:VCALENDAR`,
+      `VERSION:2.0`,
+      `PRODID:-//test//EN`,
+      `BEGIN:VTIMEZONE`,
+      `TZID:${tzid}`,
+      `BEGIN:STANDARD`,
+      `DTSTART:19701025T030000`,
+      `RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU`,
+      `TZOFFSETFROM:+0200`,
+      `TZOFFSETTO:+0100`,
+      `END:STANDARD`,
+      `BEGIN:DAYLIGHT`,
+      `DTSTART:19700329T020000`,
+      `RRULE:${rrule}`,
+      `TZOFFSETFROM:+0100`,
+      `TZOFFSETTO:+0200`,
+      `END:DAYLIGHT`,
+      `END:VTIMEZONE`,
+      `END:VCALENDAR`,
+      ``,
+    ].join(`\r\n`),
+  )
+  if (!parsed.success) throw new Error(parsed.error.message)
+  return parsed.output
+}
+
+const customOffice = (date: string, time = `09:00:00`): IcalDateValue => ({
+  kind: IcalDateKind.Zoned,
+  date,
+  time,
+  tzid: `Custom/Office`,
+})
+
+Deno.test(`nextOccurrence with root repeats a VTIMEZONE-only zone across clock changes`, () => {
+  const root = customZoneCalendar()
+  // Spring forward: 2026-03-23 (+01:00) -> 2026-03-30 (+02:00).
+  const springBefore = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-30T06:59:59.999Z`),
+    root,
+  })
+  assert(springBefore.success, springBefore.error?.message)
+  assertEquals(label(springBefore.output), `2026-03-30T09:00:00[Custom/Office]`)
+
+  const springExact = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-30T07:00:00.000Z`),
+    root,
+  })
+  assert(springExact.success, springExact.error?.message)
+  assertEquals(label(springExact.output), `2026-04-06T09:00:00[Custom/Office]`)
+
+  // Fall back: 2026-10-19 (+02:00) -> 2026-10-26 (+01:00).
+  const fallBefore = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-10-19`),
+    after: new Date(`2026-10-26T07:59:59.999Z`),
+    root,
+  })
+  assert(fallBefore.success, fallBefore.error?.message)
+  assertEquals(label(fallBefore.output), `2026-10-26T09:00:00[Custom/Office]`)
+
+  const fallExact = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-10-19`),
+    after: new Date(`2026-10-26T08:00:00.000Z`),
+    root,
+  })
+  assert(fallExact.success, fallExact.error?.message)
+  assertEquals(label(fallExact.output), `2026-11-02T09:00:00[Custom/Office]`)
+})
+
+Deno.test(`nextOccurrence with root checks UTC UNTIL against the VTIMEZONE offset`, () => {
+  const root = customZoneCalendar()
+  // 2026-03-30 09:00 in Custom/Office (+02:00) is 07:00:00Z.
+  const included = nextOccurrence(rule(`FREQ=WEEKLY;UNTIL=20260330T070000Z`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-23T08:00:00.000Z`),
+    root,
+  })
+  assert(included.success, included.error?.message)
+  assertEquals(label(included.output), `2026-03-30T09:00:00[Custom/Office]`)
+
+  const excluded = nextOccurrence(rule(`FREQ=WEEKLY;UNTIL=20260330T065959Z`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-23T08:00:00.000Z`),
+    root,
+  })
+  assert(excluded.success, excluded.error?.message)
+  assertEquals(excluded.output, null)
+})
+
+Deno.test(`nextOccurrence with root returns null when after is past 9999-12-31`, () => {
+  const root = customZoneCalendar()
+  const result = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`+010000-01-01T00:00:00.000Z`),
+    root,
+  })
+  assert(result.success, result.error?.message)
+  assertEquals(result.output, null)
+})
+
+Deno.test(`nextOccurrence refuses a VTIMEZONE-only zone without root or if unusable`, () => {
+  const withoutRoot = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-23T08:00:00.000Z`),
+  })
+  assert(!withoutRoot.success)
+  assertEquals(withoutRoot.error.code, RruleErrorCode.InvalidStart)
+
+  const missing = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-23T08:00:00.000Z`),
+    root: customZoneCalendar(`Other/Zone`),
+  })
+  assert(!missing.success)
+  assertEquals(missing.error.code, RruleErrorCode.InvalidStart)
+
+  const unusable = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-03-23`),
+    after: new Date(`2026-03-23T08:00:00.000Z`),
+    root: customZoneCalendar(`Custom/Office`, `FREQ=MONTHLY;BYMONTHDAY=1`),
+  })
+  assert(!unusable.success)
+  assertEquals(unusable.error.code, RruleErrorCode.InvalidStart)
+})
+
+Deno.test(`nextOccurrence falls back to WINDOWS_ZONES if the VTIMEZONE is unusable`, () => {
+  const result = nextOccurrence(rule(`FREQ=WEEKLY`), {
+    start: {
+      kind: IcalDateKind.Zoned,
+      date: `2026-03-23`,
+      time: `09:00:00`,
+      tzid: `W. Europe Standard Time`,
+    },
+    after: new Date(`2026-03-23T08:00:00.000Z`),
+    root: customZoneCalendar(`W. Europe Standard Time`, `FREQ=MONTHLY;BYMONTHDAY=1`),
+  })
+  assert(result.success, result.error?.message)
+  assertEquals(label(result.output), `2026-03-30T09:00:00[W. Europe Standard Time]`)
 })

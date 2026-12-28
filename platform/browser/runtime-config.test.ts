@@ -151,4 +151,47 @@ describe("loadRuntimeConfig", () => {
     expect(result).toEqual({ env: "dev" })
     expect(warnings.length).toBe(1)
   })
+
+  it("aborts a hanging request after timeoutMs and returns defaults", async () => {
+    let seenSignal: AbortSignal | null | undefined
+    const fetcher = ((_url: string, init?: RequestInit) => {
+      seenSignal = init?.signal
+      if (init?.signal?.aborted) return Promise.reject(init.signal.reason)
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true })
+      })
+    }) as unknown as typeof fetch
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const outcome = await warned(() =>
+      Promise.race([
+        loadRuntimeConfig(schema, { fetcher, timeoutMs: 10, defaults: { env: "dev" } }),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(() => resolve("timed-out-in-test"), 1_000)
+        }),
+      ]).finally(() => clearTimeout(timer))
+    )
+
+    expect(seenSignal).toBeDefined()
+    expect(outcome.result).toEqual({ env: "dev" })
+    expect(outcome.warnings.length).toBe(1)
+  })
+
+  it("uses the default timeout when timeoutMs is omitted", async () => {
+    const { fetcher, inits } = serving(`{"env":"prod"}`)
+    const original = AbortSignal.timeout
+    const timeouts: number[] = []
+    AbortSignal.timeout = (ms: number) => {
+      timeouts.push(ms)
+      return original.call(AbortSignal, ms)
+    }
+    try {
+      const config = await loadRuntimeConfig(schema, { fetcher, defaults: {} })
+      expect(config).toEqual({ env: "prod" })
+      expect(inits[0]?.signal).toBeDefined()
+      expect(timeouts).toEqual([5_000])
+    } finally {
+      AbortSignal.timeout = original
+    }
+  })
 })

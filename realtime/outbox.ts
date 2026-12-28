@@ -21,9 +21,18 @@
  *   chain in one tab, Web Locks across the tabs of one browser.
  * - **Conflicts wait for a person.** A write the server refuses as stale or for another reason is
  *   marked, never applied over the other side. The person chooses `keepMine` or `useTheirs`. A
- *   refusal seen by `submit` drops only a write that holds nothing queued before it. Deleting an
- *   entity whose create the server refused drops the create, as `useTheirs` does, and sends
- *   nothing.
+ *   refusal seen by `submit` drops only a write that holds nothing queued before it and did not
+ *   wait on an earlier send of the same entity. Deleting an entity whose create the server refused
+ *   drops the create, as `useTheirs` does, and sends nothing.
+ * - **A second edit made during a send.** A `submit` that waits on this outbox's own in-flight
+ *   send of the same entity moves its `baseVersion` forward when that send succeeds on the same
+ *   base version (including chained edits and a `create` at `0` followed by an edit). If a write
+ *   arrives while another tab holds the lock with the entity queued, or if the server moved again
+ *   in between, a refusal is kept as a conflict instead of being dropped.
+ * - **Cache failures do not wedge the queue.** Once `send` succeeds (or a delete answers
+ *   `not-found`), a failing `cache.put` or `cache.remove` is reported through `onCacheError`
+ *   (default `console.error`), the entry is still removed, `submit` still answers `sent`, and later
+ *   entries still go out.
  *
  * Not the server's job outbox: that is `@spy4x/server/outbox`, which drains an outbox table and
  * publishes its events.
@@ -82,8 +91,8 @@
  * - **Every tab sees the queue.** With a `channel` (a `BroadcastChannel` the app opens per user and
  *   closes on sign-out), a write in one tab makes the others reload, so a conflict settled in one
  *   tab leaves every tab's screen. Without one, a tab hears only its own writes.
- * - **Never as someone else.** `canSend()` is checked before every entry; a queue is not sent while
- *   the page is signed in as another user.
+ * - **Never as someone else.** `canSend()` is checked before each write and conflict read so the
+ *   queue stays on the device while the page is signed in as another user.
  * - **Conflicts wait for a person.** A stale, gone or refused write is marked, never applied over
  *   the other side; `keepMine(entry)` sends it again on the server's version (only for a stale
  *   write: a gone or refused one has no server version), `useTheirs(entry)` drops it. Both take the
@@ -104,9 +113,9 @@
  * other command has the field. `send` runs under the lock, so it must settle or time out.
  *
  * `submit` answers how the change ended: `sent` (with the server's entity), `queued` (it goes out
- * later), `dropped` (created and deleted before any send, deleted after the server refused the
- * create, or withdrawn before any send), `failed` or `conflict`. When a create and its delete cancel out, both submits answer
- * `dropped`, also when the create's submit was still waiting. A refusal of a
+ * later), `dropped` (created and deleted before any attempt, deleted after the server refused the
+ * create, or withdrawn before any attempt), `failed` or `conflict`. When a create and its delete
+ * cancel out, both submits answer `dropped`, even if the create was still waiting. A refusal of a
  * change that stands alone answers `failed` and queues nothing, because the person is looking at the
  * screen and the app shows the refusal itself. A change that joined a write still queued from earlier
  * (an edit made offline, then another made right after the connection came back) is never dropped
@@ -119,15 +128,16 @@
  * only the delete is taken back: the edit stays queued, with its key and its `attempted` flag as they
  * were, so a send that may already have happened is repeated idempotently. Each withdraw takes back
  * one more change (edit, edit, delete, then two withdraws leave the first edit queued), and a write
- * whose send was started is never taken back. Only the last 20 changes can be taken back: an entity
+ * marked `attempted` is never taken back. Only the last 20 changes can be taken back: an entity
  * edited offline more often keeps a bounded entry, and a withdraw past the 20th answers `false` (a
- * forgotten step whose send was started still counts as possibly on the server). Otherwise the entry
+ * forgotten step marked `attempted` still counts as possibly on the server). Otherwise the entry
  * is removed and never sent. It answers `false`, changing nothing, when there is nothing to take back or
- * it cannot be: the entry's send was already started (the server may have it, so only an online
- * restore is safe) or it is a conflict (use `keepMine` or `useTheirs`). A submit of a removed entry
- * still waiting (made without awaiting) answers `dropped`. A withdraw asked during a send
- * waits for it. A create that was deleted before any send leaves nothing queued, so there is nothing
- * to withdraw: submit the create again.
+ * it cannot be: the entry is marked `attempted` (the server may have it, so only an online
+ * restore is safe) or in conflict (use `keepMine` or `useTheirs`). Switching accounts while the
+ * outbox saves the attempt leaves the entry pending with `attempted: true`. Even though nothing was
+ * sent, `withdraw` returns `false`. The retry uses the same key. A submit of a removed entry still
+ * waiting (made without awaiting) answers `dropped`. A withdraw asked during a send waits for it.
+ * A create deleted before any attempt leaves nothing queued to withdraw. Submit the create again.
  *
  * @module
  */
@@ -160,7 +170,7 @@ export interface OutboxEntrySnapshot<P> {
   payload: P
   /** The version the write was based on before the edit was merged. */
   baseVersion: number
-  /** Whether a send had been started before the edit was merged. */
+  /** Whether the entry was marked `attempted` before the edit was merged. */
   attempted: boolean
   /** Whether the entry was an update of the person's own create before the edit was merged. */
   ownCreate?: boolean
@@ -176,7 +186,7 @@ export interface OutboxEntrySnapshot<P> {
  */
 const UNDO_STEPS = 20
 
-/** How many `serverError` answers in a row a write may get before it is refused for good. */
+/** Limit on internal errors per key, counted separately for sends and conflict reads. */
 const SERVER_ERROR_LIMIT = 3
 
 /** The chain cut to {@link UNDO_STEPS} steps; the last kept step remembers a forgotten send. */
@@ -235,7 +245,7 @@ export interface OutboxEntry<P, S> {
   payload: P
   /** The version the write was made on top of; `0` for a create. */
   baseVersion: number
-  /** Whether a send was started: its outcome may be unknown, so the key must not be reused. */
+  /** Set before the last `canSend` check. Retries keep the key in case the server has the write. */
   attempted: boolean
   /** `pending` while the write waits to be sent; `conflict` once the server refused it. */
   status: "pending" | "conflict"
@@ -269,6 +279,10 @@ export interface OutboxStore<P, S> {
   putEntry(entry: OutboxEntry<P, S>): Promise<OutboxEntry<P, S>>
   /** Removes the entry with that `seq`; a missing one is ignored. */
   removeEntry(seq: number): Promise<void>
+  /** Reads the entry with that `seq`, or `undefined` when it is not there. */
+  getEntry?(seq: number): Promise<OutboxEntry<P, S> | undefined>
+  /** Whether an entry for that `entityId` is in the store. */
+  hasEntity?(entityId: string): Promise<boolean>
 }
 
 /** Runs `work` while no other caller holds the queue. */
@@ -284,7 +298,8 @@ export interface LockManagerLike {
  * How the outbox reads a failed send:
  * - `unreachable`: the outcome is unknown or the server was busy; keep the entry and stop. With
  *   `serverError` the server answered with an unexpected error (`internal`): the write is kept,
- *   but after `SERVER_ERROR_LIMIT` such answers in a row it is refused for good, as `rejected`;
+ *   but after `SERVER_ERROR_LIMIT` such answers on a send or a conflict read it becomes
+ *   `rejected`. Sends and reads count separately. Lost connections and rate limits do not count;
  * - `version`: the write was based on a version the server has moved past;
  * - `not-found`: the entity does not exist on the server;
  * - `already-exists`: a create hit an id that is taken;
@@ -337,7 +352,7 @@ export type Outcome<S> =
   /** It is saved on this device and goes out when the connection is back. */
   | { kind: "queued" }
   /**
-   * It never reached the server: created and deleted before any send, deleted after the server
+   * It never reached the server: created and deleted before any attempt, deleted after the server
    * refused the create, or taken back with `withdraw` while its submit was still waiting.
    */
   | { kind: "dropped" }
@@ -362,9 +377,9 @@ export interface OutboxPorts<P, S extends { version: number }> {
    */
   send(command: OutboxCommand<P>, idempotencyKey: string): Promise<S | undefined | void>
   /**
-   * The server's entity as it is now, or `null` when it is gone. Rejects when unreachable: the
-   * entry stays pending and the flush stops. A rejection `classify` reads as a final refusal makes
-   * the entry a `rejected` conflict (`gone` for `not-found`), and the flush goes on.
+   * The server's entity as it is now, or `null` when it is gone. An unreachable server leaves the
+   * entry pending and stops the flush. A final refusal or a third internal read error makes the
+   * entry a `rejected` conflict (`gone` for `not-found`), and the flush goes on.
    */
   fetchServer(entityId: string): Promise<S | null>
   /** Reads a thrown error: retry later, or the server's refusal. */
@@ -372,18 +387,18 @@ export interface OutboxPorts<P, S extends { version: number }> {
   /** See {@link OutboxLock}. */
   lock: OutboxLock
   /**
-   * Whether a write may start now: the connection is open and the page is signed in as the
-   * queue's user. A write is not started while it is not: nothing left the device, and a queue
-   * must never be sent as someone else.
+   * Whether a write or conflict read may start now: the connection is open and the page is
+   * signed in as the queue's user.
    */
   canSend(): boolean
   /**
    * Keeps the app's cache of server state in step with answers: `put` after a send returns the
-   * entity or after a conflict choice, `remove` after a delete.
+   * entity or after a conflict choice, `remove` after a delete or discarding a gone edit.
+   * The queued payload lets the cache scope removal when groups share an entity id.
    */
   cache?: {
     put(server: S): Promise<void>
-    remove(entityId: string): Promise<void>
+    remove(entityId: string, payload: P): Promise<void>
   }
   /** A fresh idempotency key. Defaults to `uuidV7`, a UUID version 7. */
   newKey?(): string
@@ -413,6 +428,15 @@ export interface OutboxPorts<P, S extends { version: number }> {
     error: unknown,
     abandoned: { entry: OutboxEntry<P, S>; reason: AbandonReason },
   ): void
+  /**
+   * Told when updating the local `cache` (`put` or `remove`) throws or rejects after a send
+   * already succeeded on the server (or after a delete answered `not-found`). It runs under the
+   * lock, so it must not wait on the outbox. The entry is still removed from the queue, `submit`
+   * still resolves `sent`, and later entries still go out. Defaults to `console.error`. When
+   * `onCacheError` itself throws or rejects, that is logged with `console.error` and the flush
+   * still goes on.
+   */
+  onCacheError?(error: unknown, entry: OutboxEntry<P, S>): void
   /**
    * What `submit` and `keepMine` run to send after queuing. Defaults to this outbox's `flush`. A
    * group of outboxes sets it to flush the whole group in order, so a write made online goes
@@ -447,7 +471,7 @@ export interface OutboxChannel {
 /**
  * How a queued create left the queue unsent:
  * - `withdrawn`: the person took it back (`withdraw`);
- * - `dropped`: the entity was deleted before any send, so the two cancelled out;
+ * - `dropped`: the entity was deleted before any attempt, so the two cancelled out;
  * - `discarded`: the server refused it and the person chose the server's side (`useTheirs`) or
  *   deleted the entity while the server holds no such entity, or a change that stood alone was
  *   refused (`submit` answered `failed`). When the refusal carried the server's entity (the id is
@@ -485,6 +509,13 @@ export function createMemoryOutboxStore<P, S>(): OutboxStore<P, S> {
   let nextSeq = 1
   return {
     readOutbox: () => Promise.resolve(structuredClone(outbox)),
+    getEntry(seq) {
+      const entry = outbox.find((existing) => existing.seq === seq)
+      return Promise.resolve(entry ? structuredClone(entry) : undefined)
+    },
+    hasEntity(entityId) {
+      return Promise.resolve(outbox.some((entry) => entry.entityId === entityId))
+    },
     putEntry(entry) {
       const saved = structuredClone({ ...entry, seq: entry.seq ?? nextSeq++ })
       const at = outbox.findIndex((existing) => existing.seq === saved.seq)
@@ -526,9 +557,11 @@ export interface Outbox<P, S extends { version: number }> {
    * queued, as it was, key included. Each call takes back one more merged change. Otherwise the
    * entry is removed and will never be sent, and a `submit` of it still waiting (made without
    * awaiting) resolves `dropped`.
-   * Resolves `false`, changing nothing, when there is nothing to take back or it cannot be: the
-   * entry's send was started (its outcome may be unknown, so the server may have it) or it is a
-   * conflict (settle it with `keepMine` or `useTheirs`). A create that was deleted before any send
+   * Resolves `false` without changes if the entry is missing, marked `attempted`, in conflict
+   * (settle it with `keepMine` or `useTheirs`) or past the 20 retained undo steps.
+   * If the user switches accounts while the outbox saves the attempt, the entry stays pending
+   * with `attempted: true`. Undo still returns `false` even though no request went out. The outbox
+   * retries the unchanged write with the same key. A create deleted before any attempt
    * leaves nothing queued: submit the create again. The caller otherwise falls back to asking the
    * server, for example an online restore.
    */
@@ -556,20 +589,41 @@ export function createOutbox<P, S extends { version: number }>(
   const locked = ports.lock
   const reportError = ports.onError ??
     ((error: unknown) => console.error(`realtime: an outbox onAbandoned listener threw`, error))
+  const reportCacheError = ports.onCacheError ??
+    ((error: unknown) => console.error("realtime: an outbox cache update failed", error))
   type Entry = OutboxEntry<P, S>
   let current: readonly Entry[] = []
   const listeners = new Set<(entries: readonly Entry[]) => void>()
   /**
    * Entries a person is watching through `submit`. The value is `true` when the entry held no
-   * earlier write when the submit queued it, so a refusal may drop it with nothing else lost.
+   * earlier write and did not wait on an earlier send of the same entity when the submit queued
+   * it, so a refusal may drop it with nothing else lost.
    */
   const interactive = new Map<number, boolean>()
-  /** `internal` answers in a row, by idempotency key; in memory, so a reload restarts them. */
-  const serverErrors = new Map<string, number>()
+  /** Internal errors by idempotency key. A reload restarts both counts. */
+  const sendErrors = new Map<string, number>()
+  const readErrors = new Map<string, number>()
+  /** Entity ids currently inside `sendOne` on this outbox instance. */
+  const inFlight = new Set<string>()
+  /** Number of `submit` calls waiting on this outbox's own in-flight send, by entity id. */
+  const waitingForSend = new Map<string, number>()
+  /** Maps `sentBaseVersion -> serverVersion` per entity while same-tab `submit` waiters exist. */
+  const sentVersions = new Map<string, Map<number, number>>()
   /** The `submit` calls waiting on each entry; a send settles all of them with its outcome. */
   const waiters = new Map<number, Set<{ outcome?: Outcome<S> }>>()
   /** Creates that left the queue unsent during the current step; announced after the lock. */
   const abandoned: { entry: Entry; reason: AbandonReason }[] = []
+
+  async function updateCache(
+    entry: Entry,
+    work: () => Promise<void> | undefined,
+  ): Promise<void> {
+    try {
+      await work()
+    } catch (error) {
+      callListener("the outbox onCacheError", reportCacheError, error, entry)
+    }
+  }
 
   /** `locked`, then the news of creates that left the queue, which the caller may act on. */
   async function stepped<T>(work: () => Promise<T>): Promise<T> {
@@ -594,6 +648,7 @@ export function createOutbox<P, S extends { version: number }>(
   }
 
   async function find(seq: number): Promise<Entry | undefined> {
+    if (store.getEntry) return await store.getEntry(seq)
     return (await store.readOutbox()).find((entry) => entry.seq === seq)
   }
 
@@ -609,10 +664,14 @@ export function createOutbox<P, S extends { version: number }>(
     return (await find(sent.seq!))?.key === sent.key
   }
 
+  function notify(next: readonly Entry[]): void {
+    current = next
+    for (const listener of listeners) callListener(`an outbox subscribe`, listener, next)
+  }
+
   async function reload(): Promise<Entry[]> {
     const all = await store.readOutbox()
-    current = all
-    for (const listener of listeners) callListener(`an outbox subscribe`, listener, all)
+    notify(all)
     return all
   }
 
@@ -627,19 +686,33 @@ export function createOutbox<P, S extends { version: number }>(
   async function save(entry: Entry): Promise<Entry> {
     const saved = await store.putEntry(entry)
     postChanged(ports.channel)
-    await reload()
+    const at = current.findIndex((existing) => existing.seq === saved.seq)
+    let next: Entry[]
+    if (at !== -1) {
+      next = [...current]
+      next[at] = saved
+    } else if (current.length === 0 || saved.seq! > current[current.length - 1].seq!) {
+      next = [...current, saved]
+    } else {
+      const insertAt = current.findIndex((existing) => existing.seq! > saved.seq!)
+      next = [...current]
+      next.splice(insertAt === -1 ? next.length : insertAt, 0, saved)
+    }
+    notify(next)
     return saved
   }
 
   async function drop(seq: number): Promise<void> {
     await store.removeEntry(seq)
     postChanged(ports.channel)
-    await reload()
+    notify(current.filter((entry) => entry.seq !== seq))
   }
 
   /** Records a change in the queue, merging it with the entity's waiting entry. */
-  async function enqueue(change: Change<P>): Promise<Entry | null> {
-    const existing = (await store.readOutbox()).find((entry) => entry.entityId === change.entityId)
+  async function enqueue(
+    change: Change<P>,
+    existing?: Entry,
+  ): Promise<Entry | null> {
     if (!existing) {
       return await save({
         key: newKey(),
@@ -741,53 +814,100 @@ export function createOutbox<P, S extends { version: number }>(
     await save({ ...entry, status: "conflict", conflict: { reason, message, server } })
   }
 
+  /** A repeated internal error must not block every later write in the queue. */
+  function classify(error: unknown, key: string, counts: Map<string, number>): SendFailure {
+    const failure = ports.classify(error)
+    if (failure.kind !== "unreachable") {
+      counts.delete(key)
+      return failure
+    }
+    if (!failure.serverError) return failure
+    const count = (counts.get(key) ?? 0) + 1
+    if (count < SERVER_ERROR_LIMIT) {
+      counts.set(key, count)
+      return failure
+    }
+    counts.delete(key)
+    return { kind: "rejected", message: error instanceof Error ? error.message : String(error) }
+  }
+
   /** Sends one entry. Resolves `false` when the queue must stop here. */
   async function sendOne(seq: number): Promise<boolean> {
     const entry = await find(seq)
-    if (!entry || entry.status !== "pending") return true
+    if (!entry) {
+      if (current.some((existing) => existing.seq === seq)) {
+        notify(current.filter((existing) => existing.seq !== seq))
+      }
+      return true
+    }
+    if (entry.status !== "pending") {
+      const at = current.findIndex((existing) => existing.seq === seq)
+      if (at !== -1 && (current[at].status !== entry.status || current[at].key !== entry.key)) {
+        const next = [...current]
+        next[at] = entry
+        notify(next)
+      }
+      return true
+    }
     if (!ports.canSend()) return false
-    if (ports.ready && !await ports.ready(entry)) return true
+    if (ports.ready) {
+      if (!await ports.ready(entry)) return true
+      if (!ports.canSend()) return false
+    }
     const watched = interactive.get(seq)
     const wants = watched !== undefined
     // An edit merged in after the submit (another tab) also counts as more than the watched write.
     const alone = watched === true && !entry.before
-    // Saved before the send: a page closed mid-send must not repeat it under a new key.
-    const sending = await save({ ...entry, attempted: true })
-    const ownCreates = sending.kind === "delete" || sending.ownCreate ? startedCreates(sending) : []
+    inFlight.add(entry.entityId)
     try {
-      const server = await ports.send({
-        kind: sending.kind,
-        entityId: sending.entityId,
-        payload: sending.payload,
-        baseVersion: sending.baseVersion,
-        ...(ownCreates.length > 0 ? { ownCreates } : {}),
-      }, sending.key) ?? undefined
-      if (sending.kind === "delete") await cache?.remove(sending.entityId)
-      else if (server) await cache?.put(server)
-      serverErrors.delete(sending.key)
+      // Saved before the send: a page closed mid-send must not repeat it under a new key.
+      const sending = await save({ ...entry, attempted: true })
+      if (!ports.canSend()) return false
+      const ownCreates = sending.kind === "delete" || sending.ownCreate
+        ? startedCreates(sending)
+        : []
+      let server: S | undefined
+      try {
+        server = await ports.send({
+          kind: sending.kind,
+          entityId: sending.entityId,
+          payload: sending.payload,
+          baseVersion: sending.baseVersion,
+          ...(ownCreates.length > 0 ? { ownCreates } : {}),
+        }, sending.key) ?? undefined
+      } catch (error) {
+        const failure = classify(error, sending.key, sendErrors)
+        if (failure.kind === "unreachable") return false
+        const goOn = await refuse(sending, error, failure, wants, alone)
+        if (goOn) readErrors.delete(sending.key)
+        return goOn
+      }
+      sendErrors.delete(sending.key)
+      readErrors.delete(sending.key)
+      if (sending.kind === "delete") {
+        await updateCache(sending, () => cache?.remove(sending.entityId, sending.payload))
+      } else if (server) {
+        await updateCache(sending, () => cache?.put(server))
+      }
       // Another tab may have replaced the entry with a newer edit while this send ran: that edit
       // has its own key and must stay queued.
       if (await unchanged(sending)) await drop(seq)
       if (wants) {
         settle(seq, { kind: "sent", server: sending.kind === "delete" ? undefined : server })
       }
-      return true
-    } catch (error) {
-      const failure = ports.classify(error)
-      if (failure.kind === "unreachable") {
-        if (!failure.serverError) return false
-        const count = (serverErrors.get(sending.key) ?? 0) + 1
-        if (count < SERVER_ERROR_LIMIT) {
-          serverErrors.set(sending.key, count)
-          return false
+      if (sending.kind === "delete") {
+        sentVersions.delete(sending.entityId)
+      } else if (server && (waitingForSend.get(sending.entityId) ?? 0) > 0) {
+        const map = sentVersions.get(sending.entityId) ?? new Map<number, number>()
+        for (const [from, to] of map) {
+          if (to === sending.baseVersion) map.set(from, server.version)
         }
-        // A write the server always answers `internal` would block every later write for good.
-        serverErrors.delete(sending.key)
-        const message = error instanceof Error ? error.message : String(error)
-        return await refuse(sending, error, { kind: "rejected", message }, wants, alone)
+        map.set(sending.baseVersion, server.version)
+        sentVersions.set(sending.entityId, map)
       }
-      serverErrors.delete(sending.key)
-      return await refuse(sending, error, failure, wants, alone)
+      return true
+    } finally {
+      inFlight.delete(entry.entityId)
     }
   }
 
@@ -805,9 +925,10 @@ export function createOutbox<P, S extends { version: number }>(
   ): Promise<boolean> {
     if (!await unchanged(entry)) return true
     if (failure.kind === "not-found" && entry.kind === "delete") {
-      await cache?.remove(entry.entityId)
+      await updateCache(entry, () => cache?.remove(entry.entityId, entry.payload))
       await drop(entry.seq!)
       if (wants) settle(entry.seq!, { kind: "sent" })
+      sentVersions.delete(entry.entityId)
       return true
     }
     if (failure.kind === "not-found" && entry.kind === "update" && entry.ownCreate) {
@@ -836,11 +957,12 @@ export function createOutbox<P, S extends { version: number }>(
     const stale = failure.kind === "version" ||
       (failure.kind === "already-exists" && entry.kind === "create")
     if (stale || failure.kind === "not-found") {
+      if (!ports.canSend()) return false
       try {
         server = await ports.fetchServer(entry.entityId)
         reason = server ? "version" : "gone"
       } catch (readError) {
-        refusal = ports.classify(readError)
+        refusal = classify(readError, entry.key, readErrors)
         if (refusal.kind === "unreachable") return false
         // A read the server refuses for good would be refused on every flush and block every
         // later write of the queue: the entry waits as a conflict instead.
@@ -874,18 +996,52 @@ export function createOutbox<P, S extends { version: number }>(
   /** Records a change and sends it when the connection allows. */
   async function submit(change: Change<P>): Promise<Outcome<S>> {
     const waiter: { outcome?: Outcome<S> } = {}
-    const entry = await stepped(async () => {
-      const earlier = (await store.readOutbox()).some((e) => e.entityId === change.entityId)
-      const queued = await enqueue(change)
-      // Marked inside the same step, so no send can settle the entry before it is watched.
-      if (queued) {
-        interactive.set(queued.seq!, !earlier)
-        const set = waiters.get(queued.seq!) ?? new Set()
-        set.add(waiter)
-        waiters.set(queued.seq!, set)
+    const waitedForOwnSend = inFlight.has(change.entityId)
+    if (waitedForOwnSend) {
+      waitingForSend.set(change.entityId, (waitingForSend.get(change.entityId) ?? 0) + 1)
+    }
+    // Started before acquiring the lock so another tab's in-flight entry is seen while it still
+    // holds the lock, without yielding before `stepped` queues this submit on the lock.
+    const seenBeforeLockPromise = waitedForOwnSend
+      ? Promise.resolve(true)
+      : store.readOutbox().then(
+        (entries) => entries.some((e) => e.entityId === change.entityId),
+        () => false,
+      )
+    let entry: Entry | null
+    try {
+      entry = await stepped(async () => {
+        const seenBeforeLock = await seenBeforeLockPromise
+        const all = await store.readOutbox()
+        current = all
+        const existing = all.find((e) => e.entityId === change.entityId)
+        const earlier = existing !== undefined
+        let toQueue = change
+        if (!earlier && waitedForOwnSend && change.kind !== "create") {
+          const advanced = sentVersions.get(change.entityId)?.get(change.version)
+          if (advanced !== undefined) toQueue = { ...change, version: advanced }
+        }
+        const queued = await enqueue(toQueue, existing)
+        // Marked inside the same step, so no send can settle the entry before it is watched.
+        if (queued) {
+          interactive.set(queued.seq!, !earlier && !seenBeforeLock)
+          const set = waiters.get(queued.seq!) ?? new Set()
+          set.add(waiter)
+          waiters.set(queued.seq!, set)
+        }
+        return queued
+      })
+    } finally {
+      if (waitedForOwnSend) {
+        const remaining = (waitingForSend.get(change.entityId) ?? 1) - 1
+        if (remaining <= 0) {
+          waitingForSend.delete(change.entityId)
+          sentVersions.delete(change.entityId)
+        } else {
+          waitingForSend.set(change.entityId, remaining)
+        }
       }
-      return queued
-    })
+    }
     if (!entry) return { kind: "dropped" }
     try {
       await sendQueued()
@@ -947,7 +1103,7 @@ export function createOutbox<P, S extends { version: number }>(
   async function takeTheirs(entry: Entry): Promise<void> {
     const server = entry.conflict?.server
     if (server) await cache?.put(server)
-    else if (entry.conflict?.reason === "gone") await cache?.remove(entry.entityId)
+    else if (entry.conflict?.reason === "gone") await cache?.remove(entry.entityId, entry.payload)
     await drop(entry.seq!)
     const created = entry.kind === "create" || (entry.kind === "update" && entry.ownCreate)
     if (created && !server) {
@@ -957,7 +1113,9 @@ export function createOutbox<P, S extends { version: number }>(
 
   async function withdraw(entityId: string): Promise<boolean> {
     return await stepped(async () => {
-      const entry = (await store.readOutbox()).find((e) => e.entityId === entityId)
+      const all = await store.readOutbox()
+      current = all
+      const entry = all.find((e) => e.entityId === entityId)
       if (!entry || entry.attempted || entry.status !== "pending") return false
       if (!entry.before) {
         if (entry.truncated) return false

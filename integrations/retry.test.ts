@@ -283,7 +283,35 @@ describe("runWithRetry", () => {
     })
     expect(run.attempts).toBe(2)
     expect(timer.delays).toEqual([1000])
+    expect(run.waitedMs).toBe(1000)
     expect(run.result).toBe(2)
+  })
+
+  it("keeps the first failure without counting a delay when sleep throws", async () => {
+    const run = await runWithRetry({
+      policy,
+      sleep: () => {
+        throw new Error("delay")
+      },
+      clock: () => 0,
+      backoff: createExponentialBackoff(policy),
+      attempt: (attempt) => Promise.resolve({ failed: true, value: attempt }),
+    })
+    expect(run).toEqual({ attempts: 1, waitedMs: 0, result: 1 })
+  })
+
+  it("keeps the latest failure and completed waits when the second sleep rejects", async () => {
+    const timer = recordingTimer()
+    const requested: number[] = []
+    const run = await runWithRetry({
+      policy: { ...policy, onDelay: (ms) => requested.push(ms) },
+      sleep: (ms) => ms === 1000 ? timer.sleep(ms) : Promise.reject(new Error("delay")),
+      clock: timer.clock,
+      backoff: createExponentialBackoff(policy),
+      attempt: (attempt) => Promise.resolve({ failed: true, value: attempt }),
+    })
+    expect(requested).toEqual([1000, 2000])
+    expect(run).toEqual({ attempts: 2, waitedMs: 1000, result: 2 })
   })
 
   it("gives up after maxAttempts on a persistent failure", async () => {

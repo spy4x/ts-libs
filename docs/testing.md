@@ -25,7 +25,9 @@ environment, and the date exports that set a time zone. The email tests no longe
 `platform/server`, `platform/universal`, `search`, `time` and `validation`, and three single files
 of `server` (`server/db/migrate-reader-runtime.test.ts`, `server/db/sqlite-runtime.test.ts`,
 `server/subscribers/file-store-runtime.test.ts`), on Node and on Bun, as CI's `runtimes`
-step does; `deno task test:runtimes node` or `bun` runs one. It needs `node` and `bun` on `PATH`,
+step does (the subscriber file test checks the custom-`fs` path and that the default file
+system throws at construction on Node and Bun); `deno task test:runtimes node` or `bun` runs
+one. It needs `node` and `bun` on `PATH`,
 at the versions that step pins. Each test file is bundled with `deno bundle`, and a small
 `Deno.test` built on `node:test` or `bun:test` runs it, while `globalThis.Deno` stays undefined,
 so the code takes its Node or Bun branch.
@@ -85,9 +87,9 @@ stacks never clash on ports. `deno task test:integration` reads those ports back
 `docker compose ps` and passes them to the tests through the variables below, for each one not set
 already. A plain `deno test` of an integration file does not, so run the tier through the task.
 
-CI runs the tier twice: on Postgres 18, the compose file's version, and in the
-`integration-postgres-17` step on Postgres 17, with only `TS_LIBS_IT_POSTGRES_URL` changed. The
-compose file has no Postgres 17 service. To run that pass locally, start a `postgres:17` container
+CI runs the tier twice: on Postgres 19, the compose file's version, and in the
+`integration-postgres-18` step on Postgres 18, with only `TS_LIBS_IT_POSTGRES_URL` changed. The
+compose file has no Postgres 18 service. To run that pass locally, start a `postgres:18` container
 and set `TS_LIBS_IT_POSTGRES_URL` to it before `deno task test:integration`, which keeps a variable
 already set.
 

@@ -517,7 +517,7 @@ describe("createCheckout", () => {
     })
   })
 
-  it("reads no answer over 256 KiB, reporting it as malformed", async () => {
+  it("reads no answer over 256 KiB, reporting it as malformed with the byte limit", async () => {
     const { fetcher } = fakeFetch(() =>
       json({ id: "cs_big", url: "https://checkout.stripe.com/c/big", pad: "x".repeat(300 * 1024) })
     )
@@ -526,7 +526,27 @@ describe("createCheckout", () => {
       successUrl: "https://app.example.com/ok",
       cancelUrl: "https://app.example.com/no",
     })
-    expect(result.ok === false && result.error.code).toBe("malformed_response")
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "malformed_response",
+        message: "Stripe's answer exceeded 262144 bytes",
+        status: 200,
+      },
+    })
+  })
+
+  it("keeps provider_error and status when a non-2xx answer exceeds 256 KiB", async () => {
+    const { fetcher } = fakeFetch(() => json({ error: { pad: "x".repeat(300 * 1024) } }, 500))
+    const result = await billing({ fetch: fetcher }).createCheckout({
+      planId: "pro",
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+    })
+    expect(result).toEqual({
+      ok: false,
+      error: { code: "provider_error", message: "Stripe answered 500", status: 500 },
+    })
   })
 
   it("reports a 2xx answer without a session URL as malformed", async () => {
@@ -1292,11 +1312,12 @@ describe("readSubscription", () => {
 
 describe("readLastPayment", () => {
   const LIST_URL = "https://api.stripe.com/v1/invoices?subscription=sub_1MowQVLkdIwHu7ixeRlqHVzs" +
-    "&status=paid&limit=10&expand%5B%5D=data.payments"
+    "&status=paid&limit=100&expand%5B%5D=data.payments"
 
-  it("reads the newest invoice that moved money, then its payment intent's refund state", async () => {
+  it("keeps the first listed payment on a tie and reads its refund state", async () => {
     const { calls, fetcher } = scripted([
       json({
+        has_more: false,
         object: "list",
         data: [
           paidInvoice("in_trial", 0, {}),
@@ -1333,7 +1354,10 @@ describe("readLastPayment", () => {
 
   it("reads an older charge-paid invoice's refund state from the charge", async () => {
     const { calls, fetcher } = scripted([
-      json({ data: [paidInvoice("in_old", 1500, { type: "charge", charge: "ch_old" })] }),
+      json({
+        has_more: false,
+        data: [paidInvoice("in_old", 1500, { type: "charge", charge: "ch_old" })],
+      }),
       json(
         await cardCharge((charge) => {
           Object.assign(charge, { id: "ch_old", amount: 1500, amount_refunded: 1500 })
@@ -1354,7 +1378,9 @@ describe("readLastPayment", () => {
   })
 
   it("answers null for a subscription whose paid invoices moved no money, such as a trial", async () => {
-    const { calls, fetcher } = scripted([json({ data: [paidInvoice("in_trial", 0, {})] })])
+    const { calls, fetcher } = scripted([
+      json({ has_more: false, data: [paidInvoice("in_trial", 0, {})] }),
+    ])
     const result = await billing({ fetch: fetcher }).readLastPayment({
       subscriptionId: SUBSCRIPTION_ID,
     })
@@ -1391,6 +1417,7 @@ describe("readLastPayment", () => {
   it("reports a payment intent whose charge came back unexpanded as malformed", async () => {
     const { fetcher } = scripted([
       json({
+        has_more: false,
         data: [paidInvoice("in_1", 2700, { type: "payment_intent", payment_intent: "pi_1" })],
       }),
       json({ id: "pi_1", latest_charge: "ch_1" }),
@@ -1401,47 +1428,177 @@ describe("readLastPayment", () => {
     expect(!result.ok && result.error.code).toBe("malformed_response")
   })
 
-  /** A paid invoice whose only payment did not go through, though it carries an amount. */
-  const unpaidPaymentInvoice = (id: string, status: string) => {
-    const invoice = paidInvoice(id, 2700, { type: "payment_intent", payment_intent: `pi_${id}` })
-    invoice.payments.data[0].status = status
-    return invoice
+  const recent = paidInvoice("in_new", 2700, { type: "charge", charge: "ch_new" }, 100)
+  const late = paidInvoice("in_old", 2700, { type: "charge", charge: "ch_old" }, 200)
+  const trial = Array.from({ length: 10 }, (_, i) => paidInvoice(`in_free${i}`, 0, {}))
+  const request = { subscriptionId: SUBSCRIPTION_ID }
+
+  for (
+    const [name, pages, urls] of [
+      ["chooses the older invoice paid later", [[recent, late, { ...recent, id: "in_earliest" }]], [
+        LIST_URL,
+      ]],
+      ["compares payment times across pages", [[recent], [late]], [
+        LIST_URL,
+        LIST_URL + "&starting_after=in_new",
+      ]],
+      ["finds a payment after ten free invoices", [trial, [late]], [
+        LIST_URL,
+        LIST_URL + "&starting_after=in_free9",
+      ]],
+    ] as const
+  ) {
+    it(name, async () => {
+      const { calls, fetcher } = scripted([
+        ...pages.map((data, i) => json({ data, has_more: i + 1 < pages.length })),
+        json(await cardCharge()),
+      ])
+      const result = await billing({ fetch: fetcher }).readLastPayment(request)
+      expect(result.ok && result.value?.id).toBe("ch_old")
+      expect(calls.map((call) => call.url)).toEqual([
+        ...urls,
+        "https://api.stripe.com/v1/charges/ch_old",
+      ])
+    })
   }
 
-  it("skips an invoice whose payment is not paid and reads the older paid one", async () => {
+  const entry = recent.payments.data[0]
+  const split = {
+    ...late,
+    amount_paid: 5400,
+    payments: {
+      data: [
+        {
+          ...entry,
+          payment: { type: "charge", charge: "ch_split" },
+          status_transitions: { paid_at: 40 },
+        },
+        { ...late.payments.data[0], status_transitions: { paid_at: 80 } },
+      ],
+    },
+  }
+
+  it("compares individual payments and returns the invoice date", async () => {
     const { calls, fetcher } = scripted([
-      json({
-        data: [
-          unpaidPaymentInvoice("in_canceled", "canceled"),
-          paidInvoice("in_older", 1500, { type: "payment_intent", payment_intent: "pi_older" }),
-        ],
-      }),
-      json({
-        id: "pi_older",
-        latest_charge: await cardCharge((charge) => (charge.amount = 1500)),
-      }),
+      json({ has_more: false, data: [split, { ...recent, status_transitions: { paid_at: 60 } }] }),
+      json(await cardCharge()),
     ])
-    const result = await billing({ fetch: fetcher }).readLastPayment({
-      subscriptionId: SUBSCRIPTION_ID,
-    })
-    expect(result.ok && result.value).toMatchObject({ id: "pi_older", invoiceId: "in_older" })
-    expect(calls[1].url)
-      .toBe("https://api.stripe.com/v1/payment_intents/pi_older?expand[]=latest_charge")
+    const result = await billing({ fetch: fetcher }).readLastPayment(request)
+    expect(result.ok && result.value).toMatchObject({ id: "ch_old", paidAt: new Date(200000) })
+    expect(calls[1].url).toBe("https://api.stripe.com/v1/charges/ch_old")
   })
 
-  it("answers null when the only invoice's payment is not paid", async () => {
-    const { calls, fetcher } = scripted([json({ data: [unpaidPaymentInvoice("in_open", "open")] })])
-    const result = await billing({ fetch: fetcher }).readLastPayment({
-      subscriptionId: SUBSCRIPTION_ID,
-    })
-    expect(result).toEqual({ ok: true, value: null })
+  it("orders by payment time even when the invoice settled later", async () => {
+    const { fetcher } = scripted([
+      json({ has_more: false, data: [split, recent] }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readLastPayment(request)
+    expect(result.ok && result.value?.id).toBe("ch_new")
+  })
+
+  it("skips an explicitly external payment", async () => {
+    const outside = { ...late, paid_out_of_band: true, payments: null }
+    const { calls, fetcher } = scripted([
+      json({ has_more: false, data: [outside, recent] }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readLastPayment(request)
+    expect(result.ok && result.value?.id).toBe("ch_new")
+    expect(calls.length).toBe(2)
+  })
+
+  it("never falls back to an older charge when the newer expansion is missing", async () => {
+    const { calls, fetcher } = scripted([
+      json({ has_more: false, data: [{ ...late, payments: null }, recent] }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readLastPayment(request)
+    expect(!result.ok && result.error.code).toBe("malformed_response")
     expect(calls.length).toBe(1)
+  })
+
+  it("returns null for an empty history", async () => {
+    const { fetcher } = scripted([json({ has_more: false, data: [] })])
+    expect(await billing({ fetch: fetcher }).readLastPayment(request)).toEqual({
+      ok: true,
+      value: null,
+    })
+  })
+
+  for (
+    const [name, payments] of Object.entries({
+      absent: undefined,
+      null: null,
+      empty: { data: [] },
+      canceled: { data: [{ ...entry, status: "canceled" }] },
+      open: { data: [{ ...entry, status: "open" }] },
+      unknown: { data: [{ ...entry, payment: { type: "other" } }] },
+      undated: { data: [{ ...entry, status_transitions: { paid_at: null } }] },
+      short: { data: [{ ...entry, amount_paid: 100 }] },
+      record: {
+        data: [{ ...entry, payment: { type: "payment_record", payment_record: "pyr_x" } }],
+      },
+      truncated: { ...late.payments, has_more: true },
+      partial: { ...late.payments, total_count: 2 },
+      ambiguous: { data: [entry, late.payments.data[0]] },
+      invalid: { data: [{ ...entry, payment: { type: "charge", charge: "pi_wrong" } }] },
+    })
+  ) {
+    it(`rejects ${name} payment details even after a candidate`, async () => {
+      const { calls, fetcher } = scripted([
+        json({ has_more: false, data: [recent, { ...late, payments }] }),
+        json(await cardCharge()),
+      ])
+      const result = await billing({ fetch: fetcher }).readLastPayment(request)
+      expect(!result.ok && result.error.code).toBe("malformed_response")
+      expect(calls.length).toBe(1)
+    })
+  }
+
+  for (
+    const [name, page] of Object.entries({
+      "a missing pagination flag": { data: [late] },
+      "an empty continuing page": { data: [], has_more: true },
+      "an invalid invoice date": {
+        data: [{ ...late, status_transitions: { paid_at: 1e14 } }],
+        has_more: false,
+      },
+    })
+  ) {
+    it(`rejects ${name}`, async () => {
+      const { calls, fetcher } = scripted([json(page), json(await cardCharge())])
+      const result = await billing({ fetch: fetcher }).readLastPayment(request)
+      expect(!result.ok && result.error.code).toBe("malformed_response")
+      expect(calls.length).toBe(1)
+    })
+  }
+
+  it("propagates a later page failure without reading a charge", async () => {
+    const { calls, fetcher } = scripted([
+      json({ has_more: true, data: [recent] }),
+      json({ error: { message: "busy" } }, 503),
+    ])
+    const result = await billing({ fetch: fetcher }).readLastPayment(request)
+    expect(!result.ok && result.error.status).toBe(503)
+    expect(calls.map((call) => call.url)).toEqual([LIST_URL, LIST_URL + "&starting_after=in_new"])
+  })
+
+  it("stops at 20 pages without returning a partial result", async () => {
+    let page = 0
+    const { calls, fetcher } = fakeFetch(() =>
+      json({ has_more: true, data: [{ ...recent, id: `in_${++page}` }] })
+    )
+    const result = await billing({ fetch: fetcher }).readLastPayment(request)
+    expect(!result.ok && result.error.code).toBe("provider_error")
+    expect(calls.length).toBe(20)
   })
 
   /** Reads the last payment whose payment intent's charge is `charge`. */
   const lastPaymentWith = async (charge: Record<string, unknown>) => {
     const { fetcher } = scripted([
       json({
+        has_more: false,
         data: [paidInvoice("in_1", 2700, { type: "payment_intent", payment_intent: "pi_1" })],
       }),
       json({ id: "pi_1", latest_charge: charge }),
@@ -1484,7 +1641,10 @@ describe("readLastPayment", () => {
 
   it("reads an older payment's dispute and card from the charge itself", async () => {
     const { fetcher } = scripted([
-      json({ data: [paidInvoice("in_old", 2700, { type: "charge", charge: "ch_old" })] }),
+      json({
+        has_more: false,
+        data: [paidInvoice("in_old", 2700, { type: "charge", charge: "ch_old" })],
+      }),
       json(await cardCharge((charge) => (charge.disputed = true))),
     ])
     const result = await billing({ fetch: fetcher }).readLastPayment({
@@ -1506,6 +1666,169 @@ describe("readFirstPayment", () => {
       startingAfter === undefined ? "" : `&starting_after=${startingAfter}`
     }`
   const pi = (id: string) => ({ type: "payment_intent", payment_intent: id })
+
+  const invoice = paidInvoice("in_split", 3700, { type: "charge", charge: "ch_first" }, 40)
+  const entry = invoice.payments.data[0]
+  const first = { ...entry, amount_paid: 2700, status_transitions: { paid_at: 10 } }
+  const last = {
+    ...entry,
+    id: "inpay_last",
+    amount_paid: 1000,
+    payment: { type: "charge", charge: "ch_last" },
+    status_transitions: { paid_at: 30 },
+  }
+  const split = { ...invoice, payments: { data: [last, first] } }
+  const other = paidInvoice("in_other", 2700, { type: "charge", charge: "ch_other" }, 20)
+  const tied = {
+    ...invoice,
+    payments: { data: [last, { ...first, status_transitions: last.status_transitions }] },
+  }
+  const same = { ...other, status_transitions: last.status_transitions }
+  const later = { ...other, status_transitions: { paid_at: 50 } }
+
+  for (
+    const [name, pages] of Object.entries({
+      "after the winner": [[other, tied]],
+      "before the winner": [[tied, other]],
+      "on the next page": [[other], [tied]],
+      "on the previous page": [[tied], [other]],
+    })
+  ) {
+    it(`reads only the earlier charge with a later tie ${name} (#1779)`, async () => {
+      const { calls, fetcher } = scripted([
+        ...pages.map((data, i) => json({ has_more: i + 1 < pages.length, data })),
+        json(await cardCharge()),
+      ])
+      const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+      expect(result.ok && result.value?.id).toBe("ch_other")
+      expect(calls.map((call) => call.url)).toEqual([
+        listUrl(),
+        ...(pages.length > 1 ? [listUrl(pages[0][0].id)] : []),
+        "https://api.stripe.com/v1/charges/ch_other",
+      ])
+    })
+  }
+
+  for (
+    const [name, data] of Object.entries({
+      alone: [tied],
+      "with a later payment": [tied, later],
+      "before an equal single payment": [tied, same],
+      "after an equal single payment": [same, tied],
+    })
+  ) {
+    it(`rejects an earliest split tie ${name} before reading a charge`, async () => {
+      const { calls, fetcher } = scripted([
+        json({ has_more: false, data }),
+        json(await cardCharge()),
+      ])
+      const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+      expect(!result.ok && result.error.code).toBe("malformed_response")
+      expect(calls.length).toBe(1)
+    })
+  }
+
+  it("reads the refunded first split payment in either order (#1742)", async () => {
+    for (const data of [[last, first], [first, last]]) {
+      const { calls, fetcher } = scripted([
+        json({ has_more: false, data: [{ ...invoice, payments: { data } }] }),
+        json(
+          await cardCharge((charge) => {
+            charge.refunded = true
+            charge.amount_refunded = 2700
+          }),
+        ),
+      ])
+      const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+      expect(result.ok && result.value).toMatchObject({
+        id: "ch_first",
+        amount: 2700,
+        refunded: true,
+        amountRefunded: 2700,
+      })
+      expect(calls[1].url).toBe("https://api.stripe.com/v1/charges/ch_first")
+    }
+  })
+
+  it("compares split times across invoices and returns the invoice date", async () => {
+    const { fetcher } = scripted([
+      json({ has_more: false, data: [other, split] }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value).toMatchObject({ id: "ch_first", paidAt: new Date(40000) })
+  })
+
+  it("ignores a tie between later split payments", async () => {
+    const extra = { ...last, id: "inpay_extra", payment: { type: "charge", charge: "ch_extra" } }
+    const payments = { data: [last, extra, first] }
+    const { fetcher } = scripted([
+      json({ has_more: false, data: [{ ...invoice, amount_paid: 4700, payments }] }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value?.id).toBe("ch_first")
+  })
+
+  it("orders a single payment by its explicit time", async () => {
+    const payments = { data: [{ ...entry, status_transitions: first.status_transitions }] }
+    const { fetcher } = scripted([
+      json({ has_more: false, data: [other, { ...invoice, payments }] }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value?.id).toBe("ch_first")
+  })
+
+  it("uses the invoice time for an earlier single payment without a timestamp", async () => {
+    const { fetcher } = scripted([
+      json({
+        has_more: false,
+        data: [
+          split,
+          {
+            ...other,
+            status_transitions: { paid_at: 5 },
+            payments: {
+              data: [
+                { ...entry, status: "open" },
+                { ...entry, status: "canceled" },
+                { ...entry, amount_paid: 0 },
+                ...other.payments.data,
+              ],
+            },
+          },
+        ],
+      }),
+      json(await cardCharge()),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value?.id).toBe("ch_other")
+  })
+
+  for (
+    const [name, payments] of Object.entries({
+      missing: { data: [last, { ...first, status_transitions: undefined }] },
+      undated: { data: [last, { ...first, status_transitions: { paid_at: null } }] },
+      unidentified: { data: [last, { ...first, payment: { type: "charge" } }] },
+      truncated: { ...split.payments, has_more: true },
+      partial: { ...split.payments, total_count: 3 },
+      short: { data: [last] },
+      excess: { data: [last, { ...first, amount_paid: 2701 }] },
+      unknown: { data: [...split.payments.data, { ...entry, status: "unknown" }] },
+      unpriced: { data: [...split.payments.data, { ...entry, amount_paid: null }] },
+    })
+  ) {
+    it(`rejects ${name} split payment details before reading a charge`, async () => {
+      const { calls, fetcher } = scripted([
+        json({ has_more: false, data: [other, { ...invoice, payments }] }),
+        json(await cardCharge()),
+      ])
+      const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+      expect(!result.ok && result.error.code).toBe("malformed_response")
+      expect(calls.length).toBe(1)
+    })
+  }
 
   it("reads the oldest paid invoice that moved money, skipping a trial's", async () => {
     const { calls, fetcher } = scripted([
@@ -1645,6 +1968,51 @@ describe("readFirstPayment", () => {
     const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
     expect(!result.ok && result.error.code).toBe("provider_error")
     expect(calls.length).toBe(20)
+  })
+
+  it("reads a 100-invoice page larger than 256 KiB in one page", async () => {
+    const page = Array.from({ length: 100 }, (_, index) => ({
+      ...paidInvoice(
+        `in_${index + 1}`,
+        2700,
+        pi(`pi_${index + 1}`),
+        1_799_200_000 - index * 86_400,
+      ),
+      // Realistic expanded invoice size (~3.5 KB each, > 256 KiB per 100-invoice page).
+      description: "x".repeat(3200),
+    }))
+    const body = JSON.stringify({ object: "list", has_more: false, data: page })
+    expect(body.length).toBeGreaterThan(256 * 1024)
+    const { calls, fetcher } = scripted([
+      new Response(body, { status: 200, headers: { "Content-Type": "application/json" } }),
+      json({ id: "pi_100", latest_charge: await cardCharge() }),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result.ok && result.value).toMatchObject({
+      id: "pi_100",
+      invoiceId: "in_100",
+      paidAt: new Date((1_799_200_000 - 99 * 86_400) * 1000),
+    })
+    expect(calls.map((call) => call.url)).toEqual([
+      listUrl(),
+      "https://api.stripe.com/v1/payment_intents/pi_100?expand[]=latest_charge",
+    ])
+  })
+
+  it("refuses an invoice page over 2 MiB with the byte limit and status 200", async () => {
+    const { calls, fetcher } = scripted([
+      json({ object: "list", has_more: false, data: [], pad: "x".repeat(2 * 1024 * 1024) }),
+    ])
+    const result = await billing({ fetch: fetcher }).readFirstPayment({ customerId: CUSTOMER_ID })
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "malformed_response",
+        message: "Stripe's answer exceeded 2097152 bytes",
+        status: 200,
+      },
+    })
+    expect(calls.length).toBe(1)
   })
 
   it("reports Stripe's error with its status", async () => {
@@ -2722,6 +3090,87 @@ describe("parseEvent: one-time purchases", () => {
 
   it("refuses a purchase event from an endpoint on another major release", async () => {
     const event = JSON.parse(new TextDecoder().decode(await fixture("checkout.session.completed")))
+    event.api_version = "2025-03-31.basil"
+    const body = new TextEncoder().encode(JSON.stringify(event))
+    const result = await billing().parseEvent(body, {
+      "Stripe-Signature": await stripeSignature(body),
+    })
+    expect(result.ok === false && result.reason).toBe("unsupported_api_version")
+  })
+})
+
+describe("parseEvent: refunds", () => {
+  const parse = async (edit: (charge: Record<string, unknown>) => void) => {
+    const body = await editedFixture("charge.refunded", edit)
+    return await billing().parseEvent(body, { "Stripe-Signature": await stripeSignature(body) })
+  }
+
+  const refundOf = async (edit: (charge: Record<string, unknown>) => void) => {
+    const event = parsedEvent(await parse(edit))
+    if (event?.type !== BillingEventType.PaymentRefunded) throw new Error("expected a refund")
+    return event.refund
+  }
+
+  it("maps a fully refunded charge.refunded to PaymentRefunded", async () => {
+    const { body, headers } = await signedFixture("charge.refunded")
+    expect(parsedEvent(await billing().parseEvent(body, headers))).toEqual({
+      id: "evt_1MtHbFLkdIwHu7ixrf000001",
+      type: BillingEventType.PaymentRefunded,
+      occurredAt: new Date(1680730870 * 1000),
+      refund: {
+        paymentId: "pi_3MtwBwLkdIwHu7ix28a3tqPa",
+        customerId: "cus_Na6dX7aXxi11N4",
+        amount: 4900,
+        amountRefunded: 4900,
+        refunded: true,
+        currency: "EUR",
+        decimals: 2,
+      },
+    })
+  })
+
+  it("reports a partial refund as not refunded in full", async () => {
+    const refund = await refundOf((charge) => {
+      charge.amount_refunded = 1000
+      charge.refunded = false
+    })
+    expect(refund).toMatchObject({ amount: 4900, amountRefunded: 1000, refunded: false })
+  })
+
+  it("names a charge without a payment intent by its charge id", async () => {
+    const refund = await refundOf((charge) => {
+      charge.payment_intent = null
+      charge.customer = null
+    })
+    expect(refund).toMatchObject({ paymentId: "ch_3MtwBwLkdIwHu7ix0ref0001", customerId: null })
+  })
+
+  it("carries the decimals of a zero-decimal currency", async () => {
+    const refund = await refundOf((charge) => charge.currency = "jpy")
+    expect(refund).toMatchObject({ currency: "JPY", decimals: 0 })
+  })
+
+  it("refuses a charge with a missing or bad field as malformed", async () => {
+    const edits: Record<string, (charge: Record<string, unknown>) => void> = {
+      "no id": (charge) => delete charge.id,
+      "no customer": (charge) => delete charge.customer,
+      "no payment_intent": (charge) => delete charge.payment_intent,
+      "empty payment_intent": (charge) => charge.payment_intent = "",
+      "no amount": (charge) => delete charge.amount,
+      "negative amount_refunded": (charge) => charge.amount_refunded = -1,
+      "fractional amount_refunded": (charge) => charge.amount_refunded = 1.5,
+      "no refunded": (charge) => delete charge.refunded,
+      "no currency": (charge) => delete charge.currency,
+    }
+    for (const [name, edit] of Object.entries(edits)) {
+      const result = await parse(edit)
+      expect({ name, reason: result.ok === false && result.reason })
+        .toEqual({ name, reason: "malformed_payload" })
+    }
+  })
+
+  it("refuses a refund event from an endpoint on another major release", async () => {
+    const event = JSON.parse(new TextDecoder().decode(await fixture("charge.refunded")))
     event.api_version = "2025-03-31.basil"
     const body = new TextEncoder().encode(JSON.stringify(event))
     const result = await billing().parseEvent(body, {

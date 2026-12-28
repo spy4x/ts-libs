@@ -7,6 +7,7 @@ interface Call {
   url: string
   method: string
   contentType: string | null
+  redirect: RequestRedirect | undefined
   body: unknown
 }
 
@@ -18,6 +19,7 @@ const stub = (respond: (init?: RequestInit) => Response | Promise<Response>) => 
       url: String(input),
       method: init?.method ?? "GET",
       contentType: new Headers(init?.headers).get("content-type"),
+      redirect: init?.redirect,
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     })
     return Promise.resolve(respond(init))
@@ -183,4 +185,68 @@ Deno.test("never throws on a transport error and withholds the URL", async () =>
   assertEquals(result.success, false)
   assertEquals(result.error, "request failed (TypeError: transport failure (url withheld))")
   assert(!result.error.includes("api.indexnow.org"))
+})
+
+Deno.test("asks fetch not to follow redirects", async () => {
+  const { calls, fetcher } = stub(ok)
+  await submitIndexNow({
+    host: "shop.example",
+    key: KEY,
+    urls: ["https://shop.example/a"],
+    fetch: fetcher,
+  })
+  assertEquals(calls[0].redirect, "manual")
+})
+
+Deno.test("fails closed on HTTP redirects without leaking Location", async () => {
+  for (const status of [301, 302, 303, 307, 308]) {
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true
+      },
+    })
+    const { fetcher } = stub(() =>
+      new Response(body, {
+        status,
+        headers: { Location: "https://elsewhere.example.invalid/secret-path" },
+      })
+    )
+    const result = await submitIndexNow({
+      host: "shop.example",
+      key: KEY,
+      urls: ["https://shop.example/a"],
+      fetch: fetcher,
+    })
+    assertEquals(result, {
+      success: false,
+      output: "",
+      error: `submission failed (answered with a redirect (${status}))`,
+    })
+    assertEquals(cancelled, true)
+  }
+})
+
+Deno.test("fails closed on an opaqueredirect response", async () => {
+  let cancelled = false
+  const body = new ReadableStream<Uint8Array>({
+    cancel() {
+      cancelled = true
+    },
+  })
+  const opaque = new Response(body, { status: 200 })
+  Object.defineProperty(opaque, "type", { value: "opaqueredirect" })
+  const { fetcher } = stub(() => opaque)
+  const result = await submitIndexNow({
+    host: "shop.example",
+    key: KEY,
+    urls: ["https://shop.example/a"],
+    fetch: fetcher,
+  })
+  assertEquals(result, {
+    success: false,
+    output: "",
+    error: "submission failed (answered with a redirect (200))",
+  })
+  assertEquals(cancelled, true)
 })

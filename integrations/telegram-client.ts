@@ -28,7 +28,6 @@ import {
   releaseResponseBody,
   type RetryPolicy,
   runWithRetry,
-  settle,
   type Sleeper,
 } from "./retry.ts"
 import { readBoundedJson } from "@spy4x/net/bounded-body"
@@ -500,21 +499,28 @@ export class TelegramClient {
 
 /**
  * Waits `ms`, or less when `signal` aborts first, and leaves no timer or listener behind.
- * `wait` replaces the timer, as a test injects one; its promise is raced, not cancelled.
+ * An injected wait that fails before abort rejects so the retry loop keeps the last response.
  * Shared with the bot's polling loop, and not exported from the package.
  */
 export function abortableSleep(ms: number, signal: AbortSignal, wait?: Sleeper): Promise<void> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     if (signal.aborted) return resolve()
-    const done = () => {
+    const cleanup = () => {
       clearTimeout(timer)
       signal.removeEventListener(`abort`, done)
+    }
+    const done = () => {
+      cleanup()
       resolve()
     }
     signal.addEventListener(`abort`, done, { once: true })
     const timer = wait ? undefined : setTimeout(done, ms)
-    // A `wait` that throws at once ends the wait too, so the listener is removed.
-    if (wait) settle(Promise.resolve().then(() => wait(ms))).then(done, done)
+    if (wait) {
+      Promise.resolve().then(() => wait(ms)).then(done, (error) => {
+        cleanup()
+        reject(error)
+      })
+    }
   })
 }
 

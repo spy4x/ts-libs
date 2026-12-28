@@ -1,9 +1,9 @@
-# ts-libs 1.154.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.166.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.154.0 after the package>, e.g. jsr:@spy4x/net@1.154.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.166.0 after the package>, e.g. jsr:@spy4x/net@1.166.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -74,6 +74,7 @@ profilePrompt	function	@spy4x/bank-statements/infer	The prompt that asks a model
 @spy4x/bank-statements/pdf	module	@spy4x/bank-statements/pdf	Bank statements from PDF: the text layer read with each word's position, grouped into lines, and turned into statement rows by a profile's `pdf` layout.
 DEFAULT_MAX_CHARACTERS	constant	@spy4x/bank-statements/pdf	The default `maxCharacters`: over three times the text of 50 dense pages of 6,000 characters, and a tenth of the 10 MiB a file may have.
 DEFAULT_MAX_PAGES	constant	@spy4x/bank-statements/pdf	The default `maxPages`.
+DEFAULT_TIMEOUT_MS	constant	@spy4x/bank-statements/pdf	The default `timeoutMs`: a dense 50-page statement of 260,000 characters reads in about 0.3 seconds, so this leaves it over 30 times the room, and still frees a job queue within seconds.
 NO_TEXT_LAYER_MESSAGE	constant	@spy4x/bank-statements/pdf	What a `"no-text-layer"` refusal says.
 PdfLine	interface	@spy4x/bank-statements/pdf	The words of one PDF line, left to right.
 PdfPage	interface	@spy4x/bank-statements/pdf	One page's lines, top to bottom.
@@ -82,6 +83,7 @@ PdfRefusalCode	type	@spy4x/bank-statements/pdf	Why extractPdfLines refused a fil
 PdfWord	interface	@spy4x/bank-statements/pdf	A word on a PDF line.
 extractPdfLines	function	@spy4x/bank-statements/pdf	The lines of every page of a PDF, top to bottom, each line's words left to right with their x.
 parsePdfStatement	function	@spy4x/bank-statements/pdf	Read the lines of a PDF statement with a profile that has a `pdf` layout.
+@spy4x/bank-statements/pdf-worker	module	@spy4x/bank-statements/pdf-worker	The worker entry for `extractPdfLines`: a module worker started on this file, or on a bundle of it, reads each PDF it is sent and stops at the read's deadline, CPU work included.
 @spy4x/bank-statements/purchase	module	@spy4x/bank-statements/purchase	Read a purchase (merchant, total, currency, date, items) from the text of an order, receipt or billing page with a language model, into a draft expense in the currency's smallest unit.
 PURCHASE_MAX_CHARS	constant	@spy4x/bank-statements/purchase	How many characters of the page text the model sees by default.
 ProposePurchase	type	@spy4x/bank-statements/purchase	The language model, as a port: resolves to the parsed JSON of the reply, or `null` when there is none.
@@ -122,8 +124,10 @@ PurchaseCheckoutRequest	interface	@spy4x/billing	What BillingProvider.createPurc
 PurchaseEvent	interface	@spy4x/billing	A one-time purchase that was paid.
 QuantityRequest	interface	@spy4x/billing	What BillingProvider.updateQuantity needs to change how many seats a plan bills.
 Refund	interface	@spy4x/billing	A refund the provider created.
+RefundEvent	interface	@spy4x/billing	A payment that was refunded, in part or in full.
 RefundRequest	interface	@spy4x/billing	What BillingProvider.refundPayment needs to refund a payment in full.
 RefundStatus	enum	@spy4x/billing	Where a refund stands.
+RefundedPayment	interface	@spy4x/billing	A payment's refunds so far, as an event reports them.
 Subscription	interface	@spy4x/billing	A subscription as an event or BillingProvider.readSubscription reports it.
 SubscriptionEvent	interface	@spy4x/billing	A subscription created, changed or ended.
 SubscriptionRequest	interface	@spy4x/billing	What BillingProvider.readSubscription needs.
@@ -309,30 +313,35 @@ parseRetryAfterMs	function	@spy4x/integrations	Parses a `Retry-After` header.
 releaseResponseBody	function	@spy4x/integrations	Releases a response's body without reading it.
 runWithRetry	function	@spy4x/integrations	Runs `attempt` under `policy`.
 settle	function	@spy4x/integrations	Consumes whatever a `Sleeper` returned.
-@spy4x/integrations/bluesky	module	@spy4x/integrations/bluesky	Bluesky (AT Protocol): sign in with an app password, post a link with its card, find that post again, and read back how it did.
+@spy4x/integrations/bluesky	module	@spy4x/integrations/bluesky	Bluesky (AT Protocol): sign in with an app password, post a link with its card or a video, find that post again, and read back how it did.
 BLUESKY_DEFAULT_SERVICE	constant	@spy4x/integrations/bluesky	Where an account signs in when no `service` is given.
 BLUESKY_FEED_PAGES	constant	@spy4x/integrations/bluesky	Feed pages findBlueskyPostByLink reads by default: the latest 1,000 posts.
 BLUESKY_MAX_GRAPHEMES	constant	@spy4x/integrations/bluesky	The post lexicon's limit on `text`, in graphemes.
 BLUESKY_MAX_TEXT_BYTES	constant	@spy4x/integrations/bluesky	The post lexicon's limit on `text`, in UTF-8 bytes.
 BLUESKY_MAX_THUMB_BYTES	constant	@spy4x/integrations/bluesky	The largest image an external card's `thumb` takes.
+BLUESKY_MAX_VIDEO_BYTES	constant	@spy4x/integrations/bluesky	The largest video a post takes.
 BLUESKY_PUBLIC_APPVIEW	constant	@spy4x/integrations/bluesky	The public AppView, which answers reads without a token.
+BLUESKY_VIDEO_SERVICE	constant	@spy4x/integrations/bluesky	The host that takes and processes every account's videos.
 BlueskyBlob	interface	@spy4x/integrations/bluesky	An uploaded blob, as the protocol references it from a record.
-BlueskyBlobResult	type	@spy4x/integrations/bluesky	Outcome of uploadBlueskyBlob.
+BlueskyBlobResult	type	@spy4x/integrations/bluesky	Outcome of uploadBlueskyBlob and uploadBlueskyVideo.
 BlueskyFindResult	type	@spy4x/integrations/bluesky	Outcome of findBlueskyPostByLink: `null` when none of the pages read has the link.
 BlueskyHandleResult	type	@spy4x/integrations/bluesky	Outcome of resolveBlueskyHandle: the account's DID.
 BlueskyLinkCard	interface	@spy4x/integrations/bluesky	The link card.
 BlueskyPostRef	interface	@spy4x/integrations/bluesky	A post: its `at://` address, content id and public page.
-BlueskyPostResult	type	@spy4x/integrations/bluesky	Outcome of postBlueskyLink.
+BlueskyPostResult	type	@spy4x/integrations/bluesky	Outcome of postBlueskyLink and postBlueskyVideo.
 BlueskyPostResults	interface	@spy4x/integrations/bluesky	ShareResults with Bluesky's own counts: likes are `reactions`, replies `comments`.
 BlueskyResultsResult	type	@spy4x/integrations/bluesky	Outcome of readBlueskyPostResults.
 BlueskySession	interface	@spy4x/integrations/bluesky	A signed-in account.
 BlueskySessionResult	type	@spy4x/integrations/bluesky	Outcome of createBlueskySession.
+BlueskyVideo	interface	@spy4x/integrations/bluesky	The video of a post.
 createBlueskySession	function	@spy4x/integrations/bluesky	Signs in with an app password.
 findBlueskyPostByLink	function	@spy4x/integrations/bluesky	Finds the author's own post that links to `uri`, among the latest `maxPages` pages of their feed.
 postBlueskyLink	function	@spy4x/integrations/bluesky	Posts `text` with a link card.
+postBlueskyVideo	function	@spy4x/integrations/bluesky	Posts `text` with a video from uploadBlueskyVideo.
 readBlueskyPostResults	function	@spy4x/integrations/bluesky	Reads a post's likes, replies, reposts and quotes from the public AppView.
 resolveBlueskyHandle	function	@spy4x/integrations/bluesky	Resolves a handle, such as `name.bsky.social`, to the account's DID.
 uploadBlueskyBlob	function	@spy4x/integrations/bluesky	Uploads an image for a link card.
+uploadBlueskyVideo	function	@spy4x/integrations/bluesky	Uploads an MP4 for postBlueskyVideo and waits until Bluesky has processed it.
 @spy4x/integrations/cloudflare	module	@spy4x/integrations/cloudflare	Cloudflare cache purge by URL.
 CloudflarePurgeOptions	interface	@spy4x/integrations/cloudflare	Options for purgeUrls.
 CloudflarePurgeResult	interface	@spy4x/integrations/cloudflare	Outcome of a purge: `output` describes what happened on success, `error` on failure.
@@ -647,7 +656,7 @@ verifyWebhookRequest	function	@spy4x/integrations/webhooks	Verifies one inbound 
 @spy4x/integrations/woodpecker	module	@spy4x/integrations/woodpecker	Woodpecker CI: list a repository's recent pipelines.
 WoodpeckerPipeline	interface	@spy4x/integrations/woodpecker	One pipeline run.
 readWoodpeckerPipelines	function	@spy4x/integrations/woodpecker	Lists a repository's recent pipelines, newest first.
-@spy4x/integrations/youtube	module	@spy4x/integrations/youtube	YouTube: sign the channel owner in once through Google, keep the access token fresh and read which channel signed in.
+@spy4x/integrations/youtube	module	@spy4x/integrations/youtube	YouTube: sign the channel owner in once through Google, keep the access token fresh, read which channel signed in, upload a video that survives a crash, and read videos by id.
 YOUTUBE_DEFAULT_SCOPES	constant	@spy4x/integrations/youtube	Upload videos, manage captions and read the own channel, and read the channel's analytics.
 YoutubeAccessToken	interface	@spy4x/integrations/youtube	A fresh access token.
 YoutubeChannel	interface	@spy4x/integrations/youtube	The signed-in owner's channel.
@@ -657,9 +666,18 @@ YoutubeRefreshErrorCode	type	@spy4x/integrations/youtube	Why a refresh failed: `
 YoutubeRefreshResult	type	@spy4x/integrations/youtube	Outcome of refreshYoutubeAccessToken.
 YoutubeTokens	interface	@spy4x/integrations/youtube	The owner's tokens after signing in.
 YoutubeTokensResult	type	@spy4x/integrations/youtube	Outcome of exchangeYoutubeCode.
+YoutubeUploadErrorCode	type	@spy4x/integrations/youtube	Why an upload stopped: `"expired"` when the session is gone, so a new one must be started; `"unauthorized"` when the access token must be refreshed, after which the same call continues; `"failed"` for anything else.
+YoutubeUploadResult	type	@spy4x/integrations/youtube	Outcome of resumeYoutubeUpload.
+YoutubeUploadStartResult	type	@spy4x/integrations/youtube	Outcome of startYoutubeUpload.
+YoutubeVideo	interface	@spy4x/integrations/youtube	A video on YouTube.
+YoutubeVideoDetails	interface	@spy4x/integrations/youtube	What a new video says about itself.
+YoutubeVideosResult	type	@spy4x/integrations/youtube	Outcome of readYoutubeVideos.
 exchangeYoutubeCode	function	@spy4x/integrations/youtube	Trades the callback's `code` for the owner's tokens.
 readYoutubeChannel	function	@spy4x/integrations/youtube	Reads the signed-in owner's channel.
+readYoutubeVideos	function	@spy4x/integrations/youtube	Reads up to 50 videos by id.
 refreshYoutubeAccessToken	function	@spy4x/integrations/youtube	Trades the refresh token for a new access token.
+resumeYoutubeUpload	function	@spy4x/integrations/youtube	Sends a file to an upload session, from the byte YouTube asks for, and answers the video.
+startYoutubeUpload	function	@spy4x/integrations/youtube	Opens an upload session for a new video and answers its address.
 youtubeAuthorizeUrl	function	@spy4x/integrations/youtube	Builds Google's consent address, asking for offline access so the answer carries a refresh token.
 @spy4x/net	module	@spy4x/net	`@spy4x/net` — outbound-request primitives.
 @spy4x/net/bounded-body	module	@spy4x/net/bounded-body	Bounded body reading — a hard byte cap, a stall budget and an optional total deadline.
@@ -777,6 +795,7 @@ captureTimeZone	function	@spy4x/platform/browser/embed	The visitor's IANA time z
 fillEmptyTimeZoneField	function	@spy4x/platform/browser/embed	Put the visitor's time zone into a form field, only when the field is still empty — a zone the page already filled in (from a link's `tz` parameter, say) is what the visitor saw on screen, and overwriting it would submit a different one.
 reportHeight	function	@spy4x/platform/browser/embed	Post the element's height, in whole CSS pixels, to the parent frame — once the page has loaded, and again each time the element's size changes.
 @spy4x/platform/browser/geolocation	module	@spy4x/platform/browser/geolocation	Ask the browser for the current position once, and route the answer to two callbacks.
+DEFAULT_GEOLOCATION_TIMEOUT_MS	constant	@spy4x/platform/browser/geolocation	Default timeout passed to `getCurrentPosition` by requestGeolocation when the caller does not set `options.timeout`, in milliseconds.
 GEOLOCATION_FAILED	constant	@spy4x/platform/browser/geolocation	Message requestGeolocation reports when the browser refused or failed to answer.
 GEOLOCATION_UNSUPPORTED	constant	@spy4x/platform/browser/geolocation	Message requestGeolocation reports when the runtime has no `Geolocation` at all.
 GeoCoordinates	interface	@spy4x/platform/browser/geolocation	A resolved position, reduced to the two numbers a caller stores.
@@ -797,12 +816,17 @@ parseHotkey	function	@spy4x/platform/browser/hotkeys	Parse a combination such as
 DatabaseSpec	interface	@spy4x/platform/browser/indexeddb	How to open one database.
 createDatabaseOpener	function	@spy4x/platform/browser/indexeddb	Returns a function that opens the database on first use and returns the same connection after.
 idbRequest	function	@spy4x/platform/browser/indexeddb	Resolves a request's result, or rejects with its error.
-idbTransactionDone	function	@spy4x/platform/browser/indexeddb	Resolves when a transaction has committed, rejects when it aborts or fails.
+idbTransactionDone	function	@spy4x/platform/browser/indexeddb	Resolves when a transaction has committed, rejects when it aborts.
 @spy4x/platform/browser/last-sign-in	module	@spy4x/platform/browser/last-sign-in	Remembers, in this browser, how a person last signed in: the method's name and a masked email address.
 LastSignIn	interface	@spy4x/platform/browser/last-sign-in	How a person last signed in on this browser.
 LastSignInStore	interface	@spy4x/platform/browser/last-sign-in	A handle over one storage key.
 MAX_LAST_SIGN_IN_METHOD_LENGTH	constant	@spy4x/platform/browser/last-sign-in	Longest method name LastSignInStore.remember keeps.
 createLastSignIn	function	@spy4x/platform/browser/last-sign-in	Creates the store for one `key`.
+@spy4x/platform/browser/microphone	module	@spy4x/platform/browser/microphone	Record a short clip from the microphone, and release the microphone however the recording ends.
+MicrophoneErrorCode	type	@spy4x/platform/browser/microphone	Why a recording could not start.
+MicrophoneOptions	interface	@spy4x/platform/browser/microphone	What recordMicrophone takes.
+MicrophoneRecording	interface	@spy4x/platform/browser/microphone	A recording in progress.
+recordMicrophone	function	@spy4x/platform/browser/microphone	Ask for the microphone and start recording it.
 @spy4x/platform/browser/offline-shell	module	@spy4x/platform/browser/offline-shell	App-shell cache for a service worker: the page and its scripts, styles and images stay in the browser's cache, so a single-page app opens with no network.
 OfflineShellOptions	interface	@spy4x/platform/browser/offline-shell	Options of installOfflineShell.
 SKIP_WAITING_MESSAGE	constant	@spy4x/platform/browser/offline-shell	The message `SWUpdater` posts to a waiting worker; installOfflineShell acts on it.
@@ -831,9 +855,12 @@ signalUnknownPasskey	function	@spy4x/platform/browser/passkey	Tell the passkey p
 supportsPasskeyAutofill	function	@spy4x/platform/browser/passkey	Whether the browser offers passkeys in a field's autofill (`autocomplete="username webauthn"`), so getPasskey with `autofill: true` can run while the sign-in page is open.
 supportsPasskeys	function	@spy4x/platform/browser/passkey	Whether this browser can create and use passkeys, with the JSON helpers this module needs.
 @spy4x/platform/browser/persistent-storage	module	@spy4x/platform/browser/persistent-storage	Asks the browser not to evict this site's storage (IndexedDB, caches) when space runs low.
-AskOnce	interface	@spy4x/platform/browser/persistent-storage	Where requestPersistentStorage remembers that it has asked, so it asks once per device.
+AskOnce	interface	@spy4x/platform/browser/persistent-storage	Where requestPersistentStorage remembers that it has asked, so it asks once in a browser tab and at most once more when running installed (`display-mode: standalone`).
 PersistentStorageManager	interface	@spy4x/platform/browser/persistent-storage	The part of a browser's `StorageManager` this module uses.
 requestPersistentStorage	function	@spy4x/platform/browser/persistent-storage	Resolves `true` when this site's storage is persistent, asking the browser if it is not yet.
+@spy4x/platform/browser/preload-recovery	module	@spy4x/platform/browser/preload-recovery	Recover from a missing lazy chunk after a deploy by reloading once per tab.
+PreloadRecoveryTarget	interface	@spy4x/platform/browser/preload-recovery	The parts of a browser window needed for preload recovery.
+installPreloadRecovery	function	@spy4x/platform/browser/preload-recovery	Reload once on a Vite preload error if online and safe to discard page state.
 @spy4x/platform/browser/push-notifications	module	@spy4x/platform/browser/push-notifications	Web Push in a service worker: show the notification a push carries, and open the app where it points when the notification is clicked.
 PushClickEvent	interface	@spy4x/platform/browser/push-notifications	The parts of a `NotificationEvent` this module uses.
 PushClient	interface	@spy4x/platform/browser/push-notifications	The parts of a `Client` this module uses; a `WindowClient` has all three.
@@ -844,6 +871,7 @@ PushScopeEvent	interface	@spy4x/platform/browser/push-notifications	The parts of
 installPushNotifications	function	@spy4x/platform/browser/push-notifications	Register the `push` and `notificationclick` listeners of a service worker.
 sameOriginUrl	function	@spy4x/platform/browser/push-notifications	`raw` as an absolute URL when it belongs to `origin`, otherwise `undefined`.
 @spy4x/platform/browser/runtime-config	module	@spy4x/platform/browser/runtime-config	Runtime configuration for a single-page app that is built once and configured at deploy time.
+DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS	constant	@spy4x/platform/browser/runtime-config	How long loadRuntimeConfig waits for the config request before aborting and falling back to `defaults`, in milliseconds.
 DEFAULT_RUNTIME_CONFIG_URL	constant	@spy4x/platform/browser/runtime-config	Where loadRuntimeConfig looks when the caller names no other address.
 loadRuntimeConfig	function	@spy4x/platform/browser/runtime-config	Fetches `url` and validates the JSON with `schema`.
 @spy4x/platform/browser/signed-in-hint	module	@spy4x/platform/browser/signed-in-hint	A small "this device was signed in" hint kept in `localStorage`, so an installed app can open offline to its last view instead of showing the sign-in page.
@@ -958,7 +986,7 @@ RateLimitKind	enum	@spy4x/platform/rate-limit/memory	Which identity a limiter bu
 RateLimitOptions	interface	@spy4x/platform/rate-limit/memory	Configuration shared by every limiter implementation.
 RateLimitStore	interface	@spy4x/platform/rate-limit/memory	The `RateLimitStore` port: the only surface a limiter needs from a shared backend.
 RateLimiter	interface	@spy4x/platform/rate-limit/memory	Limiter shape the middleware accepts, sync or async.
-SWEEP_EVERY_CHECKS	constant	@spy4x/platform/rate-limit/memory	How many requests may arrive between two sweeps before one is forced.
+SWEEP_EVERY_CHECKS	constant	@spy4x/platform/rate-limit/memory	Minimum checks between forced sweeps; larger maps wait until checks reach `buckets.size`.
 StoreRateLimiter	class	@spy4x/platform/rate-limit/memory	Store-backed sliding window over any RateLimitStore.
 createMemoryRateLimiter	function	@spy4x/platform/rate-limit/memory	Build an in-process limiter.
 createStoreLimiter	function	@spy4x/platform/rate-limit/memory	Build a limiter over a shared store.
@@ -975,6 +1003,7 @@ ReadJsonOptions	interface	@spy4x/platform/server/atomic-json	Options of readJson
 ReadJsonResult	type	@spy4x/platform/server/atomic-json	Result of reading a JSON document.
 TempPathOptions	interface	@spy4x/platform/server/atomic-json	Where a temporary file should live, given the document it will replace.
 atomicWriteJson	function	@spy4x/platform/server/atomic-json	Serialise `value` and replace `path` with it atomically: `atomicWriteJson(fs, { path, value, pid, sequence, space?, write?
+atomicWriteText	function	@spy4x/platform/server/atomic-json	Replace `path` with `text` atomically: `atomicWriteText(fs, { path, text, pid, sequence, write?
 readJsonFile	function	@spy4x/platform/server/atomic-json	Read and parse a JSON document.
 tempPathFor	function	@spy4x/platform/server/atomic-json	Build the temp path for an atomic write: `<path>.<pid>.<sequence>.<uuid>.tmp`, with a new version 7 UUID on every call.
 @spy4x/platform/server/deno-fs	module	@spy4x/platform/server/deno-fs	denoFileSystem, the `Deno`-backed implementation of `FileSystemPort`.
@@ -1075,6 +1104,7 @@ MIN_SECRET_LENGTH	constant	@spy4x/platform/tokens	Smallest accepted secret lengt
 TokenError	class	@spy4x/platform/tokens	Typed error for token primitives.
 TokenErrorCode	enum	@spy4x/platform/tokens	Failure kind of a `TokenError`.
 ULID_LENGTH	constant	@spy4x/platform/tokens	Length of a ULID string: 26 Crockford base32 characters.
+assertUsableSecret	function	@spy4x/platform/tokens	Rejects any secret that would make the digest meaningless or brute-forceable.
 constantTimeEquals	function	@spy4x/platform/tokens	Compares two hex digests in constant time.
 constantTimeEqualsText	function	@spy4x/platform/tokens	Compares two arbitrary strings in constant time.
 deriveSecret	function	@spy4x/platform/tokens	A subordinate secret derived from a master secret: HKDF-SHA-256 (RFC 5869) with `secret` as the input key material, the fixed salt `spy4x.derive-secret.v1` and `label` as `info`, 32 bytes as lower-case hex, 64 characters.
@@ -1083,12 +1113,18 @@ newOpaqueToken	function	@spy4x/platform/tokens	Mints an opaque token: `raw` goes
 randomBase64Url	function	@spy4x/platform/tokens	Cryptographically random bytes, base64url, unpadded.
 sha256Hex	function	@spy4x/platform/tokens	SHA-256 digest of one UTF-8 string, as lower-case hex, 64 characters.
 verifyOpaqueToken	function	@spy4x/platform/tokens	Recomputes `sha256Hex(raw + secret)` and compares it to the stored hash via `constantTimeEquals` — never `===` or `!==`, which leak timing.
-@spy4x/platform/universal/async	module	@spy4x/platform/universal/async	`sleep`, `debounce` (cancelable, unref'd) and `backoffDelay` (a capped, jittered backoff delay).
+@spy4x/platform/universal/async	module	@spy4x/platform/universal/async	`sleep`, `debounce` (cancelable, unref'd), `backoffDelay` (a capped, jittered backoff delay) and `runWithRetry` (a generic retry loop with policy, budget and injectable timing).
+BackoffFn	type	@spy4x/platform/universal/async	Computes a delay in milliseconds.
 BackoffJitterMode	type	@spy4x/platform/universal/async	How backoffDelay spreads a capped delay.
 Debounced	interface	@spy4x/platform/universal/async	Trailing-edge debounce.
 RandomSource	type	@spy4x/platform/universal/async	A source of numbers in `[0, 1)`, the shape `Math.random` has.
+RetryPolicy	interface	@spy4x/platform/universal/async	How often and how long to retry a failed call: attempts, backoff delays and jitter.
+RetryRunOptions	interface	@spy4x/platform/universal/async	What runWithRetry takes: the retry policy, attempt callback and optional timing.
+RetryRunResult	interface	@spy4x/platform/universal/async	What runWithRetry returns: the last attempt's result, count and time waited.
+Sleeper	type	@spy4x/platform/universal/async	Waits a duration.
 backoffDelay	function	@spy4x/platform/universal/async	Caps a raw delay and jitters it: the exponential-backoff arithmetic shared by `integrations/retry.ts`'s `createExponentialBackoff` (symmetric jitter around the capped delay) and `realtime/backoff.ts`'s `nextBackoffDelay` (jitter that only ever shortens the wait).
 debounce	function	@spy4x/platform/universal/async	Wrap `fn` in a trailing-edge debounce.
+runWithRetry	function	@spy4x/platform/universal/async	Runs `attempt` under `policy`.
 sleep	function	@spy4x/platform/universal/async	Wait `ms` milliseconds.
 @spy4x/platform/universal/axis	module	@spy4x/platform/universal/axis	"Nice" axis scales for charts: a round step near a target tick count, and tick values on that step for a range.
 MAX_TICKS	constant	@spy4x/platform/universal/axis	Hard ceiling on generated ticks, and on the iterations the tick loop may spend producing them — see the doc of `ticksForStep` (the private loop behind ticks and stepAxis) for why the loop needs its own bound, not just the output's.
@@ -1159,7 +1195,7 @@ ParsedDsn	interface	@spy4x/platform/universal/error-reporter	Where a report goes
 ReportContext	interface	@spy4x/platform/universal/error-reporter	Extra facts one report may carry.
 createErrorReporter	function	@spy4x/platform/universal/error-reporter	Creates the reporter.
 parseDsn	function	@spy4x/platform/universal/error-reporter	The DSN's endpoint and key, or `null` when `dsn` is not a valid `https://key@host/project`.
-scrubCommand	function	@spy4x/platform/universal/error-reporter	A shell command with the secrets it may carry masked: everything scrubText masks, then what only a command says: `NAME=value` whose name holds a secret word, flags that name a secret (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of `sshpass` and the registry logins, and the secret `aws configure set` writes.
+scrubCommand	function	@spy4x/platform/universal/error-reporter	A shell command with secrets masked.
 scrubText	function	@spy4x/platform/universal/error-reporter	Free text with the secrets it may carry masked: query strings and fragments (`?<REDACTED>`, `#<REDACTED>`), `Bearer` values, and the value of anything named like a password, token, cookie or key.
 scrubUrl	function	@spy4x/platform/universal/error-reporter	`url` as origin and path, with credentials dropped and any query or fragment masked (`?<REDACTED>`, `#<REDACTED>`).
 @spy4x/platform/universal/errors	module	@spy4x/platform/universal/errors	The error vocabulary a store or a form reports with, the helpers that build it, and the `Result` used to return one.
@@ -1513,7 +1549,7 @@ ChangesKind	interface	@spy4x/realtime/changes	How the device reads one kind of r
 ChangesKinds	type	@spy4x/realtime/changes	Every kind an app pulls, by name: the names the server uses in `upserts` and tombstones.
 ChangesPage	interface	@spy4x/realtime/changes	One page of the changes of a group after a sequence.
 ChangesPagePlan	type	@spy4x/realtime/changes	What one page covers, or that the cursor cannot be answered.
-ChangesPagePlanInput	interface	@spy4x/realtime/changes	What planChangesPage is given: three numbers the app reads in one snapshot.
+ChangesPagePlanInput	interface	@spy4x/realtime/changes	What planChangesPage is given: the values the app reads in one snapshot.
 ChangesPullResult	interface	@spy4x/realtime/changes	What one pull did.
 CursorTooOld	interface	@spy4x/realtime/changes	The server cannot say what changed after this cursor: read the group in full.
 RowsByKind	type	@spy4x/realtime/changes	Rows by kind.
@@ -1534,6 +1570,7 @@ ConnectTimeoutError	class	@spy4x/realtime/client	A socket did not open inside th
 ConnectionLostError	class	@spy4x/realtime/client	The socket closed while a request was outstanding, or a send was attempted while closed.
 CursorPort	interface	@spy4x/realtime/client	Durable cursors: what to advertise on connect, and where a hint lands.
 GateResult	interface	@spy4x/realtime/client	Outcome of the reconnect gate — typically `GET /api/auth/me`.
+GateTimeoutError	class	@spy4x/realtime/client	The reconnect gate did not settle inside `gateTimeoutMs`.
 HandshakeAcknowledgedEvent	interface	@spy4x/realtime/client	Delivered to `onHandshakeAcknowledged` listeners.
 PongTimeoutError	class	@spy4x/realtime/client	The peer stopped answering pings.
 PullTimeoutError	class	@spy4x/realtime/client	A `pull` did not settle inside `pullTimeoutMs`.
@@ -1587,7 +1624,7 @@ expectNoPayload	function	@spy4x/realtime/operations	Refuses a payload on a reque
 isBoundToUser	function	@spy4x/realtime/operations	Whether a call is bound to the authenticated user.
 parsePayload	function	@spy4x/realtime/operations	Checks a request payload with an arktype schema and returns the parsed value.
 @spy4x/realtime/outbox	module	@spy4x/realtime/outbox	An offline outbox for client commands: an ordered queue of writes made while the connection was down, sent later with idempotency keys.
-AbandonReason	type	@spy4x/realtime/outbox	How a queued create left the queue unsent: - `withdrawn`: the person took it back (`withdraw`); - `dropped`: the entity was deleted before any send, so the two cancelled out; - `discarded`: the server refused it and the person chose the server's side (`useTheirs`) or deleted the entity while the server holds no such entity, or a change that stood alone was refused (`submit` answered `failed`).
+AbandonReason	type	@spy4x/realtime/outbox	How a queued create left the queue unsent: - `withdrawn`: the person took it back (`withdraw`); - `dropped`: the entity was deleted before any attempt, so the two cancelled out; - `discarded`: the server refused it and the person chose the server's side (`useTheirs`) or deleted the entity while the server holds no such entity, or a change that stood alone was refused (`submit` answered `failed`).
 Change	type	@spy4x/realtime/outbox	What a person did to an entity.
 ConflictReason	type	@spy4x/realtime/outbox	Why a write stopped the queue for its entity and now waits for a person: - `version`: the entity changed on the server since this write was based on it; - `gone`: the entity was deleted on the server; - `rejected`: the server refused the write (for example the role no longer allows it).
 ConflictRef	interface	@spy4x/realtime/outbox	The conflict a person was shown: an OutboxEntry from `entries()` fits.
@@ -1641,6 +1678,7 @@ toWireCursors	function	@spy4x/realtime/protocol	Snapshot of the cursors a handsh
 @spy4x/realtime/read-cache	module	@spy4x/realtime/read-cache	A read cache in front of any list read: every answer from the server is kept on the device, and a read that cannot reach the server answers from that copy, with the time it was taken: the "offline-readable" level of local data.
 LocalReads	interface	@spy4x/realtime/read-cache	The read copies of the offline-readable lists, as a store uses them.
 ReadCache	interface	@spy4x/realtime/read-cache	The copies of one user: see the module documentation.
+ReadCacheLimit	interface	@spy4x/realtime/read-cache	How many copies createReadCache keeps, and of which keys.
 ReadRefused	class	@spy4x/realtime/read-cache	Carries an answer of the server that is not the list out of a REST read, so a read through LocalReads neither keeps it nor hides it behind the copy.
 ReadResult	interface	@spy4x/realtime/read-cache	What a read answered, and how old it is.
 cachedRead	function	@spy4x/realtime/read-cache	Asks the server with `read`, keeps the answer under `key` and returns it as fresh.
@@ -2138,8 +2176,10 @@ ApprovalCode	interface	@spy4x/server/mcp-oauth	A code createApprovalCode made.
 ApprovalCodeRecord	interface	@spy4x/server/mcp-oauth	A one-time approval code the owner made from a shell with `createApprovalCode`.
 AuthorizationServer	interface	@spy4x/server/mcp-oauth	What createAuthorizationServer returns.
 AuthorizationServerMetadata	interface	@spy4x/server/mcp-oauth	The authorization server metadata document (RFC 8414).
+AuthorizeError	interface	@spy4x/server/mcp-oauth	What AuthorizationServerOptions.renderError draws.
+AuthorizeErrorCode	type	@spy4x/server/mcp-oauth	Why `/authorize` shows an error page.
 CLAUDE_REDIRECT_URI	constant	@spy4x/server/mcp-oauth	The callback of the hosted Claude apps (claude.ai, Desktop, mobile, Cowork).
-ClientMetadata	interface	@spy4x/server/mcp-oauth	What the server keeps from a client's metadata document.
+ClientMetadata	interface	@spy4x/server/mcp-oauth	What the server knows of a client: from its metadata document, or from the app's own record.
 ClientMetadataSource	interface	@spy4x/server/mcp-oauth	Resolves a `client_id` to its metadata.
 CodeRecord	interface	@spy4x/server/mcp-oauth	An issued authorization code.
 ConsentDetails	interface	@spy4x/server/mcp-oauth	What the consent page shows and submits.
@@ -2167,7 +2207,7 @@ canonicalResource	function	@spy4x/server/mcp-oauth	The canonical form of a resou
 createAccessTokenVerifier	function	@spy4x/server/mcp-oauth	Build an AccessTokenVerifier over the authorization server's store.
 createApprovalCode	function	@spy4x/server/mcp-oauth	Make a one-time approval code for an authorization server that asks for the owner password.
 createAuthorizationServer	function	@spy4x/server/mcp-oauth	Build the authorization server.
-createClientMetadataFetcher	function	@spy4x/server/mcp-oauth	Build a ClientMetadataSource that fetches each document over HTTPS through the SSRF guard, follows no redirect, reads at most `maxBytes`, and accepts the document only when it is valid JSON whose `client_id` equals its URL, lists at least one redirect URI, and declares no token endpoint authentication other than `none` (this server has public clients only).
+createClientMetadataFetcher	function	@spy4x/server/mcp-oauth	Build a ClientMetadataSource that fetches each document over HTTPS through the SSRF guard, follows no redirect, reads at most `maxBytes`, and accepts the document only when it is valid JSON whose `client_id` equals its URL, lists at least one redirect URI, and declares no token endpoint authentication other than `none` (a client with a secret comes from the app's own source, never from a document).
 createResourceServer	function	@spy4x/server/mcp-oauth	Build the metadata document and the guard for one MCP server.
 defaultConsentPage	function	@spy4x/server/mcp-oauth	The built-in consent page: what asks, where the code goes, and two buttons.
 isClientIdUrl	function	@spy4x/server/mcp-oauth	Is this a well-formed `client_id` URL?
@@ -2413,9 +2453,11 @@ createMemorySendLog	function	@spy4x/server/subscribers/memory	A SendLog held in 
 createMemorySubscriberStore	function	@spy4x/server/subscribers/memory	A SubscriberStore held in this process, for tests and single-process prototypes.
 @spy4x/server/subscribers/postgres	module	@spy4x/server/subscribers/postgres	The Postgres subscriber store and send log, with the schema to migrate.
 PostgresSubscribersOptions	interface	@spy4x/server/subscribers/postgres	What the Postgres subscriber store and send log are created for.
-SUBSCRIBERS_POSTGRES_SCHEMA	constant	@spy4x/server/subscribers/postgres	The four tables, as SQL text the app runs as a migration.
+SUBSCRIBERS_POSTGRES_SCHEMA	constant	@spy4x/server/subscribers/postgres	The six tables, as SQL text the app runs as a migration.
+SUBSCRIBERS_SEND_FAILURES_POSTGRES_SCHEMA	constant	@spy4x/server/subscribers/postgres	Run this migration on existing lists before sending with refusal tracking.
 SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA	constant	@spy4x/server/subscribers/postgres	The `subscriber_send_locks` table alone, as SQL text: one row per held send lock, keyed by `(list_id, issue)`, with the run that holds it (`owner`) and when it expires (`expires_at`).
-createPostgresSendLog	function	@spy4x/server/subscribers/postgres	A SendLog over the `subscriber_sends` and `subscriber_send_locks` tables (SUBSCRIBERS_POSTGRES_SCHEMA) for the list `listId`.
+SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA	constant	@spy4x/server/subscribers/postgres	The `subscriber_send_recipients` table alone, as SQL text: one row per recorded recipient mark for a newsletter issue, keyed by `(list_id, issue, mark)`.
+createPostgresSendLog	function	@spy4x/server/subscribers/postgres	A SendLog over the `subscriber_sends`, `subscriber_send_recipients`, `subscriber_send_failures` and `subscriber_send_locks` tables (SUBSCRIBERS_POSTGRES_SCHEMA) for the list `listId`.
 createPostgresSubscriberStore	function	@spy4x/server/subscribers/postgres	A SubscriberStore over the `subscribers` and `subscriber_unsubscribes` tables (SUBSCRIBERS_POSTGRES_SCHEMA) for the list `listId`.
 @spy4x/server/user-secrets	module	@spy4x/server/user-secrets	BYOK (bring-your-own-key) secret store: validate → encrypt at rest → keep a masked hint → upsert per `(user, provider)` → delete.
 MAX_API_KEY_LENGTH	constant	@spy4x/server/user-secrets	Longest accepted api key: an unbounded string is an unbounded cipher row and an unbounded request body.
@@ -2589,7 +2631,7 @@ rangeForTimePreset	function	@spy4x/time/date-range	The inclusive wall-clock rang
 resolveDateTime	function	@spy4x/time/date-range	Whether a `YYYY-MM-DDTHH:mm` wall-clock value happens once, never or twice in `timeZone`, with the instants behind it — `resolveWallClock` from `@spy4x/time/tz`, taking this module's value shape and answering in its string instants.
 timeRangePresets	constant	@spy4x/time/date-range	Canonical presentation order — the TimeRangePreset counterpart of dateRangePresets.
 @spy4x/time/format	module	@spy4x/time/format	One set of formatters for a person's settings: their region format, their time zone and their 12- or 24-hour clock, each "automatic" (the device's own) when not set.
-DateInput	type	@spy4x/time/format	A value a formatter accepts: a `Date`, epoch milliseconds or a string `Date` can parse.
+DateInput	type	@spy4x/time/format	A value a formatter accepts: a `Date`, epoch milliseconds or a string.
 DateLength	type	@spy4x/time/format	A date's length, as `Intl.DateTimeFormat`'s `dateStyle`: `17/10/2026` … `Saturday 17 October 2026`.
 DeviceFormat	interface	@spy4x/time/format	What "automatic" resolves to.
 FormatSettings	interface	@spy4x/time/format	A person's display settings.
@@ -2623,7 +2665,7 @@ serializeIcal	function	@spy4x/time/ical	Serialise a component tree to iCalendar 
 setProperty	function	@spy4x/time/ical	Set the raw value of the first property named `name`, in place, or append a new property.
 writeDate	function	@spy4x/time/ical	Write `value` to the property `name` of `component`, keeping its kind: a date gets `VALUE=DATE`, a zoned time gets `TZID`, a UTC time a trailing `Z`.
 writeList	function	@spy4x/time/ical	Replace every property named `name` with one line listing `items`, each escaped as TEXT.
-writeText	function	@spy4x/time/ical	Escape `text` as TEXT and set it with setProperty, keeping existing parameters.
+writeText	function	@spy4x/time/ical	Escape `text` as TEXT and set it with setProperty, keeping existing parameters except `ALTREP`, which is removed when the text value changes.
 @spy4x/time/ical-duration	module	@spy4x/time/ical-duration	Reading an iCalendar duration (`P1DT2H`) as another app writes it, and measuring it.
 Duration	interface	@spy4x/time/ical-duration	A duration split into its parts.
 durationMs	function	@spy4x/time/ical-duration	A read duration in milliseconds, counting a day as 24 hours and a week as 168 hours.

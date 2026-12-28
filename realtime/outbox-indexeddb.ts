@@ -46,10 +46,15 @@ export function createIndexedDbOutboxStore<P, S>(
 ): OutboxStore<P, S> {
   const open = createDatabaseOpener({
     name: options.name,
-    version: 1,
+    version: 2,
     indexedDB: options.indexedDB,
-    upgrade(db) {
-      db.createObjectStore(ENTRIES, { keyPath: "seq", autoIncrement: true })
+    upgrade(db, oldVersion, transaction) {
+      const store = oldVersion < 1
+        ? db.createObjectStore(ENTRIES, { keyPath: "seq", autoIncrement: true })
+        : transaction.objectStore(ENTRIES)
+      if (oldVersion < 2) {
+        store.createIndex("entityId", "entityId", { unique: false })
+      }
     },
   })
   type Entry = OutboxEntry<P, S>
@@ -57,6 +62,19 @@ export function createIndexedDbOutboxStore<P, S>(
     async readOutbox() {
       const db = await open()
       return await idbRequest(db.transaction(ENTRIES).objectStore(ENTRIES).getAll()) as Entry[]
+    },
+    async getEntry(seq) {
+      const db = await open()
+      return await idbRequest(db.transaction(ENTRIES).objectStore(ENTRIES).get(seq)) as
+        | Entry
+        | undefined
+    },
+    async hasEntity(entityId) {
+      const db = await open()
+      const key = await idbRequest(
+        db.transaction(ENTRIES).objectStore(ENTRIES).index("entityId").getKey(entityId),
+      )
+      return key !== undefined
     },
     async putEntry(entry) {
       const db = await open()

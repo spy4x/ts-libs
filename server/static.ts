@@ -244,10 +244,21 @@ export interface ServeStaticOptions {
    * is a malformed escape (`%zz`) or an empty segment (`/docs//`): those resolve
    * to `undefined`, the caller's `404`.
    * This is the whole SPA story: one flag, not a list of route paths.
+   *
+   * When `cacheControl` is long-lived for hashed assets, set `fallbackCacheControl`
+   * separately: after a deploy an old page can ask for a script or image that is
+   * gone, and if the fallback HTML carries the asset `cacheControl`, the browser
+   * caches HTML under that asset's URL for the full asset lifetime.
    */
   spaFallback?: boolean
   /** `Cache-Control` value to set on served files. Omitted means no header. */
   cacheControl?: string
+  /**
+   * `Cache-Control` value to set when `spaFallback` serves `<root>/index.html`
+   * instead of a matched file. Omitted falls back to `cacheControl`; `""` omits
+   * the header on fallback responses.
+   */
+  fallbackCacheControl?: string
   /**
    * HTTP method of the request. Defaults to `"GET"`. Pass `"HEAD"` (for
    * example `c.req.method` from Hono) and the response carries the same
@@ -302,18 +313,21 @@ export async function serveStatic(
 
   const path = requestPath.endsWith("/") ? `${requestPath}${INDEX_FILE}` : requestPath
   let resolved = resolveStaticPath(path, options.root)
+  let usedFallback = false
   if (!resolved.ok && options.spaFallback && SPA_REASONS.has(resolved.reason)) {
     resolved = resolveStaticPath(`/${INDEX_FILE}`, options.root)
+    usedFallback = true
   }
   if (!resolved.ok) return undefined
 
   let filePath = resolved.filePath
-  if (options.spaFallback) {
+  if (options.spaFallback && !usedFallback) {
     const exists = await fs.stat(filePath).catch(() => null)
     if (!exists?.isFile) {
       const fallback = resolveStaticPath(`/${INDEX_FILE}`, options.root)
       if (!fallback.ok) return undefined
       filePath = fallback.filePath
+      usedFallback = true
     }
   }
 
@@ -335,7 +349,10 @@ export async function serveStatic(
     // must not sniff a different one, which is how a `.txt` upload becomes script.
     "X-Content-Type-Options": "nosniff",
   })
-  if (options.cacheControl) headers.set("Cache-Control", options.cacheControl)
+  const cacheControl = usedFallback && options.fallbackCacheControl !== undefined
+    ? options.fallbackCacheControl
+    : options.cacheControl
+  if (cacheControl) headers.set("Cache-Control", cacheControl)
 
   // A HEAD response carries no body, so there is nothing to stream and nothing
   // a caller might forget to read or cancel. Close right here instead of

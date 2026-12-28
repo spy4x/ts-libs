@@ -1,8 +1,10 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { withProperties } from "@integration-testing"
 import { type FakeFs, fakeFs } from "../../platform/server/_fake-fs.ts"
 import { LockUnavailableError } from "@spy4x/platform/server/file-lock"
 import type { FileSystemPort } from "@spy4x/platform/server/ports"
+import { nodeFileSystem, runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import { createSubscriptionCrypto } from "./crypto.ts"
 import { createFileSubscriberStore, SubscriberFileError } from "./file-store.ts"
 import { describeSubscriberStoreContract, NOW } from "./store-contract.test.ts"
@@ -318,15 +320,33 @@ describe("createFileSubscriberStore", () => {
       expect(fs.files.get(PATH)).toBe(`broken`)
     })
   })
+
+  it("throws at construction when fs has no advisory file locking", async () => {
+    expect(() => createFileSubscriberStore({ path: PATH, fs: nodeFileSystem })).toThrow(
+      /advisory file lock/,
+    )
+    await withProperties(globalThis, { Deno: undefined }, () => {
+      expect(() => createFileSubscriberStore({ path: PATH })).toThrow(/advisory file lock/)
+      expect(() => createFileSubscriberStore({ path: PATH, fs: runtimeFileSystem })).toThrow(
+        /advisory file lock/,
+      )
+      expect(() => createFileSubscriberStore({ path: PATH, fs: fakeFs() })).not.toThrow()
+    })
+  })
 })
 
-Deno.test("file-store.ts calls no Deno API directly, so it runs on Node and Bun", async () => {
-  const strip = (text: string) =>
-    text.replaceAll(
-      /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/.*$/gm,
-      (match) => (match.startsWith("/") ? "" : match),
-    )
-  expect(strip(`const u = "https://x"; Deno.exit(1)`).match(/\bDeno\.\w+/g)).toEqual(["Deno.exit"])
-  const source = await Deno.readTextFile(new URL("./file-store.ts", import.meta.url))
-  expect(strip(source).match(/\bDeno\.\w+/g)).toBe(null)
-})
+Deno.test(
+  "file-store.ts calls no Deno API directly, so it can be imported on Node and Bun",
+  async () => {
+    const strip = (text: string) =>
+      text.replaceAll(
+        /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/.*$/gm,
+        (match) => (match.startsWith("/") ? "" : match),
+      )
+    expect(strip(`const u = "https://x"; Deno.exit(1)`).match(/\bDeno\.\w+/g)).toEqual([
+      "Deno.exit",
+    ])
+    const source = await Deno.readTextFile(new URL("./file-store.ts", import.meta.url))
+    expect(strip(source).match(/\bDeno\.\w+/g)).toBe(null)
+  },
+)

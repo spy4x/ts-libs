@@ -12,7 +12,10 @@ export type HistoryAccountKind = "asset" | "expense" | "revenue" | "liability" |
 
 /** One account the file names. */
 export interface HistoryAccount {
-  /** The account's name as the file writes it; entries and transfers refer to it by this name. */
+  /**
+   * The account's name as the file writes it, or with a suffix such as ` (2)` when a reader has
+   * to tell two accounts of one name apart; entries and transfers refer to it by this name.
+   */
   name: string
   /** What the account is for. */
   kind: HistoryAccountKind

@@ -147,6 +147,82 @@ describe("SigV4 signing", () => {
       )
     }
   })
+
+  it("rejects an invalid endpoint or one with a path, query or fragment", async () => {
+    const invalid = [
+      "https://s3.example.com/prefix",
+      "https://s3.example.com/a/b",
+      "https://s3.example.com?a=1",
+      "https://s3.example.com/#frag",
+      "ftp://s3.example.com",
+      "not-a-url",
+    ]
+    for (const endpoint of invalid) {
+      const error = await assertRejects(
+        () =>
+          signS3Request({
+            method: "GET",
+            endpoint,
+            key: "b/k",
+            region: "us-east-1",
+            credentials: CREDENTIALS,
+            expiresIn: 60,
+            now: FIXED_NOW,
+          }),
+        StorageError,
+      )
+      assertEquals(error.code, "invalid_config")
+      assert(error.message.includes(endpoint), `${endpoint} missing from ${error.message}`)
+    }
+    for (const endpoint of ["https://s3.example.com", "https://s3.example.com/"]) {
+      const signed = await signS3Request({
+        method: "GET",
+        endpoint,
+        key: "b/k",
+        region: "us-east-1",
+        credentials: CREDENTIALS,
+        expiresIn: 60,
+        now: FIXED_NOW,
+      })
+      assert(signed.startsWith("https://s3.example.com/b/k?"), signed)
+    }
+  })
+  it("rejects an endpoint with embedded credentials without echoing them", async () => {
+    const cases: Array<[string, string[]]> = [
+      ["https://u:secret@s3.example.com", ["u:", "secret"]],
+      ["https://u:secret@s3.example.com/path", ["u:", "secret"]],
+      ["https://u@s3.example.com", ["u@"]],
+      ["https://:secret@s3.example.com", [":secret", "secret"]],
+      ["ftp://u:secret@s3.example.com", ["u:", "secret"]],
+      ["https://u:secret@s3.example.com:badport", ["u:", "secret"]],
+      ["https://u:p@ss@s3.example.com:badport", ["u:", "p@ss"]],
+      ["https://u:sec/ret@s3.example.com", ["u:", "sec", "ret"]],
+      ["https://u:1/secret@s3.example.com", ["u:", "secret"]],
+      ["https://AKID:wJalr/K7MD@s3.example.com:9000", ["AKID", "wJalr", "K7MD"]],
+      ["u:secret@s3.example.com", ["u:", "secret"]],
+      ["https:/u:secret@s3.example.com:bad", ["u:", "secret"]],
+      ["https://u:sec ret@s3.example.com:bad", ["u:", "sec ret"]],
+    ]
+    for (const [endpoint, secrets] of cases) {
+      const error = await assertRejects(
+        () =>
+          signS3Request({
+            method: "GET",
+            endpoint,
+            key: "b/k",
+            region: "us-east-1",
+            credentials: CREDENTIALS,
+            expiresIn: 60,
+            now: FIXED_NOW,
+          }),
+        StorageError,
+      )
+      assertEquals(error.code, "invalid_config")
+      for (const secret of secrets) {
+        assert(!error.message.includes(secret), `${secret} leaked in ${error.message}`)
+      }
+    }
+  })
 })
 
 describe("S3Storage.presignPut", () => {
@@ -309,6 +385,53 @@ describe("S3Storage.delete", () => {
   it("throws when the store refuses the delete", async () => {
     const { fetch } = fakeFetch(() => new Response(null, { status: 500 }))
     await assertRejects(() => garage(fetch).delete("uploads", "a.png"), StorageError, "HTTP 500")
+  })
+
+  it("throws on 404 NoSuchBucket and accepts other 404 responses", async () => {
+    const missingBucket = fakeFetch(() =>
+      new Response(
+        `<Error><Code>NoSuchBucket</Code>` +
+          `<Message>The specified bucket does not exist</Message></Error>`,
+        { status: 404 },
+      )
+    )
+    const error = await assertRejects(
+      () => garage(missingBucket.fetch).delete("uploads", "a.png"),
+      StorageError,
+      "NoSuchBucket",
+    )
+    assertEquals(error.status, 404)
+
+    for (
+      const body of [
+        `<Error><Code>NoSuchKey</Code><Message>The specified key does not exist</Message></Error>`,
+        "",
+        "not xml",
+      ]
+    ) {
+      const ok404 = fakeFetch(() => new Response(body, { status: 404 }))
+      await garage(ok404.fetch).delete("uploads", "gone.png")
+    }
+  })
+  it("throws when reading a 404 response body fails", async () => {
+    const broken = fakeFetch(() =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new Error("connection reset"))
+          },
+        }),
+        { status: 404 },
+      )
+    )
+    const error = await assertRejects(
+      () => garage(broken.fetch).delete("uploads", "a.png"),
+      StorageError,
+      "HTTP 404",
+    )
+    assertEquals(error.code, "request_failed")
+    assertEquals(error.status, 404)
+    assertEquals(error.operation, "delete")
   })
 })
 
@@ -523,6 +646,30 @@ describe("S3Storage multipart upload", () => {
     )
   })
 
+  it("escapes a carriage return in an ETag and refuses one XML cannot carry", async () => {
+    const { fetch, calls } = fakeFetch(() => new Response("<CompleteMultipartUploadResult/>"))
+    const storage = garage(fetch)
+    await storage.completeMultipartUpload("uploads", "v/a.mp4", "u-1", [
+      { partNumber: 1, etag: "a\rb" },
+    ])
+    assertEquals(
+      calls[0].init?.body,
+      `<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>a&#13;b</ETag></Part>` +
+        `</CompleteMultipartUpload>`,
+    )
+
+    const error = await assertRejects(
+      () =>
+        storage.completeMultipartUpload("uploads", "v/a.mp4", "u-1", [
+          { partNumber: 1, etag: "a\u0001b" },
+        ]),
+      StorageError,
+      "U+0001",
+    )
+    assertEquals(error.code, "invalid_config")
+    assertEquals(calls.length, 1)
+  })
+
   it("throws when the store refuses the completion or answers 200 with an error", async () => {
     const refused = fakeFetch(() => new Response(null, { status: 404 }))
     await assertRejects(
@@ -562,6 +709,55 @@ describe("S3Storage multipart upload", () => {
       StorageError,
       "HTTP 403",
     )
+  })
+
+  it("throws on 404 NoSuchBucket when aborting and accepts other 404 responses", async () => {
+    const missingBucket = fakeFetch(() =>
+      new Response(
+        `<Error><Code>NoSuchBucket</Code>` +
+          `<Message>The specified bucket does not exist</Message></Error>`,
+        { status: 404 },
+      )
+    )
+    const error = await assertRejects(
+      () => garage(missingBucket.fetch).abortMultipartUpload("uploads", "v/a.mp4", "u-1"),
+      StorageError,
+      "NoSuchBucket",
+    )
+    assertEquals(error.status, 404)
+
+    for (
+      const body of [
+        `<Error><Code>NoSuchUpload</Code>` +
+        `<Message>The specified upload does not exist</Message></Error>`,
+        "",
+        "not xml",
+      ]
+    ) {
+      const ok404 = fakeFetch(() => new Response(body, { status: 404 }))
+      await garage(ok404.fetch).abortMultipartUpload("uploads", "v/a.mp4", "u-1")
+    }
+  })
+
+  it("throws when reading a 404 response body fails while aborting", async () => {
+    const broken = fakeFetch(() =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new Error("connection reset"))
+          },
+        }),
+        { status: 404 },
+      )
+    )
+    const error = await assertRejects(
+      () => garage(broken.fetch).abortMultipartUpload("uploads", "v/a.mp4", "u-1"),
+      StorageError,
+      "HTTP 404",
+    )
+    assertEquals(error.code, "request_failed")
+    assertEquals(error.status, 404)
+    assertEquals(error.operation, "abortMultipartUpload")
   })
 
   it("refuses a part number outside 1 to 10000 before any request", async () => {
@@ -895,6 +1091,57 @@ describe("S3Storage deadlines", () => {
   it("rejects a timeout that is not a whole number from 1 ms to a timer's limit", () => {
     for (const timeoutMs of [0, -1, 1.5, Number.NaN, 2 ** 31]) {
       assertThrows(() => garage(undefined, { timeoutMs }), StorageError, "timeoutMs")
+    }
+  })
+})
+
+describe("S3Storage endpoint validation", () => {
+  it("rejects an invalid endpoint or one with a path, query or fragment", () => {
+    const invalid = [
+      "https://s3.example.com/prefix",
+      "https://s3.example.com/a/b",
+      "https://s3.example.com?a=1",
+      "https://s3.example.com/#frag",
+      "ftp://s3.example.com",
+      "not-a-url",
+    ]
+    for (const endpoint of invalid) {
+      const error = assertThrows(
+        () => garage(undefined, { endpoint }),
+        StorageError,
+      )
+      assertEquals(error.code, "invalid_config")
+      assert(error.message.includes(endpoint), `${endpoint} missing from ${error.message}`)
+    }
+    for (const endpoint of ["https://s3.example.com", "https://s3.example.com/", undefined]) {
+      garage(undefined, { endpoint })
+    }
+  })
+  it("rejects an endpoint with embedded credentials without echoing them", () => {
+    const cases: Array<[string, string[]]> = [
+      ["https://u:secret@s3.example.com", ["u:", "secret"]],
+      ["https://u:secret@s3.example.com/path", ["u:", "secret"]],
+      ["https://u@s3.example.com", ["u@"]],
+      ["https://:secret@s3.example.com", [":secret", "secret"]],
+      ["ftp://u:secret@s3.example.com", ["u:", "secret"]],
+      ["https://u:secret@s3.example.com:badport", ["u:", "secret"]],
+      ["https://u:p@ss@s3.example.com:badport", ["u:", "p@ss"]],
+      ["https://u:sec/ret@s3.example.com", ["u:", "sec", "ret"]],
+      ["https://u:1/secret@s3.example.com", ["u:", "secret"]],
+      ["https://AKID:wJalr/K7MD@s3.example.com:9000", ["AKID", "wJalr", "K7MD"]],
+      ["u:secret@s3.example.com", ["u:", "secret"]],
+      ["https:/u:secret@s3.example.com:bad", ["u:", "secret"]],
+      ["https://u:sec ret@s3.example.com:bad", ["u:", "sec ret"]],
+    ]
+    for (const [endpoint, secrets] of cases) {
+      const error = assertThrows(
+        () => garage(undefined, { endpoint }),
+        StorageError,
+      )
+      assertEquals(error.code, "invalid_config")
+      for (const secret of secrets) {
+        assert(!error.message.includes(secret), `${secret} leaked in ${error.message}`)
+      }
     }
   })
 })

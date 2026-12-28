@@ -2,7 +2,7 @@
 // section 3.3.10, not from the implementation. Deterministic: explicit zones, no host clock.
 
 import { assert, assertEquals, assertThrows } from "@std/assert"
-import { IcalDateKind, type IcalDateValue, resolveInstant } from "./ical.ts"
+import { IcalDateKind, type IcalDateValue, parseIcal, resolveInstant } from "./ical.ts"
 import {
   nextOccurrence,
   occurrencesBetween,
@@ -226,11 +226,129 @@ Deno.test(`occurrencesBetween gives an empty list for a range that ends before i
   assertEquals(found, [])
 })
 
+Deno.test("impossible yearly dates reach the search limit without scanning years", () => {
+  const start = day("2000-01-31")
+  const from = new Date("2026-01-01")
+  const to = new Date("2027-01-01")
+  const cases = [
+    "BYMONTH=2;BYMONTHDAY=30",
+    "BYMONTH=2,4;BYMONTHDAY=-31;COUNT=2",
+    "BYMONTH=2;BYMONTHDAY=31,-30;UNTIL=20250101",
+    "BYMONTH=4",
+  ]
+  for (const parts of cases) {
+    const parsed = rule(`FREQ=YEARLY;${parts}`)
+    let reads = 0
+    const tracked = {
+      ...parsed,
+      get byMonth() {
+        reads++
+        return parsed.byMonth
+      },
+    }
+    const next = nextOccurrence(tracked, { start, after: from })
+    const range = occurrencesBetween(tracked, { start, from, to })
+    assert(!next.success && !range.success)
+    assertEquals(next.error.code, RruleErrorCode.SearchLimit)
+    assertEquals(range.error.code, RruleErrorCode.SearchLimit)
+    assert(reads < 100, `${parts} read the month list ${reads} times`)
+  }
+})
+
+Deno.test("yearly searches keep every possible month and signed day", () => {
+  const options = { start: day("2028-01-31"), from: "2028-02-01", to: "2028-03-31" }
+  const cases = [
+    ["BYMONTH=2,3,3;BYMONTHDAY=31", "2028-03-31"],
+    ["BYMONTH=2;BYMONTHDAY=30,-1", "2028-02-29"],
+    ["BYMONTH=2;BYMONTHDAY=29", "2028-02-29"],
+    ["BYMONTHDAY=31", "2028-03-31"],
+    ["BYMONTH=2,3", "2028-03-31"],
+  ] as const
+  for (const [parts, date] of cases) {
+    assertEquals(between(`FREQ=YEARLY;${parts}`, options), [day(date)], parts)
+  }
+})
+
+Deno.test("a yearly weekday overrides the implicit start day in a hand-built rule", () => {
+  const yearly = rule("FREQ=YEARLY;BYMONTH=2")
+  yearly.byDay = rule("FREQ=MONTHLY;BYDAY=1MO").byDay
+  const next = nextOccurrence(yearly, {
+    start: day("2028-01-31"),
+    after: new Date("2028-01-31"),
+  })
+  assert(next.success)
+  assertEquals(next.output, day("2028-02-07"))
+})
+
+Deno.test("daily month filters ignore the start day", () => {
+  const found = between("FREQ=DAILY;BYMONTH=2;COUNT=1", {
+    start: day("2028-01-31"),
+    from: "2028-02-01",
+    to: "2028-02-29",
+  })
+  assertEquals(found, [day("2028-02-01")])
+})
+
+Deno.test("invalid instants and reversed ranges take precedence over impossible dates", () => {
+  const impossible = rule("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30")
+  const start = day("2028-01-31")
+  const next = nextOccurrence(impossible, { start, after: new Date(NaN) })
+  assert(!next.success)
+  assertEquals(next.error.code, RruleErrorCode.InvalidStart)
+  const range = occurrencesBetween(impossible, { start, from: new Date(1), to: new Date(0) })
+  assert(range.success)
+  assertEquals(range.output, [])
+})
+
 Deno.test(`occurrencesBetween reports a rule that never matches`, () => {
   const result = occurrencesBetween(rule(`FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30`), {
     start: utc(`2026-01-01`),
     from: new Date(`2026-01-01T00:00:00Z`),
     to: new Date(`2027-01-01T00:00:00Z`),
+  })
+  assert(!result.success)
+  assertEquals(result.error.code, RruleErrorCode.SearchLimit)
+})
+
+Deno.test(`occurrencesBetween skips ahead for huge daily/weekly COUNT rules from year 1`, () => {
+  const utcDay = (year: number, month: number, dayNum: number): number => {
+    const date = new Date(0)
+    date.setUTCFullYear(year, month - 1, dayNum)
+    date.setUTCHours(0, 0, 0, 0)
+    return date.getTime() / 86_400_000
+  }
+  const dailyStop = utcDay(2026, 10, 11) - utcDay(1, 1, 1) + 1
+  const beganDaily = performance.now()
+  const daily = occurrencesBetween(rule(`FREQ=DAILY;COUNT=${dailyStop}`), {
+    start: utc(`0001-01-01`),
+    from: new Date(`2026-10-09T00:00:00Z`),
+    to: new Date(`2026-10-20T23:59:59Z`),
+  })
+  assert(daily.success)
+  assertEquals(dates(daily.output), [`2026-10-09`, `2026-10-10`, `2026-10-11`])
+  assert(performance.now() - beganDaily < 500, `daily took ${performance.now() - beganDaily} ms`)
+
+  const weekStart = utcDay(1, 1, 1)
+  const k = Math.floor((utcDay(2026, 10, 12) - weekStart) / 7)
+  // 0001-01-01 is Monday: BYDAY=MO,WE gives 2 occurrences in every week from 0 to k - 1.
+  const weeklyStop = 2 * k + 1
+  const firstMonday = new Date((weekStart + 7 * k) * 86_400_000).toISOString().slice(0, 10)
+  const beganWeekly = performance.now()
+  const weekly = occurrencesBetween(rule(`FREQ=WEEKLY;BYDAY=MO,WE;COUNT=${weeklyStop}`), {
+    start: utc(`0001-01-01`),
+    from: new Date(`${firstMonday}T00:00:00Z`),
+    to: new Date(`${firstMonday}T23:59:59Z`),
+  })
+  assert(weekly.success)
+  assertEquals(dates(weekly.output), [firstMonday])
+  assert(performance.now() - beganWeekly < 500, `weekly took ${performance.now() - beganWeekly} ms`)
+})
+
+Deno.test(`occurrencesBetween fails with SearchLimit for filtered counted rules`, () => {
+  const result = occurrencesBetween(rule(`FREQ=DAILY;BYMONTH=1;COUNT=1000000`), {
+    start: utc(`0001-01-01`),
+    from: new Date(`2026-10-01T00:00:00Z`),
+    to: new Date(`2026-10-10T00:00:00Z`),
   })
   assert(!result.success)
   assertEquals(result.error.code, RruleErrorCode.SearchLimit)
@@ -252,4 +370,71 @@ Deno.test(`occurrencesBetween refuses a start, zone or instant it cannot use`, (
   for (const limit of [0, -1, 1.5, Number.NaN]) {
     assertThrows(() => occurrencesBetween(rule(`FREQ=DAILY`), { ...good, limit }), RangeError)
   }
+})
+
+function customZoneCalendar() {
+  const parsed = parseIcal(
+    [
+      `BEGIN:VCALENDAR`,
+      `VERSION:2.0`,
+      `PRODID:-//test//EN`,
+      `BEGIN:VTIMEZONE`,
+      `TZID:Custom/Office`,
+      `BEGIN:STANDARD`,
+      `DTSTART:19701025T030000`,
+      `RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU`,
+      `TZOFFSETFROM:+0200`,
+      `TZOFFSETTO:+0100`,
+      `END:STANDARD`,
+      `BEGIN:DAYLIGHT`,
+      `DTSTART:19700329T020000`,
+      `RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU`,
+      `TZOFFSETFROM:+0100`,
+      `TZOFFSETTO:+0200`,
+      `END:DAYLIGHT`,
+      `END:VTIMEZONE`,
+      `END:VCALENDAR`,
+      ``,
+    ].join(`\r\n`),
+  )
+  if (!parsed.success) throw new Error(parsed.error.message)
+  return parsed.output
+}
+
+const customOffice = (date: string, time = `09:00:00`): IcalDateValue => ({
+  kind: IcalDateKind.Zoned,
+  date,
+  time,
+  tzid: `Custom/Office`,
+})
+
+Deno.test(`occurrencesBetween with root keeps a VTIMEZONE-only wall clock across DST`, () => {
+  const root = customZoneCalendar()
+  const found = between(`FREQ=WEEKLY`, {
+    start: customOffice(`2026-03-23`),
+    from: `2026-03-23T08:00:00.000Z`,
+    to: `2026-04-06T07:00:00.000Z`,
+    root,
+  })
+  assertEquals(dates(found), [`2026-03-23`, `2026-03-30`, `2026-04-06`])
+  assert(found.every((v) => v.time === `09:00:00` && v.tzid === `Custom/Office`))
+
+  // Tight bounds: 1 ms after first excludes it; 1 ms before last excludes it.
+  const tight = between(`FREQ=WEEKLY`, {
+    start: customOffice(`2026-10-19`),
+    from: `2026-10-19T07:00:00.001Z`,
+    to: `2026-10-26T07:59:59.999Z`,
+    root,
+  })
+  assertEquals(dates(tight), [])
+})
+
+Deno.test(`occurrencesBetween refuses a VTIMEZONE-only zone without root`, () => {
+  const result = occurrencesBetween(rule(`FREQ=WEEKLY`), {
+    start: customOffice(`2026-03-23`),
+    from: new Date(`2026-03-23T00:00:00Z`),
+    to: new Date(`2026-04-06T23:59:59Z`),
+  })
+  assert(!result.success)
+  assertEquals(result.error.code, RruleErrorCode.InvalidStart)
 })

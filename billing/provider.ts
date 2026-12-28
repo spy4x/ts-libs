@@ -47,6 +47,8 @@ export enum BillingEventType {
   PaymentFailed,
   /** A one-time purchase was paid. */
   PurchaseCompleted,
+  /** A payment was refunded, in part or in full. */
+  PaymentRefunded,
 }
 
 /** How often a price bills. Starts at 1, like every enum here. */
@@ -175,6 +177,27 @@ export interface Purchase {
   decimals: number
 }
 
+/** A payment's refunds so far, as an event reports them. */
+export interface RefundedPayment {
+  /**
+   * The provider's ID of the payment, as {@link Purchase.paymentId} names it (a Stripe payment
+   * intent, `pi_…`) or, for a charge without one, the charge (`ch_…`).
+   */
+  paymentId: string
+  /** The provider's customer ID, or `null` when the payment has none. */
+  customerId: string | null
+  /** The charge total, an integer in units of 10^-{@link decimals}. */
+  amount: number
+  /** The total refunded so far, not the latest refund alone, in the same unit. */
+  amountRefunded: number
+  /** `true` when the whole {@link amount} has been refunded. */
+  refunded: boolean
+  /** ISO 4217 code, upper case: `"EUR"`. */
+  currency: string
+  /** Decimals of {@link amount} and {@link amountRefunded}; see {@link Payment.decimals}. */
+  decimals: number
+}
+
 /** A subscription created, changed or ended. */
 export interface SubscriptionEvent {
   /** The provider's event ID. Record it to skip a delivery that arrives twice. */
@@ -214,8 +237,23 @@ export interface PurchaseEvent {
   purchase: Purchase
 }
 
+/**
+ * A payment that was refunded, in part or in full. It comes for any refunded payment, a
+ * subscription's included, so match {@link RefundedPayment.paymentId} against what you sold.
+ */
+export interface RefundEvent {
+  /** The provider's event ID. Record it to skip a delivery that arrives twice. */
+  id: string
+  /** The payment was refunded. */
+  type: BillingEventType.PaymentRefunded
+  /** When the provider created the event. Not an ordering: several events share a second. */
+  occurredAt: Date
+  /** The payment's refunds as of this event. */
+  refund: RefundedPayment
+}
+
 /** A verified webhook delivery, in provider-neutral terms. Narrow it on `type`. */
-export type BillingEvent = SubscriptionEvent | PaymentEvent | PurchaseEvent
+export type BillingEvent = SubscriptionEvent | PaymentEvent | PurchaseEvent | RefundEvent
 
 /**
  * Why a delivery was refused: the signature check's reasons, a payload it cannot read

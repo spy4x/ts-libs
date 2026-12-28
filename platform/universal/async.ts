@@ -1,10 +1,12 @@
 /**
- * `sleep`, `debounce` (cancelable, unref'd) and `backoffDelay` (a capped, jittered backoff delay).
+ * `sleep`, `debounce` (cancelable, unref'd), `backoffDelay` (a capped, jittered backoff delay)
+ * and `runWithRetry` (a generic retry loop with policy, budget and injectable timing).
  *
  * @module
  */
 
 import { DEFAULT_DEBOUNCE_DELAY } from "./constants.ts"
+import { type NowFn, systemNow } from "./time.ts"
 
 /** Wait `ms` milliseconds. */
 export function sleep(ms: number): Promise<void> {
@@ -144,4 +146,133 @@ export function backoffDelay(options: BackoffDelayOptions): number {
   const span = capped * jitterRatio
   const jitter = (random() * 2 - 1) * span
   return Math.round(Math.min(Math.max(capped + jitter, minFloorMs), maxMs))
+}
+
+/**
+ * Computes a delay in milliseconds. `attempt` is 1-based; `retryAfterMs` is set when the caller
+ * received an explicit retry-after hint, which wins over computed backoff.
+ */
+export type BackoffFn = (attempt: number, retryAfterMs?: number) => number
+
+/** How often and how long to retry a failed call: attempts, backoff delays and jitter. */
+export interface RetryPolicy {
+  /** Total attempts, including the first. 1 or fewer runs a single attempt without retrying. */
+  maxAttempts: number
+  /** Delay before the second attempt. */
+  baseDelayMs: number
+  /** Ceiling for a single delay. */
+  maxDelayMs: number
+  /** Wall-clock ceiling for the whole operation, measured with `clock`. */
+  totalBudgetMs: number
+  /** Symmetric jitter fraction applied to a computed backoff, 0 to 1. */
+  jitterRatio: number
+  /** Receives every requested delay, in order. Defaults to nothing. */
+  onDelay?: (delayMs: number, attempt: number) => void
+}
+
+/** Waits a duration. Injected so a test can record instead of sleeping. */
+export type Sleeper = (ms: number) => Promise<void>
+
+/** What {@link runWithRetry} returns: the last attempt's result, count and time waited. */
+export interface RetryRunResult<R> {
+  /** Attempts performed, including the first. */
+  attempts: number
+  /** Sum of the delays actually waited before retrying. */
+  waitedMs: number
+  /** Whatever the final `attempt` call returned. */
+  result: R
+}
+
+/** What {@link runWithRetry} takes: the retry policy, attempt callback and optional timing. */
+export interface RetryRunOptions<R> {
+  /** How many attempts, and the time they may take together. */
+  policy: RetryPolicy
+  /**
+   * Performs one attempt. Return `{ failed: true }` to request a retry.
+   *
+   * `remainingBudgetMs` is `totalBudgetMs` minus the elapsed time so far,
+   * floored at 0. A caller that issues a real request should bound it with
+   * `Math.min(itsOwnTimeout, remainingBudgetMs)`: without that, `totalBudgetMs`
+   * only ever stopped a *future* retry from being scheduled, so a single
+   * attempt with its own generous timeout could still run well past the
+   * budget it was supposed to respect.
+   */
+  attempt: (
+    attempt: number,
+    remainingBudgetMs: number,
+  ) => Promise<{ failed: boolean; retryAfterMs?: number; value: R }>
+  /** Waits between attempts. Defaults to {@link sleep}. */
+  sleep?: Sleeper
+  /** The current time in milliseconds, for the budget. Defaults to {@link systemNow}. */
+  clock?: NowFn
+  /**
+   * Computes the delay before the next attempt. Defaults to symmetric exponential backoff via
+   * {@link backoffDelay}, with `retryAfterMs` honoured unjittered and clamped to
+   * `[0, policy.maxDelayMs]`.
+   */
+  backoff?: BackoffFn
+}
+
+const defaultBackoff = (policy: RetryPolicy): BackoffFn => (attempt, retryAfterMs) => {
+  if (retryAfterMs !== undefined) {
+    return Math.min(Math.max(retryAfterMs, 0), policy.maxDelayMs)
+  }
+  return backoffDelay({
+    rawMs: policy.baseDelayMs * 2 ** (attempt - 1),
+    maxMs: policy.maxDelayMs,
+    jitterRatio: policy.jitterRatio,
+    mode: "symmetric",
+    minFloorMs: policy.baseDelayMs > 0 ? 1 : 0,
+  })
+}
+
+/**
+ * Runs `attempt` under `policy`.
+ *
+ * Stops on the first non-failed attempt, when attempts are exhausted, or when
+ * the next delay cannot fit in `totalBudgetMs` measured from `clock`. If `sleep`
+ * throws or rejects, the last failure is returned. `onDelay` sees every requested
+ * delay, but `waitedMs` counts only completed waits.
+ *
+ * `maxAttempts <= 0` is treated as **one** attempt, not zero: a policy that
+ * performs no attempt at all would have no result to report.
+ */
+export async function runWithRetry<R>(
+  options: RetryRunOptions<R>,
+): Promise<RetryRunResult<R>> {
+  const {
+    policy,
+    attempt,
+    sleep: wait = sleep,
+    clock = systemNow,
+    backoff = defaultBackoff(policy),
+  } = options
+  const totalAttempts = Math.max(policy.maxAttempts, 1)
+  const startedAt = clock()
+  let attempts = 0
+  let waitedMs = 0
+  let lastValue: R | undefined
+
+  for (let index = 1; index <= totalAttempts; index++) {
+    attempts = index
+    const remainingBudgetMs = Math.max(policy.totalBudgetMs - (clock() - startedAt), 0)
+    const outcome = await attempt(index, remainingBudgetMs)
+    lastValue = outcome.value
+    if (!outcome.failed || index === totalAttempts) {
+      break
+    }
+    const delayMs = backoff(index, outcome.retryAfterMs)
+    if (clock() - startedAt + delayMs > policy.totalBudgetMs) {
+      break
+    }
+    policy.onDelay?.(delayMs, index)
+    try {
+      await wait(delayMs)
+    } catch {
+      break
+    }
+    waitedMs += delayMs
+  }
+
+  return { attempts, waitedMs, result: lastValue as R }
 }

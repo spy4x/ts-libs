@@ -83,6 +83,7 @@ export class JsonlLogger {
   readonly #path: string
   readonly #clock: Clock
   #tail: Promise<void> = Promise.resolve()
+  #checkLineEnd = true
 
   /** Creates a logger that appends to `options.path`, stamping lines with `options.clock`. */
   constructor(options: JsonlLoggerOptions)
@@ -119,12 +120,28 @@ export class JsonlLogger {
     const line = formatLogLine(event, this.#clock.now())
     const attempt = this.#tail.then(async () => {
       await this.#fs.mkdirp(dirname(this.#path))
-      await this.#fs.appendText(this.#path, line)
+      const payload = this.#checkLineEnd && await this.#needsLeadingNewline() ? `\n${line}` : line
+      // Re-check after any failed write, including a partial one that leaves no trailing newline.
+      this.#checkLineEnd = true
+      await this.#fs.appendText(this.#path, payload)
+      this.#checkLineEnd = false
     })
     // Attach the chain to a handler that swallows the rejection, while `attempt` still rejects for
     // this caller. A bare `this.#tail = attempt` is what makes one failure permanent.
     this.#tail = attempt.catch(() => {})
     return attempt
+  }
+
+  async #needsLeadingNewline(): Promise<boolean> {
+    if (this.#fs.stat && this.#fs.readBytes) {
+      const info = await this.#fs.stat(this.#path)
+      if (!info || !info.isFile || info.size === 0) return false
+      const tail = await this.#fs.readBytes(this.#path, { offset: info.size - 1, length: 1 })
+      return tail !== null && tail.length > 0 && tail[0] !== 0x0a
+    }
+    // Without stat/readBytes, start on a fresh line when the file exists; parseLogLines skips
+    // blank lines.
+    return await this.#fs.exists(this.#path)
   }
 
   /** Read the log back. Invalid lines are reported, not thrown. */

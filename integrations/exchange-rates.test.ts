@@ -556,6 +556,116 @@ describe("createCoinGeckoRates", () => {
       401,
     ])
   })
+
+  it("keeps the rates already read when a later coin fails, and stops asking", async () => {
+    const { calls, fetcher } = stub((url) =>
+      url.pathname.includes("/bitcoin/")
+        ? recorded("coingecko/bitcoin-2026-10-30.json")
+        : new Response("", { status: 429 })
+    )
+    const source = createCoinGeckoRates({ apiKey: CG_KEY, plan: "demo", fetch: fetcher })
+
+    const day = output(await source.daily("2026-10-30", "USD", ["BTC", "ETH", "SOL"]))
+
+    assertEquals(calls.length, 2)
+    assertEquals(day.rates.map((rate) => [rate.base, rate.quote]), [["BTC", "USD"]])
+    assertEquals(day.missing, ["ETH", "SOL"])
+    assertEquals(day.failures?.map((err) => [err.source, err.code, err.status]), [
+      ["coingecko", "rate-limited", 429],
+    ])
+  })
+
+  it("keeps the first two rates when the third coin fails", async () => {
+    const { calls, fetcher } = stub((url) =>
+      url.pathname.includes("/solana/")
+        ? new Response("", { status: 503 })
+        : recorded(`coingecko/${url.pathname.split("/")[4]}-2026-10-30.json`)
+    )
+    const source = createCoinGeckoRates({ apiKey: CG_KEY, plan: "demo", fetch: fetcher })
+
+    const day = output(await source.daily("2026-10-30", "USD", ["BTC", "ETH", "SOL"]))
+
+    assertEquals(calls.length, 3)
+    assertEquals(day.rates.map((rate) => [rate.base, rate.quote]), [["BTC", "USD"], ["ETH", "USD"]])
+    assertEquals(day.missing, ["SOL"])
+    assertEquals(day.failures?.map((err) => [err.source, err.code, err.status]), [
+      ["coingecko", "unavailable", 503],
+    ])
+  })
+
+  it("keeps non-coin quotes in missing alongside failed and unrequested coins", async () => {
+    const { calls, fetcher } = stub((url) =>
+      url.pathname.includes("/bitcoin/")
+        ? recorded("coingecko/bitcoin-2026-10-30.json")
+        : new Response("", { status: 503 })
+    )
+    const source = createCoinGeckoRates({ apiKey: CG_KEY, plan: "demo", fetch: fetcher })
+
+    const day = output(await source.daily("2026-10-30", "USD", ["EUR", "BTC", "ETH", "SOL"]))
+
+    assertEquals(calls.length, 2)
+    assertEquals(day.rates.map((rate) => [rate.base, rate.quote]), [["BTC", "USD"]])
+    assertEquals(day.missing, ["EUR", "ETH", "SOL"])
+    assertEquals(day.failures?.map((err) => [err.source, err.code, err.status]), [
+      ["coingecko", "unavailable", 503],
+    ])
+  })
+
+  it("returns a plain failure when no rate was read before a coin fails", async () => {
+    const { fetcher: firstFails } = stub(() => new Response("", { status: 503 }))
+    const single = createCoinGeckoRates({ apiKey: CG_KEY, plan: "demo", fetch: firstFails })
+    const singleResult = await single.daily("2026-10-30", "USD", ["BTC", "ETH"])
+    assertEquals(
+      singleResult.success ? null : [singleResult.error.code, singleResult.error.status],
+      [
+        "unavailable",
+        503,
+      ],
+    )
+
+    const { fetcher: after404 } = stub((url) =>
+      url.pathname.includes("/nope-coin/")
+        ? recorded("coingecko/coin-not-found.json", 404)
+        : new Response("", { status: 503 })
+    )
+    const withMissingFirst = createCoinGeckoRates({
+      apiKey: CG_KEY,
+      plan: "demo",
+      coins: { NOPE: "nope-coin", BTC: "bitcoin" },
+      fetch: after404,
+    })
+    const missingFirstResult = await withMissingFirst.daily("2026-10-30", "USD", ["NOPE", "BTC"])
+    assertEquals(
+      missingFirstResult.success
+        ? null
+        : [missingFirstResult.error.code, missingFirstResult.error.status],
+      ["unavailable", 503],
+    )
+  })
+
+  it("leaves failures absent when every coin succeeds", async () => {
+    const { fetcher } = stub((url) =>
+      recorded(`coingecko/${url.pathname.split("/")[4]}-2026-10-30.json`)
+    )
+    const source = createCoinGeckoRates({ apiKey: CG_KEY, plan: "demo", fetch: fetcher })
+
+    const day = output(await source.daily("2026-10-30", "USD", ["BTC", "ETH"]))
+
+    assertEquals(day.failures, undefined)
+    assert(!("failures" in day))
+  })
+
+  it("returns a plain failure when a coin base request fails", async () => {
+    const { fetcher } = stub(() => new Response("", { status: 503 }))
+    const source = createCoinGeckoRates({ apiKey: CG_KEY, plan: "demo", fetch: fetcher })
+
+    const result = await source.daily("2026-10-30", "BTC", ["USD"])
+
+    assertEquals(result.success ? null : [result.error.code, result.error.status], [
+      "unavailable",
+      503,
+    ])
+  })
 })
 
 describe("errors never carry a key or a URL", () => {
@@ -930,5 +1040,110 @@ describe("withFallback", () => {
 
   it("refuses to be built without a source", () => {
     assertThrows(() => withFallback(), TypeError)
+  })
+
+  it("keeps failures from a partial source and asks the next only for missing", async () => {
+    const partialError = {
+      source: "coingecko",
+      code: "rate-limited" as const,
+      message: "rate limited",
+      status: 429,
+    }
+    const first: ExchangeRateSource = {
+      id: "coingecko",
+      daily: () =>
+        Promise.resolve({
+          success: true,
+          output: {
+            rates: [{
+              base: "BTC",
+              quote: "USD",
+              rate: "77838.8",
+              date: "2026-10-30",
+              source: "coingecko",
+            }],
+            missing: ["ETH"],
+            failures: [partialError],
+          },
+          error: null,
+        }),
+    }
+    const second = spy({
+      id: "backup",
+      daily: () =>
+        Promise.resolve({
+          success: true,
+          output: {
+            rates: [{
+              base: "ETH",
+              quote: "USD",
+              rate: "3000",
+              date: "2026-10-30",
+              source: "backup",
+            }],
+            missing: [],
+          },
+          error: null,
+        }),
+    })
+
+    const day = output(
+      await withFallback(first, second.wrapped).daily("2026-10-30", "USD", [
+        "BTC",
+        "ETH",
+      ]),
+    )
+
+    assertEquals(second.asked, [["ETH"]])
+    assertEquals(day.rates.map((rate) => [rate.base, rate.quote, rate.source]), [
+      ["BTC", "USD", "coingecko"],
+      ["ETH", "USD", "backup"],
+    ])
+    assertEquals(day.missing, [])
+    assertEquals(day.failures, [partialError])
+  })
+
+  it("joins failures from a partial source and a later failing source", async () => {
+    const partialError = {
+      source: "coingecko",
+      code: "rate-limited" as const,
+      message: "rate limited",
+      status: 429,
+    }
+    const secondError = {
+      source: "backup",
+      code: "unavailable" as const,
+      message: "service unavailable",
+      status: 503,
+    }
+    const first: ExchangeRateSource = {
+      id: "coingecko",
+      daily: () =>
+        Promise.resolve({
+          success: true,
+          output: {
+            rates: [{
+              base: "BTC",
+              quote: "USD",
+              rate: "77838.8",
+              date: "2026-10-30",
+              source: "coingecko",
+            }],
+            missing: ["ETH"],
+            failures: [partialError],
+          },
+          error: null,
+        }),
+    }
+    const second: ExchangeRateSource = {
+      id: "backup",
+      daily: () => Promise.resolve({ success: false, output: null, error: secondError }),
+    }
+
+    const day = output(await withFallback(first, second).daily("2026-10-30", "USD", ["BTC", "ETH"]))
+
+    assertEquals(day.rates.map((rate) => [rate.base, rate.quote]), [["BTC", "USD"]])
+    assertEquals(day.missing, ["ETH"])
+    assertEquals(day.failures, [partialError, secondError])
   })
 })

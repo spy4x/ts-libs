@@ -75,9 +75,10 @@
  *
  * ## Validation and dependencies
  *
- * The two *input shapes* this module parses — {@link QuotaPolicy} and `record`'s
- * `count` — go through `arktype`, the repo's only validator:
- * {@link policySchema} and {@link countSchema}. An arktype failure is mapped to
+ * The *input shapes* this module parses — {@link QuotaPolicy}, `reserve`/
+ * `release`'s `count`, and `record`'s `count` — go through `arktype`, the repo's
+ * only validator: {@link policySchema}, {@link countSchema}, and
+ * {@link recordCountSchema}. An arktype failure is mapped to
  * one of the constant {@link QuotaError} messages and never re-surfaced: an
  * arktype summary echoes the offending value (`must be non-negative (was -1)`),
  * and a constant message keeps a config value out of a log line.
@@ -265,7 +266,9 @@ import {
   assertQuotaConfig,
   countSchema,
   INVALID_COUNT_MESSAGE,
+  INVALID_RECORD_COUNT_MESSAGE,
   INVALID_RESERVED_AT_MESSAGE,
+  recordCountSchema,
   SESSION_PRINCIPAL_MESSAGE,
 } from "./quota-checks.ts"
 
@@ -356,6 +359,12 @@ export function createQuotaMeter(options: QuotaMeterOptions): QuotaMeter {
   const assertCount = (count: number): void => {
     if (!countSchema.allows(count)) {
       throw new QuotaError(QuotaErrorCode.InvalidCount, INVALID_COUNT_MESSAGE)
+    }
+  }
+
+  const assertRecordCount = (count: number): void => {
+    if (!recordCountSchema.allows(count)) {
+      throw new QuotaError(QuotaErrorCode.InvalidCount, INVALID_RECORD_COUNT_MESSAGE)
     }
   }
 
@@ -527,7 +536,7 @@ export function createQuotaMeter(options: QuotaMeterOptions): QuotaMeter {
 
     async record(principal, count = 1) {
       assertPrincipalAllowed(principal)
-      assertCount(count)
+      assertRecordCount(count)
       // A service that cannot serve does not spend the principal's budget (rule 3).
       if (!meteredResourceAvailable) return unavailable()
       const nowMs = clock()

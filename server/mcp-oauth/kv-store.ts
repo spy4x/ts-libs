@@ -140,6 +140,10 @@ export class KvOAuthStore implements OAuthStore {
     return this.#put(this.#key("code", key), record)
   }
 
+  findCode(key: string): Promise<CodeRecord | undefined> {
+    return this.#find<CodeRecord>(this.#key("code", key))
+  }
+
   consumeCode(key: string): Promise<CodeRecord | undefined> {
     return this.#consume<CodeRecord>(this.#key("code", key), "consumeCode")
   }

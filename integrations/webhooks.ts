@@ -33,10 +33,21 @@
  * reaches a handler.
  *
  * ```ts
+ * import { PayloadTooLargeError, readBoundedBody } from "@spy4x/net/bounded-body"
+ *
  * declare const secret: string // the secret shared with the sender
  *
  * async function handle(request: Request): Promise<Response> {
- *   const raw = new Uint8Array(await request.arrayBuffer())
+ *   // Cap how much body is buffered before checking the signature.
+ *   let raw: Uint8Array
+ *   try {
+ *     raw = await readBoundedBody(request, { maxBytes: 1024 * 1024 })
+ *   } catch (error) {
+ *     if (error instanceof PayloadTooLargeError) {
+ *       return new Response(null, { status: 413, headers: { connection: "close" } })
+ *     }
+ *     throw error
+ *   }
  *   const result = await verifyWebhookRequest(raw, request.headers, { secret })
  *   if (!result.ok) return new Response(null, { status: 401 })
  *   const payload = JSON.parse(new TextDecoder().decode(result.body))

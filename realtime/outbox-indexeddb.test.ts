@@ -100,4 +100,30 @@ describe("createIndexedDbOutboxStore durability", () => {
     expect(sent).toEqual(["n"])
     expect(restarted.entries()).toEqual([])
   })
+
+  it("upgrades an existing version 1 database to version 2 and indexes saved entries", async () => {
+    const indexedDB = freshFactory()
+    const saved = pendingEntry("existing")
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open("outbox:v1-upgrade", 1)
+      req.onupgradeneeded = () => {
+        req.result.createObjectStore("entries", { keyPath: "seq", autoIncrement: true })
+      }
+      req.onerror = () => reject(req.error)
+      req.onsuccess = () => {
+        const db = req.result
+        const tx = db.transaction("entries", "readwrite")
+        tx.objectStore("entries").put(saved)
+        tx.oncomplete = () => {
+          db.close()
+          resolve()
+        }
+        tx.onabort = () => reject(tx.error ?? new Error("transaction aborted"))
+      }
+    })
+
+    const store = createIndexedDbOutboxStore({ name: "outbox:v1-upgrade", indexedDB })
+    expect(await store.hasEntity!("existing")).toBe(true)
+    expect(await store.hasEntity!("missing")).toBe(false)
+  })
 })

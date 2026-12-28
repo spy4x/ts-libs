@@ -323,6 +323,129 @@ describe("guessProfile", () => {
     expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 2 })
   })
 
+  it("takes Amount, never a Foreign Amount column left of it", () => {
+    const source = rows(
+      "Date,Foreign Amount,Description,Amount",
+      "2026-01-15,-5.00,Coffee,-4.50",
+      "2026-01-16,-3.00,Tea,-3.20",
+    )
+    expect(guessProfile(source, "EUR")!.amount).toEqual({ column: 3 })
+  })
+
+  it("picks Currency over an Original Currency column left of it", () => {
+    const source = rows(
+      "Date,Description,Amount,Original Amount,Original Currency,Currency",
+      "2026-01-15,Hotel,-110.00,-100.00,EUR,USD",
+      "2026-01-16,Cafe,-5.50,-5.00,EUR,USD",
+    )
+    const guess = guessProfile(source, "GBP")!
+    expect(guess.currency).toEqual({ column: 5 })
+    expect(guess.originalAmount).toBe(3)
+    expect(guess.originalCurrency).toBe(4)
+    const statement = parseWithProfile(source, guess)
+    expect(statement.rowErrors).toEqual([])
+    expect(statement.rows[0].currency).toBe("USD")
+    expect(statement.rows[0].originalAmount).toBe(-10000)
+    expect(statement.rows[0].originalCurrency).toBe("EUR")
+  })
+
+  it("uses the caller currency when only Original Currency is present", () => {
+    const source = rows(
+      "Date,Description,Amount,Original Amount,Original Currency",
+      "2026-01-15,Hotel,-110.00,-100.00,EUR",
+      "2026-01-16,Cafe,-5.50,-5.00,EUR",
+    )
+    const guess = guessProfile(source, "USD")!
+    expect(guess.currency).toEqual({ code: "USD" })
+    expect(guess.originalAmount).toBe(3)
+    expect(guess.originalCurrency).toBe(4)
+    const statement = parseWithProfile(source, guess)
+    expect(statement.rowErrors).toEqual([])
+    expect(statement.rows[0].currency).toBe("USD")
+    expect(statement.rows[0].originalAmount).toBe(-10000)
+    expect(statement.rows[0].originalCurrency).toBe("EUR")
+  })
+
+  it("skips Foreign Currency and Fremdwährung for account currency", () => {
+    for (const name of ["Foreign Currency", "Fremdwährung"]) {
+      const withCurrency = rows(
+        `Date,Description,Amount,${name},Currency`,
+        "2026-01-15,Hotel,-110.00,EUR,USD",
+        "2026-01-16,Cafe,-5.50,EUR,USD",
+      )
+      expect(guessProfile(withCurrency, "GBP")!.currency).toEqual({ column: 4 })
+
+      const withoutCurrency = rows(
+        `Date,Description,Amount,${name}`,
+        "2026-01-15,Hotel,-110.00,EUR",
+        "2026-01-16,Cafe,-5.50,EUR",
+      )
+      expect(guessProfile(withoutCurrency, "USD")!.currency).toEqual({ code: "USD" })
+    }
+  })
+
+  it("sets originalAmount and originalCurrency when rows only partially fill them", async () => {
+    const source = await text("preamble.csv")
+    const guess = guessProfile(source, "USD")!
+    expect(guess.currency).toEqual({ code: "USD" })
+    expect(guess.originalAmount).toBe(4)
+    expect(guess.originalCurrency).toBe(5)
+    const statement = parseWithProfile(source, guess)
+    expect(statement.rowErrors).toEqual([])
+    expect(statement.rows[1].currency).toBe("USD")
+    expect(statement.rows[1].originalAmount).toBe(-10000)
+    expect(statement.rows[1].originalCurrency).toBe("EUR")
+  })
+
+  it("omits original fields when only one is present or a row lacks originalCurrency", () => {
+    const onlyCurrency = rows(
+      "Date,Description,Amount,Original Currency",
+      "2026-01-15,Hotel,-110.00,EUR",
+      "2026-01-16,Cafe,-5.50,EUR",
+    )
+    const guessCurrency = guessProfile(onlyCurrency, "USD")!
+    expect(guessCurrency.originalAmount).toBeUndefined()
+    expect(guessCurrency.originalCurrency).toBeUndefined()
+
+    const onlyAmount = rows(
+      "Date,Description,Amount,Original Amount",
+      "2026-01-15,Hotel,-110.00,-100.00",
+      "2026-01-16,Cafe,-5.50,-5.00",
+    )
+    const guessAmount = guessProfile(onlyAmount, "USD")!
+    expect(guessAmount.originalAmount).toBeUndefined()
+    expect(guessAmount.originalCurrency).toBeUndefined()
+
+    const missingOriginalCurrency = rows(
+      "Date,Description,Amount,Original Amount,Original Currency",
+      "2026-01-15,Hotel,-110.00,-100.00,EUR",
+      "2026-01-16,Cafe,-5.50,-5.00,",
+    )
+    const guessMissing = guessProfile(missingOriginalCurrency, "USD")!
+    expect(guessMissing.originalAmount).toBeUndefined()
+    expect(guessMissing.originalCurrency).toBeUndefined()
+  })
+
+  it("ignores foreign non-amount columns such as exchange rate for originalAmount", () => {
+    const withRateAndAmount = rows(
+      "Date,Description,Amount,Foreign Exchange Rate,Original Amount,Original Currency",
+      "2026-01-15,Hotel,-110.00,1.10,-100.00,EUR",
+      "2026-01-16,Cafe,-5.50,1.10,-5.00,EUR",
+    )
+    const guess = guessProfile(withRateAndAmount, "USD")!
+    expect(guess.originalAmount).toBe(4)
+    expect(guess.originalCurrency).toBe(5)
+
+    const withRateOnly = rows(
+      "Date,Description,Amount,Foreign Exchange Rate,Original Currency",
+      "2026-01-15,Hotel,-110.00,1.10,EUR",
+      "2026-01-16,Cafe,-5.50,1.10,EUR",
+    )
+    const guessNoOrig = guessProfile(withRateOnly, "USD")!
+    expect(guessNoOrig.originalAmount).toBeUndefined()
+    expect(guessNoOrig.originalCurrency).toBeUndefined()
+  })
+
   it("takes a Refund column as the amount, never as the reference", () => {
     const source = rows(
       "Date,Description,Refund",

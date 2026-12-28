@@ -1,7 +1,7 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { withProperties } from "@integration-testing"
-import { runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
+import { nodeFileSystem, runtimeFileSystem } from "@spy4x/platform/server/runtime-fs"
 import { fakeFs } from "../../platform/server/_fake-fs.ts"
 import { createFileSendLog } from "./file-send-log.ts"
 import { describeSendLogContract } from "./send-log-contract.test.ts"
@@ -22,6 +22,15 @@ describeSendLogContract("createFileSendLog", () => {
 })
 
 describe("createFileSendLog", () => {
+  it("clears a folded deferral when the journal records acceptance", async () => {
+    const log = createFileSendLog({ path: PATH, fs: fakeFs({ [PATH]: SITE_LOG }) })
+    await log.recordFailure!("second-post", "b2", "temporary")
+    await log.finish({ issue: "second-post", failed: 1, at: new Date(0) })
+    expect((await log.find("second-post"))?.deferred).toEqual(["b2"])
+    await log.record("second-post", "b2")
+    expect((await log.find("second-post"))?.deferred ?? []).toEqual([])
+  })
+
   it("reads the site's newsletter-log.json unchanged", async () => {
     const log = createFileSendLog({ path: PATH, fs: fakeFs({ [PATH]: SITE_LOG }) })
     expect(await log.find("first-post")).toEqual({
@@ -92,6 +101,57 @@ describe("createFileSendLog", () => {
     await log.finish({ issue: "second-post", failed: 0, at: new Date() })
     expect(JSON.parse(fs.files.get(PATH)!)[1].recipients).toEqual(["a1", "b2", "c3"])
     expect(fs.files.has(`${PATH}.journal`)).toBe(false)
+  })
+
+  it("flushes the temp file before renaming a torn journal, and the folder after", async () => {
+    const journal = `${PATH}.journal`
+    const fs = fakeFs({
+      [PATH]: SITE_LOG,
+      [journal]: `{"slug":"second-post","mark":"b2"}\n{"slug":"second-po`,
+    })
+    const log = createFileSendLog({ path: PATH, fs })
+    const before = fs.calls.length
+    await log.record("second-post", "c3")
+    const calls = fs.calls.slice(before)
+    const writeIdx = calls.findIndex((c) =>
+      c.op === "writeText" && c.path.startsWith(`${journal}.`)
+    )
+    expect(writeIdx).toBeGreaterThanOrEqual(0)
+    const temp = calls[writeIdx].path
+    expect(calls[writeIdx].extra).toBe(`{"slug":"second-post","mark":"b2"}\n`)
+    const syncTempIdx = calls.findIndex((c) => c.op === "sync" && c.path === temp)
+    const renameIdx = calls.findIndex(
+      (c) => c.op === "rename" && c.path === temp && c.extra === journal,
+    )
+    const syncDirIdx = calls.findIndex((c) => c.op === "sync" && c.path === "/data")
+    expect(syncTempIdx).toBeGreaterThan(writeIdx)
+    expect(renameIdx).toBeGreaterThan(syncTempIdx)
+    expect(syncDirIdx).toBeGreaterThan(renameIdx)
+  })
+
+  it("cleans up the temp file and leaves the journal when flushing a torn tail fails", async () => {
+    const journal = `${PATH}.journal`
+    const torn = `{"slug":"second-post","mark":"b2"}\n{"slug":"second-po`
+    const fs = fakeFs({ [PATH]: SITE_LOG, [journal]: torn })
+    let failSync = true
+    const flaky = {
+      ...fs,
+      sync: (path: string) =>
+        failSync && path.startsWith(`${journal}.`)
+          ? Promise.reject(new Error(`sync refused: ${path}`))
+          : fs.sync!(path),
+    }
+    const log = createFileSendLog({ path: PATH, fs: flaky })
+    await expect(log.record("second-post", "c3")).rejects.toThrow("sync refused")
+    expect(fs.files.get(journal)).toBe(torn)
+    expect([...fs.files.keys()].filter((p) => p.endsWith(".tmp"))).toEqual([])
+    expect(fs.calls.filter((c) => c.op === "rename" || c.op === "appendText")).toEqual([])
+
+    failSync = false
+    await log.record("second-post", "c3")
+    expect(fs.files.get(journal)).toBe(
+      `{"slug":"second-post","mark":"b2"}\n{"slug":"second-post","mark":"c3"}\n`,
+    )
   })
 
   it("refuses to read a journal with a complete line that is not a mark", async () => {
@@ -248,5 +308,18 @@ describe("createFileSendLog", () => {
       expect(await createFileSendLog({ path: PATH }).find("missing")).toBeUndefined()
     })
     expect(read).toEqual([PATH])
+  })
+
+  it("throws at construction when fs has no advisory file locking", async () => {
+    expect(() => createFileSendLog({ path: PATH, fs: nodeFileSystem })).toThrow(
+      /advisory file lock/,
+    )
+    await withProperties(globalThis, { Deno: undefined }, () => {
+      expect(() => createFileSendLog({ path: PATH })).toThrow(/advisory file lock/)
+      expect(() => createFileSendLog({ path: PATH, fs: runtimeFileSystem })).toThrow(
+        /advisory file lock/,
+      )
+      expect(() => createFileSendLog({ path: PATH, fs: fakeFs() })).not.toThrow()
+    })
   })
 })

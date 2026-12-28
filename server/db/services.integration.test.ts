@@ -1003,3 +1003,53 @@ describe("DbServiceBase.begin on a busy pool", () => {
     }
   })
 })
+
+describe("DbServiceBase overlapping sibling savepoints", () => {
+  it("serializes sibling savepoints so one rollback does not destroy the other", async () => {
+    const settings = postgresSettings()
+    await requireReachable(settings.address)
+    const schema = uniqueIdentifier("it_sp_overlap")
+    const sql = createSql({ connection: settings.connection, applicationName: schema })
+    try {
+      await sql`SET client_min_messages = warning`
+      await sql`CREATE SCHEMA ${sql(schema)}`
+      await sql`CREATE TABLE ${sql(schema)}.note (id integer PRIMARY KEY, body text)`
+      const service = new NoteService({ sql })
+
+      let releaseA!: () => void
+      let aStarted!: () => void
+      const started = new Promise<void>((resolve) => {
+        aStarted = resolve
+      })
+      const gateA = new Promise<void>((resolve) => {
+        releaseA = resolve
+      })
+
+      await service.begin(async (tx) => {
+        const spA = tx.begin(async (innerA) => {
+          await innerA.insert(schema, 1, "from A")
+          aStarted()
+          await gateA
+          throw new Error("A rolls back")
+        })
+        const spB = tx.begin(async (innerB) => {
+          await innerB.insert(schema, 2, "from B")
+          return "b-ok"
+        })
+
+        await started
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        releaseA()
+
+        const [resA, resB] = await Promise.allSettled([spA, spB])
+        assertEquals(resA.status, "rejected")
+        assertEquals(resB, { status: "fulfilled", value: "b-ok" })
+      })
+
+      assertEquals(await service.ids(schema), [2])
+    } finally {
+      await sql`DROP SCHEMA IF EXISTS ${sql(schema)} CASCADE`
+      await sql.end()
+    }
+  })
+})

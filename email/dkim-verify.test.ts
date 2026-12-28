@@ -46,6 +46,7 @@ import {
   verifyDkimSignatures,
 } from "./dkim-verify.ts"
 import { base64Decode } from "./dkim-key.ts"
+import { headerNameMatches, selectSignedHeaders } from "./dkim-headers.ts"
 
 const FIXTURE_DIR = new URL("./fixtures/", import.meta.url)
 
@@ -4043,5 +4044,88 @@ describe("a disguised byte inside a header name", () => {
     const result = await verifyDkim(attacked, publicKey)
     assertEquals(result.valid, false)
     assertEquals(result.reason, "unsigned additional instances of a signed header: from")
+  })
+})
+
+describe("bounded DKIM header name matching", () => {
+  const SOFT_HYPHEN = String.fromCodePoint(0x00ad)
+  const NUL = String.fromCodePoint(0x0000)
+
+  it("accepts an h= header name of 998 characters and rejects 999", () => {
+    const maxName = "a".repeat(998)
+    const parsed = parseDkimSignature(
+      `v=1; a=rsa-sha256; d=example.com; s=sel; h=${maxName}; bh=abc; b=x`,
+    )
+    assertEquals(parsed.signedHeaders, [maxName])
+
+    const tooLong = "a".repeat(999)
+    assertThrows(
+      () =>
+        parseDkimSignature(
+          `v=1; a=rsa-sha256; d=example.com; s=sel; h=${tooLong}; bh=abc; b=x`,
+        ),
+      DkimParseError,
+      "998",
+    )
+  })
+
+  it("refuses a message whose h= list has a name longer than 998 characters", async () => {
+    const key: DkimPublicKey = { algorithm: "rsa", keyBytes: new Uint8Array([0x30, 0x02, 0x00]) }
+
+    for (const length of [999, 100_000]) {
+      const longName = "a".repeat(length)
+      const paddedName = "a\t".repeat(length)
+      const raw = [
+        `${paddedName}: v`,
+        `DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=example.com; s=sel; ` +
+        `h=${longName}; bh=AAAA; b=AAAA`,
+        "",
+        "body",
+        "",
+      ].join("\r\n")
+      const result = await verifyDkim(raw, key)
+      assertEquals(result.valid, false)
+      assertStringIncludes(result.reason ?? "", "998")
+    }
+  })
+
+  it("matches long padded header names in linear time in selectSignedHeaders", async () => {
+    const SMALL = 12_500
+    const LARGE = SMALL * GROWTH
+    const buildInput = (size: number) => {
+      // A long name with padding throughout; the walk must stay linear in its length.
+      const paddedName = "a\t".repeat(size)
+      const target = "a".repeat(size) + "b"
+      return { headers: [`${paddedName}: v`], names: [target] }
+    }
+    const inputs = new Map([
+      [SMALL, buildInput(SMALL)],
+      [LARGE, buildInput(LARGE)],
+    ])
+    const run = (size: number) => {
+      const { headers, names } = inputs.get(size)!
+      assertEquals(selectSignedHeaders(headers, names), [])
+    }
+    const growth = await growthRatio(run, SMALL, LARGE, GROWTH_REPEATS)
+    assert(
+      growth < LINEAR_GROWTH_LIMIT,
+      `${GROWTH}x the header name took ${growth.toFixed(1)}x the time, over the ` +
+        `${LINEAR_GROWTH_LIMIT}x that separates linear from quadratic work`,
+    )
+  })
+
+  it("matches mixed-case header names with ordinary padding", () => {
+    assert(headerNameMatches(`FR${SOFT_HYPHEN}OM`, "from"))
+    assert(headerNameMatches(`Fr${SOFT_HYPHEN}Om${NUL}x`, "from"))
+    assert(!headerNameMatches(`FR${SOFT_HYPHEN}OMX`, "from"))
+    assertThrows(
+      () =>
+        selectSignedHeaders(
+          [`Fr${SOFT_HYPHEN}Om${NUL}x: spoof@example.com`, "From: real@example.com"],
+          ["from"],
+        ),
+      DkimParseError,
+      "unsigned additional instances of a signed header: from",
+    )
   })
 })

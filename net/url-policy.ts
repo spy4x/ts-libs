@@ -212,6 +212,9 @@ export const HTTP_OPTION_MESSAGE: string = "HTTPS required"
 
 const CANONICAL_DOTTED_IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
 
+/** Standard maximum length of a DNS hostname. */
+const MAX_HOSTNAME_LENGTH = 254
+
 /**
  * Validate a URL and return the canonical form.
  *
@@ -275,6 +278,10 @@ export async function validatePublicUrl(
   const rawHost = parsed.hostname
   const isBracketedIpv6 = rawHost.startsWith("[") && rawHost.endsWith("]")
   const host = isBracketedIpv6 ? rawHost.slice(1, -1) : rawHost
+
+  if (host.length > MAX_HOSTNAME_LENGTH) {
+    throw new UrlValidationError("invalid_hostname", "Hostname is too long")
+  }
 
   if (isLocalHostname(host)) {
     throw new UrlValidationError("special_use", "URL points to a special-use host")
@@ -425,7 +432,9 @@ const SPECIAL_HOSTNAMES = new Set(["localhost", "ip6-localhost", "ip6-loopback"]
  * `http://localhost./` reach the DNS branch instead of being rejected here.
  */
 export function isLocalHostname(host: string): boolean {
-  const lower = host.toLowerCase().replace(/\.+$/, "")
+  let end = host.length
+  while (end > 0 && host.charCodeAt(end - 1) === 0x2e) end--
+  const lower = host.slice(0, end).toLowerCase()
   if (SPECIAL_HOSTNAMES.has(lower)) return true
   if (lower.endsWith(".localhost")) return true
   if (lower.endsWith(".local")) return true

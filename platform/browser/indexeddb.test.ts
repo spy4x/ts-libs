@@ -3,14 +3,18 @@ import { describe, it } from "@std/testing/bdd"
 import { IDBFactory } from "npm:fake-indexeddb@6.2.5"
 import { createDatabaseOpener, idbRequest, idbTransactionDone } from "./indexeddb.ts"
 
-function opener(indexedDB: IDBFactory, version: number) {
+function opener(
+  indexedDB: IDBFactory,
+  version: number,
+  upgrade: (db: IDBDatabase) => void = (db) => {
+    if (!db.objectStoreNames.contains("a")) db.createObjectStore("a")
+  },
+) {
   return createDatabaseOpener({
     name: "db",
     version,
     indexedDB: indexedDB as unknown as globalThis.IDBFactory,
-    upgrade: (db) => {
-      if (!db.objectStoreNames.contains("a")) db.createObjectStore("a")
-    },
+    upgrade,
   })
 }
 
@@ -118,5 +122,37 @@ describe("idbTransactionDone", () => {
 
     await expect(idbRequest(store.add("y", 1))).rejects.toThrow()
     await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+
+  it("rejects with the request error when a fire-and-forget put fails", async () => {
+    const db = await opener(new IDBFactory(), 1, (database) => {
+      const store = database.createObjectStore("a", { keyPath: "id" })
+      store.createIndex("byTag", "tag", { unique: true })
+    })()
+    const transaction = db.transaction("a", "readwrite")
+    const done = idbTransactionDone(transaction)
+    const store = transaction.objectStore("a")
+    store.put({ id: 1, tag: "dup" })
+    store.put({ id: 2, tag: "dup" })
+
+    const error = await done.then(
+      () => undefined,
+      (cause: unknown) => cause,
+    )
+    expect(error).not.toBeNull()
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).name).toBe("ConstraintError")
+  })
+
+  it("resolves when a failing request is handled with preventDefault", async () => {
+    const db = await opener(new IDBFactory(), 1)()
+    const transaction = db.transaction("a", "readwrite")
+    const done = idbTransactionDone(transaction)
+    const store = transaction.objectStore("a")
+    store.add("x", 1)
+    const duplicate = store.add("y", 1)
+    duplicate.onerror = (event) => event.preventDefault()
+
+    await expect(done).resolves.toBeUndefined()
   })
 })

@@ -6,15 +6,22 @@
  *
  * - Never touched: non-GET requests, other origins, and any path under a configured prefix
  *   (default `/api`). Data belongs to the app's own offline store, never to this cache.
+ * - Requests with a `Range` header always use the network, even when the whole file is cached.
  * - Files under `/assets/` (a build names them by content hash) are answered cache-first.
  * - Everything else is network-first, so a deploy shows at once; the cache answers only when the
  *   network fails, from a copy stored earlier.
  * - Only shell files are stored, and only complete (status 200), unredirected responses: a page
  *   load (`navigate`) that answers `text/html`, under one key (default `/`) because every route
- *   of a single-page app is the same document; a file under `/assets/`; and a URL of
- *   `shellUrls`, query included. Install also stores the same-origin files the shell pages link
- *   to. Any other response passes through unstored, so the cache stays bounded and keeps no
- *   private data the app forgot to list in `neverCache`.
+ *   of a single-page app is the same document; a non-`text/html` file under `/assets/`; and a
+ *   non-`text/html` response for a URL of `shellUrls`, query included (install still stores HTML
+ *   pages named in `shellUrls`). Install also stores the same-origin, non-`text/html` files the
+ *   shell pages link to. Any other response passes through unstored, so the cache stays bounded
+ *   and keeps no private data the app forgot to list in `neverCache`.
+ * - If `shellUrls` lists `navigationKey` and an older `shell-*` cache exists, install rejects when
+ *   it cannot store an unredirected status 200 HTML response for that page.
+ *   It keeps both the older cache and any existing cache named `cacheName`. Without an older
+ *   `shell-*` cache, first installs and same-`cacheName` installs still succeed. Failed linked
+ *   files and secondary shell URLs never block installation.
  * - On sign-out, the page calls {@link clearShellRuntimeEntries} to delete every entry that is not
  *   a shell file, such as one an older version of this module stored.
  *
@@ -138,6 +145,10 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
     options.shellUrls.map((url) => new URL(url, scope.location.origin).href),
   )
 
+  const navigationHref = new URL(navigationKey, scope.location.origin).href
+  const isOlderShellCache = (name: string): boolean =>
+    name.startsWith("shell-") && name !== cacheName
+
   const isShellRequest = (request: Request): boolean =>
     request.method === "GET" && isShellUrl(new URL(request.url))
 
@@ -152,23 +163,41 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
   }
 
   const precache = async (): Promise<void> => {
+    const existingCaches = await scope.caches.keys()
+    const hasOlderCache = existingCaches.some(isOlderShellCache)
+    const hadOwnCache = existingCaches.includes(cacheName)
     const cache = await scope.caches.open(cacheName)
     const linkedUrls = new Map<string, string>()
-    // One file that fails to load must not stop the worker from installing.
+    let storedNavigation = false
+    // Linked files and secondary shell URLs must not stop install, but failing to store the
+    // navigation page when an older `shell-*` cache exists rejects so activate cannot drop it.
     await Promise.allSettled(options.shellUrls.map(async (url) => {
       const response = await scope.fetch(url, { cache: "reload" })
-      // A redirected response cannot answer a page load, so it is not kept.
-      if (!response.ok || response.redirected) return
+      const navigation = new URL(url, scope.location.origin).href === navigationHref
+      if (response.status !== 200 || response.redirected) return
+      if (navigation && !isHtml(response)) return
       await cache.put(url, response.clone())
-      if (linked && (response.headers.get("content-type") ?? "").includes("text/html")) {
+      if (navigation) storedNavigation = true
+      if (linked && isHtml(response)) {
         for (const path of linkedPaths(await response.text())) {
           // A link may resolve to another host (`/\host/x`) or into an API path.
           const target = new URL(path, scope.location.origin)
-          if (isShellUrl(target)) linkedUrls.set(target.href, target.href)
+          if (target.href !== navigationHref && isShellUrl(target)) {
+            linkedUrls.set(target.href, target.href)
+          }
         }
       }
     }))
-    await Promise.allSettled([...linkedUrls.values()].map((href) => cache.add(href)))
+    if (shellHrefs.has(navigationHref) && !storedNavigation && hasOlderCache) {
+      if (!hadOwnCache) await scope.caches.delete(cacheName).catch(() => {})
+      throw new Error(`Offline shell install failed: could not cache ${navigationKey}`)
+    }
+    await Promise.allSettled([...linkedUrls.values()].map(async (href) => {
+      const response = await scope.fetch(href)
+      if (response.status === 200 && !response.redirected && !isHtml(response)) {
+        await cache.put(href, response)
+      }
+    }))
   }
 
   scope.addEventListener("install", (event: ShellEvent) => {
@@ -178,7 +207,7 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
   scope.addEventListener("activate", (event: ShellEvent) => {
     event.waitUntil((async () => {
       for (const name of await scope.caches.keys()) {
-        if (name.startsWith("shell-") && name !== cacheName) await scope.caches.delete(name)
+        if (isOlderShellCache(name)) await scope.caches.delete(name)
       }
       // Take over the page that registered this worker, so its next requests are cached too.
       await scope.clients.claim()
@@ -190,30 +219,37 @@ export function installOfflineShell(scope: ShellScope, options: OfflineShellOpti
     if (!isShellRequest(request)) return
     const url = new URL(request.url)
     event.respondWith((async () => {
-      const cache = await scope.caches.open(cacheName)
-      // A partial (`Range`) request, such as a video seek, is never answered with a whole file.
-      if (url.pathname.startsWith(assetsPrefix) && !request.headers.has("range")) {
-        const cached = await cache.match(request)
-        if (cached) return cached
-      }
+      const cache = await scope.caches.open(cacheName).catch(() => undefined)
+      if (!cache) return fetchWithRetry(request)
+      const hasRange = request.headers.has("range")
+      // HTML cached for a script or style is a poisoned entry (stored before a file-type check
+      // existed): it is a miss, so the network answer below replaces it. A page load may be HTML,
+      // and so may a `shellUrls` file read by `fetch()`, which names no destination.
       const navigate = request.mode === "navigate"
+      const mayBeHtml = navigate || (shellHrefs.has(url.href) && !request.destination)
+      if (url.pathname.startsWith(assetsPrefix) && !hasRange) {
+        const cached = await cache.match(request).catch(() => undefined)
+        if (cached && (mayBeHtml || !isHtml(cached))) return cached
+      }
       const key = navigate ? navigationKey : request
       try {
         const response = await fetchWithRetry(request)
         // A failed cache write must not fail a response that arrived.
         // Only a whole answer (200) is kept: a 206 slice would later answer a request for the file.
         // Only HTML may become the offline page: opening an icon's URL must not replace the app.
+        // Non-page responses must not be HTML either: an SPA fallback must not replace a script.
         // Only shell files are kept: anything else would grow the cache without bound and could
         // keep a person's data on the device after sign-out.
         const isShellFile = navigate
           ? isHtml(response)
-          : url.pathname.startsWith(assetsPrefix) || shellHrefs.has(url.href)
-        if (response.status === 200 && isShellFile) {
+          : !isHtml(response) && (url.pathname.startsWith(assetsPrefix) || shellHrefs.has(url.href))
+        if (response.status === 200 && !response.redirected && isShellFile) {
           event.waitUntil(cache.put(key, response.clone()).catch(() => {}))
         }
         return response
       } catch (error) {
-        const cached = await cache.match(key)
+        if (hasRange) throw error
+        const cached = await cache.match(key).catch(() => undefined)
         if (cached) return cached
         throw error
       }

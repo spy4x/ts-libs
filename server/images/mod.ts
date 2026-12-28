@@ -33,8 +33,9 @@
  * ```
  *
  * - **A refusal** (`ImageRefusal`) is final: a file libvips cannot read, a format other than the
- *   four (libvips names its loader, whatever the file is called), or more than `maxPixels` (100
- *   million by default), refused before the pixels are decoded.
+ *   four (libvips names its loader, whatever the file is called), more than `maxPixels` (100
+ *   million by default), or a variant wider or taller than WebP's 16,383-pixel limit per side,
+ *   refused before any variant is encoded.
  * - **A throw** is worth a retry: `vips` missing, stopped by `signal` or killed, out of memory or
  *   open files while reading the header, or failing to write a variant. A job keeps the original
  *   until the variants exist. Variants written before the failure stay in `outputDir`; remove the
@@ -94,6 +95,9 @@ const LOADERS = new Set(["jpegload", "uhdrload", "pngload", "webpload", "heifloa
  */
 const RESOURCE_FAULT = /out of memory|cannot allocate memory|enomem|too many open files|emfile/i
 
+/** WebP's maximum dimension in pixels per side; larger variants fail in `webpsave`. */
+const WEBP_MAX_SIDE = 16_383
+
 /** Orientations (EXIF 5 to 8) that turn the image a quarter, so its width becomes its height. */
 const QUARTER_TURNS = new Set([5, 6, 7, 8])
 
@@ -103,7 +107,7 @@ export enum ImageRefusal {
   Unreadable = 1,
   /** A format other than JPEG, PNG, WebP or HEIC. */
   Format = 2,
-  /** More pixels than `maxPixels`. */
+  /** More pixels than `maxPixels`, or a variant side over WebP's 16,383-pixel limit. */
   TooLarge = 3,
 }
 
@@ -204,7 +208,15 @@ export async function processImage(
   // A photo with no orientation (a HEIC, whose rotation libheif applies) has no such field.
   const turned = QUARTER_TURNS.has(Number(await field("orientation", source)))
   const uprightWidth = turned ? storedHeight : storedWidth
+  const uprightHeight = turned ? storedWidth : storedHeight
   const targets = [...new Set(widths.map((w) => Math.min(w, uprightWidth)))].sort((a, b) => a - b)
+  if (
+    targets.some((width) =>
+      width > WEBP_MAX_SIDE || Math.round((uprightHeight * width) / uprightWidth) > WEBP_MAX_SIDE
+    )
+  ) {
+    return { success: false, error: ImageRefusal.TooLarge }
+  }
 
   const paths: { path: string; type: ImageVariant["type"] }[] = []
   for (const { extension, type } of FORMATS) {

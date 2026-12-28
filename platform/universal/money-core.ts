@@ -351,18 +351,31 @@ function toAsciiDigits(text: string, digits: Map<string, string>): string {
   return Array.from(text).map((char) => digits.get(char) ?? char).join("")
 }
 
+type NumberStyle = "currency" | "decimal"
+
 /**
- * `magnitude`'s digits, grouped the way `Intl` would group them for `locale`, as ASCII digits with
- * a plain `,` standing in for whatever character `Intl` actually uses at each group boundary —
- * `groupedDigits(1234567n, "en-IN")` is `"12,34,567"` (lakh grouping), matching what
- * `Intl.NumberFormat("en-IN").format(1234567)` prints once its own digits and group mark are
- * normalised the same way {@link parseMoney} normalises what was typed. `magnitude` is a `BigInt`
- * so this stays exact for an integer part beyond `Number.MAX_SAFE_INTEGER`, the same way
+ * `Intl.NumberFormat` options for either currency display (`style: "currency"`, using `EUR` as a
+ * stand-in since group/decimal/minus marks and grouping patterns do not vary by currency code
+ * across `REGION_FORMAT_LOCALES`) or plain decimal display.
+ */
+function styleOptions(style: NumberStyle): Intl.NumberFormatOptions {
+  return style === "currency"
+    ? { style: "currency", currency: "EUR", useGrouping: true }
+    : { useGrouping: true }
+}
+
+/**
+ * `magnitude`'s digits, grouped the way `Intl` would group them for `locale` in `style`, as ASCII
+ * digits with a plain `,` standing in for whatever character `Intl` actually uses at each group
+ * boundary — `groupedDigits(1234567n, "en-IN", "decimal")` is `"12,34,567"` (lakh grouping),
+ * matching what `Intl.NumberFormat("en-IN").format(1234567)` prints once its own digits and group
+ * mark are normalised the same way {@link parseMoney} normalises what was typed. `magnitude` is a
+ * `BigInt` so this stays exact for an integer part beyond `Number.MAX_SAFE_INTEGER`, the same way
  * {@link moneyDecimalString} does for the fraction side.
  */
-function groupedDigits(magnitude: bigint, locale: string): string {
+function groupedDigits(magnitude: bigint, locale: string, style: NumberStyle): string {
   const digits = digitMap(locale)
-  const parts = new Intl.NumberFormat(locale, { useGrouping: true }).formatToParts(magnitude)
+  const parts = new Intl.NumberFormat(locale, styleOptions(style)).formatToParts(magnitude)
   return parts
     .filter((part) => part.type === "integer" || part.type === "group")
     .map((part) => part.type === "group" ? "," : toAsciiDigits(part.value, digits))
@@ -376,11 +389,14 @@ function groupedDigits(magnitude: bigint, locale: string): string {
  *
  * Reads `locale`'s own group, decimal and minus marks from `Intl.NumberFormat(...).formatToParts`
  * rather than assuming ASCII, and maps `locale`'s own digit glyphs to `0`–`9` the same way — see
- * the module doc. A grouping mark is accepted only where `Intl` itself would place one for the
- * digits typed (or not at all): `"12.50"` typed in `de`, where `.` is the grouping mark, is never
- * read as €1,250.00. When the text is refused as `invalid-characters`, has no decimal mark of
- * `locale` and holds exactly one `.`, that `.` is read as the decimal mark instead: `"12.50"` in
- * `de` is `ok(1250)`, while `"1.299"` stays a valid German grouping, `ok(129900)`.
+ * the module doc. Tries currency formatting first (what {@link formatMoney} prints), then plain
+ * decimal formatting when that fails with `invalid-characters`: `de-AT`, `fr-CH`, `ml-IN` and
+ * `mr-IN` differ between the two. A grouping mark is accepted only where `Intl` itself would place
+ * one for the digits typed (or not at all): `"12.50"` typed in `de`, where `.` is the grouping
+ * mark, is never read as €1,250.00. When neither format accepts the text as typed, neither uses `.`
+ * as its decimal mark, the text has no decimal mark of either format and holds exactly one `.`,
+ * that `.` is read as the decimal mark instead: `"12.50"` in `de` is `ok(1250)`, while `"1.299"`
+ * stays a valid German grouping, `ok(129900)`.
  *
  * Too many fraction digits for the currency (`"1.005"` for `USD`, which has two) is refused, not
  * rounded to `100` the way `Math.round(1.005 * 100)` would silently give `100.49999999999999` →
@@ -393,13 +409,30 @@ export function parseMoney(
   locale = "en",
   options: MoneyOptions = {},
 ): Result<number, ParseMoneyError> {
-  const result = parseTypedMoney(text, currency, locale, options)
-  if (result.ok || result.error.type !== "invalid-characters") return result
-  // A dot the locale cannot group with, in a locale that writes decimals otherwise (`"129.90"` in
-  // `de` or `ru`), is the decimal mark. The retried text has no dot left, so this runs once.
-  const { decimal } = localeMarks(locale)
-  if (decimal === "." || text.includes(decimal) || text.split(".").length !== 2) return result
-  return parseTypedMoney(text.replace(".", decimal), currency, locale, options)
+  const first = parseTypedMoney(text, currency, locale, options, "currency")
+  if (first.ok || first.error.type !== "invalid-characters") return first
+  const second = parseTypedMoney(text, currency, locale, options, "decimal")
+  if (second.ok || second.error.type !== "invalid-characters") return second
+  // A dot neither format can group with, in a locale that writes decimals otherwise (`"129.90"` in
+  // `de`, `de-AT` or `ru`), is the decimal mark. No dot remains in the retried text.
+  const currencyDecimal = localeMarks(locale, "currency").decimal
+  const plainDecimal = localeMarks(locale, "decimal").decimal
+  if (
+    currencyDecimal === "." || plainDecimal === "." ||
+    text.includes(currencyDecimal) || text.includes(plainDecimal) ||
+    text.split(".").length !== 2
+  ) {
+    return second
+  }
+  const retried = parseTypedMoney(
+    text.replace(".", currencyDecimal),
+    currency,
+    locale,
+    options,
+    "currency",
+  )
+  if (retried.ok || retried.error.type !== "invalid-characters") return retried
+  return parseTypedMoney(text.replace(".", plainDecimal), currency, locale, options, "decimal")
 }
 
 function parseTypedMoney(
@@ -407,6 +440,7 @@ function parseTypedMoney(
   currency: string,
   locale: string,
   options: MoneyOptions,
+  style: NumberStyle,
 ): Result<number, ParseMoneyError> {
   // Checked before the text, so a blank code is a programming error even for blank text.
   checkedCurrency(currency)
@@ -416,7 +450,7 @@ function parseTypedMoney(
   const digits = digitMap(locale)
   const normalized = toAsciiDigits(cleaned, digits)
 
-  const { group, decimal, minus } = localeMarks(locale)
+  const { group, decimal, minus } = localeMarks(locale, style)
   const decimals = currencyDecimals(currency, locale, options)
 
   let negative = false
@@ -460,7 +494,7 @@ function parseTypedMoney(
   // wrong locale (`"12.50"` in `de`) from being read as a thousands separator.
   if (canonicalIntPart.includes(",")) {
     const magnitude = intDigitsOnly === "" ? 0n : BigInt(intDigitsOnly)
-    if (canonicalIntPart !== groupedDigits(magnitude, locale)) {
+    if (canonicalIntPart !== groupedDigits(magnitude, locale, style)) {
       return err({ type: "invalid-characters" })
     }
   }
@@ -479,14 +513,20 @@ function parseTypedMoney(
 }
 
 /**
- * `locale`'s own group, decimal and minus marks, read off a real formatted negative number rather
+ * `locale`'s own group, decimal and minus marks in `style`, read off a real formatted negative
+ * number (`-1234567.5`, so locales with `minimumGroupingDigits: 2` still emit a group part) rather
  * than assumed. `minus` lists every sign `parseMoney` accepts as negative: the locale's own (`sv`,
  * `fi`, `nb`, `lt` and `sl` print U+2212 MINUS SIGN, not `-`), plus U+2212 itself and the plain
  * ASCII hyphen-minus unconditionally, since both are common enough to type regardless of locale.
  */
-function localeMarks(locale: string): { group: string; decimal: string; minus: string[] } {
-  const parts = new Intl.NumberFormat(locale, { useGrouping: true, minimumFractionDigits: 1 })
-    .formatToParts(-1234.5)
+function localeMarks(
+  locale: string,
+  style: NumberStyle,
+): { group: string; decimal: string; minus: string[] } {
+  const parts = new Intl.NumberFormat(locale, {
+    ...styleOptions(style),
+    minimumFractionDigits: 1,
+  }).formatToParts(-1234567.5)
   const group = parts.find((part) => part.type === "group")?.value ?? ","
   const decimal = parts.find((part) => part.type === "decimal")?.value ?? "."
   const localeMinus = parts.find((part) => part.type === "minusSign")?.value ?? "-"

@@ -32,6 +32,8 @@ const REQUIRED_TAGS = ["v", "a", "d", "s", "h", "bh", "b"]
 
 /** RFC 5322 `ftext`: printable ASCII except colon. */
 const HEADER_NAME_RE = /^[!-9;-~]+$/
+/** RFC 5322 §2.1.1 maximum line length without CRLF. */
+const MAX_HEADER_NAME_LENGTH = 998
 
 const WSP = /[ \t]/
 const WSP_OR_SEPARATOR = /[ \t\r\n;]/
@@ -163,6 +165,11 @@ export function parseDkimSignatureHeader(raw: string, requireB = true): ParsedDk
     throw new DkimParseError("DKIM-Signature h= tag has no headers")
   }
   for (const name of signedHeaders) {
+    if (name.length > MAX_HEADER_NAME_LENGTH) {
+      throw new DkimParseError(
+        `DKIM-Signature h= tag has a header name longer than ${MAX_HEADER_NAME_LENGTH} characters`,
+      )
+    }
     if (!HEADER_NAME_RE.test(name)) {
       throw new DkimParseError(
         `DKIM-Signature h= tag has an invalid header name: ${name}`,

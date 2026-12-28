@@ -135,12 +135,14 @@ export function trimHeaderName(value: string): string {
  * then has already absorbed the soft hyphen and reads `From`.
  *
  * The prefix only ever grows — a padding byte is skipped, never subtracted
- * from what was already kept — so once it is longer than the longest name in
+ * from what was already kept — so once it would exceed the longest name in
  * `targets`, no later candidate, at any further padding run or at the end,
- * can match one either. `maxTargetLength` is that bound, and the walk stops
- * as soon as it is passed, which is what keeps the cost linear in the name's
- * length rather than proportional to how many padding runs an attacker packs
- * into it.
+ * can match one either. Each non-padding ASCII byte is lowercased as it is
+ * appended, and `targets` is only checked when the prefix length is in
+ * `targetLengths`, keeping the walk linear in the name's length.
+ * `maxTargetLength` is the upper bound (`parseDkimSignatureHeader` caps each
+ * `h=` header name at 998 characters), and the walk stops as soon as a
+ * non-padding character would pass it.
  *
  * A candidate is only ever compared against `targets`, so an unrelated,
  * unsigned field's own disguised name never matches anything — but a plain
@@ -151,17 +153,18 @@ export function trimHeaderName(value: string): string {
 function looseHeaderNameMatch(
   trimmedName: string,
   targets: ReadonlySet<string>,
+  targetLengths: ReadonlySet<number>,
   maxTargetLength: number,
 ): string | undefined {
   let strippedSoFar = ""
   let inPaddingRun = false
   const candidate = (): string | undefined => {
-    const lowered = strippedSoFar.toLowerCase()
-    return targets.has(lowered) ? lowered : undefined
+    if (!targetLengths.has(strippedSoFar.length)) return undefined
+    return targets.has(strippedSoFar) ? strippedSoFar : undefined
   }
   for (let i = 0; i < trimmedName.length; i++) {
-    if (strippedSoFar.length > maxTargetLength) return undefined // can only grow from here
-    if (isHeaderNamePadding(trimmedName.charCodeAt(i))) {
+    const code = trimmedName.charCodeAt(i)
+    if (isHeaderNamePadding(code)) {
       if (!inPaddingRun) {
         const match = candidate()
         if (match !== undefined) return match
@@ -170,9 +173,10 @@ function looseHeaderNameMatch(
       continue
     }
     inPaddingRun = false
-    strippedSoFar += trimmedName[i]
+    if (strippedSoFar.length >= maxTargetLength) return undefined
+    strippedSoFar += code >= 0x41 && code <= 0x5a ? String.fromCharCode(code + 32) : trimmedName[i]
   }
-  return strippedSoFar.length > maxTargetLength ? undefined : candidate()
+  return candidate()
 }
 
 /**
@@ -186,7 +190,15 @@ function looseHeaderNameMatch(
 export function headerNameMatches(rawName: string, target: string): boolean {
   const trimmedName = trimHeaderName(rawName)
   if (trimmedName.toLowerCase() === target) return true
-  return looseHeaderNameMatch(trimmedName, new Set([target]), target.length) !== undefined
+  return (
+    looseHeaderNameMatch(
+      trimmedName,
+      new Set([target]),
+      new Set([target.length]),
+      target.length,
+    ) !==
+      undefined
+  )
 }
 
 /**
@@ -293,7 +305,12 @@ export function selectSignedHeaders(
   // it here would hand a forged `Resent-From` the exact bypass this scan
   // exists to close.
   const askedNames = new Set(asked.keys())
-  const maxAskedNameLength = names.reduce((max, name) => Math.max(max, name.length), 0)
+  const askedNameLengths = new Set<number>()
+  let maxAskedNameLength = 0
+  for (const name of askedNames) {
+    askedNameLengths.add(name.length)
+    if (name.length > maxAskedNameLength) maxAskedNameLength = name.length
+  }
   for (const header of headers) {
     const colon = header.indexOf(":")
     if (colon === -1) continue
@@ -301,7 +318,12 @@ export function selectSignedHeaders(
     const trimmedName = trimHeaderName(rawName)
     const exact = trimmedName.toLowerCase()
     if (asked.has(exact)) continue // already accounted for above
-    const loose = looseHeaderNameMatch(trimmedName, askedNames, maxAskedNameLength)
+    const loose = looseHeaderNameMatch(
+      trimmedName,
+      askedNames,
+      askedNameLengths,
+      maxAskedNameLength,
+    )
     if (loose === undefined) continue
     throw new DkimParseError(`unsigned additional instances of a signed header: ${loose}`)
   }

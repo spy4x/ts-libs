@@ -26,6 +26,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/browser/data-cache`](browser/data-cache.ts): A durable copy of the last data the server sent, so a page opens with it and shows it with no network.
 - [`@spy4x/platform/browser/indexeddb`](browser/indexeddb.ts): The few IndexedDB plumbing pieces every durable browser store needs.
 - [`@spy4x/platform/browser/last-sign-in`](browser/last-sign-in.ts): Remembers, in this browser, how a person last signed in.
+- [`@spy4x/platform/browser/microphone`](browser/microphone.ts): Record a
+  short clip from the microphone, and release the microphone however the recording ends.
 - [`@spy4x/platform/browser/offline-shell`](browser/offline-shell.ts): App-shell cache for a service worker.
 - [`@spy4x/platform/browser/passkey`](browser/passkey.ts): The browser half of passkeys.
 - [`@spy4x/platform/browser/persistent-storage`](browser/persistent-storage.ts): Asks the browser not to evict this site's storage (IndexedDB, caches) when space runs low.
@@ -62,7 +64,9 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/server/throttled-saver`](server/throttled-saver.ts): Throttled atomic JSON saver.
 - [`@spy4x/platform/signed-payload`](signed-payload.ts): Signed payload codec.
 - [`@spy4x/platform/tokens`](tokens.ts): Token primitives.
-- [`@spy4x/platform/universal/async`](universal/async.ts): `sleep`, `debounce` (cancelable, unref'd) and `backoffDelay` (a capped, jittered backoff delay).
+- [`@spy4x/platform/universal/async`](universal/async.ts): `sleep`, `debounce` (cancelable,
+  unref'd), `backoffDelay` (a capped, jittered backoff delay) and `runWithRetry` (a generic retry
+  loop).
 - [`@spy4x/platform/universal/axis`](universal/axis.ts): "Nice" axis scales for charts.
 - [`@spy4x/platform/universal/bounded-integer`](universal/bounded-integer.ts): Reading a whole number from a query string or another text, within bounds.
 - [`@spy4x/platform/universal/color`](universal/color.ts): Everything in `@spy4x/platform/universal/color-core`, plus `hexColor`, an arktype schema for a `#rrggbb` colour.

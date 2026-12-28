@@ -159,7 +159,9 @@ export class PostgresOutboxRepository implements OutboxRepository {
 
   /**
    * Closes the row. A row already processed or given up keeps its first outcome: a redelivery
-   * changes neither its time nor its error code, and writes no second next run.
+   * changes neither its time nor its error code, and writes no second next run. With `repeat`, no
+   * next run is written while another unprocessed row of the same kind and aggregate waits, so a
+   * chain started again meanwhile stays one chain.
    */
   async markProcessed(id: string, repeat?: OutboxNextRun): Promise<void> {
     if (repeat === undefined) {
@@ -173,13 +175,15 @@ export class PostgresOutboxRepository implements OutboxRepository {
       return
     }
     // One statement, so the row is finished and its successor written, or neither. A row that
-    // was already processed (a redelivery) writes no second successor. The next row copies
-    // only the library's own columns. Its version is the run time in epoch milliseconds, raised to
-    // one above the finished row's version when that is not later: an interval kind run early,
-    // or a direct caller, can give the very slot the row was due at, and the same version would
-    // break the unique index. So versions stay unique and increasing per aggregate and kind. Its
-    // id is made here, a UUID version 7 like every other outbox id: Postgres before 18 has no
-    // function for one.
+    // was already processed (a redelivery) writes no second successor. The INSERT reads the table
+    // as it was before this statement, so the row being closed still looks unprocessed to it:
+    // `waiting.id <> done.id` leaves it out of the search. The next row copies only the library's
+    // own columns. Its version is the run time in epoch milliseconds, raised to one above the
+    // finished row's version when that is not later: an interval kind run early, or a direct
+    // caller, can give the very slot the row was due at, and the same version would break the
+    // unique index. So versions stay unique and increasing per aggregate and kind. Its id is made
+    // here, a UUID version 7 like every other outbox id: Postgres before 18 has no function for
+    // one.
     await this.sql`
       WITH done AS (
         UPDATE outbox_events
@@ -187,7 +191,7 @@ export class PostgresOutboxRepository implements OutboxRepository {
             last_error_code = NULL
         WHERE id = ${id}
           AND processed_at IS NULL
-        RETURNING event_kind, aggregate_type, aggregate_id, aggregate_version,
+        RETURNING id, event_kind, aggregate_type, aggregate_id, aggregate_version,
           ${this.#nextAt(repeat)} AS next_at
       )
       INSERT INTO outbox_events (
@@ -196,6 +200,14 @@ export class PostgresOutboxRepository implements OutboxRepository {
       SELECT ${uuidV7()}::uuid, event_kind, aggregate_type, aggregate_id,
         GREATEST((extract(epoch FROM next_at) * 1000)::bigint, aggregate_version + 1), next_at
       FROM done
+      WHERE NOT EXISTS (
+        SELECT 1 FROM outbox_events AS waiting
+        WHERE waiting.event_kind = done.event_kind
+          AND waiting.aggregate_type = done.aggregate_type
+          AND waiting.aggregate_id = done.aggregate_id
+          AND waiting.processed_at IS NULL
+          AND waiting.id <> done.id
+      )
     `
   }
 

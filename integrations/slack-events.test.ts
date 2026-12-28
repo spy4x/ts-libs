@@ -190,6 +190,7 @@ Deno.test("reads app_uninstalled from Slack's documented event", () => {
       teamId: "T123ABC456",
       appId: "A123ABC456",
       eventId: "Ev123ABC456",
+      eventTime: 123456789,
     },
   })
 })
@@ -202,6 +203,7 @@ Deno.test("reads tokens_revoked with both user id lists, empty when Slack leaves
       teamId: "TXXXXXXXX",
       appId: "AXXXXXXXXX",
       eventId: "EvXXXXXXXX",
+      eventTime: 1234567890,
       oauth: ["UXXXXXXXX"],
       bot: ["UXXXXXXXX"],
     },
@@ -216,9 +218,55 @@ Deno.test("reads tokens_revoked with both user id lists, empty when Slack leaves
     teamId: "TXXXXXXXX",
     appId: "AXXXXXXXXX",
     eventId: "EvXXXXXXXX",
+    eventTime: 1234567890,
     oauth: [],
     bot: ["U1"],
   })
+})
+
+Deno.test("reads an event_time of 0 as 0", () => {
+  for (const delivery of [APP_UNINSTALLED, TOKENS_REVOKED]) {
+    const result = parseSlackEvent({ ...delivery, event_time: 0 })
+    assertEquals(result.ok && "eventTime" in result.event && result.event.eventTime, 0)
+  }
+})
+
+Deno.test("leaves eventTime out when Slack sends no event_time", () => {
+  const { event_time: _uninstalled, ...uninstalled } = APP_UNINSTALLED
+  const { event_time: _revoked, ...revoked } = TOKENS_REVOKED
+  assertEquals(parseSlackEvent(uninstalled), {
+    ok: true,
+    event: {
+      type: "app_uninstalled",
+      teamId: "T123ABC456",
+      appId: "A123ABC456",
+      eventId: "Ev123ABC456",
+    },
+  })
+  assertEquals(parseSlackEvent(revoked), {
+    ok: true,
+    event: {
+      type: "tokens_revoked",
+      teamId: "TXXXXXXXX",
+      appId: "AXXXXXXXXX",
+      eventId: "EvXXXXXXXX",
+      oauth: ["UXXXXXXXX"],
+      bot: ["UXXXXXXXX"],
+    },
+  })
+})
+
+Deno.test("refuses an event_time that is not a non-negative integer", () => {
+  const ignored = { ...APP_UNINSTALLED, event: { type: "message" } }
+  for (const delivery of [APP_UNINSTALLED, TOKENS_REVOKED, ignored]) {
+    for (const event_time of ["1234567890", -1, 1.5, null, NaN, Infinity]) {
+      assertEquals(
+        parseSlackEvent({ ...delivery, event_time }),
+        { ok: false, reason: "malformed_event" },
+        `${delivery.event.type} with event_time ${String(event_time)}`,
+      )
+    }
+  }
 })
 
 Deno.test("marks a well-formed event it does not read as ignored", () => {

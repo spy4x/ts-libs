@@ -249,9 +249,36 @@ describe("parseQif", () => {
     expect(statement.datePatterns).toBeUndefined()
   })
 
+  it("ignores malformed dates when detecting day-first order", () => {
+    const source = "!Type:Bank\nD25/03/2026\nT-1.00\n^\nD05/04/2026\nT-2.00\n^\nDbad\nT-3.00\n^\n"
+    const statement = parseQif(source, { currency: "GBP" })
+    expect(statement.rows.map((row) => row.date)).toEqual(["2026-03-25", "2026-04-05"])
+    expect(statement.rowErrors).toEqual([{ line: 8, reason: `date "bad" is not DD/MM/YYYY` }])
+    expect(statement.datePatterns).toBeUndefined()
+  })
+
+  it("still reports rival date patterns when a malformed date is alongside ambiguous ones", () => {
+    const source = "!Type:Bank\nD03/04/2026\nT-1.00\n^\nD05/04/2026\nT-2.00\n^\nDbad\nT-3.00\n^\n"
+    const statement = parseQif(source, { currency: "GBP" })
+    expect(statement.rows.map((row) => row.date)).toEqual(["2026-03-04", "2026-05-04"])
+    expect(statement.rowErrors).toEqual([{ line: 8, reason: `date "bad" is not MM/DD/YYYY` }])
+    expect(statement.datePatterns).toEqual(["MM/DD/YYYY", "DD/MM/YYYY"])
+  })
+
   it("reports no date patterns when the caller names one", () => {
     const statement = parseQif(earlyMarch, { currency: "GBP", datePattern: "DD/MM/YYYY" })
     expect(statement.rows.map((row) => row.date)).toEqual(["2026-03-05", "2026-03-07"])
+    expect(statement.datePatterns).toBeUndefined()
+  })
+
+  it("uses the caller's date pattern even when malformed or blank dates are present", () => {
+    const source = "!Type:Bank\nD05/03/2026\nT-4.50\n^\nDbad\nT-1.00\n^\nT-2.00\n^\n"
+    const statement = parseQif(source, { currency: "GBP", datePattern: "DD/MM/YYYY" })
+    expect(statement.rows.map((row) => row.date)).toEqual(["2026-03-05"])
+    expect(statement.rowErrors).toEqual([
+      { line: 5, reason: `date "bad" is not DD/MM/YYYY` },
+      { line: 8, reason: `date "" is not DD/MM/YYYY` },
+    ])
     expect(statement.datePatterns).toBeUndefined()
   })
 
@@ -475,6 +502,68 @@ describe("parseCamt053", () => {
     ))
     expect(statement.rows.map(({ amount, payee }) => ({ amount, payee }))).toEqual([
       { amount: -30000, payee: undefined },
+    ])
+  })
+
+  it("reads an entry with an empty NtryDtls element as one row without a payee", () => {
+    const statement = parseCamt053(batch())
+    expect(statement.rowErrors).toEqual([])
+    expect(statement.rows).toEqual([
+      {
+        line: 7,
+        date: "2026-01-05",
+        amount: -30000,
+        currency: "EUR",
+        memo: "Batch payment",
+        reference: "BATCH-1",
+      },
+    ])
+    expect(statement.rows[0].payee).toBeUndefined()
+  })
+
+  it("splits transactions spread across multiple NtryDtls blocks", () => {
+    const source = `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><Stmt>
+<Ntry><NtryRef>E-1</NtryRef><Amt Ccy="EUR">300.00</Amt><CdtDbtInd>DBIT</CdtDbtInd>
+<Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-01-05</Dt></BookgDt><AcctSvcrRef>BATCH-1</AcctSvcrRef>
+<AddtlNtryInf>Batch payment</AddtlNtryInf>
+<NtryDtls>${payment("Alice", `<Amt Ccy="EUR">100.00</Amt>`)}</NtryDtls>
+<NtryDtls>${payment("Bob", `<Amt Ccy="EUR">200.00</Amt>`)}</NtryDtls>
+</Ntry></Stmt></BkToCstmrStmt></Document>`
+    const statement = parseCamt053(source)
+    expect(statement.rowErrors).toEqual([])
+    expect(statement.rows.map(({ amount, payee, memo }) => ({ amount, payee, memo }))).toEqual([
+      { amount: -10000, payee: "Alice", memo: "Rent Alice" },
+      { amount: -20000, payee: "Bob", memo: "Rent Bob" },
+    ])
+  })
+
+  it("keeps multiple NtryDtls whose amounts do not add up as one row with no payee", () => {
+    const source = `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><Stmt>
+<Ntry><NtryRef>E-1</NtryRef><Amt Ccy="EUR">300.00</Amt><CdtDbtInd>DBIT</CdtDbtInd>
+<Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-01-05</Dt></BookgDt><AcctSvcrRef>BATCH-1</AcctSvcrRef>
+<AddtlNtryInf>Batch payment</AddtlNtryInf>
+<NtryDtls>${payment("Alice", `<Amt Ccy="EUR">100.00</Amt>`)}</NtryDtls>
+<NtryDtls>${payment("Bob", `<Amt Ccy="EUR">150.00</Amt>`)}</NtryDtls>
+</Ntry></Stmt></BkToCstmrStmt></Document>`
+    const statement = parseCamt053(source)
+    expect(statement.rows.map(({ amount, payee, memo }) => ({ amount, payee, memo }))).toEqual([
+      { amount: -30000, payee: undefined, memo: "Batch payment" },
+    ])
+  })
+
+  it("reads a single TxDtls when another NtryDtls block is empty", () => {
+    const source = `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><Stmt>
+<Ntry><NtryRef>E-1</NtryRef><Amt Ccy="EUR">300.00</Amt><CdtDbtInd>DBIT</CdtDbtInd>
+<Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-01-05</Dt></BookgDt><AcctSvcrRef>BATCH-1</AcctSvcrRef>
+<NtryDtls></NtryDtls>
+<NtryDtls>${payment("Bob")}</NtryDtls>
+</Ntry></Stmt></BkToCstmrStmt></Document>`
+    const statement = parseCamt053(source)
+    expect(statement.rows.map(({ amount, payee, memo }) => ({ amount, payee, memo }))).toEqual([
+      { amount: -30000, payee: "Bob", memo: "Rent Bob" },
     ])
   })
 })

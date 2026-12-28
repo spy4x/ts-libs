@@ -74,4 +74,56 @@ describe("requestGeolocation", () => {
   it("stays silent when no error callback is passed", () => {
     expect(() => requestGeolocation(() => {}, undefined, null)).not.toThrow()
   })
+
+  it("passes a finite default timeout when options are omitted", () => {
+    let seenOptions: PositionOptions | undefined
+    const port = {
+      getCurrentPosition: (
+        _success: PositionCallback,
+        _failure?: PositionErrorCallback,
+        options?: PositionOptions,
+      ) => {
+        seenOptions = options
+      },
+      watchPosition: () => 0,
+      clearWatch: () => {},
+    } as unknown as Geolocation
+
+    requestGeolocation(() => {}, () => {}, port)
+
+    expect(seenOptions).toEqual({ timeout: 10_000 })
+  })
+
+  it("passes caller options and keeps the default timeout when timeout is omitted", () => {
+    const seen: (PositionOptions | undefined)[] = []
+    const port = {
+      getCurrentPosition: (
+        _success: PositionCallback,
+        _failure?: PositionErrorCallback,
+        options?: PositionOptions,
+      ) => {
+        seen.push(options)
+      },
+      watchPosition: () => 0,
+      clearWatch: () => {},
+    } as unknown as Geolocation
+
+    requestGeolocation(() => {}, () => {}, port, {
+      enableHighAccuracy: true,
+      maximumAge: 60_000,
+    })
+    requestGeolocation(() => {}, () => {}, port, {
+      timeout: undefined,
+      maximumAge: 1_000,
+    })
+    requestGeolocation(() => {}, () => {}, port, { timeout: 3_000 })
+    requestGeolocation(() => {}, () => {}, port, { timeout: 0 })
+
+    expect(seen).toEqual([
+      { enableHighAccuracy: true, maximumAge: 60_000, timeout: 10_000 },
+      { timeout: 10_000, maximumAge: 1_000 },
+      { timeout: 3_000 },
+      { timeout: 0 },
+    ])
+  })
 })

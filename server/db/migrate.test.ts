@@ -205,15 +205,30 @@ Deno.test("runMigrations skips what the history table already records", async ()
   ])
 })
 
-Deno.test("runMigrations recognises a history row recorded with the file extension", async () => {
-  const { driver } = recordingDriver(["0001_one.sql"])
-  const report = await runMigrations(driver, {
-    folder: "/migrations",
-    reader: memoryReader({ "0001_one.sql": "CREATE TABLE one (id INTEGER)" }),
-  })
+for (
+  const [scenario, history, files, pending, skipped, missing] of [
+    ["missing only", ["gone"], [], [], [], ["gone"]],
+    ["pending only", [], ["one.sql"], ["one"], [], []],
+    ["no changes", ["one"], ["one.sql"], [], ["one"], []],
+    ["legacy file name", ["one.sql"], ["one.sql"], [], ["one"], []],
+  ] as const
+) {
+  Deno.test(`beforeApply receives one plan with ${scenario}`, async () => {
+    const { driver } = recordingDriver([...history])
+    const plans: unknown[] = []
+    const report = await runMigrations(driver, {
+      folder: "/migrations",
+      reader: memoryReader(Object.fromEntries(files.map((file) => [file, "SELECT 1"]))),
+      beforeApply(plan) {
+        plans.push(plan)
+        return Promise.resolve()
+      },
+    })
 
-  assertEquals(report, { applied: [], skipped: ["0001_one"], missing: [] })
-})
+    assertEquals(plans, [{ pending, missing }])
+    assertEquals(report, { applied: [...pending], skipped: [...skipped], missing: [...missing] })
+  })
+}
 
 Deno.test("runMigrations ignores a file that is not a migration", async () => {
   const { driver, calls } = recordingDriver()
@@ -390,7 +405,7 @@ Deno.test("an applied migration that was edited afterwards stops the run", async
   assertEquals(calls.filter((call) => call.method.startsWith("apply")), [])
 })
 
-Deno.test("a run that is going to be refused applies nothing first", async () => {
+Deno.test("an edited migration prevents beforeApply and all file execution", async () => {
   // The checks used to run file by file as the run went, so a
   // pending file that sorted *before* an edited one was applied and only then did the run
   // stop — "the run was refused" did not mean "nothing was applied". Measured on 6bfa1e8:
@@ -409,6 +424,7 @@ Deno.test("a run that is going to be refused applies nothing first", async () =>
           "0000_early.sql": "CREATE TABLE early (id INTEGER)",
           "0001_a.sql": `${applied}, extra TEXT`,
         }),
+        beforeApply: () => Promise.reject(new Error("unexpected beforeApply")),
       }),
     MigrationEditedError,
   )
@@ -419,8 +435,7 @@ Deno.test("a run that is going to be refused applies nothing first", async () =>
 
 Deno.test("a history row with no file on disk is reported as missing", async () => {
   // An applied migration whose file was deleted used to be ignored, so the
-  // history and the folder disagreed with nobody told. It is reported rather than
-  // refused: squashing old migrations away is legitimate and there is no opt-out yet.
+  // history and the folder disagreed with nobody told. Squashing is allowed by default.
   const first = "CREATE TABLE one (id INTEGER)"
   const { driver } = recordingDriver([
     { name: "0001_gone", checksum: await checksumOf(first) },
@@ -442,7 +457,72 @@ Deno.test("a history row with no file on disk is reported as missing", async () 
   })
 })
 
-Deno.test("a renamed applied migration is refused instead of applied a second time", async () => {
+const mixedFiles = {
+  "0003_index.no_transaction.sql": "CREATE INDEX idx ON t (id)",
+  "0002_table.sql": "CREATE TABLE t (id INTEGER)",
+}
+
+Deno.test("beforeApply rejection releases the lock without applying either file", async () => {
+  const { driver, calls } = recordingDriver(["0001_gone"])
+  let held = false
+  driver.withLock = async <T>(run: () => Promise<T>) => {
+    held = true
+    try {
+      return await run()
+    } finally {
+      held = false
+    }
+  }
+  const refusal = new Error("missing migration")
+  const error = await assertRejects(() =>
+    runMigrations(driver, {
+      folder: "/migrations",
+      reader: memoryReader(mixedFiles),
+      beforeApply({ missing }) {
+        assertStrictEquals(held, true)
+        assertEquals(missing, ["0001_gone"])
+        return Promise.reject(refusal)
+      },
+    })
+  )
+
+  assertStrictEquals(error, refusal)
+  assertStrictEquals(held, false)
+  assertEquals(calls.map(({ method }) => method), ["createHistoryTable", "appliedMigrations"])
+})
+
+Deno.test("beforeApply finishes once before both modes and cannot change the plan", async () => {
+  const { driver, calls } = recordingDriver(["0001_gone", "0000_kept"])
+  const report = await runMigrations(driver, {
+    folder: "/migrations",
+    reader: memoryReader({ ...mixedFiles, "0000_kept.sql": "SELECT 1" }),
+    async beforeApply({ pending, missing }) {
+      assertEquals(pending, ["0002_table", "0003_index"])
+      assertEquals(missing, ["0001_gone"])
+      // A JavaScript caller can mutate the snapshots despite the readonly types.
+      Reflect.set(pending, "length", 0)
+      Reflect.set(missing, "length", 0)
+      await Promise.resolve()
+      calls.push({ method: "approved" })
+    },
+  })
+
+  assertEquals(calls.map(({ method }) => method), [
+    "withLock",
+    "createHistoryTable",
+    "appliedMigrations",
+    "approved",
+    "applyInTransaction",
+    "applyWithoutTransaction",
+  ])
+  assertEquals(report, {
+    applied: ["0002_table", "0003_index"],
+    skipped: ["0000_kept"],
+    missing: ["0001_gone"],
+  })
+})
+
+Deno.test("a renamed migration prevents beforeApply and all file execution", async () => {
   // The renamed file looked new, so its body ran again
   // against a database that already had it — measured: `INSERT INTO counter VALUES (1)`
   // ran twice and the history held both names.
@@ -455,6 +535,7 @@ Deno.test("a renamed applied migration is refused instead of applied a second ti
       runMigrations(driver, {
         folder: "/migrations",
         reader: memoryReader({ "0001_renamed.sql": body }),
+        beforeApply: () => Promise.reject(new Error("unexpected beforeApply")),
       }),
     MigrationRenamedError,
     "has the body of 0001_a",
@@ -579,12 +660,15 @@ Deno.test("the SQLite migrator wraps a transactional migration in BEGIN and COMM
   })
 
   assertEquals(report.applied, ["0001_one"])
-  // The history table is created first; everything after it is the transaction around the
-  // migration and its history insert.
+  // The history table is created first; everything after it disables foreign keys,
+  // runs the transaction around the migration and its history insert, and turns them
+  // back on.
   assertEquals(statements.slice(1), [
+    "PRAGMA foreign_keys = OFF",
     "BEGIN IMMEDIATE",
     "CREATE TABLE one (id INTEGER)",
     "COMMIT",
+    "PRAGMA foreign_keys = ON",
   ])
   assertEquals(await appliedNames(migrations()), ["0001_one"])
   await db.close()
@@ -774,5 +858,126 @@ Deno.test("the SQLite migrator is idempotent across two runs", async () => {
   ])
   assertEquals(statements.includes("BEGIN IMMEDIATE"), true)
   assertEquals(await appliedNames(migrations()), ["0001_one"])
+  await db.close()
+})
+
+Deno.test("a SQLite migration rebuilding a parent keeps CASCADE and SET NULL rows", async () => {
+  const { db, migrations } = await recordingSqlite()
+  await db.exec("PRAGMA foreign_keys = ON")
+  await db.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE notes (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE TABLE audit (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL
+    );
+    INSERT INTO users (id, name) VALUES (1, 'Alice');
+    INSERT INTO notes (id, user_id) VALUES (10, 1);
+    INSERT INTO audit (id, user_id) VALUES (20, 1);
+  `)
+
+  const report = await runMigrations(migrations(), {
+    folder: "/migrations",
+    reader: memoryReader({
+      "0001_rebuild_users.sql": `
+        CREATE TABLE users_new (
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'member'
+        );
+        INSERT INTO users_new (id, name) SELECT id, name FROM users;
+        DROP TABLE users;
+        ALTER TABLE users_new RENAME TO users;
+      `,
+    }),
+  })
+
+  assertEquals(report.applied, ["0001_rebuild_users"])
+  assertEquals(await db.queryAll("SELECT id, user_id FROM notes"), [{ id: 10, user_id: 1 }])
+  assertEquals(await db.queryAll("SELECT id, user_id FROM audit"), [{ id: 20, user_id: 1 }])
+  assertEquals(await db.foreignKeysEnabled(), true)
+  await db.close()
+})
+
+Deno.test("a SQLite migration leaving a dangling foreign key rolls back", async () => {
+  const { db, migrations } = await recordingSqlite()
+  await db.exec("PRAGMA foreign_keys = ON")
+  await db.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE notes (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
+    );
+    INSERT INTO users (id, name) VALUES (1, 'Alice'), (2, 'Bob');
+    INSERT INTO notes (id, user_id) VALUES (10, 1), (11, 2);
+  `)
+
+  await assertRejects(
+    () =>
+      runMigrations(migrations(), {
+        folder: "/migrations",
+        reader: memoryReader({
+          "0001_drop_user_2.sql": `
+            CREATE TABLE users_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+            INSERT INTO users_new (id, name) SELECT id, name FROM users WHERE id = 1;
+            DROP TABLE users;
+            ALTER TABLE users_new RENAME TO users;
+          `,
+        }),
+      }),
+    Error,
+    "foreign key check failed",
+  )
+
+  assertEquals(await db.queryAll("SELECT id FROM users ORDER BY id"), [{ id: 1 }, { id: 2 }])
+  assertEquals(await db.queryAll("SELECT id, user_id FROM notes ORDER BY id"), [
+    { id: 10, user_id: 1 },
+    { id: 11, user_id: 2 },
+  ])
+  assertEquals(await appliedNames(migrations()), [])
+  assertEquals(await db.foreignKeysEnabled(), true)
+  await db.close()
+})
+
+Deno.test("a failing SQLite migration restores foreign key enforcement", async () => {
+  const { db, migrations } = await recordingSqlite()
+  await db.exec("PRAGMA foreign_keys = ON")
+
+  await assertRejects(
+    () =>
+      runMigrations(migrations(), {
+        folder: "/migrations",
+        reader: memoryReader({
+          "0001_bad.sql": "CREATE TABLE broken (id INTEGER); SELECT * FROM missing_table;",
+        }),
+      }),
+    Error,
+    "no such table: missing_table",
+  )
+
+  assertEquals(await appliedNames(migrations()), [])
+  assertEquals(await db.foreignKeysEnabled(), true)
+  await db.close()
+})
+
+Deno.test("a SQLite migration leaves foreign keys off when they were already off", async () => {
+  const { db, migrations, statements } = await recordingSqlite()
+  await db.exec("PRAGMA foreign_keys = OFF")
+  statements.length = 0
+
+  await runMigrations(migrations(), {
+    folder: "/migrations",
+    reader: memoryReader({ "0001_one.sql": "CREATE TABLE one (id INTEGER)" }),
+  })
+
+  assertEquals(statements.slice(1), [
+    "BEGIN IMMEDIATE",
+    "CREATE TABLE one (id INTEGER)",
+    "COMMIT",
+  ])
+  assertEquals(await db.foreignKeysEnabled(), false)
   await db.close()
 })

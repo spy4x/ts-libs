@@ -59,16 +59,14 @@ export {
 } from "./isolation.ts"
 
 export {
-  deleteMail,
   type MailpitAddress,
   type MailpitMessage,
   type MailpitSummary,
-  readMail,
-  searchMail,
-  waitForMail,
+  withMail,
 } from "./mailpit.ts"
 
 export { deleteObject, ensureBucket } from "./s3.ts"
+export { putPart } from "./s3-upload-part.ts"
 
 export {
   createStalwartUser,

@@ -66,6 +66,7 @@ describe("assertRedirectAllowlist", () => {
 
   it("refuses http off loopback, a fragment and an empty list", () => {
     expect(() => assertRedirectAllowlist(["http://claude.example/cb"])).toThrow(TypeError)
+    expect(() => assertRedirectAllowlist(["http://app.localhost/callback"])).toThrow(TypeError)
     expect(() => assertRedirectAllowlist([`${CLAUDE_REDIRECT_URI}#x`])).toThrow(TypeError)
     expect(() => assertRedirectAllowlist([])).toThrow(TypeError)
   })

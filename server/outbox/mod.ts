@@ -21,7 +21,8 @@
  * Failures already back off exponentially and stop at `maxAttempts` with the last error name in
  * `last_error_code`. A repeating job lists its kind in `OutboxProcessorOptions.repeatEveryMs`; once a
  * run succeeds, `markProcessed(id, repeatInSeconds)` writes the next run in the same statement, so the
- * chain is one row at a time, never two (a redelivery of a finished run writes nothing). A chain whose
+ * chain is one row at a time, never two (a redelivery of a finished run, or a run while another
+ * unprocessed run of the same kind and aggregate already waits, writes nothing). A chain whose
  * run gives up stops, and `ensureScheduledOutboxEvent` at start-up does not restart it while that row
  * is unprocessed: the stored error is the signal. Two options change that, see "Failed attempts and
  * given-up rows" below. Both functions write only the library's columns, so
@@ -90,7 +91,7 @@
  *   `maxAttempts`, and `release` does not bring it back.
  * - **One next run.** With `repeatAfterGiveUp`, the give-up and the repeating `markProcessed` each
  *   need the row unprocessed, so whichever commits first writes the next run and the other writes
- *   none. The give-up also writes none while another unprocessed run of the same kind and aggregate
+ *   none. Neither writes a next run while another unprocessed run of the same kind and aggregate
  *   waits.
  * - **Restart at start-up works without an option.** `ensureScheduledOutboxEvent` no longer sees the
  *   closed row as waiting and starts the chain again. `replaceGivenUpAfter` is for rows given up by
@@ -154,7 +155,7 @@
  * the slowest publish seen so far. Passing `slowestPublishMs` (the slowest publish you expect) sets a
  * floor for that prediction, so a publish no slower than it is never delivered twice because of the
  * lease. A worker that crashes mid-publish, a publish slower than `slowestPublishMs`, and the first
- * event of a batch (always tried, so the rule also assumes the claim returns within the lease minus
+ * event of a batch (exempt from the lease check, so the claim must return within the lease minus
  * `slowestPublishMs`) stay outside that rule. The value must cover the publish plus marking the row
  * processed, and must be below the lease. What
  * `FOR UPDATE SKIP LOCKED` does guarantee — that two connections claiming at the same time never both

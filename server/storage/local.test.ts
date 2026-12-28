@@ -1,4 +1,5 @@
 import { expect } from "@std/expect"
+import { fromFileUrl } from "@std/path"
 import { describe, it } from "@std/testing/bdd"
 import { withProperties } from "@integration-testing"
 import { workingDirectory } from "@spy4x/platform/server/process"
@@ -19,6 +20,25 @@ describe("LocalStorage.getDownloadURL", () => {
     expect(await storage.getDownloadURL("photos", "a/b.png")).toBe(
       "file:///srv/files/photos/a/b.png",
     )
+  })
+
+  it("encodes reserved URL characters in filenames", async () => {
+    const storage = new LocalStorage({ basePath: "/srv/files", fs: createMemoryObjectFs() })
+    const cases: [string, string][] = [
+      ["a#b.txt", "file:///srv/files/photos/a%23b.txt"],
+      ["a?b.txt", "file:///srv/files/photos/a%3Fb.txt"],
+      ["100%.txt", "file:///srv/files/photos/100%25.txt"],
+      ["dir with space/a#b.txt", "file:///srv/files/photos/dir%20with%20space/a%23b.txt"],
+    ]
+    for (const [key, expected] of cases) {
+      const downloadUrl = await storage.getDownloadURL("photos", key)
+      expect(downloadUrl).toBe(expected)
+      expect(await storage.getUploadURL("photos", key)).toBe(expected)
+      const parsed = new URL(downloadUrl)
+      expect(parsed.hash).toBe("")
+      expect(parsed.search).toBe("")
+      expect(fromFileUrl(parsed)).toBe(`/srv/files/photos/${key}`)
+    }
   })
 })
 

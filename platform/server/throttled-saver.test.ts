@@ -16,9 +16,14 @@ import {
  */
 function fakeFs() {
   const fs = baseFakeFs()
+  let writeAttempts = 0
   return {
     ...fs,
+    get writeAttempts(): number {
+      return writeAttempts
+    },
     writeText: (path: string, content: string, options?: WriteTextOptions) => {
+      writeAttempts += 1
       const refused = [...fs.failWrites].some((target) =>
         path.startsWith(`${target}.`) && path.endsWith(".tmp")
       )
@@ -91,6 +96,7 @@ function gatedHarness(
 ) {
   const fs = fakeFs()
   const clock = fakeClock()
+  const timers = fakeTimers()
   const gates: (() => void)[] = []
   let items = 0
   const saver = new ThrottledJsonSaver({
@@ -104,7 +110,7 @@ function gatedHarness(
     path: "/s.json",
     serialize: () => ({ items }),
     clock,
-    timers: fakeTimers(),
+    timers,
     pid: 1,
     flushIntervalMs: 1000,
     flushBatchSize: options.flushBatchSize ?? 1000,
@@ -115,6 +121,7 @@ function gatedHarness(
     fs,
     saver,
     clock,
+    timers,
     gates,
     saved: () => JSON.parse(fs.files.get("/s.json") ?? "null"),
     mark(n: number) {
@@ -146,7 +153,7 @@ describe("ThrottledJsonSaver", () => {
       h.setItems(i)
       h.saver.markDirty()
     }
-    // Ten marks, zero writes: the window has not elapsed and the batch size is not reached.
+    // Ten marks, zero writes: the window has not elapsed.
     expect(h.saver.writes).toBe(0)
     expect(h.timers.pending).toBe(1)
     expect(await h.saver.flush()).toBe(true)
@@ -154,17 +161,33 @@ describe("ThrottledJsonSaver", () => {
     expect(h.saved()).toEqual({ version: 2, items: 9 })
   })
 
-  it("writes inline once the batch size is reached", async () => {
-    const h = harness({ flushBatchSize: 3 })
-    h.saver.markDirty()
-    h.saver.markDirty()
-    expect(h.saver.writes).toBe(0)
-    h.saver.markDirty()
+  it("writes at most once per window even when many marks arrive quickly", async () => {
+    const h = harness({ flushIntervalMs: 2000, flushBatchSize: 3 })
+    for (let i = 0; i < 100; i++) {
+      h.setItems(i)
+      h.saver.markDirty()
+    }
     await drain()
-    expect(h.saver.writes).toBe(1)
-    // The first two marks armed a timer; the batch hit cancels it.
-    expect(h.timers.pending).toBe(0)
-    expect(h.saver.dirty).toBe(false)
+    expect(h.saver.writes).toBe(0)
+    expect(h.timers.pending).toBe(1)
+    expect(h.saver.dirty).toBe(true)
+
+    for (let window = 1; window <= 5; window++) {
+      h.clock.advance(2000)
+      h.timers.runAll()
+      await drain()
+      expect(h.saver.writes).toBe(window)
+      for (let i = 0; i < 100; i++) {
+        h.setItems(window * 100 + i)
+        h.saver.markDirty()
+      }
+      await drain()
+      expect(h.saver.writes).toBe(window)
+    }
+    expect(h.saver.dirty).toBe(true)
+    expect(await h.saver.flush()).toBe(true)
+    expect(h.saver.writes).toBe(6)
+    expect(h.saved()).toEqual({ version: 2, items: 599 })
   })
 
   it("writes inline when a mark arrives after the window elapsed", async () => {
@@ -217,20 +240,23 @@ describe("ThrottledJsonSaver", () => {
   const detachesFailures = "reports a timer-driven failure through onFlushError, not unhandled"
   it(detachesFailures, async () => {
     const fs = fakeFs()
+    const clock = fakeClock()
+    const timers = fakeTimers()
     const errors: unknown[] = []
     const saver = new ThrottledJsonSaver({
       fs,
       path: "/dir/state.json",
       serialize: () => ({ ok: true }),
-      clock: fakeClock(),
-      timers: fakeTimers(),
+      clock,
+      timers,
       pid: 1,
       flushIntervalMs: 10,
-      flushBatchSize: 1,
       onFlushError: (error) => errors.push(error),
     })
     fs.failWrites.add("/dir/state.json")
     saver.markDirty()
+    clock.advance(10)
+    timers.runAll()
     await drain()
     expect(errors.length).toBe(1)
     expect((errors[0] as Error).message).toContain("write refused")
@@ -259,20 +285,23 @@ describe("ThrottledJsonSaver", () => {
       timers,
       pid: 1,
       flushIntervalMs: 1000,
-      flushBatchSize: 1,
       onFlushError: (error) => errors.push(error),
     })
 
     fs.failWrites.add("/s.json")
     items = 1
     saver.markDirty()
+    clock.advance(1000)
+    timers.runAll()
     await drain()
     expect(errors.length).toBe(1)
 
-    // The disk recovered. The mark must still be pending, so the next flush writes it.
+    // The disk recovered. The mark must still be pending, so the next window writes it.
     fs.failWrites.clear()
     items = 2
     saver.markDirty()
+    clock.advance(1000)
+    timers.runAll()
     await drain()
     expect(saver.writes).toBe(1)
     expect(JSON.parse(fs.files.get("/s.json") as string)).toEqual({ items: 2 })
@@ -319,8 +348,6 @@ describe("ThrottledJsonSaver", () => {
       timers,
       pid: 1,
       flushIntervalMs: 1000,
-      // A high batch size keeps the batch path out of the way, so only the window and `flush`
-      // can trigger a write.
       flushBatchSize: 1000,
     })
 
@@ -480,26 +507,97 @@ describe("ThrottledJsonSaver", () => {
     expect(h.saver.dirty).toBe(true)
   })
 
-  it("keeps the marks made during a failed write in the batch count", async () => {
-    const h = gatedHarness({ elapsed: false, flushBatchSize: 5 })
+  it("waits a full window after a failed write before retrying from marks", async () => {
+    const h = harness({ flushIntervalMs: 2000, flushBatchSize: 3 })
+    h.fs.failWrites.add("/dir/state.json")
+    h.saver.markDirty()
+    h.clock.advance(2000)
+    h.timers.runAll()
+    await drain()
+    const attempts = () => h.fs.writeAttempts
+    expect(attempts()).toBe(1)
+
+    // Inside the cooldown window after the failure: repeated marks must not retry immediately.
+    h.clock.advance(500)
+    for (let i = 0; i < 50; i++) {
+      h.setItems(i)
+      h.saver.markDirty()
+    }
+    await drain()
+    expect(attempts()).toBe(1)
+    expect(h.timers.pending).toBe(1)
+    expect(h.timers.scheduled.at(-1)).toBe(1500)
+
+    // Next window retries once and saves the latest state once the disk recovers.
+    h.fs.failWrites.clear()
+    h.setItems(99)
+    h.clock.advance(1500)
+    h.timers.runAll()
+    await drain()
+    expect(attempts()).toBe(2)
+    expect(h.saver.writes).toBe(1)
+    expect(h.saved()).toEqual({ version: 2, items: 99 })
+  })
+
+  it("lets an explicit flush retry immediately inside the cooldown window", async () => {
+    const h = harness({ flushIntervalMs: 2000 })
+    h.fs.failWrites.add("/dir/state.json")
+    h.saver.markDirty()
+    await expect(h.saver.flush()).rejects.toThrow("write refused")
+
+    h.fs.failWrites.clear()
+    h.clock.advance(100)
+    expect(await h.saver.flush()).toBe(true)
+    expect(h.saver.writes).toBe(1)
+  })
+
+  it("defers a follow-up mark to the next window when the in-flight write fails", async () => {
+    const errors: unknown[] = []
+    const h = gatedHarness({ onFlushError: (error) => errors.push(error) })
     h.fs.failWrites.add("/s.json")
     h.mark(1)
+    await waitForCount(h.gates, 1)
+    // A mark becomes due while the failing write is in flight.
+    h.clock.advance(1000)
+    h.mark(2)
+    h.gates.shift()?.()
+    await drain()
+    expect(errors.length).toBe(1)
+    expect(h.gates.length).toBe(0)
+    expect(h.timers.pending).toBe(1)
+    expect(h.timers.scheduled.at(-1)).toBe(1000)
+    expect(h.saver.dirty).toBe(true)
+
+    h.fs.failWrites.clear()
+    h.clock.advance(1000)
+    h.timers.runAll()
+    await waitForCount(h.gates, 1)
+    h.gates.shift()?.()
+    await drain()
+    expect(h.saved()).toEqual({ items: 2 })
+    expect(h.saver.writes).toBe(1)
+    expect(h.saver.dirty).toBe(false)
+  })
+
+  it("cancels a retry timer armed while flush waits on a failing write", async () => {
+    const errors: unknown[] = []
+    const h = gatedHarness({ onFlushError: (error) => errors.push(error) })
+    h.fs.failWrites.add("/s.json")
+    h.mark(1)
+    await waitForCount(h.gates, 1)
+    // A mark becomes due while the failing write is in flight, and `flush()` waits on it.
+    h.clock.advance(1000)
     h.mark(2)
     const flushed = h.saver.flush()
+    h.gates.shift()?.()
     await waitForCount(h.gates, 1)
-    // Two marks while the write runs: inside the window and under the batch size, so no write yet.
-    h.mark(3)
-    h.mark(4)
-    h.gates.shift()?.()
-    await expect(flushed).rejects.toThrow("write refused")
     h.fs.failWrites.clear()
-    // Two marks from before the failed write plus two during it, plus this one, reach the batch.
-    h.mark(5)
-    await drain()
-    expect(h.gates.length).toBe(1)
     h.gates.shift()?.()
-    await drain()
-    expect(h.saved()).toEqual({ items: 5 })
+    expect(await flushed).toBe(true)
+    expect(errors.length).toBe(1)
+    expect(h.timers.pending).toBe(0)
+    expect(h.saved()).toEqual({ items: 2 })
+    expect(h.saver.dirty).toBe(false)
   })
 
   it("rethrows an error that onFlushError throws instead of swallowing it", async () => {
@@ -535,17 +633,21 @@ describe("ThrottledJsonSaver defaults", () => {
     const original = console.error
     console.error = (...args: unknown[]) => logged.push(args)
     try {
+      const clock = fakeClock()
+      const timers = fakeTimers()
       const saver = new ThrottledJsonSaver({
         fs,
         path: "/s.json",
         serialize: () => ({}),
-        clock: fakeClock(),
-        timers: fakeTimers(),
+        clock,
+        timers,
         pid: 1,
-        flushBatchSize: 1,
+        flushIntervalMs: 1000,
       })
       fs.failWrites.add("/s.json")
       saver.markDirty()
+      clock.advance(1000)
+      timers.runAll()
       await drain()
     } finally {
       console.error = original

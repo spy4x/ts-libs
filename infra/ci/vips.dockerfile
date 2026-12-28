@@ -1,4 +1,5 @@
-# The image of the `vips` step in `.woodpecker.yml` (#962): the pinned Deno image with the image
+# The image of the `vips` step in `.woodpecker.yml` and of the `vips` job in
+# `.github/workflows/checks.yml` (#962): the pinned Deno image with the image
 # tools `deno task test:vips` runs, baked in, so the step no longer spends a minute on apt-get.
 # libvips with the HEIC decoder and AVIF codecs it reads and writes, the HEVC encoder the test makes
 # its HEIC sample with, heif-enc (libheif-examples), which cuts a HEIC into tiles as an iPhone
@@ -6,7 +7,7 @@
 #
 # Rebuild it when the Deno version or this list changes, from the repository root of a checkout
 # of `main`, with a Docker Hub login for the account that owns `antonshubin/ts-libs-ci`,
-# then raise the `-N` suffix, pin the digest `docker push` prints in the `vips` step and move the
+# then raise the `-N` suffix, pin the digest `docker push` prints in that step and job, and move the
 # tag in `docs/testing.md`, "The vips tier":
 #
 #   docker build -f infra/ci/vips.dockerfile -t antonshubin/ts-libs-ci:vips-deno2.9.7-2 infra/ci

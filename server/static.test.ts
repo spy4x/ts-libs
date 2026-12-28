@@ -1076,3 +1076,102 @@ for (
     )
   })
 }
+
+Deno.test("static: fallbackCacheControl applies to SPA fallback, not existing files", async () => {
+  const spy = spyFs({
+    [`${ROOT}/index.html`]: "shell",
+    [`${ROOT}/app.css`]: "body{}",
+  })
+  const opts = {
+    root: ROOT,
+    fs: spy.fs,
+    spaFallback: true,
+    cacheControl: "public, max-age=31536000, immutable",
+    fallbackCacheControl: "no-store",
+  }
+
+  const missing = await serveStatic("/assets/old.js", opts)
+  assertEquals(await missing?.text(), "shell")
+  assertEquals(missing?.headers.get("cache-control"), "no-store")
+
+  const existing = await serveStatic("/app.css", opts)
+  assertEquals(await existing?.text(), "body{}")
+  assertEquals(existing?.headers.get("cache-control"), "public, max-age=31536000, immutable")
+
+  const root = await serveStatic("/", opts)
+  assertEquals(await root?.text(), "shell")
+  assertEquals(root?.headers.get("cache-control"), "public, max-age=31536000, immutable")
+})
+
+Deno.test("static: fallbackCacheControl applies to encoded separator SPA fallback", async () => {
+  const spy = spyFs({ [`${ROOT}/index.html`]: "shell" })
+  const response = await serveStatic("/tasks/a%2Fb", {
+    root: ROOT,
+    fs: spy.fs,
+    spaFallback: true,
+    cacheControl: "public, max-age=31536000, immutable",
+    fallbackCacheControl: "no-store",
+  })
+  assertEquals(await response?.text(), "shell")
+  assertEquals(response?.headers.get("cache-control"), "no-store")
+})
+
+Deno.test("static: omitting fallbackCacheControl keeps cacheControl on SPA fallback", async () => {
+  const spy = spyFs({ [`${ROOT}/index.html`]: "shell" })
+  const response = await serveStatic("/assets/old.js", {
+    root: ROOT,
+    fs: spy.fs,
+    spaFallback: true,
+    cacheControl: "public, max-age=3600",
+  })
+  assertEquals(await response?.text(), "shell")
+  assertEquals(response?.headers.get("cache-control"), "public, max-age=3600")
+})
+
+Deno.test("static: empty fallbackCacheControl omits Cache-Control on SPA fallback", async () => {
+  const spy = spyFs({ [`${ROOT}/index.html`]: "shell" })
+  const response = await serveStatic("/assets/old.js", {
+    root: ROOT,
+    fs: spy.fs,
+    spaFallback: true,
+    cacheControl: "public, max-age=31536000, immutable",
+    fallbackCacheControl: "",
+  })
+  assertEquals(await response?.text(), "shell")
+  assertEquals(response?.headers.get("cache-control"), null)
+})
+
+Deno.test("static: fallbackCacheControl works when cacheControl is omitted", async () => {
+  const spy = spyFs({
+    [`${ROOT}/index.html`]: "shell",
+    [`${ROOT}/app.css`]: "body{}",
+  })
+  const opts = {
+    root: ROOT,
+    fs: spy.fs,
+    spaFallback: true,
+    fallbackCacheControl: "no-cache",
+  }
+
+  const missing = await serveStatic("/assets/old.js", opts)
+  assertEquals(await missing?.text(), "shell")
+  assertEquals(missing?.headers.get("cache-control"), "no-cache")
+
+  const existing = await serveStatic("/app.css", opts)
+  assertEquals(await existing?.text(), "body{}")
+  assertEquals(existing?.headers.get("cache-control"), null)
+})
+
+Deno.test("static: HEAD on SPA fallback carries fallbackCacheControl and no body", async () => {
+  const spy = spyFs({ [`${ROOT}/index.html`]: "shell" })
+  const response = await serveStatic("/assets/old.js", {
+    root: ROOT,
+    fs: spy.fs,
+    spaFallback: true,
+    cacheControl: "public, max-age=31536000, immutable",
+    fallbackCacheControl: "no-store",
+    method: "HEAD",
+  })
+  assertEquals(response?.body, null)
+  assertEquals(response?.headers.get("cache-control"), "no-store")
+})

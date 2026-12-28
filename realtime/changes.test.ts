@@ -63,7 +63,11 @@ function fakeServer(limit: number) {
       tombstones.clear()
       oldest = current
     },
-    fetch(_groupId: string, after: number): Promise<ChangesAnswer> {
+    fetch(
+      _groupId: string,
+      after: number,
+      read?: { full: boolean; fullReadSince?: number },
+    ): Promise<ChangesAnswer> {
       requests.push(after)
       const after_ = [...rows.values(), ...tombstones.values()]
         .filter((change) => change.sequence > after)
@@ -73,6 +77,7 @@ function fakeServer(limit: number) {
         current,
         oldest,
         boundary: after_.length > limit ? after_[limit].sequence : null,
+        fullReadSince: read?.fullReadSince,
       })
       if (plan.status === "too-old") return Promise.resolve({ status: "too-old", current })
       const window = after_.filter((change) => change.sequence <= plan.through)
@@ -107,7 +112,7 @@ function setup(limit = 100) {
     copy,
     fetch: (g, a, read) => {
       reads.push(read.full)
-      return server.fetch(g, a)
+      return server.fetch(g, a, read)
     },
   })
   return { server, copy, pull, reads }
@@ -145,6 +150,54 @@ describe("planChangesPage", () => {
   it("answers too old for a cursor ahead of the server, as after a restore", () => {
     expect(planChangesPage({ after: 10, current: 9, oldest: 0, boundary: null }))
       .toEqual({ status: "too-old" })
+  })
+
+  it("answers page 2+ of a full read when after is below oldest but fullReadSince is above", () => {
+    expect(
+      planChangesPage({ after: 2, current: 9, oldest: 5, boundary: null, fullReadSince: 9 }),
+    ).toEqual({ status: "changes", through: 9, more: false })
+  })
+
+  it("answers page 2+ of a full read when oldest equals fullReadSince", () => {
+    expect(
+      planChangesPage({ after: 2, current: 9, oldest: 5, boundary: null, fullReadSince: 5 }),
+    ).toEqual({ status: "changes", through: 9, more: false })
+  })
+
+  it("answers too old when oldest rose above fullReadSince during a full read", () => {
+    expect(
+      planChangesPage({ after: 2, current: 9, oldest: 6, boundary: null, fullReadSince: 5 }),
+    ).toEqual({ status: "too-old" })
+  })
+
+  it("answers too old when fullReadSince is ahead of current, as after a restore", () => {
+    expect(
+      planChangesPage({ after: 2, current: 5, oldest: 0, boundary: null, fullReadSince: 9 }),
+    ).toEqual({ status: "too-old" })
+  })
+
+  it("answers a full read page when after moved past fullReadSince and oldest did not", () => {
+    expect(
+      planChangesPage({ after: 6, current: 9, oldest: 5, boundary: null, fullReadSince: 5 }),
+    ).toEqual({ status: "changes", through: 9, more: false })
+  })
+
+  it("answers too old when after moved past fullReadSince and oldest rose above it", () => {
+    expect(
+      planChangesPage({ after: 6, current: 9, oldest: 6, boundary: null, fullReadSince: 5 }),
+    ).toEqual({ status: "too-old" })
+  })
+
+  it("answers after=0 even when oldest is above fullReadSince", () => {
+    expect(
+      planChangesPage({ after: 0, current: 9, oldest: 5, boundary: null, fullReadSince: 2 }),
+    ).toEqual({ status: "changes", through: 9, more: false })
+  })
+
+  it("answers too old for after=0 when fullReadSince is ahead of current", () => {
+    expect(
+      planChangesPage({ after: 0, current: 5, oldest: 0, boundary: null, fullReadSince: 9 }),
+    ).toEqual({ status: "too-old" })
   })
 })
 
@@ -583,6 +636,122 @@ describe("createChangesPull", () => {
     expect(await copy.cursor("g1")).toBe(3)
   })
 
+  it("finishes a multi-page full read when the server already forgot old deletions", async () => {
+    const { server, copy, pull } = setup(1)
+    server.write("notes", note("a"))
+    server.write("notes", note("b"))
+    server.write("notes", note("c"))
+    server.remove("notes", "a")
+    server.forget()
+    server.write("notes", note("d"))
+
+    const result = await pull("g1")
+
+    expect(server.requests).toEqual([0, 2, 4])
+    expect(result).toMatchObject({ mode: "full", cursor: 5, pages: 3, upserts: 3 })
+    expect(ids(await copy.read("notes", "g1"))).toEqual(["b", "c", "d"])
+    expect(await copy.cursor("g1")).toBe(5)
+  })
+
+  it("passes fullReadSince from page 1 to later pages of a full read only", async () => {
+    const { server, copy } = setup(1)
+    server.write("notes", note("a"))
+    server.write("notes", note("b"))
+    server.write("notes", note("c"))
+    const seen: { after: number; read: { full: boolean; fullReadSince?: number } }[] = []
+    const pull = createChangesPull<Rows>({
+      kinds,
+      copy,
+      fetch: (g, after, read) => {
+        seen.push({ after, read })
+        return server.fetch(g, after, read)
+      },
+    })
+
+    await pull("g1")
+    expect(seen).toEqual([
+      { after: 0, read: { full: true } },
+      { after: 1, read: { full: true, fullReadSince: 3 } },
+      { after: 2, read: { full: true, fullReadSince: 3 } },
+    ])
+    expect(Object.hasOwn(seen[0].read, "fullReadSince")).toBe(false)
+
+    seen.length = 0
+    server.write("notes", note("d"))
+    server.write("notes", note("e"))
+    await pull("g1")
+    expect(seen).toEqual([
+      { after: 3, read: { full: false } },
+      { after: 4, read: { full: false } },
+    ])
+    expect(seen.every((entry) => !Object.hasOwn(entry.read, "fullReadSince"))).toBe(true)
+  })
+
+  it("resets fullReadSince on a full read restarted after a cut", async () => {
+    const { server, copy } = setup(1)
+    server.write("notes", note("a"))
+    server.write("notes", note("b"))
+    const seen: { after: number; read: { full: boolean; fullReadSince?: number } }[] = []
+    let cut = false
+    const pull = createChangesPull<Rows>({
+      kinds,
+      copy,
+      fetch: (g, after, read) => {
+        seen.push({ after, read })
+        if (after === 1 && !cut) {
+          cut = true
+          server.remove("notes", "a")
+          server.forget()
+        }
+        return server.fetch(g, after, read)
+      },
+    })
+
+    const result = await pull("g1")
+
+    expect(result).toMatchObject({ mode: "full", cursor: 3 })
+    expect(seen).toEqual([
+      { after: 0, read: { full: true } },
+      { after: 1, read: { full: true, fullReadSince: 2 } },
+      { after: 0, read: { full: true } },
+    ])
+    expect(Object.hasOwn(seen[2].read, "fullReadSince")).toBe(false)
+    expect(ids(await copy.read("notes", "g1"))).toEqual(["b"])
+  })
+
+  it("uses attempt 2 page 1 current as fullReadSince after a restart", async () => {
+    const { server, copy } = setup(1)
+    server.write("notes", note("a"))
+    server.write("notes", note("b"))
+    const seen: { after: number; read: { full: boolean; fullReadSince?: number } }[] = []
+    let cut = false
+    const pull = createChangesPull<Rows>({
+      kinds,
+      copy,
+      fetch: (g, after, read) => {
+        seen.push({ after, read })
+        if (after === 1 && !cut) {
+          cut = true
+          server.remove("notes", "a")
+          server.forget()
+          server.write("notes", note("c"))
+        }
+        return server.fetch(g, after, read)
+      },
+    })
+
+    const result = await pull("g1")
+
+    expect(result).toMatchObject({ mode: "full", cursor: 4 })
+    expect(seen).toEqual([
+      { after: 0, read: { full: true } },
+      { after: 1, read: { full: true, fullReadSince: 2 } },
+      { after: 0, read: { full: true } },
+      { after: 3, read: { full: true, fullReadSince: 4 } },
+    ])
+    expect(ids(await copy.read("notes", "g1"))).toEqual(["b", "c"])
+  })
+
   it("rejects a full read that the server cuts again after its one restart", async () => {
     const copy = createChangesCopy<Rows>({
       name: "changes:u1",
@@ -781,6 +950,146 @@ describe("createChangesCopy kinds", () => {
       }).put("cursors", { key: "g1", value })
     return { server, open, storeCursor }
   }
+
+  for (const operation of ["drop", "replace"] as const) {
+    it(`${operation} removes rows of kinds the app stopped syncing`, async () => {
+      const { open } = device()
+      const old = open(kinds).copy
+      const rows = { notes: [note("a")], tags: [{ id: "t", name: "home" }] }
+      await old.replace("other", rows, 1)
+      await old.replace("g1", rows, 1)
+      const narrow = open(notesOnly).copy
+      if (operation === "drop") {
+        await narrow.drop("g1")
+        await narrow.drop("g1")
+      } else {
+        await narrow.replace("g1", { notes: [note("b")] }, 2)
+      }
+      const reopened = open(kinds).copy
+      expect(await reopened.read("tags", "g1")).toEqual([])
+      expect(await reopened.read("notes", "g1")).toEqual(operation === "drop" ? [] : [note("b")])
+      expect(await reopened.cursor("g1")).toBeUndefined()
+      expect(await narrow.cursor("g1")).toBe(operation === "drop" ? undefined : 2)
+      expect((await reopened.groupIds?.())?.sort()).toEqual(
+        operation === "drop" ? ["other"] : ["g1", "other"],
+      )
+      expect(await reopened.read("tags", "other")).toEqual(rows.tags)
+      expect(await reopened.cursor("other")).toBe(1)
+    })
+  }
+
+  for (const mode of ["full", "incremental"] as const) {
+    it(`drop cancels a delayed ${mode} response and a queued pull across handles`, async () => {
+      const { open, server } = device()
+      const { copy } = open(kinds)
+      server.write("notes", note("a"))
+      if (mode === "incremental") await open(kinds).pull("g1")
+      server.write("notes", note("b"))
+      const started = Promise.withResolvers<boolean>()
+      const resume = Promise.withResolvers<void>()
+      const pull = createChangesPull<Rows>({
+        copy,
+        kinds,
+        async fetch(group, after, read) {
+          started.resolve(read.full)
+          await resume.promise
+          return server.fetch(group, after, read)
+        },
+      })
+      const pending = pull("g1")
+      expect(await started.promise).toBe(mode === "full")
+      const queued = pull("g1")
+      const other = pull("other")
+      await open(notesOnly).copy.drop("g1")
+      resume.resolve()
+      const results = await Promise.allSettled([pending, queued])
+      await other
+      expect(await copy.cursor("g1")).toBeUndefined()
+      expect(await copy.read("notes", "g1")).toEqual([])
+      expect(await copy.groupIds?.()).toEqual(["other"])
+      for (const result of results) {
+        expect(result).toMatchObject({ status: "rejected", reason: { name: "AbortError" } })
+      }
+      expect(await pull("g1")).toMatchObject({ mode: "full", cursor: 2 })
+      expect(await copy.read("notes", "g1")).toEqual([note("a"), note("b")])
+    })
+  }
+
+  it("restores every row when a fresh pull starts during drop", async () => {
+    const { open, server } = device()
+    const { copy, pull } = open(kinds)
+    server.write("notes", note("a"))
+    await pull("g1")
+    server.write("notes", note("b"))
+
+    await Promise.all([copy.drop("g1"), pull("g1")])
+
+    expect(await copy.cursor("g1")).toBe(2)
+    expect(await copy.read("notes", "g1")).toEqual([note("a"), note("b")])
+  })
+
+  it("lists each saved group once across reopens and kind changes until dropped", async () => {
+    const { open } = device()
+    const { copy } = open(notesOnly)
+    expect(await copy.groupIds?.()).toEqual([])
+
+    await copy.replace("empty", { notes: [] }, 0)
+    await copy.replace("empty", { notes: [] }, 0)
+    await copy.apply("live", { upserts: { notes: [note("a")] }, tombstones: [], through: 1 })
+    await copy.apply("live", { upserts: { notes: [] }, tombstones: [], through: 2 })
+
+    expect((await copy.groupIds?.())?.sort()).toEqual(["empty", "live"])
+    const reopened = open(kinds).copy
+    expect((await reopened.groupIds?.())?.sort()).toEqual(["empty", "live"])
+    expect(await copy.cursor("empty")).toBe(0)
+    expect(await copy.cursor("live")).toBe(2)
+    expect(await copy.read("notes", "live")).toEqual([note("a")])
+
+    await reopened.drop("live")
+    expect(await reopened.groupIds?.()).toEqual(["empty"])
+  })
+
+  it("keeps a pull for the same group in another database", async () => {
+    const indexedDB = new IDBFactory()
+    const copy = createChangesCopy<Rows>({ name: "first", kinds, indexedDB })
+    const other = createChangesCopy<Rows>({ name: "second", kinds, indexedDB })
+    const server = fakeServer(100)
+    server.write("notes", note("a"))
+    const pull = createChangesPull<Rows>({
+      kinds,
+      copy,
+      async fetch(group, after) {
+        await other.drop(group)
+        return server.fetch(group, after)
+      },
+    })
+    await pull("g1")
+    expect(await copy.read("notes", "g1")).toEqual([note("a")])
+    expect(await other.groupIds?.()).toEqual([])
+  })
+
+  it("drops rows from an overlapping write before the cursor names their kind", async () => {
+    const { open } = device()
+    const old = open(kinds).copy
+    const narrow = open(notesOnly).copy
+    const write = old.replace("g1", { notes: [], tags: [{ id: "t", name: "home" }] }, 1)
+    await Promise.all([write, narrow.drop("g1")])
+    expect(await old.read("tags", "g1")).toEqual([])
+    expect(await old.groupIds?.()).toEqual([])
+  })
+
+  it("rejects listing, dropping and replacing when storage cannot open", async () => {
+    const indexedDB = new IDBFactory()
+    indexedDB.open = () => {
+      throw new Error("storage unavailable")
+    }
+    const copy = createChangesCopy<Rows>({ name: "changes:u1", kinds, indexedDB })
+    await expect(copy.groupIds?.()).rejects.toThrow("storage unavailable")
+    await expect(copy.drop("g1")).rejects.toThrow("storage unavailable")
+    await expect(copy.replace("g1", { notes: [], tags: [] }, 1)).rejects.toThrow(
+      "storage unavailable",
+    )
+  })
 
   it("has no cursor and reads in full when the device has no copy", async () => {
     const { server, open } = device()

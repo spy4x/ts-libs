@@ -83,7 +83,8 @@ export interface IndexedDbCalDavCacheCustomOptions<T extends CachedObject>
   extends IndexedDbCalDavCacheOptions {
   /**
    * Builds the cached object for an object a sync run delivers, for example by parsing its `ics`.
-   * It must set `calendarHref`.
+   * It must set `calendarHref`. Return a fallback instead of throwing: throwing aborts the
+   * calendar's transaction and rejects the refresh.
    */
   fromSyncObject: (object: SyncObject, calendarHref: string) => T
 }
@@ -213,13 +214,28 @@ export function createIndexedDbCalDavCache<C extends SyncCalendar, T extends Cac
     replaceCalendars(calendars) {
       return write(async (calendarStore, objectStore) => {
         const keep = new Set(calendars.map((calendar) => calendar.href))
-        const stored = await idbRequest(calendarStore.getAllKeys()) as string[]
-        for (const href of stored) {
-          if (keep.has(href)) continue
-          for (const key of await keysOfCalendar(objectStore, href)) objectStore.delete(key)
-          calendarStore.delete(href)
+        const stored = await idbRequest(calendarStore.getAll()) as StoredCalendar<C>[]
+        const existing = new Map<string, StoredCalendar<C>>()
+        for (const row of stored) {
+          if (keep.has(row.href)) {
+            existing.set(row.href, row)
+            continue
+          }
+          for (const key of await keysOfCalendar(objectStore, row.href)) objectStore.delete(key)
+          calendarStore.delete(row.href)
         }
-        for (const calendar of calendars) calendarStore.put(calendar)
+        for (const calendar of calendars) {
+          const current = existing.get(calendar.href)
+          calendarStore.put(
+            current
+              ? {
+                ...calendar,
+                syncedMarker: current.syncedMarker,
+                completedLoaded: current.completedLoaded,
+              }
+              : calendar,
+          )
+        }
       })
     },
     applyChanges(calendar: StoredCalendar<C>, changes: SyncChanges) {

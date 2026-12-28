@@ -315,8 +315,8 @@ export interface RetryRunOptions<R> {
  *
  * Stops on the first non-failed attempt, when attempts are exhausted, or when
  * the next delay cannot fit in `totalBudgetMs` measured from the injected
- * clock. `onDelay` sees every requested delay, which is how the retry tests
- * assert "asked for exactly 2 seconds" without waiting.
+ * clock. If `sleep` throws or rejects, the last failure is returned. `onDelay`
+ * sees every requested delay, but `waitedMs` counts only completed waits.
  *
  * `maxAttempts <= 0` is treated as **one** attempt, not zero: a policy that
  * performs no attempt at all would have no result to report, and the two
@@ -343,8 +343,12 @@ export const runWithRetry = async <R>(options: RetryRunOptions<R>): Promise<Retr
       break
     }
     policy.onDelay?.(delayMs, index)
+    try {
+      await settle(sleep(delayMs))
+    } catch {
+      break
+    }
     waitedMs += delayMs
-    await settle(sleep(delayMs))
   }
 
   return { attempts, waitedMs, result: lastValue as R }

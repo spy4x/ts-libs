@@ -9,8 +9,8 @@
  *   release (any `….endive` version). A monthly version of that release has no breaking change and
  *   is accepted. Stripe's dashboard offers only the account's default or the latest version; for
  *   an older exact one, create the endpoint through Stripe's API with `api_version` set. A
- *   subscription, payment or checkout session event on another major release, or with no version,
- *   is refused as `unsupported_api_version`, naming both.
+ *   subscription, payment, checkout session or refund event on another major release, or with no
+ *   version, is refused as `unsupported_api_version`, naming both.
  * - **Webhooks.** `Stripe-Signature` is checked by `verifyWebhookRequest` from
  *   `@spy4x/integrations/webhooks`, constant-time, with a five-minute window. The body is parsed
  *   only after the signature passes. A delivery that arrives twice inside the window passes twice:
@@ -20,7 +20,7 @@
  *
  * Events handled, one {@link BillingEventType} each: `customer.subscription.created`,
  * `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`,
- * `invoice.payment_failed`, and `checkout.session.completed` and
+ * `invoice.payment_failed`, `charge.refunded`, and `checkout.session.completed` and
  * `checkout.session.async_payment_succeeded` for a paid one-time purchase that
  * `createPurchaseCheckout` started. Every other verified event, and a checkout session that reports
  * no such purchase, parses to `null`.
@@ -30,7 +30,7 @@
 
 import { type } from "arktype"
 import type { Result } from "@spy4x/platform/universal/result"
-import { readBoundedJson } from "@spy4x/net/bounded-body"
+import { PayloadTooLargeError, readBoundedJson } from "@spy4x/net/bounded-body"
 import { type CombinedSignatureHeader, verifyWebhookRequest } from "@spy4x/integrations/webhooks"
 import {
   type BalanceCredit,
@@ -51,6 +51,7 @@ import {
   type PurchaseCheckoutRequest,
   type QuantityRequest,
   type Refund,
+  type RefundedPayment,
   RefundStatus,
   type Subscription,
   SubscriptionStatus,
@@ -114,6 +115,11 @@ export interface StripeBillingOptions {
 const API = "https://api.stripe.com/v1"
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
 const MAX_RESPONSE_BYTES = 256 * 1024
+/**
+ * Ceiling for a 100-invoice page: 100 expanded invoices of realistic size
+ * (~3.5 KB each) exceed `MAX_RESPONSE_BYTES`.
+ */
+const MAX_INVOICES_RESPONSE_BYTES = 2 * 1024 * 1024
 /** Metadata key that carries {@link CheckoutRequest.reference} onto the subscription. */
 const REFERENCE_KEY = "reference"
 /** Session metadata key that carries {@link PurchaseCheckoutRequest.productId} to the event. */
@@ -320,27 +326,26 @@ const stripePurchaseSessionSchema = type({
 /** A quantity as session metadata carries it: a positive integer in decimal. */
 const METADATA_QUANTITY = /^[1-9][0-9]*$/
 
-/**
- * How many paid invoices {@link BillingProvider.readLastPayment} reads, newest first, to find one
- * that moved money: a trial or a fully discounted period is paid with 0 and moved none.
- */
-const PAID_INVOICES_READ = 10
-
 /** A page of paid invoices, each with its payments (`expand[]=data.payments`). */
 const stripePaidInvoicesSchema = type({
-  "has_more?": "boolean",
+  has_more: "boolean",
   data: type({
     id: "string > 0",
     amount_paid: "number.integer >= 0",
     status_transitions: { paid_at: "number.integer | null" },
+    "paid_out_of_band?": "boolean",
     "payments?": type({
+      "has_more?": "boolean",
+      "total_count?": "number.integer >= 0",
       data: type({
         amount_paid: "number.integer >= 0 | null",
         currency: "string == 3",
         status: "string",
+        "status_transitions?": { paid_at: "number.integer | null" },
         payment: {
           type: "string",
           "payment_intent?": "string | null",
+          "payment_record?": "string | null",
           "charge?": "string | null",
         },
       }).array(),
@@ -358,6 +363,8 @@ interface InvoicePayment {
   amount: number
   currency: string
   paidAt: Date
+  paymentTime: number
+  tied: boolean
 }
 
 /** The refund state of a charge: what a payment intent's `latest_charge` or a charge holds. */
@@ -379,14 +386,17 @@ const stripePaidChargeSchema = stripeChargeSchema.and({
   }).or("null"),
 })
 
-/**
- * How many paid invoices each page of {@link BillingProvider.readFirstPayment} reads (Stripe's
- * max).
- */
-const FIRST_PAYMENT_PAGE_SIZE = 100
+/** The charge a `charge.refunded` event carries. */
+const stripeRefundedChargeSchema = stripeChargeSchema.and({
+  id: "string > 0",
+  customer: "string | null",
+  payment_intent: "string > 0 | null",
+  currency: "string == 3",
+})
 
-/** How many pages of paid invoices {@link BillingProvider.readFirstPayment} reads at most. */
-const FIRST_PAYMENT_PAGES = 20
+/** Stripe's maximum page size and the page budget for either payment lookup. */
+const PAYMENT_PAGE_SIZE = 100
+const PAYMENT_PAGES = 20
 
 const creditBalanceRequestSchema = type({
   customerId: STRIPE_ID,
@@ -681,13 +691,14 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
 
   /**
    * Sends one request to Stripe and returns its JSON body, or the failure: no answer, an error
-   * status (with Stripe's own message), or a 2xx body that is not JSON.
+   * status (with Stripe's own message), or a 2xx body that is not JSON or exceeds `maxBytes`.
    */
   const send = async (
     method: "GET" | "POST" | "DELETE",
     path: string,
     form: URLSearchParams | undefined,
     idempotencyKey: string | undefined,
+    maxBytes = MAX_RESPONSE_BYTES,
   ): Promise<Result<unknown, BillingError>> => {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${secretKey}`,
@@ -715,10 +726,17 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     }
     let body: unknown
     try {
-      body = await readBoundedJson(response, { maxBytes: MAX_RESPONSE_BYTES, timeoutMs: 5_000 })
-    } catch {
-      body = undefined
+      body = await readBoundedJson(response, { maxBytes, timeoutMs: 5_000 })
+    } catch (cause) {
       await response.body?.cancel().catch(() => undefined)
+      if (cause instanceof PayloadTooLargeError && response.ok) {
+        return failure(
+          "malformed_response",
+          `Stripe's answer exceeded ${maxBytes} bytes`,
+          response.status,
+        )
+      }
+      body = undefined
     }
     if (!response.ok) {
       const stripeMessage = (body as { error?: { message?: unknown } } | undefined)?.error?.message
@@ -846,6 +864,25 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     }
   }
 
+  /** Maps a verified, refunded Stripe charge to the refund of a refund event. */
+  const toRefundedPayment = (object: unknown): Result<RefundedPayment, string> => {
+    const charge = stripeRefundedChargeSchema(object)
+    if (charge instanceof type.errors) return { ok: false, error: charge.summary }
+    const currency = charge.currency.toUpperCase()
+    return {
+      ok: true,
+      value: {
+        paymentId: charge.payment_intent ?? charge.id,
+        customerId: charge.customer,
+        amount: charge.amount,
+        amountRefunded: charge.amount_refunded,
+        refunded: charge.refunded,
+        currency,
+        decimals: stripeDecimals(currency),
+      },
+    }
+  }
+
   /**
    * POSTs a change to a subscription and returns the subscription after it. The path is built from
    * an ID that already passed {@link STRIPE_ID}.
@@ -880,37 +917,93 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     }
   }
 
-  /**
-   * The payment of a paid invoice that moved money through a payment intent or a charge, `null`
-   * for an invoice paid with 0 (a trial's) or outside Stripe, or the failure when Stripe's invoice
-   * cannot be trusted.
-   */
-  const invoicePayment = (invoice: PaidInvoice): Result<InvoicePayment | null, BillingError> => {
+  /** Order payments by settlement time, retaining the invoice date for the caller. */
+  const invoicePayment = (
+    invoice: PaidInvoice,
+    latest: boolean,
+  ): Result<InvoicePayment | null, BillingError> => {
     if (invoice.amount_paid === 0) return { ok: true, value: null }
-    const paid = (invoice.payments?.data ?? []).find((candidate) =>
-      candidate.status === "paid" && (candidate.amount_paid ?? 0) > 0 &&
-      (candidate.payment.payment_intent ?? candidate.payment.charge ?? null) !== null
-    )
-    if (paid === undefined) return { ok: true, value: null }
-    const paymentId = (paid.payment.payment_intent ?? paid.payment.charge) as string
-    // The ID goes into the path of the next request.
-    if (!PAYMENT_ID.test(paymentId)) {
-      return failure("malformed_response", `Stripe's invoice payment has an unknown ID`)
+    const { payments } = invoice
+    const incomplete = () =>
+      failure(
+        "malformed_response",
+        `Stripe's invoice ${invoice.id} has incomplete payment details`,
+      )
+    if (
+      payments?.has_more ||
+      (payments?.total_count !== undefined && payments.total_count !== payments.data.length)
+    ) {
+      return incomplete()
     }
+    let selected: InvoicePayment | null = null
+    let accounted = 0
+    const entries = payments?.data ?? []
+    const split = entries.reduce(
+      (count, entry) => entry.status === "paid" && entry.amount_paid !== 0 ? count + 1 : count,
+      0,
+    ) > 1
+    const strict = latest || split
     const paidAt = fromSeconds(invoice.status_transitions.paid_at)
-    if (paidAt === null) {
-      return failure("malformed_response", `Stripe's paid invoice ${invoice.id} has no paid_at`)
+    for (const entry of entries) {
+      if (entry.status !== "paid") {
+        if (entry.status !== "open" && entry.status !== "canceled") return incomplete()
+        continue
+      }
+      const { payment, amount_paid: amount } = entry
+      if (!amount) {
+        if (strict && amount === null) return incomplete()
+        continue
+      }
+      accounted += amount
+      const paymentId = payment.payment_intent ?? payment.charge
+      if (strict) {
+        const charge = payment.type === "charge" && payment.charge?.startsWith("ch_") &&
+          !payment.payment_intent
+        const intent = payment.type === "payment_intent" &&
+          payment.payment_intent?.startsWith("pi_") &&
+          !payment.charge
+        if ((!charge && !intent) || payment.payment_record) return incomplete()
+      }
+      if (paymentId === undefined || paymentId === null) continue
+      if (!PAYMENT_ID.test(paymentId)) {
+        return failure("malformed_response", "Stripe's invoice payment has an unknown ID")
+      }
+      if (!paidAt || !Number.isFinite(paidAt.getTime())) return incomplete()
+      // Only a single payment can safely inherit its invoice's timestamp.
+      const seconds = entry.status_transitions?.paid_at
+      if (
+        (seconds === null && strict) ||
+        (seconds === undefined && (split || (latest && entries.length > 1)))
+      ) {
+        return incomplete()
+      }
+      const paymentTime = typeof seconds === "number" ? seconds * 1000 : paidAt.getTime()
+      if (!Number.isFinite(new Date(paymentTime).getTime())) return incomplete()
+      if (selected && paymentTime === selected.paymentTime) selected.tied = true
+      if (
+        selected === null ||
+        (latest ? paymentTime > selected.paymentTime : paymentTime < selected.paymentTime)
+      ) {
+        selected = {
+          tied: false,
+          paymentId,
+          invoiceId: invoice.id,
+          amount,
+          currency: entry.currency.toUpperCase(),
+          paidAt,
+          paymentTime,
+        }
+      }
     }
-    return {
-      ok: true,
-      value: {
-        paymentId,
-        invoiceId: invoice.id,
-        amount: paid.amount_paid as number,
-        currency: paid.currency.toUpperCase(),
-        paidAt,
-      },
+    if (
+      !invoice.paid_out_of_band &&
+      (latest
+        ? accounted < invoice.amount_paid
+        : accounted > 0 && accounted !== invoice.amount_paid)
+    ) {
+      return incomplete()
     }
+    return { ok: true, value: selected }
   }
 
   /** Reads the charge of an invoice's payment: its refund state, dispute and card. */
@@ -944,6 +1037,68 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         cardFingerprint: details?.type === "card" ? details.card?.fingerprint ?? null : null,
       },
     }
+  }
+
+  /** Stripe sorts by invoice creation, so a later page can still change either answer. */
+  const readPayment = async (
+    scope: "customer" | "subscription",
+    id: string,
+  ): Promise<Result<PaidPayment | null, BillingError>> => {
+    const latest = scope === "subscription"
+    let best: InvoicePayment | null = null
+    let startingAfter: string | undefined
+    for (let page = 0; page < PAYMENT_PAGES; page++) {
+      const query = new URLSearchParams()
+      query.set(scope, id)
+      query.set("status", "paid")
+      query.set("limit", String(PAYMENT_PAGE_SIZE))
+      query.append("expand[]", "data.payments")
+      if (startingAfter !== undefined) query.set("starting_after", startingAfter)
+      const answer = await send(
+        "GET",
+        `/invoices?${query}`,
+        undefined,
+        undefined,
+        MAX_INVOICES_RESPONSE_BYTES,
+      )
+      if (!answer.ok) return answer
+      const invoices = stripePaidInvoicesSchema(answer.value)
+      if (invoices instanceof type.errors) {
+        return failure("malformed_response", `Stripe's invoices: ${invoices.summary}`)
+      }
+      for (const invoice of invoices.data) {
+        const found = invoicePayment(invoice, latest)
+        if (!found.ok) return found
+        const candidate = found.value
+        if (candidate === null) continue
+        // Equal times favor the older invoice for first, but cannot resolve a split tie.
+        if (
+          best === null ||
+          (latest
+            ? candidate.paymentTime > best.paymentTime
+            : candidate.paymentTime < best.paymentTime ||
+              (candidate.paymentTime === best.paymentTime && !best.tied))
+        ) best = candidate
+      }
+      if (!invoices.has_more) {
+        if (!latest && best?.tied) {
+          return failure("malformed_response", "Stripe's first payment is ambiguous")
+        }
+        return best === null ? { ok: true, value: null } : await toPaidPayment(best)
+      }
+      const last = invoices.data.at(-1)
+      if (last === undefined) {
+        return failure(
+          "malformed_response",
+          `Stripe's invoices: an empty page with more after it`,
+        )
+      }
+      startingAfter = last.id
+    }
+    return failure(
+      "provider_error",
+      `Stripe's ${scope} invoice history exceeds ${PAYMENT_PAGES} pages`,
+    )
   }
 
   /**
@@ -1090,25 +1245,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       if (checked instanceof type.errors) {
         return failure("invalid_request", `last payment request: ${checked.summary}`)
       }
-      const query = new URLSearchParams()
-      query.set("subscription", checked.subscriptionId)
-      query.set("status", "paid")
-      query.set("limit", String(PAID_INVOICES_READ))
-      query.append("expand[]", "data.payments")
-      const answer = await send("GET", `/invoices?${query}`, undefined, undefined)
-      if (!answer.ok) return answer
-      const invoices = stripePaidInvoicesSchema(answer.value)
-      if (invoices instanceof type.errors) {
-        return failure("malformed_response", `Stripe's invoices: ${invoices.summary}`)
-      }
-      // Stripe lists invoices newest first. The first one that moved money through a payment
-      // intent or a charge is the last payment; one paid with 0 or outside Stripe is skipped.
-      for (const invoice of invoices.data) {
-        const found = invoicePayment(invoice)
-        if (!found.ok) return found
-        if (found.value !== null) return await toPaidPayment(found.value)
-      }
-      return { ok: true, value: null }
+      return await readPayment("subscription", checked.subscriptionId)
     },
 
     async readFirstPayment(request) {
@@ -1116,52 +1253,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       if (checked instanceof type.errors) {
         return failure("invalid_request", `first payment request: ${checked.summary}`)
       }
-      // Stripe lists only newest first, so read every page of the customer's paid invoices and
-      // keep the one paid earliest.
-      let first: InvoicePayment | null = null
-      let startingAfter: string | undefined
-      for (let page = 0; page < FIRST_PAYMENT_PAGES; page++) {
-        const query = new URLSearchParams()
-        query.set("customer", checked.customerId)
-        query.set("status", "paid")
-        query.set("limit", String(FIRST_PAYMENT_PAGE_SIZE))
-        query.append("expand[]", "data.payments")
-        if (startingAfter !== undefined) query.set("starting_after", startingAfter)
-        const answer = await send("GET", `/invoices?${query}`, undefined, undefined)
-        if (!answer.ok) return answer
-        const invoices = stripePaidInvoicesSchema(answer.value)
-        if (invoices instanceof type.errors) {
-          return failure("malformed_response", `Stripe's invoices: ${invoices.summary}`)
-        }
-        if (invoices.has_more === undefined) {
-          return failure("malformed_response", `Stripe's invoices do not say whether more follow`)
-        }
-        for (const invoice of invoices.data) {
-          const found = invoicePayment(invoice)
-          if (!found.ok) return found
-          // On a tie the invoice listed later, the older one, wins.
-          if (
-            found.value !== null &&
-            (first === null || found.value.paidAt.getTime() <= first.paidAt.getTime())
-          ) first = found.value
-        }
-        if (!invoices.has_more) {
-          return first === null ? { ok: true, value: null } : await toPaidPayment(first)
-        }
-        const last = invoices.data.at(-1)
-        if (last === undefined) {
-          return failure(
-            "malformed_response",
-            `Stripe's invoices: an empty page with more after it`,
-          )
-        }
-        startingAfter = last.id
-      }
-      // An answer from part of the list could name a later payment as the first one.
-      return failure(
-        "provider_error",
-        `the customer has more than ${FIRST_PAYMENT_PAGES * FIRST_PAYMENT_PAGE_SIZE} paid invoices`,
-      )
+      return await readPayment("customer", checked.customerId)
     },
 
     async creditBalance(request) {
@@ -1331,12 +1423,14 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       const subscriptionType = SUBSCRIPTION_EVENTS.get(event.type)
       const paymentType = PAYMENT_EVENTS.get(event.type)
       const purchaseEvent = PURCHASE_EVENTS.has(event.type)
+      const refundEvent = event.type === "charge.refunded"
       // Another major release moves fields this adapter reads as optional, so the event would
       // pass with them silently null. A monthly version of the same release has no breaking
       // change. Only handled events are checked: the rest parse to `null`.
       const version = event.api_version ?? null
       if (
-        (subscriptionType !== undefined || paymentType !== undefined || purchaseEvent) &&
+        (subscriptionType !== undefined || paymentType !== undefined || purchaseEvent ||
+          refundEvent) &&
         (version === null || majorRelease(version) !== majorRelease(STRIPE_API_VERSION))
       ) {
         return {
@@ -1385,6 +1479,18 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
           type: BillingEventType.PurchaseCompleted,
           occurredAt,
           purchase: purchase.value,
+        }
+        return { ok: true, event: parsed }
+      }
+
+      if (refundEvent) {
+        const refund = toRefundedPayment(event.data.object)
+        if (!refund.ok) return malformed(`${event.type}: ${refund.error}`)
+        const parsed: BillingEvent = {
+          id: event.id,
+          type: BillingEventType.PaymentRefunded,
+          occurredAt,
+          refund: refund.value,
         }
         return { ok: true, event: parsed }
       }

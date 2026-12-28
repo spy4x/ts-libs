@@ -111,3 +111,63 @@ describe("FakeSocket bufferedAmount", () => {
     expect(socket.bufferedAmount).toBe(2_000_000)
   })
 })
+
+describe("FakeSocket clientCloseCodes", () => {
+  it("accepts 1001 by default so server-side tests keep working", () => {
+    const socket = new FakeSocket("wss://api.example.test/ws")
+    socket.openFromPeer()
+
+    socket.close(1001, "going away")
+
+    expect(socket.closeCalls).toEqual([{ code: 1001, reason: "going away" }])
+    expect(socket.state).toBe(SocketState.Closing)
+  })
+
+  it("accepts 1000, default close(), and 3000..4999 when enabled", () => {
+    for (const code of [undefined, 1000, 3000, 4000, 4999]) {
+      const socket = new FakeSocket("wss://api.example.test/ws", { clientCloseCodes: true })
+      socket.openFromPeer()
+
+      socket.close(code, "ok")
+
+      expect(socket.closeCalls).toEqual([{ code: code ?? 1000, reason: "ok" }])
+      expect(socket.state).toBe(SocketState.Closing)
+    }
+  })
+
+  it("throws InvalidAccessError and leaves state and closeCalls intact for invalid codes", () => {
+    for (const code of [999, 1001, 2999, 5000, 3000.5, Number.NaN]) {
+      const socket = new FakeSocket("wss://api.example.test/ws", { clientCloseCodes: true })
+      socket.openFromPeer()
+
+      let caught: unknown
+      try {
+        socket.close(code, "bad")
+      } catch (error) {
+        caught = error
+      }
+
+      expect(caught).toBeInstanceOf(DOMException)
+      expect((caught as DOMException).name).toBe("InvalidAccessError")
+      expect(socket.closeCalls).toEqual([])
+      expect(socket.state).toBe(SocketState.Open)
+    }
+  })
+
+  it("forwards clientCloseCodes from FakeSocketFactory", () => {
+    const factory = new FakeSocketFactory({ clientCloseCodes: true })
+    const socket = factory.open("wss://api.example.test/ws")
+
+    let caught: unknown
+    try {
+      socket.close(1001, "bad")
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(DOMException)
+    expect((caught as DOMException).name).toBe("InvalidAccessError")
+    expect(socket.closeCalls).toEqual([])
+    expect(socket.state).toBe(SocketState.Open)
+  })
+})

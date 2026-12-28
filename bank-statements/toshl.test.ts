@@ -84,6 +84,23 @@ Deno.test("transfer rows pair only when they are worth the same in the main curr
   )
 })
 
+Deno.test("same-currency transfers pair by amount when main currency is empty", () => {
+  const history = parseToshl(exportOf(
+    `"2024-03-02","A","Transfer","","100.00","0.00","EUR","","",""`,
+    `"2024-03-02","C","Transfer","","200.00","0.00","EUR","","",""`,
+    `"2024-03-02","D","Transfer","","0.00","200.00","EUR","","",""`,
+    `"2024-03-02","B","Transfer","","0.00","100.00","EUR","","",""`,
+  ))
+  assertEquals(history.entries, [])
+  assertEquals(
+    history.transfers.map(({ from, to, amount, currency }) => ({ from, to, amount, currency })),
+    [
+      { from: "A", to: "B", amount: 10000, currency: "EUR" },
+      { from: "C", to: "D", amount: 20000, currency: "EUR" },
+    ],
+  )
+})
+
 Deno.test("the short column names Expense and Income read too", () => {
   const history = parseToshl([
     `Date,Account,Category,Tags,Expense,Income,Currency,In Main Currency,Main Currency,Description`,

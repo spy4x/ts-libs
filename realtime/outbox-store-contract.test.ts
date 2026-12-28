@@ -133,5 +133,44 @@ export function describeOutboxStoreContract(name: string, open: OpenOutboxStore)
 
       expect((await store.readOutbox())[0].payload.title).toBe("a")
     })
+
+    it("gets a single entry by sequence number when getEntry is implemented", async () => {
+      const store = open()
+      if (!store.getEntry) return
+      const a = await store.putEntry(pendingEntry("a"))
+      const b = await store.putEntry(pendingEntry("b"))
+
+      expect(await store.getEntry(a.seq!)).toEqual(a)
+      expect(await store.getEntry(b.seq!)).toEqual(b)
+      expect(await store.getEntry(999)).toBeUndefined()
+
+      const updated = await store.putEntry({ ...a, payload: { title: "edited" }, attempted: true })
+      expect(await store.getEntry(a.seq!)).toEqual(updated)
+
+      const copy = await store.getEntry(a.seq!)
+      copy!.payload.title = "changed after getting"
+      expect((await store.getEntry(a.seq!))?.payload.title).toBe("edited")
+
+      await store.removeEntry(a.seq!)
+      expect(await store.getEntry(a.seq!)).toBeUndefined()
+    })
+
+    it("checks whether an entity is queued when hasEntity is implemented", async () => {
+      const store = open()
+      if (!store.hasEntity) return
+
+      expect(await store.hasEntity("a")).toBe(false)
+
+      const a = await store.putEntry(pendingEntry("a"))
+      expect(await store.hasEntity("a")).toBe(true)
+      expect(await store.hasEntity("b")).toBe(false)
+
+      await store.putEntry({ ...a, payload: { title: "edited" }, attempted: true })
+      expect(await store.hasEntity("a")).toBe(true)
+      expect(await store.hasEntity("b")).toBe(false)
+
+      await store.removeEntry(a.seq!)
+      expect(await store.hasEntity("a")).toBe(false)
+    })
   })
 }

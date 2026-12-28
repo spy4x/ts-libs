@@ -93,6 +93,11 @@ export class MemoryOAuthStore implements OAuthStore {
     return this.#save(this.#codes, key, record)
   }
 
+  findCode(key: string): Promise<CodeRecord | undefined> {
+    const record = this.#codes.get(key)
+    return Promise.resolve(record && structuredClone(record))
+  }
+
   consumeCode(key: string): Promise<CodeRecord | undefined> {
     return Promise.resolve(this.#consume(this.#codes, key))
   }

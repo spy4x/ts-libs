@@ -58,7 +58,9 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/server/mcp-oauth/memory-store`](mcp-oauth/memory-store.ts): The in-memory `OAuthStore`.
 - [`@spy4x/server/mcp-oauth/kv-store`](mcp-oauth/kv-store.ts): The Deno KV `OAuthStore`.
 - [`@spy4x/server/subscribers`](subscribers/mod.ts): Double opt-in mailing lists.
-- [`@spy4x/server/subscribers/file`](subscribers/file.ts): The mailing-list store in a JSON file, compatible with the files antonshubin.com wrote.
+- [`@spy4x/server/subscribers/file`](subscribers/file.ts): The mailing-list store in a JSON file,
+  compatible with the files antonshubin.com wrote. Deno-only with the default file system (requires
+  advisory file locking).
 - [`@spy4x/server/subscribers/memory`](subscribers/memory.ts): The in-memory subscriber store and send log, held to the shared contracts.
 - [`@spy4x/server/subscribers/postgres`](subscribers/postgres.ts): The Postgres subscriber store and send log, with the schema to migrate.
 - [`@spy4x/server/crypto`](crypto.ts): AES-256-GCM at-rest encryption for secrets (OAuth tokens, provider API keys).

@@ -67,7 +67,9 @@ an exact version in its own manifest, so read the version there.
 `ci.antonshubin.com` (repo id `10`). Its pipeline and publish logs are public and were checked for
 secret values before the badge was added (no token, password or connection string with embedded
 credentials appears in the most recent push build or the most recent tag/publish build — see the
-PR that added this section for the exact commands run).
+PR that added this section for the exact commands run). A pull request's `check`, `runtimes` and
+`vips` run on GitHub Actions instead (`.github/workflows/checks.yml`, status `checks`), without a
+secret; publishing stays on Woodpecker.
 
 **CI cancel setting.** Woodpecker's repository setting "Cancel previous pipelines" lives only in its
 UI and API, so it is written down here (#1238). It cancels on `pull_request` and

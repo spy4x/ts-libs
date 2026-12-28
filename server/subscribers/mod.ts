@@ -143,8 +143,11 @@
  * `add` and `remove` for one address must not overlap, or a replayed confirm link can slip in between
  * the mark and the row: a Postgres adapter takes a row lock or an advisory lock on the address.
  *
- * **File store.** `createFileSubscriberStore({ path })` from `@spy4x/server/subscribers/file` keeps the
- * list in a JSON file and the unsubscribe marks in `<path>.unsubscribed`. Every change runs under an
+ * **File store.** `createFileSubscriberStore({ path })` from `@spy4x/server/subscribers/file` keeps
+ * the list in a JSON file and the unsubscribe marks in `<path>.unsubscribed`. With the default file
+ * system it is Deno-only: it requires advisory file locking and throws at construction on Node and
+ * Bun (or with `nodeFileSystem`) unless a custom `fs` with `lock()` is passed. Every change runs
+ * under an
  * in-process queue and `<path>.lock` (it retries `lockAttempts` times, `lockRetryMs` apart, then throws
  * `LockUnavailableError`), so two processes never lose a write; each write is a temp file and a
  * rename. A list that does not parse is never treated as empty: its first text is kept in
@@ -165,8 +168,11 @@
  * **Postgres store.** `SUBSCRIBERS_POSTGRES_SCHEMA` from `@spy4x/server/subscribers/postgres` is the
  * DDL to copy into your migration: `subscribers` (primary key `(list_id, email)`, unique
  * `(list_id, key)`), `subscriber_unsubscribes` (marks, never addresses), `subscriber_sends` (the
- * send log) and `subscriber_send_locks` (the send locks). An app that migrated before the lock
- * table existed runs `SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA` as a new migration.
+ * send log), `subscriber_send_recipients` (accepted marks),
+ * `subscriber_send_failures` (permanent and temporary refusals) and
+ * `subscriber_send_locks` (the send locks). An app that migrated before those tables existed runs
+ * `SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA`, `SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA` and
+ * `SUBSCRIBERS_SEND_FAILURES_POSTGRES_SCHEMA` for the missing tables.
  * `createPostgresSubscriberStore(sql, { listId })` and `createPostgresSendLog(sql, { listId })`
  * serve one list each, so several lists can share the tables.
  *
@@ -174,11 +180,12 @@
  *   address first, so a replayed confirm link racing an unsubscribe can never bring the address back.
  *   Other addresses do not wait for each other.
  * - When two unsubscribes of one address are recorded, the later time is kept.
- * - `lock` claims the issue's row in `subscriber_send_locks` in one statement, and `release`
- *   deletes it, so both work behind a transaction-mode pooler such as PgBouncer. The row expires
- *   after `lockTtlMs` (10 minutes by default; set it above the span of `sendIssue`'s `deadline`),
- *   by the database's clock, so a crashed holder frees the issue then. `lock` never waits for
- *   another holder.
+ * - `lock` claims the issue's row in `subscriber_send_locks` in one statement, `renew` extends
+ *   its expiry, and `release` deletes it, so all three work behind a transaction-mode pooler such
+ *   as PgBouncer. The row expires after `lockTtlMs` (10 minutes by default), by the database's
+ *   clock, so a crashed holder frees the issue then. `sendIssue` renews the lock before each mail
+ *   and before finishing, so it only expires if a run stalls longer than `lockTtlMs` between two
+ *   mails. `lock` never waits for another holder.
  * - Advisory locks belong to the whole database, so every `add` and `remove` key includes
  *   `current_schema()`: two apps in separate schemas of one database, even with the same list id,
  *   never block each other. The send locks are rows of each schema's own table, so they stay apart
@@ -208,21 +215,26 @@
  *   unsubscribeLink: deps.links.unsubscribe,
  *   sender,
  * }, createFileSendLog({ path: `data/newsletter-log.json` }))
- * // { status: "sent", sent, failed, skipped } | "partial" | "already-sent" | "in-progress" |
- * // "no-subscribers"
+ * // { status: "sent", sent, failed, refused?, skipped } | "partial" | "already-sent" |
+ * // "in-progress" | "no-subscribers"
  * ```
  *
  * - A job with a time limit passes `deadline` (Unix milliseconds): the run stops before the next
  *   mail once it is reached and answers
- *   `{ status: "partial", sent, failed, skipped, remaining }` with the issue still open. Re-queue
- *   the send until it answers `sent`; a rerun mails only the people not yet reached.
+ *   `{ status: "partial", sent, failed, refused?, skipped, remaining }` with the issue still open.
+ *   Re-queue the send until it answers `sent`. A rerun mails only the people not yet reached.
  * - The first run records the audience, the marks of everyone on the list then. A rerun after a
  *   partial failure mails only the audience members the log does not list as reached. A subscriber
  *   who joined later never gets an old issue. A run after a clean one answers `already-sent` and mails
  *   nobody.
- * - A mark goes into the log only after the relay accepted that mail, so a crash costs at most the
- *   one mail in flight. A log write that fails stops the run and throws: carrying on could mail
- *   someone twice.
+ * - Each log records permanent refusals separately from deliveries. The run reports their count
+ *   as `refused` when nonzero and skips those addresses for this issue only. Temporary refusals
+ *   count as `failed` and go last on later runs. Without a structured refusal or a log that
+ *   supports `recordFailure`, a failed mail remains retryable in list order.
+ *   Upgrade file workers together. Older readers interpret refusal journal lines as deliveries.
+ * - After relay acceptance the run tries up to three times to save the delivery mark. If all
+ *   attempts fail, it throws the last error. A rerun after that failure or a crash can repeat the
+ *   mail in flight. Other log errors stop the run at once.
  * - The run holds the log's send lock, and a second call answers `in-progress` instead of waiting.
  *   The file log locks `<path>.lock`, held by the OS, so a crashed run frees it, and the lock covers
  *   the whole file: one issue sends at a time.

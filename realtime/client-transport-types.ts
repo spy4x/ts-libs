@@ -149,6 +149,11 @@ export interface ClientTransportOptions {
   pullTimeoutMs?: number
   /** Checked before every reconnect attempt. A refusal stops reconnecting. */
   gate?: () => GateResult | Promise<GateResult>
+  /**
+   * Time the reconnect `gate` may take before the attempt counts as failed (default 15 s). Without
+   * this a gate that never settles stalls reconnects indefinitely.
+   */
+  gateTimeoutMs?: number
   /** Encodes and decodes frames; JSON (`createJsonCodec()`) by default. */
   codec?: MessageCodec
   /** Interval between client pings. */

@@ -32,7 +32,8 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
   layout. A separate entry, so pdf.js stays out of apps that do not read PDF. The layout can join
   a description the bank wraps onto the next lines (`wrappedDescriptions`) and read the opening
   and closing balance lines by their words (`openingBalanceLabel`, `closingBalanceLabel`), so
-  `verifyStatement` checks the first and last rows too.
+  `verifyStatement` checks the first and last rows too. A label can start a line or match the
+  entire description cell on a dated line.
 - [`@spy4x/bank-statements/pdf-worker`](pdf-worker.ts): the worker entry `extractPdfLines` reads
   in, so a slow PDF stops at its deadline. A bundled app bundles it as a file of its own and passes
   its URL as `worker` (below).

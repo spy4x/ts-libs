@@ -177,3 +177,93 @@ Deno.test("manual order reads a creation time in a zone the task's own VTIMEZONE
   ]))
   expect(order([utc, custom], SortMode.Manual)).toEqual([`custom`, `utc`])
 })
+
+function countDateTimeFormats(run: () => void): number {
+  const OriginalDateTimeFormat = Intl.DateTimeFormat
+  let count = 0
+  Intl.DateTimeFormat = new Proxy(OriginalDateTimeFormat, {
+    construct(target, args, newTarget) {
+      count++
+      return Reflect.construct(target, args, newTarget)
+    },
+    apply(target, thisArg, args) {
+      count++
+      return Reflect.apply(target, thisArg, args)
+    },
+  })
+  try {
+    run()
+    return count
+  } finally {
+    Intl.DateTimeFormat = OriginalDateTimeFormat
+  }
+}
+
+Deno.test("priority order constructs no Intl.DateTimeFormat for zoned DUE and CREATED", () => {
+  const tasks = [
+    fixtureTask(vtodo([
+      `DTSTAMP:20261001T080000Z`,
+      `UID:custom`,
+      `SUMMARY:B`,
+      `PRIORITY:5`,
+      `DUE;TZID=Head Office Time:20261008T090000`,
+      `CREATED;TZID=Head Office Time:20261001T090000`,
+    ], HEAD_OFFICE_TIME)),
+    make(
+      `iana`,
+      `A`,
+      `PRIORITY:1`,
+      `DUE;TZID=Europe/Berlin:20261009T100000`,
+      `CREATED;TZID=America/New_York:20261001T120000`,
+    ),
+  ]
+  const count = countDateTimeFormats(() => {
+    expect(order(tasks, SortMode.Priority)).toEqual([`iana`, `custom`])
+  })
+  expect(count).toBe(0)
+})
+
+Deno.test("due and title skip Intl.DateTimeFormat for zoned CREATED without DUE", () => {
+  const tasks = [
+    fixtureTask(vtodo([
+      `DTSTAMP:20261001T080000Z`,
+      `UID:custom`,
+      `SUMMARY:B`,
+      `CREATED;TZID=Head Office Time:20261001T090000`,
+    ], HEAD_OFFICE_TIME)),
+    make(`iana`, `A`, `CREATED;TZID=America/New_York:20261001T120000`),
+  ]
+  const dueCount = countDateTimeFormats(() => {
+    expect(order(tasks, SortMode.Due)).toEqual([`iana`, `custom`])
+  })
+  expect(dueCount).toBe(0)
+
+  const titleCount = countDateTimeFormats(() => {
+    expect(order(tasks, SortMode.Title)).toEqual([`iana`, `custom`])
+  })
+  expect(titleCount).toBe(0)
+})
+
+Deno.test("manual order constructs no Intl.DateTimeFormat when X-APPLE-SORT-ORDER is set", () => {
+  const tasks = [
+    fixtureTask(vtodo([
+      `DTSTAMP:20261001T080000Z`,
+      `UID:custom`,
+      `SUMMARY:B`,
+      `X-APPLE-SORT-ORDER:2`,
+      `DUE;TZID=Head Office Time:20261008T090000`,
+      `CREATED;TZID=Head Office Time:20261001T090000`,
+    ], HEAD_OFFICE_TIME)),
+    make(
+      `iana`,
+      `A`,
+      `X-APPLE-SORT-ORDER:1`,
+      `DUE;TZID=Europe/Berlin:20261009T100000`,
+      `CREATED;TZID=America/New_York:20261001T120000`,
+    ),
+  ]
+  const count = countDateTimeFormats(() => {
+    expect(order(tasks, SortMode.Manual)).toEqual([`iana`, `custom`])
+  })
+  expect(count).toBe(0)
+})

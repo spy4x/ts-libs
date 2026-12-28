@@ -232,3 +232,40 @@ export function vtimezoneInstant(
   )
   return skipped ? wall.ms - skipped.from : undefined
 }
+
+/**
+ * The wall clock `{ date, time }` (`YYYY-MM-DD`, `HH:MM:SS`) that `instantMs` (epoch
+ * milliseconds) reads in the zone defined by the `VTIMEZONE` named `tzid` under `root`.
+ * `undefined` when `instantMs` is not finite, `root` holds no such component, or its rules are
+ * outside the supported subset.
+ */
+export function vtimezoneWallClock(
+  root: IcalComponent,
+  tzid: string,
+  instantMs: number,
+): { date: string; time: string } | undefined {
+  if (!Number.isFinite(instantMs)) return undefined
+  const timezone = findTimezone(root, tzid)
+  if (!timezone) return undefined
+  let list: Transition[]
+  try {
+    list = transitions(timezone, new Date(instantMs).getUTCFullYear())
+  } catch (error) {
+    if (error instanceof Unusable) return undefined
+    throw error
+  }
+  let offset = list[0]!.from
+  for (const item of list) {
+    if (item.atMs <= instantMs) offset = item.to
+    else break
+  }
+  const local = new Date(instantMs + offset)
+  const y = local.getUTCFullYear()
+  const year = y < 0 ? `-${String(-y).padStart(4, "0")}` : String(y).padStart(4, "0")
+  const mo = String(local.getUTCMonth() + 1).padStart(2, "0")
+  const d = String(local.getUTCDate()).padStart(2, "0")
+  const h = String(local.getUTCHours()).padStart(2, "0")
+  const mi = String(local.getUTCMinutes()).padStart(2, "0")
+  const s = String(local.getUTCSeconds()).padStart(2, "0")
+  return { date: `${year}-${mo}-${d}`, time: `${h}:${mi}:${s}` }
+}

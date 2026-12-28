@@ -65,11 +65,11 @@ export interface AppCsvFormat {
  */
 export function readAppCsv(text: string, format: AppCsvFormat, limits: StatementLimits): AppCsv {
   checkTextSize(text, limits.maxBytes)
-  const records = csvRecords(text)
+  const delimiter = format.delimiter ?? headerDelimiter(firstNonBlankLine(text))
+  const records = csvRecords(text, 1, delimiter)
   if (records.length === 0) throw new StatementError("malformed", "the file has no header")
   checkRowCount(records.length - 1, limits.maxRows)
 
-  const delimiter = format.delimiter ?? headerDelimiter(records[0].text)
   const header = parseCsv(records[0].text, { delimiter })
   if (!header.ok) {
     throw new StatementError("malformed", `the header does not read: ${header.error.type}`)
@@ -103,6 +103,19 @@ export function readAppCsv(text: string, format: AppCsvFormat, limits: Statement
     })
   }
   return csv
+}
+
+/** The first non-blank line of `text`, without a trailing carriage return. */
+function firstNonBlankLine(text: string): string {
+  let start = 0
+  while (start < text.length) {
+    const end = text.indexOf("\n", start)
+    const line = (end === -1 ? text.slice(start) : text.slice(start, end)).replace(/\r$/, "")
+    if (line.trim() !== "") return line
+    if (end === -1) break
+    start = end + 1
+  }
+  return ""
 }
 
 /** `;` when the header holds more semicolons than commas, else `,`. */
@@ -168,66 +181,143 @@ export interface TransferLeg {
   key: string
 }
 
-/** How many waiting legs one leg looks through for its partner, so a pairing never scans far. */
+/** How many waiting legs one cross-currency fallback leg looks through for its partner. */
 const PAIR_SCAN = 64
 
 /**
- * Pairs each leg with the first waiting leg of the same key, the opposite sign and another account,
- * first in first out, and adds the pair to `collector` as one transfer from the account the money
- * left, with the received amount as `foreignAmount` when it is in another currency. The item is
- * the leaving row's. A leg left without a partner is an entry on its account, so its balance still
- * adds up. Entries, transfers and row errors end in file order.
+ * Pairs legs of the same key, opposite sign and different accounts in two passes, first in first
+ * out within each pass: first exact-amount same-currency pairs, then remaining cross-currency
+ * pairs. Each pair is added to `collector` as one transfer from the account the money left, with
+ * the received amount as `foreignAmount` when it is in another currency. The item is the leaving
+ * row's. A leg left without a partner is an entry on its account, so its balance still adds up.
+ * Entries, transfers and row errors end in file order.
  */
 export function pairTransferLegs(legs: TransferLeg[], collector: HistoryCollector): void {
   const { history } = collector
-  const waiting = new Map<string, { legs: (TransferLeg | undefined)[]; next: number }>()
-  for (const leg of legs) {
-    const sign = leg.amount < 0 ? "-" : "+"
-    const other = waiting.get(`${leg.key}\n${sign === "-" ? "+" : "-"}`)
-    let partner: TransferLeg | undefined
-    if (other) {
-      const end = Math.min(other.legs.length, other.next + PAIR_SCAN)
-      for (let at = other.next; at < end; at++) {
-        const candidate = other.legs[at]
-        if (!candidate || candidate.account === leg.account) continue
-        partner = candidate
-        other.legs[at] = undefined
-        while (other.next < other.legs.length && !other.legs[other.next]) other.next++
-        break
-      }
+  type QueuedLeg = { leg: TransferLeg; index: number }
+  type WaitQueue = { items: (QueuedLeg | undefined)[]; next: number }
+  // `next` is the earliest defined item; any defined item in `[next, other)` shares
+  // `items[next].leg.account`, so Pass 1 runs in amortized O(1) per leg with no scan cap.
+  type SameCurrencyQueue = { items: (QueuedLeg | undefined)[]; next: number; other: number }
+  const matched = new Uint8Array(legs.length)
+
+  const takeSameCurrencyPartner = (
+    waiting: Map<string, SameCurrencyQueue>,
+    key: string,
+    account: string,
+  ): QueuedLeg | undefined => {
+    const queue = waiting.get(key)
+    if (!queue || queue.next >= queue.items.length) return undefined
+    const head = queue.items[queue.next]!
+    if (head.leg.account !== account) {
+      queue.items[queue.next] = undefined
+      while (queue.next < queue.items.length && !queue.items[queue.next]) queue.next++
+      return head
     }
+    for (let at = Math.max(queue.other, queue.next + 1); at < queue.items.length; at++) {
+      const candidate = queue.items[at]
+      if (!candidate || candidate.leg.account === account) continue
+      queue.items[at] = undefined
+      queue.other = at + 1
+      return candidate
+    }
+    queue.other = queue.items.length
+    return undefined
+  }
+
+  const takePartner = (
+    waiting: Map<string, WaitQueue>,
+    key: string,
+    accept: (candidate: TransferLeg) => boolean,
+  ): QueuedLeg | undefined => {
+    const queue = waiting.get(key)
+    if (!queue) return undefined
+    const end = Math.min(queue.items.length, queue.next + PAIR_SCAN)
+    for (let at = queue.next; at < end; at++) {
+      const candidate = queue.items[at]
+      if (!candidate || !accept(candidate.leg)) continue
+      queue.items[at] = undefined
+      while (queue.next < queue.items.length && !queue.items[queue.next]) queue.next++
+      return candidate
+    }
+    return undefined
+  }
+
+  const pushWaiting = (waiting: Map<string, WaitQueue>, key: string, item: QueuedLeg): void => {
+    const queue = waiting.get(key) ?? { items: [], next: 0 }
+    queue.items.push(item)
+    waiting.set(key, queue)
+  }
+
+  const sameCurrencyWaiting = new Map<string, SameCurrencyQueue>()
+  for (let index = 0; index < legs.length; index++) {
+    const leg = legs[index]
+    const sign = leg.amount < 0 ? "-" : "+"
+    const abs = Math.abs(leg.amount)
+    const opposite = sign === "-" ? "+" : "-"
+    const partner = takeSameCurrencyPartner(
+      sameCurrencyWaiting,
+      `${leg.key}\n${leg.currency}\n${abs}\n${opposite}`,
+      leg.account,
+    )
     if (!partner) {
-      const own = `${leg.key}\n${sign}`
-      const queue = waiting.get(own) ?? { legs: [], next: 0 }
-      queue.legs.push(leg)
-      waiting.set(own, queue)
+      const key = `${leg.key}\n${leg.currency}\n${abs}\n${sign}`
+      const queue = sameCurrencyWaiting.get(key) ?? { items: [], next: 0, other: 0 }
+      queue.items.push({ leg, index })
+      sameCurrencyWaiting.set(key, queue)
       continue
     }
-    const [out, into] = leg.amount < 0 ? [leg, partner] : [partner, leg]
-    const transfer = {
+    matched[index] = 1
+    matched[partner.index] = 1
+    const [out, into] = leg.amount < 0 ? [leg, partner.leg] : [partner.leg, leg]
+    history.transfers.push({
       ...out.item,
       from: out.account,
       to: into.account,
       amount: Math.abs(out.amount),
       currency: out.currency,
-    }
-    history.transfers.push(
-      into.currency === out.currency
-        ? transfer
-        : { ...transfer, foreignAmount: Math.abs(into.amount), foreignCurrency: into.currency },
-    )
+    })
   }
-  for (const queue of waiting.values()) {
-    for (const leg of queue.legs) {
-      if (!leg) continue
-      const entry: HistoryEntry = {
-        ...leg.item,
-        account: leg.account,
-        amount: leg.amount,
-        currency: leg.currency,
-      }
-      history.entries.push(entry)
+
+  const crossCurrencyWaiting = new Map<string, WaitQueue>()
+  for (let index = 0; index < legs.length; index++) {
+    if (matched[index]) continue
+    const leg = legs[index]
+    const sign = leg.amount < 0 ? "-" : "+"
+    const opposite = sign === "-" ? "+" : "-"
+    const partner = takePartner(
+      crossCurrencyWaiting,
+      `${leg.key}\n${opposite}`,
+      (candidate) => candidate.account !== leg.account && candidate.currency !== leg.currency,
+    )
+    if (!partner) {
+      pushWaiting(crossCurrencyWaiting, `${leg.key}\n${sign}`, { leg, index })
+      continue
     }
+    matched[index] = 1
+    matched[partner.index] = 1
+    const [out, into] = leg.amount < 0 ? [leg, partner.leg] : [partner.leg, leg]
+    history.transfers.push({
+      ...out.item,
+      from: out.account,
+      to: into.account,
+      amount: Math.abs(out.amount),
+      currency: out.currency,
+      foreignAmount: Math.abs(into.amount),
+      foreignCurrency: into.currency,
+    })
+  }
+
+  for (let index = 0; index < legs.length; index++) {
+    if (matched[index]) continue
+    const leg = legs[index]
+    const entry: HistoryEntry = {
+      ...leg.item,
+      account: leg.account,
+      amount: leg.amount,
+      currency: leg.currency,
+    }
+    history.entries.push(entry)
   }
   history.entries.sort((left, right) => left.line - right.line)
   history.transfers.sort((left, right) => left.line - right.line)
@@ -305,8 +395,11 @@ export function detectDateOrder(texts: string[]): DateOrder {
  * currency has (two for EUR, none for JPY); otherwise it groups thousands.
  */
 export function readMoney(text: string, currency: string): Result<number, string> {
+  const normalized = text.replaceAll("\u2212", "-")
+  // Refuse scientific notation instead of dropping the `E` and merging the exponent into digits.
+  if (/\d[.,]?[eE][+-]?\d/.test(normalized)) return err(`${quote(text)} is not an amount`)
   let kept = ""
-  for (const char of text) if ("0123456789.,-()".includes(char)) kept += char
+  for (const char of normalized) if ("0123456789.,-()".includes(char)) kept += char
   // A mark is kept only between digits, so the dot of `kr.` or `Fr.` goes with its symbol.
   let number = ""
   for (let at = 0; at < kept.length; at++) {
@@ -352,9 +445,10 @@ const PLAIN_NUMBER = /^-?\d{1,20}(?:\.\d{1,40}|,(?!\d{3}$)\d{1,40})?$/
  */
 export function readAmount(text: string, currency: string): Result<number, string> {
   if (!isCurrencyCode(currency)) return err(`unknown currency ${quote(currency)}`)
-  if (!PLAIN_NUMBER.test(text)) return readMoney(text, currency)
-  const negative = text.startsWith("-")
-  const [whole, fraction = ""] = text.slice(negative ? 1 : 0).split(/[.,]/)
+  const normalized = text.replaceAll("\u2212", "-")
+  if (!PLAIN_NUMBER.test(normalized)) return readMoney(text, currency)
+  const negative = normalized.startsWith("-")
+  const [whole, fraction = ""] = normalized.slice(negative ? 1 : 0).split(/[.,]/)
   const decimals = currencyDecimals(currency)
   const digits = whole + fraction.slice(0, decimals).padEnd(decimals, "0")
   let units = Number(digits)

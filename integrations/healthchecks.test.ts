@@ -164,9 +164,68 @@ describe("HealthchecksClient.urlFor", () => {
     const { client } = clientFor([{ status: 200 }], { pingUrl: `${PING_URL}/` })
     expect(client.urlFor(HealthchecksOutcome.Fail)).toBe(`${PING_URL}/fail`)
   })
+
+  it("keeps query parameters after the outcome suffix", () => {
+    const slugUrl = "https://ping.example.com/key/slug?create=1"
+    const { client } = clientFor([{ status: 200 }], { pingUrl: slugUrl })
+    expect(client.urlFor(HealthchecksOutcome.Success)).toBe(slugUrl)
+    expect(client.urlFor(HealthchecksOutcome.Fail)).toBe(
+      "https://ping.example.com/key/slug/fail?create=1",
+    )
+    expect(client.urlFor(HealthchecksOutcome.Start)).toBe(
+      "https://ping.example.com/key/slug/start?create=1",
+    )
+  })
+
+  it("strips a trailing slash from the path before query parameters", () => {
+    const { client } = clientFor([{ status: 200 }], {
+      pingUrl: "https://ping.example.com/key/slug/?create=1",
+    })
+    expect(client.urlFor(HealthchecksOutcome.Success)).toBe(
+      "https://ping.example.com/key/slug?create=1",
+    )
+    expect(client.urlFor(HealthchecksOutcome.Fail)).toBe(
+      "https://ping.example.com/key/slug/fail?create=1",
+    )
+    expect(client.urlFor(HealthchecksOutcome.Start)).toBe(
+      "https://ping.example.com/key/slug/start?create=1",
+    )
+  })
+
+  it("preserves multiple query parameters and a trailing slash inside a query value", () => {
+    const { client } = clientFor([{ status: 200 }], {
+      pingUrl: "https://ping.example.com/key/slug?create=1&tag=a/",
+    })
+    expect(client.urlFor(HealthchecksOutcome.Success)).toBe(
+      "https://ping.example.com/key/slug?create=1&tag=a/",
+    )
+    expect(client.urlFor(HealthchecksOutcome.Fail)).toBe(
+      "https://ping.example.com/key/slug/fail?create=1&tag=a/",
+    )
+  })
+
+  it("builds a clean suffix path for a root URL with query parameters", () => {
+    const { client } = clientFor([{ status: 200 }], {
+      pingUrl: "https://ping.example.com/?create=1",
+    })
+    expect(client.urlFor(HealthchecksOutcome.Success)).toBe("https://ping.example.com/?create=1")
+    expect(client.urlFor(HealthchecksOutcome.Fail)).toBe("https://ping.example.com/fail?create=1")
+    expect(client.urlFor(HealthchecksOutcome.Start)).toBe(
+      "https://ping.example.com/start?create=1",
+    )
+  })
 })
 
 describe("HealthchecksClient.ping", () => {
+  it("keeps query parameters when sending fail and start pings", async () => {
+    const { client, transport } = clientFor([{ status: 200 }, { status: 200 }], {
+      pingUrl: "https://ping.example.com/key/slug?create=1",
+    })
+    await client.ping({ outcome: HealthchecksOutcome.Fail, body: "job failed" })
+    await client.ping({ outcome: HealthchecksOutcome.Start })
+    expect(transport.requests[0].url).toBe("https://ping.example.com/key/slug/fail?create=1")
+    expect(transport.requests[1].url).toBe("https://ping.example.com/key/slug/start?create=1")
+  })
   it("posts a success ping without a suffix and reports the status", async () => {
     const { client, transport } = clientFor([{ status: 200 }])
     const result = await client.ping({ outcome: HealthchecksOutcome.Success, body: "job done" })

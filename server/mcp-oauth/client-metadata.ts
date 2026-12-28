@@ -11,14 +11,25 @@ import { type Fetcher, safeFetch } from "@spy4x/net/safe-fetch"
 import type { DnsResolver } from "@spy4x/net/url-policy"
 import { type Clock, systemClock } from "@spy4x/platform/universal/time"
 
-/** What the server keeps from a client's metadata document. */
+/** What the server knows of a client: from its metadata document, or from the app's own record. */
 export interface ClientMetadata {
-  /** The document's URL, equal to its own `client_id` field. */
+  /** The document's URL, equal to its `client_id` field. Any text for a client with a secret. */
   clientId: string
   /** The `client_name`, or the `client_id` host when the document has none. Self-asserted. */
   clientName: string
-  /** The `redirect_uris` the client registered for itself. */
+  /**
+   * The `redirect_uris` the client registered for itself. For a client with a secret these alone
+   * decide; one that is neither `https:` nor `http:` loopback never matches.
+   */
   redirectUris: readonly string[]
+  /**
+   * The SHA-256 digest of the client's secret in lower-case hex, as `sha256Hex` from
+   * `@spy4x/platform/tokens` makes it. Set only by the app's own {@link ClientMetadataSource}, for
+   * a client it created: that client must then send the secret as `client_secret`, and the server
+   * must have `confidentialClients` on. The digest is unsalted, so make the secret random, with
+   * `randomBase64Url()`, and never let a person choose it.
+   */
+  secretHash?: string
 }
 
 /** Resolves a `client_id` to its metadata. */
@@ -103,9 +114,10 @@ export function isClientIdUrl(value: string): boolean {
  * Build a {@link ClientMetadataSource} that fetches each document over HTTPS through the SSRF
  * guard, follows no redirect, reads at most `maxBytes`, and accepts the document only when it is
  * valid JSON whose `client_id` equals its URL, lists at least one redirect URI, and declares no
- * token endpoint authentication other than `none` (this server has public clients only). A good
- * document is cached for `cacheMs`; a refusal is not cached. The cache holds at most
- * `maxEntries` documents, so a caller naming endless `client_id` URLs cannot grow it without bound.
+ * token endpoint authentication other than `none` (a client with a secret comes from the app's
+ * own source, never from a document). A good document is cached for `cacheMs`; a refusal is not
+ * cached. The cache holds at most `maxEntries` documents, so a caller naming endless `client_id`
+ * URLs cannot grow it without bound.
  *
  * @throws {RangeError} When `maxEntries` is not a positive integer.
  */

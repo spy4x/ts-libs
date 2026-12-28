@@ -120,7 +120,7 @@
  *   conflict. It stays queued with its text safe, is not marked failed, and `waiting()` lists it;
  *   `onPerson` is true while the person must choose first. Other entries keep going.
  * - **A parent that will never exist.** When a queued create is withdrawn, dropped (created and
- *   deleted before any send) or discarded after a refusal, `without` removes the reference from the
+ *   deleted before an attempt) or discarded after refusal, `without` removes the reference from the
  *   queued entries that named it, and from the edits merged behind them. An entry that may already
  *   have been sent keeps its key and its `attempted` mark, so the outbox still treats the entity as
  *   possibly on the server. The removal runs just after the lock is released;
@@ -168,6 +168,7 @@ import {
   type OutboxEntry,
   type OutboxEntrySnapshot,
   type OutboxLock,
+  type OutboxPorts,
   type OutboxStore,
   type SendFailure,
 } from "./outbox.ts"
@@ -213,11 +214,8 @@ export interface CollectionDefinition<P, S extends { version: number }, Item = S
   classify(error: unknown): SendFailure
   /** The wording of a conflict. Business wording belongs here, not in the library. */
   messages?: { version?: string; gone?: string; rejected?: string }
-  /** Keeps the app's copy of server state in step with answers. */
-  cache?: {
-    put(server: S): Promise<void>
-    remove(entityId: string): Promise<void>
-  }
+  /** Keeps server state in sync. Removal receives the queued payload to identify the group. */
+  cache?: OutboxPorts<P, S>["cache"]
   /** The id of a row in a list. */
   itemId(item: Item): string
   /**
@@ -273,10 +271,9 @@ export interface ErrorCodes {
  * one of `codes` is that kind of refusal; any other refusal is `rejected` with its message.
  *
  * Two answers are exceptions. A write answered `unauthorized` stays pending (`unreachable`) unless
- * `codes.unauthorized` is `"rejected"`, so unsent work is not lost when a session ends. A write
- * answered `internal` stays pending too, marked `serverError`: an unexpected server error says
- * little about the write, but the outbox files it as `rejected` after three such answers in a row,
- * so one write the server always fails cannot block the queue for good.
+ * `codes.unauthorized` is `"rejected"`, so unsent work is not lost when a session ends.
+ * An `internal` answer is marked `serverError`. After three such answers to the same send or
+ * three to its conflict read, the outbox files the edit as `rejected` and sends the next.
  */
 export function classifyByCode(codes: ErrorCodes): (error: unknown) => SendFailure {
   return (error) => {
@@ -348,8 +345,8 @@ export interface CollectionsOptions {
   /** Carries every command and query. */
   calls: CallPort
   /**
-   * Whether a write may leave now: the calls port is reachable and the page is signed in as the
-   * queue's user. Supplied by the app.
+   * The outbox checks this before each write and conflict read. Return `true` only when the
+   * calls port is reachable and the page is signed in as the queue's user.
    */
   canSend(): boolean
   /** The one lock for every collection. Default: a lock for this tab only. */
@@ -380,6 +377,21 @@ export interface CollectionsOptions {
       collection: string
       entry: OutboxEntry<unknown, { version: number }>
       reason: AbandonReason
+    },
+  ): void
+  /**
+   * Told when updating a collection's local `cache` (`put` or `remove`) throws or rejects after a
+   * send already succeeded on the server (or after a delete answered `not-found`), with the
+   * collection name and the entry. It runs under the lock, so it must not wait on the outbox or
+   * collections layer. The entry is still removed from the queue, `submit` still resolves `sent`,
+   * and later entries still go out. Defaults to `console.error`. When `onCacheError` itself
+   * throws or rejects, that is logged with `console.error` and the flush still goes on.
+   */
+  onCacheError?(
+    error: unknown,
+    failed: {
+      collection: string
+      entry: OutboxEntry<unknown, { version: number }>
     },
   ): void
 }
@@ -423,17 +435,16 @@ function sameRef(a: EntityRef, b: EntityRef): boolean {
   return a.collection === b.collection && a.entityId === b.entityId
 }
 
-/** The chain of merged edits with `change` applied to every payload. */
+/** The chain of merged edits with `change` computing each snapshot's payload. */
 function mapChain<P>(
   snapshot: OutboxEntrySnapshot<P> | undefined,
-  change: (payload: P) => P,
+  change: (snapshot: OutboxEntrySnapshot<P>) => P,
 ): OutboxEntrySnapshot<P> | undefined {
   if (!snapshot) return undefined
-  return {
-    ...snapshot,
-    payload: change(snapshot.payload),
-    before: mapChain(snapshot.before, change),
-  }
+  const payload = change(snapshot)
+  const before = mapChain(snapshot.before, change)
+  if (payload === snapshot.payload && before === snapshot.before) return snapshot
+  return { ...snapshot, payload, before }
 }
 
 /** Puts the collections behind one flush. See the module documentation. */
@@ -464,6 +475,7 @@ export function createCollections(options: CollectionsOptions): Collections {
   }
 
   function build(definition: AnyDefinition): Runtime {
+    const onCacheError = options.onCacheError
     const store = definition.store ?? createIndexedDbOutboxStore<unknown, { version: number }>({
       name: definition.database,
       indexedDB: options.indexedDB,
@@ -485,9 +497,8 @@ export function createCollections(options: CollectionsOptions): Collections {
         return command.kind === "delete" ? undefined : definition.entityFrom(answer)
       },
       async fetchServer(entityId) {
-        // The queue still holds the entry while the outbox asks; its payload says what to read.
-        const entry = (await store.readOutbox()).find((queued) => queued.entityId === entityId)
-        if (!entry) return null
+        // The outbox saved the attempt and still holds the lock. Don't yield after canSend().
+        const entry = outbox.entries().find((queued) => queued.entityId === entityId)!
         const call = definition.toQuery(entityId, entry.payload)
         try {
           return definition.entityFrom(await calls.query(call.name, call.payload)) ?? null
@@ -501,30 +512,70 @@ export function createCollections(options: CollectionsOptions): Collections {
       onError: options.onError &&
         ((error, abandoned) =>
           options.onError!(error, { collection: definition.name, ...abandoned })),
+      onCacheError: onCacheError &&
+        ((error, entry) => onCacheError(error, { collection: definition.name, entry })),
       flushQueues: flush,
     })
     outbox.subscribe(() => {
       for (const listener of [...listeners]) callListener(`a collections subscribe`, listener)
     })
+    const DELETED = Symbol("deleted")
     const applyQueued = (
       base: readonly unknown[],
       entries: readonly AnyEntry[],
       scope?: string,
     ): unknown[] => {
-      let items = [...base]
-      for (const entry of entries) {
-        if (scope !== undefined && definition.inScope && !definition.inScope(entry, scope)) continue
-        if (entry.kind === "delete") {
-          items = items.filter((item) => definition.itemId(item) !== entry.entityId)
-          continue
-        }
-        const at = items.findIndex((item) => definition.itemId(item) === entry.entityId)
-        if (at !== -1) items[at] = definition.applyEdit(items[at], entry)
-        else if (entry.kind === "create" || entry.ownCreate) {
-          items.unshift(definition.queuedItem(entry))
+      const items: (unknown | typeof DELETED)[] = [...base]
+      const prepended: (unknown | typeof DELETED)[] = []
+      const indexById = new Map<string, number>()
+      let extraById: Map<string, number[]> | undefined
+      for (let i = 0; i < base.length; i++) {
+        const id = definition.itemId(base[i])
+        if (!indexById.has(id)) {
+          indexById.set(id, i)
+        } else {
+          if (!extraById) extraById = new Map()
+          const extras = extraById.get(id)
+          if (extras) extras.push(i)
+          else extraById.set(id, [i])
         }
       }
-      return items
+      for (const entry of entries) {
+        if (scope !== undefined && definition.inScope && !definition.inScope(entry, scope)) continue
+        const pos = indexById.get(entry.entityId)
+        if (entry.kind === "delete") {
+          if (pos !== undefined) {
+            if (pos >= 0) items[pos] = DELETED
+            else prepended[-pos - 1] = DELETED
+            indexById.delete(entry.entityId)
+          }
+          const extras = extraById?.get(entry.entityId)
+          if (extras) {
+            for (const extraPos of extras) items[extraPos] = DELETED
+            extraById!.delete(entry.entityId)
+          }
+          continue
+        }
+        if (pos !== undefined) {
+          if (pos >= 0) items[pos] = definition.applyEdit(items[pos], entry)
+          else {
+            const idx = -pos - 1
+            prepended[idx] = definition.applyEdit(prepended[idx], entry)
+          }
+        } else if (entry.kind === "create" || entry.ownCreate) {
+          const idx = prepended.length
+          prepended.push(definition.queuedItem(entry))
+          indexById.set(entry.entityId, -(idx + 1))
+        }
+      }
+      const result: unknown[] = []
+      for (let i = prepended.length - 1; i >= 0; i--) {
+        if (prepended[i] !== DELETED) result.push(prepended[i])
+      }
+      for (let i = 0; i < items.length; i++) {
+        if (items[i] !== DELETED) result.push(items[i])
+      }
+      return result
     }
     return {
       name: definition.name,
@@ -556,7 +607,8 @@ export function createCollections(options: CollectionsOptions): Collections {
     for (const ref of dependencies.on(entry)) {
       if (!dependencies.parents.includes(ref.collection)) {
         throw new Error(
-          `Collection "${definition.name}" refers to "${ref.collection}", which is not one of its parents`,
+          `Collection "${definition.name}" refers to "${ref.collection}", ` +
+            `which is not one of its parents`,
         )
       }
       const parent = entriesOf(ref.collection).find((queued) => queued.entityId === ref.entityId)
@@ -565,14 +617,39 @@ export function createCollections(options: CollectionsOptions): Collections {
     return found
   }
 
-  /** Whether nothing a write refers to is still queued, read from the stores now. */
-  async function isReady(definition: AnyDefinition, entry: AnyEntry): Promise<boolean> {
-    const stored = new Map<string, readonly AnyEntry[]>()
-    for (const parent of definition.dependencies?.parents ?? []) {
-      stored.set(parent, await byName.get(parent)!.store.readOutbox())
+  /** Whether nothing a write refers to is still queued; checks each parent live under the lock. */
+  async function isReady(
+    definition: AnyDefinition,
+    entry: AnyEntry,
+  ): Promise<boolean> {
+    const dependencies = definition.dependencies
+    if (!dependencies) return true
+    const refs = dependencies.on(entry)
+    if (refs.length === 0) return true
+    for (const ref of refs) {
+      if (!dependencies.parents.includes(ref.collection)) {
+        throw new Error(
+          `Collection "${definition.name}" refers to "${ref.collection}", ` +
+            `which is not one of its parents`,
+        )
+      }
     }
-    return blockersFrom(definition, entry, (collection) => stored.get(collection) ?? []).length ===
-      0
+    let fallback: Map<string, readonly AnyEntry[]> | undefined
+    for (const ref of refs) {
+      const parentStore = byName.get(ref.collection)!.store
+      if (parentStore.hasEntity) {
+        if (await parentStore.hasEntity(ref.entityId)) return false
+      } else {
+        if (!fallback) fallback = new Map()
+        let entries = fallback.get(ref.collection)
+        if (!entries) {
+          entries = await parentStore.readOutbox()
+          fallback.set(ref.collection, entries)
+        }
+        if (entries.some((queued) => queued.entityId === ref.entityId)) return false
+      }
+    }
+    return true
   }
 
   /** Removes the reference to a create that left the queue unsent from every dependent entry. */
@@ -585,16 +662,21 @@ export function createCollections(options: CollectionsOptions): Collections {
     for (const runtime of runtimes) {
       const dependencies = runtime.definition.dependencies
       if (!dependencies?.parents.includes(collection)) continue
+      const clean = (entry: AnyEntry) =>
+        dependencies.on(entry).some((ref) => sameRef(ref, parent))
+          ? dependencies.without(entry.payload, parent)
+          : entry.payload
       const changed: EntityRef[] = []
       await lock(async () => {
         for (const queued of await runtime.store.readOutbox()) {
-          if (!dependencies.on(queued).some((ref) => sameRef(ref, parent))) continue
-          const payload = dependencies.without(queued.payload, parent)
-          if (payload === queued.payload) continue
+          const payload = clean(queued)
+          // Undo can restore a reference that the latest edit already removed.
+          const before = mapChain(queued.before, (snapshot) => clean({ ...queued, ...snapshot }))
+          if (payload === queued.payload && before === queued.before) continue
           await runtime.store.putEntry({
             ...queued,
             payload,
-            before: mapChain(queued.before, (p) => dependencies.without(p, parent)),
+            before,
             // `key` and `attempted` stay: a send of this entry may have reached the server, and the
             // outbox must go on treating the entity as possibly there (a delete is queued, a
             // withdraw refused). The server ignores ids it does not know, so a repeat of the old

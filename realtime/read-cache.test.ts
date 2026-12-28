@@ -12,7 +12,7 @@ import {
   readCopy,
   ReadRefused,
 } from "./read-cache.ts"
-import type { ReadCache } from "./read-cache.ts"
+import type { ReadCache, ReadCacheLimit } from "./read-cache.ts"
 import { createMemoryReadCache } from "./testing.ts"
 
 /** A browser's IndexedDB with nothing in it, so each case starts clean. */
@@ -204,6 +204,144 @@ describe("cachedRead", () => {
 
     expect((await cache.get("groups"))?.value).toEqual(["g"])
     expect((await cache.get("notes"))?.value).toEqual(["n"])
+  })
+})
+
+describe("createReadCache with a limit", () => {
+  /** A cache whose saves are a tick apart, over `indexedDB`. */
+  function limited(
+    limit?: ReadCacheLimit,
+    indexedDB: IDBFactory = freshFactory(),
+    clock = handClock(0),
+  ) {
+    const cache = createReadCache({ name: "reads:u1", indexedDB, clock, limit })
+    const save = (key: string, value: unknown = key) => {
+      clock.time++
+      return cache.set(key, value)
+    }
+    return { cache, clock, save }
+  }
+
+  /** The keys among `keys` that still have a copy. */
+  async function kept(cache: ReadCache, keys: string[]): Promise<string[]> {
+    const copies = await Promise.all(keys.map((key) => cache.get(key)))
+    return keys.filter((_, i) => copies[i])
+  }
+
+  const five = ["k1", "k2", "k3", "k4", "k5"]
+
+  it("keeps the copies saved last", async () => {
+    const { cache, save } = limited({ copies: 3 })
+
+    for (const key of five) await save(key)
+
+    expect(await kept(cache, five)).toEqual(["k3", "k4", "k5"])
+  })
+
+  it("removes by the time of the last save, not of the first", async () => {
+    const { cache, save } = limited({ copies: 3 })
+    for (const key of ["k1", "k2", "k3"]) await save(key)
+
+    await save("k1")
+    await save("k4")
+
+    expect(await kept(cache, five)).toEqual(["k1", "k3", "k4"])
+  })
+
+  it("leaves keys that do not count, and gives them no place in the limit", async () => {
+    const { cache, save } = limited({ copies: 2, counts: (key) => key.startsWith("k") })
+    await save("groups")
+    await save("profile")
+
+    for (const key of five) await save(key)
+    await save("settings")
+
+    expect(await kept(cache, ["groups", "profile", "settings", ...five]))
+      .toEqual(["groups", "profile", "settings", "k4", "k5"])
+  })
+
+  it("removes nothing when a key that does not count is saved", async () => {
+    const indexedDB = freshFactory()
+    const before = limited(undefined, indexedDB)
+    for (const key of five) await before.save(key)
+    const { cache, save } = limited({ copies: 2, counts: (key) => key !== "groups" }, indexedDB)
+
+    await save("groups")
+
+    expect(await kept(cache, five)).toEqual(five)
+  })
+
+  it("keeps every copy with no limit", async () => {
+    const { cache, save } = limited()
+
+    for (const key of five) await save(key)
+
+    expect(await kept(cache, five)).toEqual(five)
+  })
+
+  it("keeps the copy just saved when the clock went back or did not move", async () => {
+    const { cache, clock } = limited({ copies: 1 })
+    clock.time = 1000
+    await cache.set("k1", 1)
+
+    clock.time = 500
+    await cache.set("k2", 2)
+    expect(await kept(cache, five)).toEqual(["k2"])
+
+    await cache.set("k3", 3)
+    expect(await kept(cache, five)).toEqual(["k3"])
+  })
+
+  it("trims a store already over the limit at the next counted save", async () => {
+    const indexedDB = freshFactory()
+    const clock = handClock(0)
+    const keys = Array.from({ length: 300 }, (_, i) => `k${i}`)
+    const before = limited(undefined, indexedDB, clock)
+    for (const key of keys) await before.save(key)
+    const { cache, save } = limited({ copies: 100 }, indexedDB, clock)
+
+    await save("new")
+
+    expect(await kept(cache, [...keys, "new"])).toEqual([...keys.slice(201), "new"])
+  })
+
+  it("keeps the copy another cache of the same database saved again", async () => {
+    const indexedDB = freshFactory()
+    const clock = handClock(0)
+    const first = limited({ copies: 3 }, indexedDB, clock)
+    const second = limited({ copies: 3 }, indexedDB, clock)
+    for (const key of ["k1", "k2", "k3"]) await first.save(key)
+
+    await second.save("k1", "again")
+    await first.save("k4")
+
+    expect(await kept(first.cache, five)).toEqual(["k1", "k3", "k4"])
+    expect((await first.cache.get("k1"))?.value).toBe("again")
+  })
+
+  it("stores nothing after clear", async () => {
+    const indexedDB = freshFactory()
+    const { cache, save } = limited({ copies: 3 }, indexedDB)
+    await cache.clear()
+
+    await save("k1")
+
+    expect(await kept(limited(undefined, indexedDB).cache, five)).toEqual([])
+  })
+
+  it("ends within the limit when saves overlap", async () => {
+    const { cache, save } = limited({ copies: 3 })
+    const keys = Array.from({ length: 10 }, (_, i) => `k${i}`)
+
+    await Promise.all(keys.map((key) => save(key)))
+
+    expect(await kept(cache, keys)).toEqual(["k7", "k8", "k9"])
+  })
+
+  it("refuses a number of copies that is not a positive integer", () => {
+    for (const copies of [0, -1, 1.5, NaN]) {
+      expect(() => limited({ copies })).toThrow(RangeError)
+    }
   })
 })
 
@@ -480,6 +618,19 @@ describe("createLocalReads", () => {
     expect((await cache.get("list"))?.value).toEqual(["after"])
   })
 
+  it("keeps a refused copy deleted when the latest pending read answers", async () => {
+    const { cache, reads } = await device()
+    const refusal = reads.through("list", refused(403))
+    const latest = Promise.withResolvers<string[]>()
+    const pending = reads.through("list", () => latest.promise)
+
+    await expect(refusal).rejects.toBeInstanceOf(ReadRefused)
+    latest.resolve(["late"])
+
+    expect((await pending).value).toEqual(["late"])
+    expect(await cache.get("list")).toBeUndefined()
+  })
+
   it("saves a read started after a refusal while an older read is still open", async () => {
     const { cache, reads } = await device()
     const older = Promise.withResolvers<string[]>()
@@ -634,6 +785,26 @@ describe("createLocalReads", () => {
 
     await expect(reading).rejects.toBeInstanceOf(ReadRefused)
     expect(painted).toStrictEqual([["saved"]])
+  })
+
+  it("does not paint a copy delivered while a refusal deletes it", async () => {
+    const { cache } = await device()
+    const deleting = Promise.withResolvers<void>()
+    const reads = createLocalReads(() => ({
+      ...cache,
+      get: async (key) => (await deleting.promise, await cache.get(key)),
+      async delete(key) {
+        deleting.resolve()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        await cache.delete(key)
+      },
+    }))
+    const painted: unknown[] = []
+
+    const reading = reads.through("list", refused(403), (copy) => void painted.push(copy))
+
+    await expect(reading).rejects.toBeInstanceOf(ReadRefused)
+    expect(painted).toStrictEqual([])
   })
 
   it("does not paint a copy the device hands over only after the server refused the read", async () => {

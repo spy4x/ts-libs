@@ -26,8 +26,13 @@
  *   A socket still in its handshake is not closed by `shutdown()`; it ends when its connection
  *   does.
  * - On Bun, `shutdown()` gives every open connection 2 seconds, then drops those still open, a
- *   request still being answered included. Node drops only its sockets then, and Deno waits for
- *   every pending request.
+ *   request still being answered included. Node drops only its sockets then, and Deno's
+ *   `shutdown()` closes open WebSockets (`1001`) and waits for every pending request.
+ * - On Bun, `idleTimeout` is disabled (`0`) so slow handlers and quiet event streams are not cut;
+ *   WebSocket messages are capped at 64 MiB as on Deno and Node; incoming HTTP request bodies are
+ *   capped at 128 MiB on Bun (whereas Deno and Node leave body limits to the handler).
+ * - On Bun, if `ws.send` drops a non-empty message (returns `0`), the server closes the socket
+ *   (`1011`) so the client reconnects and catches up.
  *
  * @example
  * ```ts

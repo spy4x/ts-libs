@@ -165,11 +165,21 @@ describe("createClientMetadataFetcher", () => {
   })
 
   it("refuses a confidential-client document", async () => {
-    const fetcher = fetcherFor(() =>
-      json({ ...goodDocument, token_endpoint_auth_method: "client_secret_basic" })
-    )
+    for (const method of ["client_secret_basic", "client_secret_post"]) {
+      const fetcher = fetcherFor(() =>
+        json({ ...goodDocument, token_endpoint_auth_method: method })
+      )
+      const source = createClientMetadataFetcher({ fetcher, resolver: publicResolver })
+      expect(await source.load(CLIENT_ID)).toBeUndefined()
+    }
+  })
+
+  it("never takes a secret's digest from a document", async () => {
+    const fetcher = fetcherFor(() => json({ ...goodDocument, secretHash: "0".repeat(64) }))
     const source = createClientMetadataFetcher({ fetcher, resolver: publicResolver })
-    expect(await source.load(CLIENT_ID)).toBeUndefined()
+    const client = await source.load(CLIENT_ID)
+    expect(client?.clientId).toBe(CLIENT_ID)
+    expect(client?.secretHash).toBeUndefined()
   })
 
   it("refuses a document without redirect URIs", async () => {

@@ -38,6 +38,23 @@ export const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 export const ICS_TYPE = "text/calendar; charset=utf-8"
 export const XML_TYPE = "application/xml; charset=utf-8"
 
+const HTML_CONTENT_TYPES = new Set(["text/html", "application/xhtml+xml"])
+const HTML_BODY_START = /^<(?:!doctype\s+html\b|html(?:\s|>|\/|$))/i
+
+function mediaType(headers: Headers): string {
+  return headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() ?? ""
+}
+
+function isHtmlContentType(headers: Headers): boolean {
+  return HTML_CONTENT_TYPES.has(mediaType(headers))
+}
+
+function looksLikeHtmlBody(headers: Headers, text: string): boolean {
+  const type = mediaType(headers)
+  if (type !== "" && type !== "text/plain") return false
+  return HTML_BODY_START.test(text.trimStart().slice(0, 64))
+}
+
 /** A failure raised inside a call and turned into its result at the call's edge. */
 export class CallFailure extends Error {
   constructor(readonly error: CalDavError) {
@@ -254,6 +271,13 @@ export async function send(settings: Settings, call: Call, exchange: Exchange): 
           target: target.href,
         })
       }
+      // A sign-in proxy can answer a write with 303 to its HTML login page; following it as GET
+      // would turn a 200 login page into a "saved" write.
+      if (response.status === 303 && method !== "GET") {
+        fail(CalDavErrorCode.Server, "the server answered a non-GET request with 303", {
+          status: response.status,
+        })
+      }
       if (hop >= maxRedirects) {
         fail(CalDavErrorCode.TooManyRedirects, `more than ${maxRedirects} redirects`)
       }
@@ -263,6 +287,15 @@ export async function send(settings: Settings, call: Call, exchange: Exchange): 
       }
       url = target
       continue
+    }
+    // A sign-in proxy can answer a redirected request with a 200 HTML login page; reject it before
+    // reading the body so it is never taken for a saved write or returned as iCalendar data.
+    // Limited to 200: servers such as Nextcloud answer a confirmed 201 create with `text/html`.
+    if (hop > 0 && response.status === 200 && isHtmlContentType(response.headers)) {
+      await discard(response)
+      fail(CalDavErrorCode.Server, "the server redirected to an HTML page", {
+        status: response.status,
+      })
     }
     let text: string
     try {
@@ -286,6 +319,11 @@ export async function send(settings: Settings, call: Call, exchange: Exchange): 
         fail(CalDavErrorCode.Timeout, `no complete answer within ${timeoutMs} ms`)
       }
       fail(CalDavErrorCode.Network, `reading the response failed: ${messageOf(cause)}`)
+    }
+    if (hop > 0 && response.status === 200 && looksLikeHtmlBody(response.headers, text)) {
+      fail(CalDavErrorCode.Server, "the server redirected to an HTML page", {
+        status: response.status,
+      })
     }
     return { status: response.status, url, headers: response.headers, text }
   }

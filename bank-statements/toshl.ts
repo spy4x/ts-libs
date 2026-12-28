@@ -53,9 +53,10 @@ const TRANSFER_CATEGORIES = new Set(["transfer", "transaction"])
  *   decimal one when no more digits follow it than the currency has.
  * - Transfers: Toshl writes a transfer as an expense on one account and an income on the other,
  *   under the category `Transfer` (or `Transaction`). Two such rows with the same date, the same
- *   amount in the main currency, opposite signs and different accounts become one transfer from
- *   the account the money left, with the received amount as `foreignAmount` when the currencies
- *   differ. A row without its other half is an entry on its account, without a category.
+ *   amount in the main currency (and equal amounts when in the same currency), opposite signs and
+ *   different accounts become one transfer from the account the money left, with the received
+ *   amount as `foreignAmount` when the currencies differ. A row without its other half is an entry
+ *   on its account, without a category.
  * - `description` and `notes` are `Description`; `tags` the comma-separated `Tags`.
  * - Dates are in the user's date format; they are read in `options.dateOrder`, or the order the
  *   file's dates tell.

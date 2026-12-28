@@ -215,6 +215,70 @@ describe("OutboxProcessor.drainOnce", () => {
 })
 
 describe("OutboxProcessor.run", () => {
+  it("finishes the current publish on abort and releases both unstarted events", async () => {
+    const controller = new AbortController()
+    const repository = new LeasedRepository({ now: 0 }, 3, true)
+    const published: string[] = []
+    await new OutboxProcessor(repository, {
+      publish(event) {
+        published.push(event.id)
+        controller.abort()
+        return Promise.resolve()
+      },
+    }).run(controller.signal)
+
+    expect(published).toEqual(["1"])
+    expect(repository.rows[0].processed).toBe(true)
+    const reclaimed = await repository.claimBatch(3, 1, 60)
+    expect(reclaimed.map((event) => event.id)).toEqual(["2", "3"])
+  })
+
+  it("releases every event when aborted during the claim", async () => {
+    const controller = new AbortController()
+    const repository = new LeasedRepository({ now: 0 }, 2, true)
+    const published: string[] = []
+    const running = new OutboxProcessor(repository, {
+      publish(event) {
+        published.push(event.id)
+        return Promise.resolve()
+      },
+    }).run(controller.signal)
+    expect(repository.rows.map((row) => row.attempts)).toEqual([1, 1])
+    controller.abort()
+    await running
+
+    expect(published).toEqual([])
+    expect(repository.rows.map((row) => row.attempts)).toEqual([0, 0])
+    expect(await repository.claimBatch(2, 1, 60)).toHaveLength(2)
+  })
+
+  it("schedules the failed publish for retry before stopping on abort", async () => {
+    const controller = new AbortController()
+    const repository = new FakeRepository([[event({ id: "a" }), event({ id: "b" })]])
+    await new OutboxProcessor(repository, {
+      publish() {
+        controller.abort()
+        return Promise.reject(new Error("offline"))
+      },
+    }).run(controller.signal)
+
+    expect(repository.retries.map((retry) => retry.id)).toEqual(["a"])
+  })
+
+  it("leaves unstarted events leased on abort when release is unavailable", async () => {
+    const controller = new AbortController()
+    const repository = new LeasedRepository({ now: 0 }, 2, false)
+    await new OutboxProcessor(repository, {
+      publish() {
+        controller.abort()
+        return Promise.resolve()
+      },
+    }).run(controller.signal)
+
+    expect(repository.rows.map((row) => row.processed)).toEqual([true, false])
+    expect(await repository.claimBatch(2, 10, 60)).toEqual([])
+  })
+
   it("keeps draining while work remains and stops once aborted", async () => {
     const controller = new AbortController()
     // Aborting exactly when the backlog runs dry keeps this deterministic and means

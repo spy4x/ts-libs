@@ -221,14 +221,21 @@ const SECRET_VALUE = new RegExp(
  * later in the word. It gets an `@` after its `://` here, and `scrubText` masks it with the rest of
  * its word once the values of secret names are masked.
  */
-function scrubAddresses(word: string, redactPathAfter: string[]): string {
+function scrubAddresses(word: string, redactPathAfter: string[], command: boolean): string {
   const upToAt = word.slice(0, word.lastIndexOf("@") + 1)
   // Where the last such character before the word's last `@` ends, or 0 without one.
   const unsureBefore = UP_TO_BREAK.exec(upToAt)?.[0].length ?? 0
   return word.replace(ADDRESS, (url: string, scheme: string, offset: number) => {
     const clean = scrubUrl(url, redactPathAfter)
     // An address's own `://` ends where its credentials start, so its slashes do not count.
-    return offset + scheme.length < unsureBefore ? clean.replace("://", UNSURE) : clean
+    if (offset + scheme.length < unsureBefore) return clean.replace("://", UNSURE)
+    // Undo only the slash URL added to a quoted origin. Keep every other scrubUrl change.
+    const quote = word[offset - 1]
+    if (
+      command && (quote === '"' || quote === "'") && word[offset + url.length] === quote &&
+      clean === url + "/"
+    ) return clean.slice(0, -1)
+    return clean
   })
 }
 
@@ -366,20 +373,25 @@ const AWS_CONFIGURE_SECRET = new RegExp(
 )
 
 /**
- * A shell command with the secrets it may carry masked: everything {@link scrubText} masks, then
- * what only a command says: `NAME=value` whose name holds a secret word, flags that name a secret
+ * A shell command with secrets masked. Unlike {@link scrubText}, this preserves wildcard
+ * character classes ending in a literal opening bracket and noncapturing word alternatives
+ * between word boundaries. A quoted bare origin keeps its spelling if URL parsing only added
+ * a slash.
+ *
+ * It also masks `NAME=value` whose name holds a secret word, flags that name a secret
  * (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of
  * `sshpass` and the registry logins, and the secret `aws configure set` writes. Kept apart from
  * `scrubText`, which masks error text: there a `-p` or a `key=` means something else, and masking
  * it would hide what the error says.
  *
- * Three values stay, as they hold no secret: the word after `--password-stdin` and
+ * The following command arguments stay because they hold no secret. These include
+ * the word after `--password-stdin` and
  * `--with-token`, which take no value; the `yes` or `no` of an ssh option such as
  * `PasswordAuthentication=no`; and a numeric uid:gid given to `-u` or `--user` of `docker`,
  * `podman` or `nerdctl`.
  */
 export function scrubCommand(command: string): string {
-  return scrubText(command)
+  return scrub(command, [], true)
     .replace(
       SECRET_ASSIGNMENT,
       (found: string, start: string, name: string, value: string) =>
@@ -442,6 +454,11 @@ const RELATIVE_QUERY_OR_FRAGMENT = new RegExp(
  * `\`, or a `$` with no letter after it: there it is regular-expression syntax, as in `/a?(b)/`.
  */
 export function scrubText(text: string, redactPathAfter: string[] = []): string {
+  return scrub(text, redactPathAfter, false)
+}
+
+/** Shared masking. Only commands preserve quoted origins and source regex literals. */
+function scrub(text: string, redactPathAfter: string[], command: boolean): string {
   return cutAtWord(text)
     .replace(PEM_PRIVATE_KEY, MASK)
     // A header line is secret to its end: `Cookie: a=1; b=2`, `Authorization: Basic …`.
@@ -452,7 +469,7 @@ export function scrubText(text: string, redactPathAfter: string[] = []): string 
     .replace(SPACE_IN_PASSWORD, "$1@")
     // Before the addresses: their unsure marker `://@` reads as credentials without a scheme.
     .replace(SCHEMELESS_CREDENTIALS, `$1$2${MASK}@`)
-    .replace(/\S+/g, (word) => scrubAddresses(word, redactPathAfter))
+    .replace(/\S+/g, (word) => scrubAddresses(word, redactPathAfter, command))
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]*/g, MASK)
     .replace(AGE_SECRET_KEY, MASK)
     .replace(PREFIXED_TOKEN, MASK)
@@ -481,9 +498,19 @@ export function scrubText(text: string, redactPathAfter: string[] = []): string 
         query: string | undefined,
         hashAfterQuery: string | undefined,
         hashOnly: string | undefined,
+        at: number,
+        all: string,
       ) => {
         const hash = hashAfterQuery ?? hashOnly ?? ""
         if (!query && !hash) return found
+        // Require the closing syntax too: a query can start with a bracket or a colon.
+        if (command && query && !hash) {
+          if (/^\/\[\**$/.test(path) && /^[*?]*\[\]\/$/.test(query)) return found
+          if (
+            path === "/\\b(" && /^:[\w-]+(?:\|[\w-]+)+$/.test(query) &&
+            all.startsWith(")\\b/", at + found.length)
+          ) return found
+        }
         return `${start}${path}${query ? `?${MASK}` : ""}${hash ? `#${MASK}` : ""}`
       },
     )

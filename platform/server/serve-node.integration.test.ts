@@ -48,6 +48,66 @@ describe("serve's shutdown, over a real connection", () => {
 
     assertEquals(answer, [200, "done"])
   })
+
+  it("answers a request in full when signal aborts, on Deno's branch", async () => {
+    const host: ServeHost = { Deno: currentServeHost().Deno }
+    const controller = new AbortController()
+    const order: string[] = []
+    let port = 0
+    let arrived = () => {}
+    const handling = new Promise<void>((resolve) => arrived = resolve)
+    const server = await serveOver(host)(async () => {
+      arrived()
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      order.push("answered")
+      return new Response("done")
+    }, {
+      hostname: "127.0.0.1",
+      port: 0,
+      signal: controller.signal,
+      onListen: (addr) => port = addr.port,
+    })
+    try {
+      const finished = server.finished.then(() => order.push("finished"))
+      const answer = fetch(`http://127.0.0.1:${port}/`).then(async (response) => {
+        return [response.status, await response.text()]
+      })
+      await handling
+      controller.abort()
+      const result = await answer
+      await finished
+
+      assertEquals(result, [200, "done"])
+      assertEquals(order, ["answered", "finished"])
+    } finally {
+      await server.shutdown()
+    }
+  })
+
+  it("stops immediately when signal is already aborted, on Deno's branch", async () => {
+    const host: ServeHost = { Deno: currentServeHost().Deno }
+    const controller = new AbortController()
+    controller.abort()
+    const server = await serveOver(host)(() => new Response("ok"), {
+      hostname: "127.0.0.1",
+      port: 0,
+      signal: controller.signal,
+      onListen: () => {},
+    })
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    try {
+      const settled = await Promise.race([
+        server.finished.then(() => true),
+        new Promise<boolean>((resolve) => {
+          deadline = setTimeout(() => resolve(false), 3000)
+        }),
+      ])
+      assertEquals(settled, true)
+    } finally {
+      clearTimeout(deadline)
+      await server.shutdown()
+    }
+  })
 })
 
 describe("serve on Node, over a real connection", () => {

@@ -93,6 +93,35 @@ Deno.test("transfer rows pair only at the same time, and a lone one is an entry"
   ])
 })
 
+Deno.test("same-currency transfer rows at the same date pair by matching amount", () => {
+  const history = parseBudgetBakersWallet(exportOf(
+    "A;Transfer, withdraw;EUR;100;100;Expenses;TRANSFER;;2024-03-02;true;;",
+    "C;Transfer, withdraw;EUR;200;200;Expenses;TRANSFER;;2024-03-02;true;;",
+    "D;Transfer, withdraw;EUR;200;200;Income;TRANSFER;;2024-03-02;true;;",
+    "B;Transfer, withdraw;EUR;100;100;Income;TRANSFER;;2024-03-02;true;;",
+  ))
+  assertEquals(history.entries, [])
+  assertEquals(
+    history.transfers.map(({ from, to, amount, currency }) => ({ from, to, amount, currency })),
+    [
+      { from: "A", to: "B", amount: 10000, currency: "EUR" },
+      { from: "C", to: "D", amount: 20000, currency: "EUR" },
+    ],
+  )
+})
+
+Deno.test("same-currency transfer halves with different amounts stay entries", () => {
+  const history = parseBudgetBakersWallet(exportOf(
+    "A;Transfer, withdraw;EUR;100;100;Expenses;TRANSFER;;2024-03-02;true;;",
+    "B;Transfer, withdraw;EUR;200;200;Income;TRANSFER;;2024-03-02;true;;",
+  ))
+  assertEquals(history.transfers, [])
+  assertEquals(history.entries.map(({ account, amount }) => ({ account, amount })), [
+    { account: "A", amount: -10000 },
+    { account: "B", amount: 20000 },
+  ])
+})
+
 Deno.test("a header that is not Wallet's is refused, naming what is missing", () => {
   const error = assertThrows(
     () => parseBudgetBakersWallet("Date,Wallet,Type,Category name,Amount,Currency\n"),
