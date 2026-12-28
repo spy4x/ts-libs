@@ -55,18 +55,14 @@ const BAND_RANK: Record<PriorityBand, number | undefined> = {
   [PriorityBand.None]: undefined,
 }
 
-/** Whether `value` is a zoned time whose `TZID` only the task's own `VTIMEZONE` can define. */
-function needsDocument(value: TaskDate | undefined): boolean {
-  return value?.kind === IcalDateKind.Zoned && !!value.tzid && !isValidTimeZone(value.tzid)
-}
-
 /**
- * The parsed iCalendar text of `task`, when one of `values` needs it to resolve; otherwise
- * `undefined`, so the common case does not parse at all. A text that does not parse gives
- * `undefined` too, and the value is then read as {@link dateInstant} reads it without one.
+ * Parse only when the task's own `VTIMEZONE` may define an unknown zone.
+ * If parsing fails, {@link dateInstant} falls back to the viewer's zone.
  */
-function documentFor(task: Task, ...values: (TaskDate | undefined)[]): IcalComponent | undefined {
-  if (!values.some(needsDocument)) return undefined
+function documentFor(task: Task, value: TaskDate): IcalComponent | undefined {
+  if (value.kind !== IcalDateKind.Zoned || !value.tzid || isValidTimeZone(value.tzid)) {
+    return undefined
+  }
   const parsed = parseIcal(task.ics)
   return parsed.success ? parsed.output : undefined
 }
@@ -296,7 +292,7 @@ export function todayView(tasks: readonly Task[], now: Date, zone: string): Toda
   const roots = new Map<Task, IcalComponent | undefined>()
   for (const task of tasks) {
     if (!isOpen(task) || !task.due) continue
-    const root = documentFor(task, task.due, task.created)
+    const root = documentFor(task, task.due)
     roots.set(task, root)
     if (isOverdue(task.due, now, zone, root)) overdue.push(task)
     else if (dateDay(task.due, zone, root) === todayDate) today.push(task)
@@ -319,11 +315,13 @@ export function upcomingView(tasks: readonly Task[], now: Date, zone: string): U
   const roots = new Map<Task, IcalComponent | undefined>()
   for (const task of tasks) {
     if (!isOpen(task) || !task.due) continue
-    const root = documentFor(task, task.due, task.created)
+    const root = documentFor(task, task.due)
     const day = dateDay(task.due, zone, root)
     if (day < first || day > last) continue
     roots.set(task, root)
-    byDay.set(day, [...(byDay.get(day) ?? []), task])
+    const bucket = byDay.get(day)
+    if (bucket) bucket.push(task)
+    else byDay.set(day, [task])
   }
   return [...byDay.keys()].sort().map((date) => ({
     date,
