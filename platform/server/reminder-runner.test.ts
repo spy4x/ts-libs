@@ -93,7 +93,9 @@ function setup(start: string, overrides: Partial<ReminderRunnerOptions> = {}) {
     clock: world.clock,
     timers: {
       set: (fn, ms) =>
-        ms === TICK_TIMEOUT ? -world.deadlines.set(fn, ms) : world.timers.set(fn, ms),
+        ms === (overrides.tickTimeoutMs ?? TICK_TIMEOUT)
+          ? -world.deadlines.set(fn, ms)
+          : world.timers.set(fn, ms),
       clear: (handle) => handle < 0 ? world.deadlines.clear(-handle) : world.timers.clear(handle),
     },
     tickTimeoutMs: TICK_TIMEOUT,
@@ -662,7 +664,74 @@ describe("reminder runner: a call that never settles", () => {
     expect(world.deadlines.pending).toBe(0)
   })
 
-  it("abandons a notify at the tick deadline, starts no other, and tries the reminder again", async () => {
+  it("sends a later reminder before it expires even when the first always hangs", async () => {
+    const calls: string[] = []
+    const { world, runner } = setup("2026-10-12T10:00:30Z", {
+      intervalMs: MINUTE,
+      tickTimeoutMs: 5_000,
+      catchUpMs: 130_000,
+      notify: (reminder, signal) => {
+        calls.push(`${reminder.uid} ${signal.aborted}`)
+        if (reminder.uid === "a") return never()
+      },
+    })
+    const lastRunAt = at("2026-10-12T09:59:59Z")
+    world.state.stored = { lastRunAt, sent: {} }
+    world.tasks = [task("a", "20261012T100000Z"), task("b", "20261012T100010Z")]
+    runner.start()
+    await flush()
+    world.clock.advance(5_000)
+    world.deadlines.runAll()
+    await flush()
+    expect(calls).toEqual(["a false"])
+    world.clock.advance(MINUTE)
+    world.timers.runAll()
+    await flush()
+    expect(calls).toEqual(["a false", "b false", "a false"])
+    world.clock.advance(5_000)
+    world.deadlines.runAll()
+    await flush()
+    expect(world.state.stored).toEqual({
+      lastRunAt,
+      sent: { "b|2026-10-12T10:00:10.000Z": at("2026-10-12T10:00:10Z") },
+    })
+    expect(world.state.saves).toBe(1)
+    world.clock.advance(MINUTE)
+    world.timers.runAll()
+    await flush()
+    await runner.stop()
+    expect(calls).toEqual(["a false", "b false", "a false"])
+  })
+
+  it("moves past duplicate and successive hangs and skips earlier successes on wrap", async () => {
+    const calls: string[] = []
+    const { world, runner } = setup("2026-10-12T09:59:30Z", {
+      notify: ({ uid }) => {
+        calls.push(uid)
+        if (uid === "a" || uid === "c") return never()
+      },
+    })
+    world.tasks = [
+      task("a", "20261012T100000Z"),
+      task("a", "20261012T100000Z"),
+      task("b", "20261012T100000Z"),
+      task("c", "20261012T100000Z"),
+      task("a", "20261012T100000Z"),
+      task("c", "20261012T100000Z"),
+      task("d", "20261012T100010Z"),
+    ]
+    await runner.tick()
+    world.clock.advance(MINUTE)
+    for (let i = 0; i < 4; i++) {
+      const tick = runner.tick()
+      await flush()
+      world.deadlines.runAll()
+      await tick
+    }
+    expect(calls).toEqual(["a", "b", "c", "d", "a", "c"])
+  })
+
+  it("abandons a notify at the deadline and retries it after later reminders", async () => {
     let hang = true
     const calls: string[] = []
     const { world, runner } = setup("2026-10-12T09:59:30Z", {
@@ -685,7 +754,27 @@ describe("reminder runner: a call that never settles", () => {
     hang = false
     world.clock.advance(MINUTE)
     await runner.tick()
-    expect(calls).toEqual(["a false", "a false", "b false"])
+    expect(calls).toEqual(["a false", "b false", "a false"])
+  })
+
+  it("starts with the earliest reminder when the timed-out one disappeared", async () => {
+    const calls: string[] = []
+    const { world, runner } = setup("2026-10-12T09:59:30Z", {
+      notify: ({ uid }) => {
+        calls.push(uid)
+        if (uid === "a") return never()
+      },
+    })
+    await runner.tick()
+    world.tasks = [task("a", "20261012T100000Z"), task("c", "20261012T100020Z")]
+    world.clock.advance(MINUTE)
+    const tick = runner.tick()
+    await flush()
+    world.deadlines.runAll()
+    await tick
+    world.tasks[0] = task("b", "20261012T100010Z")
+    await runner.tick()
+    expect(calls).toEqual(["a", "b", "c"])
   })
 
   it("waits on stop for a state save that never settles, but only until the tick's deadline", async () => {
@@ -744,35 +833,38 @@ describe("reminder runner: stop during a tick", () => {
     expect(world.deadlines.pending).toBe(0)
   })
 
-  it("ends a notify that never settles, starts no other, and sends both after a restart", async () => {
-    let hang = true
-    const calls: string[] = []
-    const signals: AbortSignal[] = []
-    const { world, runner, again } = setup("2026-10-12T09:59:30Z", {
-      notify: (reminder, signal) => {
-        calls.push(reminder.uid)
-        signals.push(signal)
-        return hang ? never() : undefined
-      },
+  for (const restart of [false, true]) {
+    const next = restart ? "after restart" : "on the same runner"
+    it(`ends a notify on stop and keeps chronological order ${next}`, async () => {
+      let hang = true
+      const calls: string[] = []
+      const signals: AbortSignal[] = []
+      const { world, runner, again } = setup("2026-10-12T09:59:30Z", {
+        notify: (reminder, signal) => {
+          calls.push(reminder.uid)
+          signals.push(signal)
+          return hang ? never() : undefined
+        },
+      })
+      world.tasks = [task("a", "20261012T100000Z"), task("b", "20261012T100010Z")]
+      await runner.tick()
+      world.clock.advance(MINUTE)
+      void runner.tick()
+      await flush()
+      expect(calls).toEqual(["a"])
+      let stopped = false
+      void runner.stop().then(() => (stopped = true))
+      await flush()
+      expect(stopped).toBe(true)
+      expect(signals[0].aborted).toBe(true)
+      expect(calls).toEqual(["a"])
+      expect(world.errors).toEqual([`notify: ${STOPPED}`])
+      expect(world.deadlines.pending).toBe(0)
+      hang = false
+      await (restart ? again() : runner).tick()
+      expect(calls).toEqual(["a", "a", "b"])
     })
-    world.tasks = [task("a", "20261012T100000Z"), task("b", "20261012T100010Z")]
-    await runner.tick()
-    world.clock.advance(MINUTE)
-    void runner.tick()
-    await flush()
-    expect(calls).toEqual(["a"])
-    let stopped = false
-    void runner.stop().then(() => (stopped = true))
-    await flush()
-    expect(stopped).toBe(true)
-    expect(signals[0].aborted).toBe(true)
-    expect(calls).toEqual(["a"])
-    expect(world.errors).toEqual([`notify: ${STOPPED}`])
-    expect(world.deadlines.pending).toBe(0)
-    hang = false
-    await again().tick()
-    expect(calls).toEqual(["a", "a", "b"])
-  })
+  }
 
   it("finishes a state save in flight, then starts no other notify and schedules nothing", async () => {
     const landing: (() => void)[] = []
