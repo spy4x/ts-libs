@@ -40,7 +40,8 @@ interface Row {
   task: Task
   /** The manual position: `X-APPLE-SORT-ORDER`, or the creation time in Apple seconds. */
   position: number | undefined
-  due: number | undefined
+  day: string | undefined
+  due: Date | undefined
   /** 1 for high to 3 for low; absent for a task with no priority, which sorts last. */
   band: number | undefined
   title: string
@@ -68,16 +69,6 @@ function documentFor(task: Task, value: TaskDate): IcalComponent | undefined {
 }
 
 /**
- * Timed dues have second precision. Sort dates at the last millisecond of the viewer's day,
- * after every timed due and before the next midnight.
- */
-function dueSortInstant(due: TaskDate, zone: string, root?: IcalComponent): number {
-  if (due.kind !== IcalDateKind.Date) return dateInstant(due, zone, root).getTime()
-  const last = dateInstant({ ...due, kind: IcalDateKind.Floating, time: "23:59:59" }, zone)
-  return last.getTime() + 999
-}
-
-/**
  * Where a task sits in manual order. A task that was never dragged has no `X-APPLE-SORT-ORDER`;
  * Tasks.org then uses its creation time in seconds since 2001-01-01, so it falls among the dragged
  * tasks by age.
@@ -97,9 +88,9 @@ const asc = (key: Key): SortRule<Key> => ({ key, direction: `asc` })
  */
 const RULES: Record<SortMode, SortRule<Key>[]> = {
   [SortMode.Manual]: [asc(`position`), asc(`title`)],
-  [SortMode.Due]: [asc(`due`), asc(`band`), asc(`title`)],
+  [SortMode.Due]: [asc(`day`), asc(`due`), asc(`band`), asc(`title`)],
   [SortMode.Priority]: [asc(`band`), asc(`title`)],
-  [SortMode.Title]: [asc(`title`), asc(`due`)],
+  [SortMode.Title]: [asc(`title`), asc(`day`), asc(`due`)],
 }
 
 /**
@@ -107,7 +98,7 @@ const RULES: Record<SortMode, SortRule<Key>[]> = {
  *
  * - Manual: `X-APPLE-SORT-ORDER` ascending, as Tasks.org shows it; a task without one counts as
  *   created-at, and ties go by title.
- * - Due: earliest first.
+ * - Due: earliest day first, with all-day tasks after that day's timed deadlines.
  * - Priority: high (1 to 4), medium (5), low (6 to 9), none; ties go by title.
  * - Title: case-insensitive, with `item 2` before `item 10`.
  */
@@ -141,10 +132,21 @@ function sortBy(
       (needsPosition && task.sortOrder === undefined && task.created !== undefined) ||
       (needsDue && task.due !== undefined)
     const root = needRoot ? rootOf(task) : undefined
+    const due = needsDue ? task.due : undefined
+    const instant = due && dateInstant(due, zone, root)
+    // Keep dateInstant's far-future fallback after valid days and before undated tasks.
+    let day: string | undefined
+    if (due && instant && instant.getTime() < 8.64e15) {
+      day = due.kind === IcalDateKind.Date || due.kind === IcalDateKind.Floating
+        ? due.date
+        : isoDateInTz(instant, zone)
+    }
     return {
       task,
       position: needsPosition ? manualPosition(task, zone, root) : undefined,
-      due: needsDue && task.due ? dueSortInstant(task.due, zone, root) : undefined,
+      day,
+      // An empty instant sorts last within the day, even if the final hour repeats.
+      due: day && due?.kind === IcalDateKind.Date ? undefined : instant,
       band: needsBand ? BAND_RANK[priorityBand(task.priority)] : undefined,
       title: task.title,
     }
