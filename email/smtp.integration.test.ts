@@ -218,8 +218,12 @@ describe("SMTP greeting on loopback", () => {
         if (client) {
           // Drain the delayed greeting, if any. Only EOF proves the peer closed.
           const buffer = new Uint8Array(64)
-          while (await withDeadline(client.read(buffer), 1_000, () => {}) !== null) {
-            // A TCP read may return only part of the greeting.
+          while (true) {
+            const n = await withDeadline(client.read(buffer), 1_000, () => {}).catch((error) => {
+              if (!(error instanceof HealthcheckTimeoutError)) throw error
+            })
+            assert(n !== undefined, "expected the fixture to close its socket")
+            if (n === null) break
           }
         }
       } finally {
