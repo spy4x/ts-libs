@@ -46,7 +46,7 @@ class FakeCache implements ShellCache, ShellEntryCache {
 }
 
 /** A fake worker scope with a controllable network and cache storage. */
-function setup(options: Partial<OfflineShellOptions> = {}) {
+function setup(options: Partial<OfflineShellOptions> = {}, stores = new Map<string, FakeCache>()) {
   const net = {
     online: true,
     navigatorOnLine: false,
@@ -62,7 +62,6 @@ function setup(options: Partial<OfflineShellOptions> = {}) {
     const make = net.responses.get(new URL(url).pathname)
     return Promise.resolve(make ? make() : new Response(`net:${new URL(url).pathname}`))
   }
-  const stores = new Map<string, FakeCache>()
   net.responses.set("/", () => new Response("net:/", { headers: { "content-type": "text/html" } }))
   const listeners = new Map<string, (event: never) => void>()
   const state = { skipped: 0, claimed: 0 }
@@ -458,20 +457,111 @@ describe("install", () => {
     expect([...s.cache().keys()]).toEqual(["/"])
   })
 
-  it("still installs an update when a linked file fails", async () => {
-    const s = setup({ cacheName: "shell-v2" })
-    const oldCache = await s.scope.caches.open("shell-v1")
-    await oldCache.put("/", new Response("old shell"))
-    s.net.responses.set(
-      "/",
-      () =>
-        new Response(`<script src="/assets/a.js"></script><script src="/assets/b.js"></script>`, {
-          headers: { "content-type": "text/html" },
-        }),
-    )
-    s.net.responses.set("/assets/b.js", () => new Response("", { status: 500 }))
+  const html = (body: string) => new Response(body, { headers: { "content-type": "text/html" } })
+  const oldPage = '<script src="/assets/old.js"></script>'
+  const newPage = '<script src="/assets/new.js"></script>'
+
+  async function offlineWorker() {
+    const active = setup()
+    active.net.responses.set("/", () => html(oldPage))
+    await active.lifecycle("install")
+    active.net.online = false
+    return active
+  }
+
+  async function expectOldShell(active: ReturnType<typeof setup>) {
+    const page = await active.request("/", { mode: "navigate" })
+    expect(await page.response!.text()).toBe(oldPage)
+    const script = await active.request("/assets/old.js", { destination: "script" })
+    expect(await script.response!.text()).toBe("net:/assets/old.js")
+  }
+
+  // #1792
+  for (const fails of [false, true]) {
+    const outcome = fails ? "fails" : "succeeds"
+    it(`serves the old page while a shared-cache script write waits then ${outcome}`, async () => {
+      const active = await offlineWorker()
+      const next = setup({}, active.stores)
+      next.net.responses.set("/", () => html(newPage))
+      const cache = await next.scope.caches.open("shell-v1")
+      const started = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const put = cache.put.bind(cache)
+      cache.put = async (key, response) => {
+        if (keyOf(key) === "/assets/new.js") {
+          started.resolve()
+          await resume.promise
+          if (fails) throw new Error("quota")
+        }
+        await put(key, response)
+      }
+      const install = next.lifecycle("install")
+      await started.promise
+      try {
+        await expectOldShell(active)
+      } finally {
+        resume.resolve()
+        await install
+      }
+      if (fails) return await expectOldShell(active)
+      const page = await active.request("/", { mode: "navigate" })
+      expect(await page.response!.text()).toBe(newPage)
+      const script = await active.request("/assets/new.js", { destination: "script" })
+      expect(await script.response!.text()).toBe("net:/assets/new.js")
+    })
+  }
+
+  for (
+    const [label, make] of [
+      ["unavailable", () => {
+        throw new TypeError("offline")
+      }],
+      ["partial", () => new Response("", { status: 206 })],
+      ["redirected", () => Object.defineProperty(new Response(), "redirected", { value: true })],
+      ["HTML", () => html("fallback")],
+    ] as const
+  ) {
+    it(`keeps the active shell when a new cache gets a script that is ${label}`, async () => {
+      const active = await offlineWorker()
+      const next = setup({ cacheName: "shell-v2" }, active.stores)
+      next.net.responses.set("/", () =>
+        html(
+          newPage + '<link href="/b.js"><SCRIPT type="module" src="/b.js#entry"></SCRIPT>',
+        ))
+      next.net.responses.set("/b.js", make)
+      await expect(next.lifecycle("install")).rejects.toThrow("could not cache /")
+      expect([...active.stores.keys()]).toEqual(["shell-v1"])
+      await expectOldShell(active)
+    })
+  }
+
+  it("activates despite failed optional links and secondary scripts", async () => {
+    const active = await offlineWorker()
+    const s = setup({ cacheName: "shell-v2", shellUrls: ["/", "/help"] }, active.stores)
+    s.net.responses.set("/", () =>
+      html(
+        newPage + newPage + '<link href="/missing"><script src="/api/private"></script>' +
+          '<script src="//cdn.example.com/x"></script><script>start()</script>',
+      ))
+    s.net.responses.set("/help", () => html('<script src="/secondary.js"></script>'))
+    for (const path of ["/missing", "/secondary.js"]) {
+      s.net.responses.set(path, () => new Response("", { status: 500 }))
+    }
     await s.lifecycle("install")
-    expect([...s.cache().keys()].sort()).toEqual(["/", "/assets/a.js"])
+    await s.lifecycle("activate")
+    expect([...s.stores.keys()]).toEqual(["shell-v2"])
+    expect(s.net.calls.sort()).toEqual([
+      "/",
+      "/assets/new.js",
+      "/help",
+      "/missing",
+      "/secondary.js",
+    ])
+    s.net.online = false
+    const page = await s.request("/", { mode: "navigate" })
+    expect(await page.response!.text()).toContain(newPage)
+    const script = await s.request("/assets/new.js", { destination: "script" })
+    expect(await script.response!.text()).toBe("net:/assets/new.js")
   })
 
   it("still installs when cacheName matches the existing cache and the page fails", async () => {
