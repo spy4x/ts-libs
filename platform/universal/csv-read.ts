@@ -474,6 +474,8 @@ export async function* readCsvStream(
       const { fields, line, end } = step.value
       if (fields) {
         record += text.slice(start, end)
+        // TextDecoder removed the file BOM. A blank line keeps @std/csv from stripping data.
+        if (record.startsWith("\uFEFF")) record = "\n" + record
         let row: string[]
         try {
           row = parse(record.replace(/\r$/, ""), { separator: delimiter })[0]

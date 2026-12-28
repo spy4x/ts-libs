@@ -11,6 +11,15 @@ async function* bytes(input: Uint8Array) {
 }
 
 describe("readCsvStream", () => {
+  it("drops only the file BOM and keeps later BOM characters as field data", async () => {
+    const input = bytes(encode("\uFEFFa\n\uFEFFdata,b\n\uFEFF\n"))
+    expect(await Array.fromAsync(readCsvStream(input))).toEqual([
+      { ok: true, value: { line: 1, fields: ["a"] } },
+      { ok: true, value: { line: 2, fields: ["\uFEFFdata", "b"] } },
+      { ok: true, value: { line: 3, fields: ["\uFEFF"] } },
+    ])
+  })
+
   it("decodes split characters and quotes and tracks lines through the last row", async () => {
     const text = '\uFEFF\r\na;"b""c\r\nd";\r\n\n🍋;""'
     for (const encoding of ["utf-8", "utf-16le", "utf-16be"] as const) {
