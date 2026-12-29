@@ -46,11 +46,11 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/bank-statements/app-exports`](app-exports.ts): `parseFireflyIii`, `parseYnab`,
   `parseActualBudget`, `parseBudgetBakersWallet`, `parseToshl`, `parseSpendee`, `parseCashew` and
   `parseZenmoney`, which read another money app's export into accounts, categories, entries and
-  transfers (`ParsedHistory`): Firefly III's transactions export, YNAB's "Export budget" zip or its
-  register CSV, Actual Budget's `Export data` zip, and the CSV exports of the phone apps Wallet by
-  BudgetBakers, Toshl, Spendee, Cashew and Zenmoney. The phone apps write a transfer as two rows,
-  one on each account; their readers pair the two into one transfer. sql.js loads only when an
-  Actual Budget export is read.
+  transfers (`ParsedHistory`): Firefly III's transactions export, YNAB's "Export Plan" zip or its
+  register (`.csv` or `.tsv`), Actual Budget's `Export data` zip, and the CSV exports of the phone
+  apps Wallet by BudgetBakers, Toshl, Spendee, Cashew and Zenmoney. The phone apps write a transfer
+  as two rows, one on each account; their readers pair the two into one transfer. sql.js loads only
+  when an Actual Budget export is read.
 
 ## Safety
 
@@ -75,10 +75,12 @@ the whole schema before any query runs. It is read only by fixed
 queries, after every table read is checked to be a plain table without generated columns. Each
 read stops one row past `maxRows`, and that extra row refuses the file.
 
-A PDF is checked against `maxBytes` before pdf.js opens it, and against `maxPages` (50) before any
-page's text is read. Its text is capped at `maxCharacters` (1,000,000) as each page streams in, so
-a small compressed file cannot inflate into hundreds of megabytes of words, and its lines at
-`maxLines`. The whole read is capped at `timeoutMs` (10 seconds), so a small file whose page
+A PDF is checked against `maxBytes` before pdf.js opens it. A preflight refuses files whose
+non-image streams with a direct `FlateDecode` filter expand past 4 MiB in total. It counts a
+reused stream once and does not resolve indirect filters or decode other encodings. This limits
+memory use before pdf.js yields text, but cannot bound it for every PDF. The reader checks
+`maxPages` (50) before reading any page, then `maxCharacters` (1,000,000) and `maxLines` as
+text streams in. The whole read is capped at `timeoutMs` (10 seconds), so a small file whose page
 inflates into hundreds of megabytes of drawing commands is refused as `"too-large"` too;
 `timeoutMs` outside 1 to 2^31 - 1 rejects with a `RangeError`. The read stops at the deadline, CPU
 work included, only in a module worker on the `pdf-worker` entry, which is then terminated; each
@@ -97,8 +99,8 @@ In Deno, grant read access to that file with `--allow-read=dist/pdf-worker.js`. 
 the named worker cannot load and even a valid statement is refused as `"malformed"`.
 
 Without a worker, and on Node, which has no `Worker`, the read runs in the calling thread: a
-page crafted to be slow holds the thread and the CPU until pdf.js finishes it (12 to 25 seconds
-for the 100 MiB test file), and only then is the file refused as `"too-large"`. pdf.js loads with
+page crafted to be slow holds the thread and the CPU until pdf.js finishes it, and only then is
+the file refused as `"too-large"`. pdf.js loads with
 `isEvalSupported: false` and no fonts, and renders nothing. A scan without a text layer is refused
 as `"no-text-layer"` and a password-protected file as `"encrypted"`. A profile's line pattern is a
 list of typed tokens (`date`, `amount`, `text`, a literal), never a regular expression, because a
