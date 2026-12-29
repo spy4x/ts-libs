@@ -53,7 +53,7 @@ describe("hashRecoveryCode", () => {
   })
 
   it("gives another hash for another subject", async () => {
-    expect(await hashRecoveryCode("43", CODE)).not.toBe(HASH)
+    expect(await hashRecoveryCode("43", CODE)).not.toBe(await hashRecoveryCode("42", CODE))
   })
 
   it("answers null for text that cannot be a code", async () => {
