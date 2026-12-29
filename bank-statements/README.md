@@ -46,11 +46,11 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/bank-statements/app-exports`](app-exports.ts): `parseFireflyIii`, `parseYnab`,
   `parseActualBudget`, `parseBudgetBakersWallet`, `parseToshl`, `parseSpendee`, `parseCashew` and
   `parseZenmoney`, which read another money app's export into accounts, categories, entries and
-  transfers (`ParsedHistory`): Firefly III's transactions export, YNAB's "Export budget" zip or its
-  register CSV, Actual Budget's `Export data` zip, and the CSV exports of the phone apps Wallet by
-  BudgetBakers, Toshl, Spendee, Cashew and Zenmoney. The phone apps write a transfer as two rows,
-  one on each account; their readers pair the two into one transfer. sql.js loads only when an
-  Actual Budget export is read.
+  transfers (`ParsedHistory`): Firefly III's transactions export, YNAB's "Export Plan" zip or its
+  register (`.csv` or `.tsv`), Actual Budget's `Export data` zip, and the CSV exports of the phone
+  apps Wallet by BudgetBakers, Toshl, Spendee, Cashew and Zenmoney. The phone apps write a transfer
+  as two rows, one on each account; their readers pair the two into one transfer. sql.js loads only
+  when an Actual Budget export is read.
 
 ## Safety
 
