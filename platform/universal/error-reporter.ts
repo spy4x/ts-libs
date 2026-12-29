@@ -227,7 +227,13 @@ function scrubAddresses(word: string, redactPathAfter: string[], command: boolea
   // Where the last such character before the word's last `@` ends, or 0 without one.
   const unsureBefore = UP_TO_BREAK.exec(upToAt)?.[0].length ?? 0
   return word.replace(ADDRESS, (url: string, scheme: string, offset: number) => {
-    const clean = scrubUrl(url, redactPathAfter)
+    // Keep the closing escape of an embedded string. URL would turn it into a path
+    // separator or discard it with the query, changing the surrounding command's quotes.
+    const escaped = command && word.slice(offset - 2, offset) === '\\"' &&
+      url.endsWith("\\") && word[offset + url.length] === '"'
+    const clean = escaped
+      ? scrubUrl(url.slice(0, -1), redactPathAfter) + "\\"
+      : scrubUrl(url, redactPathAfter)
     // An address's own `://` ends where its credentials start, so its slashes do not count.
     if (offset + scheme.length < unsureBefore) return clean.replace("://", UNSURE)
     // Undo only the slash URL added to a quoted origin. Keep every other scrubUrl change.
@@ -313,7 +319,7 @@ const BARE_URL = String.raw`${ADDRESS_SCHEME}(?:${MASK}|[^\s"';&|<>()])+`
 
 /** Mask the rest of a URL split by shell quotes, after scrub has masked each address. */
 function scrubUrlSuffixes(command: string): string {
-  const tokens = new RegExp(`${QUOTED_URL}|${BARE_URL}|\\\\[\\s\\S]|["']`, "gi")
+  const tokens = new RegExp(`${QUOTED_URL}|${BARE_URL}|\\\\[\\s\\S]|["'\\n]`, "gi")
   const field = /&[^\s=;&|<>()]+=/y
   let outer = ""
   let result = ""
@@ -322,14 +328,17 @@ function scrubUrlSuffixes(command: string): string {
     const [url] = match
     if (url.startsWith("\\")) continue
     if (url.length === 1) {
-      outer = outer === url ? "" : outer || url
+      // An apostrophe in a comment cannot open a quote on the next command line.
+      outer = url === "\n" || outer === url ? "" : outer || url
       continue
     }
 
     let start = tokens.lastIndex
     if (!/^["']/.test(url)) {
       if (!/["']/.test(command[start])) continue
-      if (command[start] === outer) {
+      if (url.endsWith("\\") && command[start] === '"') {
+        tokens.lastIndex = ++start
+      } else if (command[start] === outer) {
         tokens.lastIndex = ++start
         outer = ""
       }
@@ -338,7 +347,7 @@ function scrubUrlSuffixes(command: string): string {
     // A query inside the URL may continue outside its closing quote. Leave punctuation
     // following a string literal (JSON properties, call arguments, array items) intact.
     const masked = /[?#]/.test(url)
-    if (/[,\]}]/.test(command[start])) continue
+    if (/[,\]}]/.test(command[start]) || (masked && /[:`]/.test(command[start]))) continue
     let quote = ""
     let pathEnd = start
     let part = ""
@@ -465,7 +474,7 @@ const AWS_CONFIGURE_SECRET = new RegExp(
  * `podman` or `nerdctl`.
  */
 export function scrubCommand(command: string): string {
-  return scrubUrlSuffixes(scrub(command, [], true))
+  const masked = scrub(command, [], true)
     .replace(
       SECRET_ASSIGNMENT,
       (found: string, start: string, name: string, value: string) =>
@@ -480,6 +489,7 @@ export function scrubCommand(command: string): string {
     .replace(MYSQL_PASSWORD, `$1${MASK}`)
     .replace(PASSWORD_P_FLAG, `$1${MASK}`)
     .replace(AWS_CONFIGURE_SECRET, `$1${MASK}`)
+  return scrubUrlSuffixes(masked)
 }
 
 /**

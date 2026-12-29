@@ -1234,6 +1234,41 @@ describe("secrets known by their shape", () => {
 })
 
 describe("scrubCommand", () => {
+  const payload = String.raw`curl -d "{\"url\":\"https://example.com/p\",\"n\":1}"`
+  for (
+    const [name, command, expected] of [
+      [
+        "escaped JSON before a header and password",
+        `${payload} -H "Referer: https://example.com/p?x=1" --password "two words" -I`,
+        `${payload} -H "Referer: https://example.com/p?<REDACTED>" --password <REDACTED> -I`,
+      ],
+      [
+        "escaped quotes inside ssh",
+        'ssh host "curl -s \\"https://example.com/p?x=1\\"" && echo next',
+        'ssh host "curl -s \\"https://example.com/p?<REDACTED>\\"" && echo next',
+      ],
+      [
+        "a comment before a header and password",
+        '# don\'t\ncurl -H "Referer: https://example.com/p?x=1" --password "two words"',
+        '# don\'t\ncurl -H "Referer: https://example.com/p?<REDACTED>" --password <REDACTED>',
+      ],
+      [
+        "a JSON key",
+        "'{\"https://example.com/p?x=1\":42}'",
+        "'{\"https://example.com/p?<REDACTED>\":42}'",
+      ],
+      [
+        "a closing backtick",
+        "`curl 'https://example.com/p?x=1'`",
+        "`curl 'https://example.com/p?<REDACTED>'`",
+      ],
+    ]
+  ) {
+    it(`preserves command structure around ${name} (#1707)`, () => {
+      expect(scrubCommand(command)).toBe(expected)
+    })
+  }
+
   for (const quote of ["'", '"']) {
     const origin = `${quote}https://example.com${quote}`
     for (
@@ -1291,6 +1326,7 @@ describe("scrubCommand", () => {
       ['"https://example.com"\\#priv', '"https://example.com"#<REDACTED>'],
       ['"https://example.com"?x=1"&code=priv"', '"https://example.com"?<REDACTED>'],
       ['"https://example.com?x=1""&code=priv"', '"https://example.com/?<REDACTED>"'],
+      ['"https://example.com":8080?x=1', '"https://example.com":8080?<REDACTED>'],
       ['"https://example.com/"p?code=priv', '"https://example.com/"p?<REDACTED>'],
       ['"https://example.com""?"', '"https://example.com""?"'],
       [
