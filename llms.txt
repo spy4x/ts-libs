@@ -1,9 +1,9 @@
-# ts-libs 1.167.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.168.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.167.0 after the package>, e.g. jsr:@spy4x/net@1.167.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.168.0 after the package>, e.g. jsr:@spy4x/net@1.168.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -59,7 +59,7 @@ parseCashew	function	@spy4x/bank-statements/app-exports	Read Cashew's transactio
 parseFireflyIii	function	@spy4x/bank-statements/app-exports	Read Firefly III's transactions export.
 parseSpendee	function	@spy4x/bank-statements/app-exports	Read Spendee's transactions export.
 parseToshl	function	@spy4x/bank-statements/app-exports	Read Toshl Finance's entries export.
-parseYnab	function	@spy4x/bank-statements/app-exports	Read YNAB's "Export budget": the zip (only its register is read; the plan is not), or the register CSV alone, as text or bytes.
+parseYnab	function	@spy4x/bank-statements/app-exports	Read YNAB's "Export Plan": the zip (only its register is read; the plan is not), or the register alone, as text or bytes, separated by commas or tabs, whichever its header holds more of.
 parseZenmoney	function	@spy4x/bank-statements/app-exports	Read Zenmoney's transactions export, separated by `;` (or `,`, when the header holds more commas).
 @spy4x/bank-statements/infer	module	@spy4x/bank-statements/infer	A statement profile proposed by a language model, for a CSV file or PDF statement that no known profile reads.
 DEFAULT_SAMPLE_ROWS	constant	@spy4x/bank-statements/infer	How many lines a sample has by default.
@@ -1177,6 +1177,7 @@ CsvDecimal	class	@spy4x/platform/universal/csv	A decimal cell written exactly as
 CsvDelimiter	type	@spy4x/platform/universal/csv	A delimiter sniffCsv can find.
 CsvLimits	interface	@spy4x/platform/universal/csv	Size limits for parseCsv.
 CsvParseError	type	@spy4x/platform/universal/csv	Why parseCsv refused a file.
+CsvRow	interface	@spy4x/platform/universal/csv	A CSV record with its first physical line, counting from one.
 CsvSniff	interface	@spy4x/platform/universal/csv	What sniffCsv guessed about a CSV sample.
 DecodedTextFile	interface	@spy4x/platform/universal/csv	What decodeTextFile read.
 SINGLE_BYTE_ENCODINGS	constant	@spy4x/platform/universal/csv	Every single-byte encoding decodeTextFile can fall back to.
@@ -1188,6 +1189,7 @@ csvHeaderRow	function	@spy4x/platform/universal/csv	The header row, escaped the 
 csvRow	function	@spy4x/platform/universal/csv	One data row, rendered and escaped, comma-joined.
 decodeTextFile	function	@spy4x/platform/universal/csv	Decode an uploaded text file.
 parseCsv	function	@spy4x/platform/universal/csv	Parse CSV text into rows of fields, within size limits.
+readCsvStream	function	@spy4x/platform/universal/csv	Read CSV records on demand from bytes, retaining one bounded record and the current chunk.
 sniffCsv	function	@spy4x/platform/universal/csv	Guess the delimiter of a CSV sample and whether its first row is a header.
 toCsvBytes	function	@spy4x/platform/universal/csv	toCsvText, encoded as UTF-8 bytes with a leading CSV_BYTE_ORDER_MARK.
 toCsvText	function	@spy4x/platform/universal/csv	Render every row as RFC 4180 CSV text: a header row, one line per row of `rows`, each terminated by LINE_ENDING — including the last line, which the RFC leaves optional but which every row here carries for one uniform rule instead of a special case for the final row.
