@@ -6,6 +6,8 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+## 1.168.0
+
 ### Upgrade
 
 - `serve` from `@spy4x/platform/server/serve` has a new option, `maxWebSocketMessageBytes`: the

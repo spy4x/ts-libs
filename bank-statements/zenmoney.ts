@@ -46,7 +46,7 @@ const REQUIRED_COLUMNS = [
  *   outcome account, an income alone money into the income account.
  * - A row with an outcome and an income on two different accounts is a transfer: the outcome
  *   leaves `outcomeAccountName` in its currency, the income reaches `incomeAccountName`, kept as
- *   `foreignAmount` when it differs in currency, or in amount because a fee was lost on the way.
+ *   `foreignAmount` when it differs in currency, or in amount, usually because of a lost fee.
  *   On one account in two currencies, both non-zero, it becomes two entries on that account (one
  *   negative outcome, one positive income). On one account in one currency, it is an entry of
  *   income minus outcome. A row with neither is an entry of 0.
