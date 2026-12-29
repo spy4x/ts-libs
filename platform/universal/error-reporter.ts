@@ -344,12 +344,19 @@ function scrubUrlSuffixes(command: string): string {
       }
     }
 
-    // A query inside the URL may continue outside its closing quote. Leave punctuation
-    // following a string literal (JSON properties, call arguments, array items) intact.
+    // Commas, colons and closing brackets can continue a shell word. Treat them as
+    // delimiters only where the URL also starts as a property, argument or array item.
     const masked = /[?#]/.test(url)
-    if (/[,\]}]/.test(command[start]) || (masked && /[:`]/.test(command[start]))) continue
+    if (masked && command[start] === "`") continue
+    if (/[,:\]}]/.test(command[start])) {
+      let before = match.index - 1
+      if (command[before] === '"' && command[before - 1] === "\\") before -= 2
+      while (before >= 0 && /[ \t]/.test(command[before])) before--
+      if (/[({[,:]/.test(command[before])) continue
+    }
     let quote = ""
     let pathEnd = start
+    let pathQuote = ""
     let part = ""
     let hasQuery = false
     let hasHash = false
@@ -360,7 +367,10 @@ function scrubUrlSuffixes(command: string): string {
         c = command[++end]
       } else if (c === quote) {
         quote = ""
-        if (!part) pathEnd = end + 1
+        if (!part) {
+          pathEnd = end + 1
+          pathQuote = ""
+        }
         continue
       } else if (!quote && (c === '"' || c === "'")) {
         if (c === outer) break
@@ -377,11 +387,15 @@ function scrubUrlSuffixes(command: string): string {
       else if (c === "#") part = "#"
       else if (part === "?") hasQuery = true
       else if (c === "?") part = "?"
-      else if (!quote) pathEnd = end + 1
+      else {
+        pathEnd = end + 1
+        pathQuote = quote
+      }
     }
     tokens.lastIndex = end
     if (!masked && !hasQuery && !hasHash) continue
     result += command.slice(kept, masked ? start : pathEnd)
+    if (!masked) result += pathQuote
     if (!masked && hasQuery) result += "?" + MASK
     if (hasHash && !url.includes("#")) result += "#" + MASK
     kept = end

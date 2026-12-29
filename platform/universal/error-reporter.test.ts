@@ -1346,6 +1346,35 @@ describe("scrubCommand", () => {
     })
   }
 
+  for (const mark of [",", ":", "]", "}"]) {
+    it(`masks a URL continuation after ${mark} in a shell word (#1707)`, () => {
+      expect(scrubCommand(`curl "https://example.com/p?code=one"${mark}two -I`)).toBe(
+        'curl "https://example.com/p?<REDACTED>" -I',
+      )
+      expect(scrubCommand(`curl "https://example.com/p#one"${mark}two?code=sample -I`)).toBe(
+        'curl "https://example.com/p#<REDACTED>" -I',
+      )
+    })
+
+    it(`keeps ${mark} before a path and masks its query in a shell word (#1707)`, () => {
+      expect(scrubCommand(`curl "https://example.com"${mark}/p?code=sample#part -I`)).toBe(
+        `curl "https://example.com"${mark}/p?<REDACTED>#<REDACTED> -I`,
+      )
+    })
+  }
+
+  it("keeps a separately quoted path before its query (#1707)", () => {
+    expect(scrubCommand(`curl "https://example.com"'/p?code=sample' -I`)).toBe(
+      `curl "https://example.com"'/p'?<REDACTED> -I`,
+    )
+  })
+
+  it("keeps the closing brace after a masked JSON value (#1707)", () => {
+    expect(scrubCommand('{"url": "https://example.com/p?x=1"}')).toBe(
+      '{"url": "https://example.com/p?<REDACTED>"}',
+    )
+  })
+
   it("masks a quoted suffix cut before its closing quote (#1707)", () => {
     expect(scrubCommand('"https://example.com"?code=\'unfinished -I')).toBe(
       '"https://example.com"?<REDACTED>',
