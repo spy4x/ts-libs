@@ -2,6 +2,7 @@ import { expect } from "@std/expect"
 import { type } from "arktype"
 import { describe, it } from "@std/testing/bdd"
 import { FakeTime } from "@std/testing/time"
+import { spy } from "jsr:@std/testing@1.0.20/mock"
 import { assertLinearGrowth } from "@integration-testing"
 import { inflatingPdf } from "./fixtures/make-pdfs.ts"
 import { type StatementProfile, statementProfile, verifyStatement } from "./mod.ts"
@@ -13,7 +14,8 @@ import {
   parsePdfStatement,
   type PdfPage,
 } from "./pdf.ts"
-import { type OpenPdf, type PdfDocument, readPdfLines } from "./pdf-read.ts"
+import { type ReadRequest, WORKER_LOADED, type WorkerMessage } from "./pdf-open.ts"
+import { type OpenPdf, type PdfDocument, readPdfLines, tooSlow } from "./pdf-read.ts"
 import { definePDFJSModule } from "unpdf"
 
 const FIXTURES = new URL("./fixtures/", import.meta.url)
@@ -421,36 +423,6 @@ describe("extractPdfLines", () => {
     }
   })
 
-  // https://github.com/spy4x/ts-libs/issues/1311: reuse one stream below the inflation cap so
-  // only the deadline can stop the work.
-  it("stops a PDF that repeats 2 MiB of drawing on 50 pages at the deadline", async () => {
-    const file = await inflatingPdf(2, 50)
-    expect(file.length).toBeLessThan(1024 * 1024)
-    // Process CPU time, every thread counted; a test-only measurement, so a runtime call is fine.
-    // `Deno.cpuUsage` has no type yet, and `node:process` would bring Node's types into every
-    // file the type check reads.
-    const { cpuUsage } = Deno as unknown as { cpuUsage(): { user: number; system: number } }
-    const cpuMs = () => {
-      const { user, system } = cpuUsage()
-      return (user + system) / 1000
-    }
-    const start = cpuMs()
-    const startedAt = performance.now()
-    const read = await extractPdfLines(file, { timeoutMs: 500 })
-    expect(performance.now() - startedAt).toBeLessThanOrEqual(1500)
-    expect(read).toEqual({
-      ok: false,
-      error: { code: "too-large", message: "The PDF takes too long to read: over 500 ms." },
-    })
-    expect(cpuMs() - start).toBeLessThan(5000)
-    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-    // Half a second for the stopped worker to free its memory, then a second that should be idle.
-    await sleep(500)
-    const before = cpuMs()
-    await sleep(1000)
-    expect(cpuMs() - before).toBeLessThan(250)
-  })
-
   it("retries inline only for startup failures before timeout", async () => {
     const statement = await bytes("statement.pdf")
     const { Worker } = globalThis
@@ -562,6 +534,59 @@ describe("extractPdfLines", () => {
       refusedAsMalformed,
     )
   })
+})
+
+// https://github.com/spy4x/ts-libs/issues/1311: reuse one stream below the inflation cap so
+// only the deadline can stop the work.
+it("stops a PDF that repeats 2 MiB of drawing on 50 pages at the deadline", async () => {
+  const file = await inflatingPdf(2, 50)
+  expect(file.length).toBeLessThan(1024 * 1024)
+  // Process CPU time, every thread counted; a test-only measurement, so a runtime call is fine.
+  // `Deno.cpuUsage` has no type yet, and `node:process` would bring Node's types into every
+  // file the type check reads.
+  const { cpuUsage } = Deno as unknown as { cpuUsage(): { user: number; system: number } }
+  const cpuMs = () => {
+    const { user, system } = cpuUsage()
+    return (user + system) / 1000
+  }
+  using terminate = spy(Worker.prototype, "terminate")
+  const start = cpuMs()
+  const startedAt = performance.now()
+  const read = await extractPdfLines(file, { timeoutMs: 500 })
+  expect(performance.now() - startedAt).toBeLessThanOrEqual(1500)
+  expect(read).toEqual({
+    ok: false,
+    error: { code: "too-large", message: "The PDF takes too long to read: over 500 ms." },
+  })
+  expect(cpuMs() - start).toBeLessThan(5000)
+  expect(terminate.calls).toHaveLength(1)
+
+  // terminate() waits for synchronous parsing. Give the reader a long timeout so that only
+  // the worker's clock guard can interrupt the drawing in time (#1738).
+  const worker = new Worker(new URL("./pdf-worker.ts", import.meta.url), { type: "module" })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const result = await new Promise((resolve, reject) => {
+      timer = setTimeout(() => resolve("worker did not load"), FIXTURE_TIMEOUT_MS)
+      worker.onerror = reject
+      worker.onmessage = ({ data }: MessageEvent<WorkerMessage>) => {
+        if (data !== WORKER_LOADED) return resolve(data)
+        clearTimeout(timer)
+        worker.postMessage(
+          {
+            bytes: file,
+            options: { timeoutMs: FIXTURE_TIMEOUT_MS },
+            deadline: Date.now() + 500,
+          } satisfies ReadRequest,
+        )
+        timer = setTimeout(() => resolve("still parsing"), 3000)
+      }
+    })
+    expect(result).toEqual(tooSlow(FIXTURE_TIMEOUT_MS))
+  } finally {
+    clearTimeout(timer)
+    worker.terminate()
+  }
 })
 
 const refusedAsMalformed = {
