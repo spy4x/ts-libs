@@ -134,10 +134,10 @@ export interface NodeModules {
   /** `pipeline(Readable.fromWeb(body), res, done)` of `node:stream`. */
   pipeBody(body: ReadableStream<Uint8Array>, res: NodeOutgoing, done: () => void): void
   /**
-   * A `ws` `WebSocketServer` with `noServer: true`, the given protocol chooser and a 64 MiB
-   * message limit, as Deno's.
+   * A `ws` `WebSocketServer` with `noServer: true`, the given protocol chooser and the given
+   * message limit, which counts the pieces of a message together.
    */
-  createWss(chooseProtocol: (req: NodeIncoming) => string | false): {
+  createWss(chooseProtocol: (req: NodeIncoming) => string | false, maxPayload: number): {
     handleUpgrade(
       req: NodeIncoming,
       socket: NodeRawSocket,
@@ -147,8 +147,11 @@ export interface NodeModules {
   }
 }
 
-/** The largest WebSocket message accepted on Deno, Node and Bun: 64 MiB. */
-const MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+/** The largest WebSocket message Node and Bun accept when the app sets no limit: 64 MiB. */
+const DEFAULT_MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+
+/** `ws` keeps its limit as a signed 32-bit number and reads `0` or less as "no limit". */
+const LARGEST_MESSAGE_LIMIT = 2 ** 31 - 1
 
 /** The largest HTTP request body Bun accepts before answering 413 or aborting: 128 MiB. */
 const BUN_MAX_REQUEST_BODY_BYTES = 128 * 1024 * 1024
@@ -175,10 +178,10 @@ async function loadNodeModules(): Promise<NodeModules> {
     STATUS_CODES: http.STATUS_CODES,
     toWeb: (req) => stream.Readable.toWeb(req),
     pipeBody: (body, res, done) => stream.pipeline(stream.Readable.fromWeb(body), res, done),
-    createWss: (chooseProtocol) =>
+    createWss: (chooseProtocol, maxPayload) =>
       new WebSocketServer({
         noServer: true,
-        maxPayload: MAX_MESSAGE_BYTES,
+        maxPayload,
         handleProtocols: (_offered: Set<string>, req: NodeIncoming) => chooseProtocol(req),
       }),
   }
@@ -281,8 +284,9 @@ const upgraders = new WeakMap<Request, Upgrader>()
 /** `upgradeWebSocket` of `./serve.ts` over `host`. */
 export function upgradeOver(host: ServeHost): typeof import("./serve.ts").upgradeWebSocket {
   return (request, options = {}) => {
-    if (host.Deno) return host.Deno.upgradeWebSocket(request, options)
     const upgrade = upgraders.get(request)
+    // On Deno, only a server with a message limit registers its requests.
+    if (host.Deno && !upgrade) return host.Deno.upgradeWebSocket(request, options)
     if (!upgrade) throw new TypeError("upgradeWebSocket: this request did not come from serve()")
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       throw new TypeError("upgradeWebSocket: the request is not a WebSocket handshake")
@@ -311,10 +315,22 @@ async function answer(handler: ServeHandler, request: Request, info: ServeInfo):
   }
 }
 
-/** `serve` of `./serve.ts` over `host`. Deno is asked first, since Deno 2 also defines `process`. */
+/**
+ * `serve` of `./serve.ts` over `host`. Deno is asked first, since Deno 2 also defines `process`.
+ * `Deno.upgradeWebSocket` takes no message limit, so a server with one takes the Node branch there.
+ */
 export function serveOver(host: ServeHost): typeof import("./serve.ts").serve {
   return async (handler, options) => {
-    if (host.Deno) {
+    const limit = options.maxWebSocketMessageBytes
+    if (
+      limit !== undefined &&
+      !(Number.isInteger(limit) && limit > 0 && limit <= LARGEST_MESSAGE_LIMIT)
+    ) {
+      throw new RangeError(
+        `maxWebSocketMessageBytes must be a whole number from 1 to ${LARGEST_MESSAGE_LIMIT}`,
+      )
+    }
+    if (host.Deno && limit === undefined) {
       const { hostname, port, signal, onListen } = options
       // Deno's own `signal` option aborts in-flight requests and ignores an already-aborted signal,
       // so route it through `stoppable` to call `server.shutdown()` instead.
@@ -362,7 +378,7 @@ function serveBun(
       return socket ? undefined : response
     },
     websocket: {
-      maxPayloadLength: MAX_MESSAGE_BYTES,
+      maxPayloadLength: options.maxWebSocketMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES,
       open(ws) {
         open.add(ws.data)
         ws.data.opened({
@@ -518,7 +534,10 @@ function serveNode(
 ): Promise<Server> {
   const server = node.createServer()
   const protocols = new WeakMap<NodeIncoming, string>()
-  const wss = node.createWss((req) => protocols.get(req) ?? false)
+  const wss = node.createWss(
+    (req) => protocols.get(req) ?? false,
+    options.maxWebSocketMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES,
+  )
   const fallbackHost = `${options.hostname}:${options.port}`
   const open = new Set<BridgedSocket>()
   const live = new Set<NodeWs>()

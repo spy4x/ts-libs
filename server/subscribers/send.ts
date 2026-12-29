@@ -46,13 +46,15 @@ export interface SendIssueInput {
 /**
  * What a {@link sendIssue} run did.
  *
- * - `sent`: the run went through the audience. `skipped` counts members already mailed, people
- *   outside the audience and rows that are not a bare address, `failed` the mails that were not
- *   accepted. Rerun while `failed` is above zero: only the missed recipients are mailed.
+ * Requeue when the status is `partial` or when it is `sent` with `failed > 0`. Both leave the
+ * issue open. Permanent refusals alone do not require a retry.
+ *
+ * - `sent`: the run went through the audience. `skipped` counts duplicates, earlier deliveries
+ *   and permanent refusals, rows outside the audience and invalid addresses. `failed` counts
+ *   retryable failures. `refused` counts new permanent refusals when nonzero.
  * - `partial`: the `deadline` came before the run reached everyone, so the issue stays open.
  *   `remaining` counts the audience members not yet reached that this run did not try. Only a
- *   call with a `deadline` answers it. Re-queue the send until it answers `sent`; a rerun mails
- *   only the people not yet reached.
+ *   call with a `deadline` answers it.
  * - `already-sent`: an earlier run closed the issue, or the log has a legacy entry for it. Nothing
  *   was sent.
  * - `in-progress`: another run holds the send lock. Nothing was sent.
@@ -60,8 +62,15 @@ export interface SendIssueInput {
  *   the store could not be read, and recording the issue would block the real send later.
  */
 export type SendIssueResult =
-  | { status: "sent"; sent: number; failed: number; skipped: number }
-  | { status: "partial"; sent: number; failed: number; skipped: number; remaining: number }
+  | { status: "sent"; sent: number; failed: number; refused?: number; skipped: number }
+  | {
+    status: "partial"
+    sent: number
+    failed: number
+    refused?: number
+    skipped: number
+    remaining: number
+  }
   | { status: "already-sent"; entry: SendLogEntry }
   | { status: "in-progress" }
   | { status: "no-subscribers" }
@@ -75,20 +84,21 @@ export type SendIssueResult =
  * The first run records the audience, the marks of everyone on the list then. A rerun after a
  * partial failure mails only the audience members the log does not list as reached, and a
  * subscriber who joined later never gets an old issue. A repeated run after a clean one mails
- * nobody. A mark is recorded only after the relay accepted the mail, so a crash costs at most the
+ * nobody. The log keeps relay acceptances and refusals separate. A crash costs at most the
  * one mail in flight. After a secret rotation the log is read under the current and every previous
  * secret (`SubscriptionCrypto.sentMarks`) and written under the current one.
  *
  * With a `deadline`, the run checks the clock before each mail it would send and, once the deadline
- * is reached, stops, leaves the issue open and answers `partial`, so a job can end inside its lease
- * and re-queue the send.
+ * is reached, stops and answers `partial`. Requeue on `partial` or on `sent` with `failed > 0`
+ * (see {@link SendIssueResult}).
  *
  * The whole run holds the log's send lock, renews it before each due mail and before closing the
  * issue (when the adapter supports `renew`), and a second call that finds it held answers
  * `in-progress` instead of waiting. A link that cannot be built or parsed and a send that throws each cost
  * that one mail and count as failed; the run goes on. A row that is not a bare address is logged
- * and counted as skipped: no rerun can mail it, so it must not keep the issue open. A log write
- * that fails stops the run and throws, because carrying on could mail someone twice.
+ * and counted as skipped: no rerun can mail it, so it must not keep the issue open. After relay
+ * acceptance the run tries up to three times to save the mark. If all three writes fail, it
+ * throws the last error and a rerun can repeat that mail. Other log errors stop the run at once.
  *
  * The log names each row by its number and redacts the address from every relay error.
  *
@@ -145,36 +155,53 @@ async function sendLocked(
     at: new Date(now()),
   })
   const audience = new Set(entry.audience)
-  const recipients = new Set(entry.recipients)
-  /** An audience member this issue has not reached yet. A row that is not a bare address has no
-   * marks, so it is never due. */
-  const due = (marks: string[]) =>
-    marks.some((mark) => audience.has(mark)) && !marks.some((mark) => recipients.has(mark))
+  const seen = new Set(entry.recipients)
+  for (const mark of entry.refused ?? []) seen.add(mark)
+  const deferred = new Map(entry.deferred?.map((mark, i) => [mark, i]))
+  const due = new Set<string>()
+  const first: typeof rows = []
+  const retries: (typeof rows)[] = []
+  for (const item of rows) {
+    const { marks } = item
+    if (marks.some((m) => audience.has(m)) && !marks.some((m) => seen.has(m))) {
+      due.add(marks[0])
+    }
+    // After rotation several marks can name this address. Only its latest attempt counts.
+    let last = -1
+    for (const mark of marks) last = Math.max(last, deferred.get(mark) ?? -1)
+    if (last < 0) first.push(item)
+    else (retries[last] ??= []).push(item)
+  }
 
   let sent = 0
   let failed = 0
   let skipped = 0
-  for (const { row, index, to, marks } of rows) {
+  let refused = 0
+  const counts = () => ({ sent, failed, skipped, ...(refused && { refused }) })
+  for (const { row, index, to, marks } of first.concat(retries.flat())) {
     const label = `row ${index + 1}`
     if (to === null) {
       skipped++
       out.error(`  ✗ ${label}: not a bare address, skipped`)
       continue
     }
-    if (!due(marks)) {
+    const mark = marks[0]
+    if (!due.has(mark)) {
       skipped++
       continue
     }
     if (input.deadline !== undefined && now() >= input.deadline) {
-      const remaining = rows.slice(index).filter((rest) => due(rest.marks)).length
+      const remaining = due.size
       out.info(`  deadline reached, ${remaining} left for the next run`)
-      return { status: "partial", sent, failed, skipped, remaining }
+      return { status: "partial", ...counts(), remaining }
     }
+    due.delete(mark)
     await lock.renew?.()
+    let result
     try {
       const link = input.unsubscribeLink(await crypto.unsubscribeToken(to, row.key))
       const { html, text } = fillUnsubscribe(input.letter, link)
-      const result = await input.sender.send({
+      result = await input.sender.send({
         to,
         subject: input.subject,
         html,
@@ -184,25 +211,39 @@ async function sendLocked(
           ? { listUnsubscribe: { url: link, oneClick: true } }
           : {}),
       })
-      if (!result.ok) {
-        failed++
-        out.error(`  ✗ ${label}: ${redactAddress(result.error, to)}`)
-        continue
-      }
     } catch (err) {
       failed++
       const message = err instanceof Error ? err.message : String(err)
       out.error(`  ✗ ${label}: ${redactAddress(message, to)}`)
       continue
     }
-    sent++
-    out.info(`  ✓ ${label}`)
-    // Outside the try: a log that cannot record stops the run, it never turns into a failed mail.
-    await log.record(issue, marks[0])
-    recipients.add(marks[0])
+    if (result.ok) {
+      // Recording the same mark twice is safe even if the first write lost its acknowledgement.
+      for (let attempt = 1;; attempt++) {
+        try {
+          await log.record(issue, mark)
+          break
+        } catch (error) {
+          if (attempt === 3) throw error
+        }
+      }
+      sent++
+      out.info(`  ✓ ${label}`)
+    } else {
+      out.error(`  ✗ ${label}: ${redactAddress(result.error, to)}`)
+      const { kind } = result
+      if (log.recordFailure && (kind === "permanent" || kind === "temporary")) {
+        await log.recordFailure(issue, mark, kind)
+        if (kind === "permanent") {
+          refused++
+          continue
+        }
+      }
+      failed++
+    }
   }
 
   await lock.renew?.()
   await log.finish({ issue, failed, at: new Date(now()) })
-  return { status: "sent", sent, failed, skipped }
+  return { status: "sent", ...counts() }
 }

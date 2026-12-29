@@ -226,6 +226,107 @@ Deno.test(`occurrencesBetween gives an empty list for a range that ends before i
   assertEquals(found, [])
 })
 
+Deno.test("impossible yearly dates reach the search limit without scanning years", () => {
+  const from = new Date("2026-01-01")
+  const to = new Date("2027-01-01")
+  const cases = [
+    ["2000-01-31", "BYMONTH=2;BYMONTHDAY=30"],
+    ["2000-01-31", "BYMONTH=2,4;BYMONTHDAY=-31;COUNT=2"],
+    ["2000-01-31", "BYMONTH=2;BYMONTHDAY=31,-30;UNTIL=20250101"],
+    ["2000-01-31", "BYMONTH=4"],
+    ["2025-01-01", "INTERVAL=2;BYMONTH=2;BYMONTHDAY=29"],
+    ["2025-01-01", "INTERVAL=2;BYMONTH=2;BYMONTHDAY=29;COUNT=1"],
+    ["2025-01-01", "INTERVAL=2;BYMONTH=2;BYMONTHDAY=29;UNTIL=20251231"],
+    ["2025-01-01", "INTERVAL=2;BYMONTH=2;BYMONTHDAY=-29"],
+    ["2025-01-29", "INTERVAL=2;BYMONTH=2"],
+    ["2100-01-01", "INTERVAL=400;BYMONTH=2;BYMONTHDAY=29"],
+  ] as const
+  for (const [date, parts] of cases) {
+    const start = day(date)
+    const parsed = rule(`FREQ=YEARLY;${parts}`)
+    let reads = 0
+    const tracked = {
+      ...parsed,
+      get byMonth() {
+        reads++
+        return parsed.byMonth
+      },
+    }
+    const next = nextOccurrence(tracked, { start, after: from })
+    const range = occurrencesBetween(tracked, { start, from, to })
+    assert(!next.success && !range.success)
+    assertEquals(next.error.code, RruleErrorCode.SearchLimit)
+    assertEquals(range.error.code, RruleErrorCode.SearchLimit)
+    assert(reads < 100, `${parts} read the month list ${reads} times`)
+  }
+})
+
+Deno.test("yearly intervals keep reachable leap days and other matching dates", () => {
+  const cases = [
+    [2096, 4, "BYMONTH=2;BYMONTHDAY=29", "2104-02-29"],
+    [2026, 2, "BYMONTH=2;BYMONTHDAY=29", "2028-02-29"],
+    [2025, 3, "BYMONTH=2;BYMONTHDAY=29", "2028-02-29"],
+    [2025, 2, "BYMONTH=2,3;BYMONTHDAY=29", "2027-03-29"],
+    [2025, 2, "BYMONTH=2;BYMONTHDAY=29,-1", "2027-02-28"],
+  ] as const
+  for (const [year, interval, parts, expected] of cases) {
+    const parsed = rule(`FREQ=YEARLY;INTERVAL=${interval};${parts}`)
+    const start = day(`${year}-01-01`)
+    const from = new Date(`${year + 1}-01-01`)
+    const to = new Date(`${expected.slice(0, 4)}-12-31`)
+    const next = nextOccurrence(parsed, { start, after: from })
+    const range = occurrencesBetween(parsed, { start, from, to })
+    assert(next.success && range.success)
+    assertEquals(next.output, day(expected))
+    assertEquals(range.output, [day(expected)])
+  }
+})
+
+Deno.test("yearly searches keep every possible month and signed day", () => {
+  const options = { start: day("2028-01-31"), from: "2028-02-01", to: "2028-03-31" }
+  const cases = [
+    ["BYMONTH=2,3,3;BYMONTHDAY=31", "2028-03-31"],
+    ["BYMONTH=2;BYMONTHDAY=30,-1", "2028-02-29"],
+    ["BYMONTH=2;BYMONTHDAY=29", "2028-02-29"],
+    ["BYMONTHDAY=31", "2028-03-31"],
+    ["BYMONTH=2,3", "2028-03-31"],
+  ] as const
+  for (const [parts, date] of cases) {
+    assertEquals(between(`FREQ=YEARLY;${parts}`, options), [day(date)], parts)
+  }
+})
+
+Deno.test("a yearly weekday overrides the implicit start day in a hand-built rule", () => {
+  const yearly = rule("FREQ=YEARLY;BYMONTH=2")
+  yearly.byDay = rule("FREQ=MONTHLY;BYDAY=1MO").byDay
+  const next = nextOccurrence(yearly, {
+    start: day("2028-01-31"),
+    after: new Date("2028-01-31"),
+  })
+  assert(next.success)
+  assertEquals(next.output, day("2028-02-07"))
+})
+
+Deno.test("daily month filters ignore the start day", () => {
+  const found = between("FREQ=DAILY;BYMONTH=2;COUNT=1", {
+    start: day("2028-01-31"),
+    from: "2028-02-01",
+    to: "2028-02-29",
+  })
+  assertEquals(found, [day("2028-02-01")])
+})
+
+Deno.test("invalid instants and reversed ranges take precedence over impossible dates", () => {
+  const impossible = rule("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30")
+  const start = day("2028-01-31")
+  const next = nextOccurrence(impossible, { start, after: new Date(NaN) })
+  assert(!next.success)
+  assertEquals(next.error.code, RruleErrorCode.InvalidStart)
+  const range = occurrencesBetween(impossible, { start, from: new Date(1), to: new Date(0) })
+  assert(range.success)
+  assertEquals(range.output, [])
+})
+
 Deno.test(`occurrencesBetween reports a rule that never matches`, () => {
   const result = occurrencesBetween(rule(`FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30`), {
     start: utc(`2026-01-01`),

@@ -9,8 +9,8 @@
  *   release (any `….endive` version). A monthly version of that release has no breaking change and
  *   is accepted. Stripe's dashboard offers only the account's default or the latest version; for
  *   an older exact one, create the endpoint through Stripe's API with `api_version` set. A
- *   subscription, payment or checkout session event on another major release, or with no version,
- *   is refused as `unsupported_api_version`, naming both.
+ *   subscription, payment, checkout session or refund event on another major release, or with no
+ *   version, is refused as `unsupported_api_version`, naming both.
  * - **Webhooks.** `Stripe-Signature` is checked by `verifyWebhookRequest` from
  *   `@spy4x/integrations/webhooks`, constant-time, with a five-minute window. The body is parsed
  *   only after the signature passes. A delivery that arrives twice inside the window passes twice:
@@ -20,7 +20,7 @@
  *
  * Events handled, one {@link BillingEventType} each: `customer.subscription.created`,
  * `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`,
- * `invoice.payment_failed`, and `checkout.session.completed` and
+ * `invoice.payment_failed`, `charge.refunded`, and `checkout.session.completed` and
  * `checkout.session.async_payment_succeeded` for a paid one-time purchase that
  * `createPurchaseCheckout` started. Every other verified event, and a checkout session that reports
  * no such purchase, parses to `null`.
@@ -41,6 +41,8 @@ import {
   type BillingProvider,
   type CheckoutRequest,
   type CheckoutSession,
+  type CheckoutState,
+  CheckoutStatus,
   type PaidPayment,
   type ParseEventResult,
   type Payment,
@@ -51,6 +53,7 @@ import {
   type PurchaseCheckoutRequest,
   type QuantityRequest,
   type Refund,
+  type RefundedPayment,
   RefundStatus,
   type Subscription,
   SubscriptionStatus,
@@ -77,8 +80,9 @@ export interface StripeBillingOptions {
    */
   webhookSecret?: string
   /**
-   * The app's plans and their Stripe price IDs. At least one; no price twice, and a plan twice only
-   * with a different {@link PlanRef.period} on each listing.
+   * The app's plans and their Stripe price IDs. At least one; no price twice, and a plan twice for
+   * one {@link PlanRef.offer} (or for none) only with a different {@link PlanRef.period} on each
+   * listing.
    */
   plans: readonly PlanRef[]
   /**
@@ -183,9 +187,14 @@ const withoutUndefined = (request: unknown): unknown =>
     ? Object.fromEntries(Object.entries(request).filter(([, value]) => value !== undefined))
     : request
 
+/** {@link PlanRef.offer} and {@link CheckoutRequest.offer}. */
+const offerSchema = type("0 < string <= 200")
+
 const checkoutRequestSchema = type({
   planId: "string > 0",
   "period?": billingPeriodSchema,
+  "offer?": offerSchema,
+  "expiresAt?": "Date",
   successUrl: "string.url",
   cancelUrl: "string.url",
   "customerId?": "string > 0",
@@ -253,6 +262,15 @@ const cancelAtPeriodEndRequestSchema = type({
   subscriptionId: STRIPE_ID,
   cancelAtPeriodEnd: "boolean",
   idempotencyKey: IDEMPOTENCY_KEY,
+})
+
+const checkoutStateRequestSchema = type({ checkoutId: STRIPE_ID })
+
+/** The part of a checkout session that `readCheckout` answers. */
+const stripeCheckoutStateSchema = type({
+  id: "string > 0",
+  status: "string",
+  subscription: "string > 0 | null",
 })
 
 const portalRequestSchema = type({
@@ -363,6 +381,7 @@ interface InvoicePayment {
   currency: string
   paidAt: Date
   paymentTime: number
+  tied: boolean
 }
 
 /** The refund state of a charge: what a payment intent's `latest_charge` or a charge holds. */
@@ -382,6 +401,14 @@ const stripePaidChargeSchema = stripeChargeSchema.and({
     type: "string",
     "card?": type({ "fingerprint?": "string | null" }).or("null"),
   }).or("null"),
+})
+
+/** The charge a `charge.refunded` event carries. */
+const stripeRefundedChargeSchema = stripeChargeSchema.and({
+  id: "string > 0",
+  customer: "string | null",
+  payment_intent: "string > 0 | null",
+  currency: "string == 3",
 })
 
 /** Stripe's maximum page size and the page budget for either payment lookup. */
@@ -437,6 +464,13 @@ const REFUND_STATUS = new Map<string, RefundStatus>(Object.entries({
   canceled: RefundStatus.Failed,
 }))
 
+/** Stripe's checkout session statuses. */
+const CHECKOUT_STATUS = new Map<string, CheckoutStatus>(Object.entries({
+  open: CheckoutStatus.Open,
+  complete: CheckoutStatus.Complete,
+  expired: CheckoutStatus.Expired,
+}))
+
 /** Stripe's subscription statuses, each mapped to one {@link SubscriptionStatus}. */
 const STATUS = new Map<string, SubscriptionStatus>(Object.entries({
   trialing: SubscriptionStatus.Trialing,
@@ -485,7 +519,10 @@ const checkedPlans = (plans: readonly PlanRef[]): readonly PlanRef[] => {
   if (!Array.isArray(plans) || plans.length === 0) {
     throw new Error("createStripeBilling: plans must list at least one plan")
   }
-  /** The periods each plan is listed for so far; `undefined` stands for a listing without one. */
+  /**
+   * The periods each plan and offer pair is listed for so far; `undefined` stands for a listing
+   * without one.
+   */
   const periods = new Map<string, (BillingPeriod | undefined)[]>()
   const priceIds = new Set<string>()
   for (const plan of plans) {
@@ -498,7 +535,13 @@ const checkedPlans = (plans: readonly PlanRef[]): readonly PlanRef[] => {
     if (plan.period !== undefined && billingPeriodSchema(plan.period) instanceof type.errors) {
       throw new Error(`createStripeBilling: plan ${plan.planId} has an unknown period`)
     }
-    const listed = periods.get(plan.planId) ?? []
+    if (plan.offer !== undefined && offerSchema(plan.offer) instanceof type.errors) {
+      throw new Error(
+        `createStripeBilling: plan ${plan.planId} needs an offer of 1 to 200 characters`,
+      )
+    }
+    const pair = JSON.stringify([plan.planId, plan.offer])
+    const listed = periods.get(pair) ?? []
     // A plan listed again needs a new period on every listing, or checkout could not pick a price.
     if (listed.length > 0 && [...listed, plan.period].some((period) => period === undefined)) {
       throw new Error(`createStripeBilling: plan ${plan.planId} is listed twice`)
@@ -509,13 +552,14 @@ const checkedPlans = (plans: readonly PlanRef[]): readonly PlanRef[] => {
     if (priceIds.has(plan.priceId)) {
       throw new Error(`createStripeBilling: price ${plan.priceId} is mapped to two plans`)
     }
-    periods.set(plan.planId, [...listed, plan.period])
+    periods.set(pair, [...listed, plan.period])
     priceIds.add(plan.priceId)
   }
   return plans.map((plan) => ({
     planId: plan.planId,
     priceId: plan.priceId,
     ...(plan.period === undefined ? {} : { period: plan.period }),
+    ...(plan.offer === undefined ? {} : { offer: plan.offer }),
   }))
 }
 
@@ -578,6 +622,9 @@ const checkoutForm = (
     form.set("subscription_data[trial_settings][end_behavior][missing_payment_method]", "cancel")
   }
   if (request.allowPromotionCodes === true) form.set("allow_promotion_codes", "true")
+  if (request.expiresAt !== undefined) {
+    form.set("expires_at", String(Math.floor(request.expiresAt.getTime() / 1000)))
+  }
   setTax(form, request, managedPayments)
   return form
 }
@@ -640,9 +687,10 @@ const purchaseForm = (
  *
  * Throws when `secretKey` is missing or blank, when `webhookSecret` is given but blank or not a
  * string (left out is allowed), or when `plans` is empty, lacks
- * an ID, has an unknown period, maps a price twice, or lists a plan twice without a different period
- * on each listing, or when `products` lacks an ID, has one longer than 200 characters, or lists a
- * product or a price twice: each is a configuration error to catch at start-up, not on a
+ * an ID, has an unknown period or an offer that is not 1 to 200 characters, maps a price twice, or
+ * lists a plan twice for one offer without a different period on each listing, or when `products`
+ * lacks an ID, has one longer than 200 characters, or lists a product or a price twice: each is a
+ * configuration error to catch at start-up, not on a
  * customer's checkout. Every other failure is a returned result. It has every optional member of
  * {@link BillingProvider}, so a caller needs no check before the operator actions.
  */
@@ -666,7 +714,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     throw new Error("createStripeBilling: toleranceSeconds must be a positive finite number")
   }
 
-  /** The listing each configured price belongs to: the only source of a subscription's period. */
+  /** Each configured price's listing: the only source of a subscription's period and offer. */
   const planForPrice = new Map(plans.map((plan) => [plan.priceId, plan]))
 
   /** The error, with any copy of the secret key cut out before it can reach a log. */
@@ -778,6 +826,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         planId: plan?.planId ?? null,
         priceId,
         ...(plan?.period === undefined ? {} : { period: plan.period }),
+        ...(plan?.offer === undefined ? {} : { offer: plan.offer }),
         currentPeriodEnd: fromSeconds(item?.current_period_end),
         cancelAtPeriodEnd: stripe.cancel_at_period_end,
         cancelAt: fromSeconds(stripe.cancel_at),
@@ -854,6 +903,25 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     }
   }
 
+  /** Maps a verified, refunded Stripe charge to the refund of a refund event. */
+  const toRefundedPayment = (object: unknown): Result<RefundedPayment, string> => {
+    const charge = stripeRefundedChargeSchema(object)
+    if (charge instanceof type.errors) return { ok: false, error: charge.summary }
+    const currency = charge.currency.toUpperCase()
+    return {
+      ok: true,
+      value: {
+        paymentId: charge.payment_intent ?? charge.id,
+        customerId: charge.customer,
+        amount: charge.amount,
+        amountRefunded: charge.amount_refunded,
+        refunded: charge.refunded,
+        currency,
+        decimals: stripeDecimals(currency),
+      },
+    }
+  }
+
   /**
    * POSTs a change to a subscription and returns the subscription after it. The path is built from
    * an ID that already passed {@link STRIPE_ID}.
@@ -888,7 +956,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     }
   }
 
-  /** A refund needs a complete payment history. The customer lookup keeps its first match. */
+  /** Order payments by settlement time, retaining the invoice date for the caller. */
   const invoicePayment = (
     invoice: PaidInvoice,
     latest: boolean,
@@ -901,28 +969,33 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         `Stripe's invoice ${invoice.id} has incomplete payment details`,
       )
     if (
-      latest && (payments?.has_more ||
-        (payments?.total_count !== undefined && payments.total_count !== payments.data.length))
+      payments?.has_more ||
+      (payments?.total_count !== undefined && payments.total_count !== payments.data.length)
     ) {
       return incomplete()
     }
     let selected: InvoicePayment | null = null
     let accounted = 0
     const entries = payments?.data ?? []
+    const split = entries.reduce(
+      (count, entry) => entry.status === "paid" && entry.amount_paid !== 0 ? count + 1 : count,
+      0,
+    ) > 1
+    const strict = latest || split
     const paidAt = fromSeconds(invoice.status_transitions.paid_at)
     for (const entry of entries) {
       if (entry.status !== "paid") {
-        if (latest && entry.status !== "open" && entry.status !== "canceled") return incomplete()
+        if (entry.status !== "open" && entry.status !== "canceled") return incomplete()
         continue
       }
       const { payment, amount_paid: amount } = entry
       if (!amount) {
-        if (latest && amount === null) return incomplete()
+        if (strict && amount === null) return incomplete()
         continue
       }
       accounted += amount
       const paymentId = payment.payment_intent ?? payment.charge
-      if (latest) {
+      if (strict) {
         const charge = payment.type === "charge" && payment.charge?.startsWith("ch_") &&
           !payment.payment_intent
         const intent = payment.type === "payment_intent" &&
@@ -937,13 +1010,21 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       if (!paidAt || !Number.isFinite(paidAt.getTime())) return incomplete()
       // Only a single payment can safely inherit its invoice's timestamp.
       const seconds = entry.status_transitions?.paid_at
-      if (latest && (seconds === null || (seconds === undefined && entries.length > 1))) {
+      if (
+        (seconds === null && strict) ||
+        (seconds === undefined && (split || (latest && entries.length > 1)))
+      ) {
         return incomplete()
       }
-      const paymentTime = latest && typeof seconds === "number" ? seconds * 1000 : paidAt.getTime()
+      const paymentTime = typeof seconds === "number" ? seconds * 1000 : paidAt.getTime()
       if (!Number.isFinite(new Date(paymentTime).getTime())) return incomplete()
-      if (selected === null || paymentTime > selected.paymentTime) {
+      if (selected && paymentTime === selected.paymentTime) selected.tied = true
+      if (
+        selected === null ||
+        (latest ? paymentTime > selected.paymentTime : paymentTime < selected.paymentTime)
+      ) {
         selected = {
+          tied: false,
           paymentId,
           invoiceId: invoice.id,
           amount,
@@ -952,9 +1033,13 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
           paymentTime,
         }
       }
-      if (!latest) break
     }
-    if (latest && accounted < invoice.amount_paid && !invoice.paid_out_of_band) return incomplete()
+    if (
+      !invoice.paid_out_of_band &&
+      (latest ? accounted < invoice.amount_paid : accounted !== invoice.amount_paid)
+    ) {
+      return incomplete()
+    }
     return { ok: true, value: selected }
   }
 
@@ -1023,15 +1108,19 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         if (!found.ok) return found
         const candidate = found.value
         if (candidate === null) continue
-        // On a tie keep the newer invoice for last and the older one for first.
+        // Equal times favor the older invoice for first, but cannot resolve a split tie.
         if (
           best === null ||
           (latest
             ? candidate.paymentTime > best.paymentTime
-            : candidate.paymentTime <= best.paymentTime)
+            : candidate.paymentTime < best.paymentTime ||
+              (candidate.paymentTime === best.paymentTime && !best.tied))
         ) best = candidate
       }
       if (!invoices.has_more) {
+        if (!latest && best?.tied) {
+          return failure("malformed_response", "Stripe's first payment is ambiguous")
+        }
         return best === null ? { ok: true, value: null } : await toPaidPayment(best)
       }
       const last = invoices.data.at(-1)
@@ -1083,11 +1172,15 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
           "checkout request: trialWithoutPaymentMethod needs trialDays",
         )
       }
-      const listings = plans.filter((plan) => plan.planId === checked.planId)
+      const listings = plans.filter((plan) =>
+        plan.planId === checked.planId && plan.offer === checked.offer
+      )
+      const name = `plan ${JSON.stringify(checked.planId)}` +
+        (checked.offer === undefined ? "" : ` offer ${JSON.stringify(checked.offer)}`)
       if (checked.period === undefined && listings.length > 1) {
         return failure(
           "invalid_request",
-          `checkout request: plan ${JSON.stringify(checked.planId)} needs a period`,
+          `checkout request: ${name} needs a period`,
         )
       }
       const listing = checked.period === undefined
@@ -1097,8 +1190,8 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         return failure(
           "unknown_plan",
           checked.period === undefined
-            ? `plan ${JSON.stringify(checked.planId)} is not configured`
-            : `plan ${JSON.stringify(checked.planId)} is not configured for that period`,
+            ? `${name} is not configured`
+            : `${name} is not configured for that period`,
         )
       }
       const result = await postSession(
@@ -1107,6 +1200,32 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         checked.idempotencyKey,
       )
       return result.ok ? { ok: true, value: result.value satisfies CheckoutSession } : result
+    },
+
+    async readCheckout(request) {
+      const checked = checkoutStateRequestSchema(request)
+      if (checked instanceof type.errors) {
+        return failure("invalid_request", `checkout state request: ${checked.summary}`)
+      }
+      const path = `/checkout/sessions/${checked.checkoutId}`
+      const answer = await send("GET", path, undefined, undefined)
+      if (!answer.ok) return answer
+      const session = stripeCheckoutStateSchema(answer.value)
+      if (session instanceof type.errors) {
+        return failure("malformed_response", `Stripe's checkout session: ${session.summary}`)
+      }
+      const status = CHECKOUT_STATUS.get(session.status)
+      if (status === undefined) {
+        return failure(
+          "malformed_response",
+          `Stripe's checkout session: unknown status ${JSON.stringify(session.status)}`,
+        )
+      }
+      if (session.id !== checked.checkoutId) {
+        return failure("malformed_response", "Stripe answered with another checkout session")
+      }
+      const value: CheckoutState = { id: session.id, status, subscriptionId: session.subscription }
+      return { ok: true, value }
     },
 
     async createPurchaseCheckout(request) {
@@ -1371,12 +1490,14 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       const subscriptionType = SUBSCRIPTION_EVENTS.get(event.type)
       const paymentType = PAYMENT_EVENTS.get(event.type)
       const purchaseEvent = PURCHASE_EVENTS.has(event.type)
+      const refundEvent = event.type === "charge.refunded"
       // Another major release moves fields this adapter reads as optional, so the event would
       // pass with them silently null. A monthly version of the same release has no breaking
       // change. Only handled events are checked: the rest parse to `null`.
       const version = event.api_version ?? null
       if (
-        (subscriptionType !== undefined || paymentType !== undefined || purchaseEvent) &&
+        (subscriptionType !== undefined || paymentType !== undefined || purchaseEvent ||
+          refundEvent) &&
         (version === null || majorRelease(version) !== majorRelease(STRIPE_API_VERSION))
       ) {
         return {
@@ -1425,6 +1546,18 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
           type: BillingEventType.PurchaseCompleted,
           occurredAt,
           purchase: purchase.value,
+        }
+        return { ok: true, event: parsed }
+      }
+
+      if (refundEvent) {
+        const refund = toRefundedPayment(event.data.object)
+        if (!refund.ok) return malformed(`${event.type}: ${refund.error}`)
+        const parsed: BillingEvent = {
+          id: event.id,
+          type: BillingEventType.PaymentRefunded,
+          occurredAt,
+          refund: refund.value,
         }
         return { ok: true, event: parsed }
       }

@@ -65,7 +65,7 @@ export interface AppCsvFormat {
  */
 export function readAppCsv(text: string, format: AppCsvFormat, limits: StatementLimits): AppCsv {
   checkTextSize(text, limits.maxBytes)
-  const delimiter = format.delimiter ?? headerDelimiter(firstNonBlankLine(text))
+  const delimiter = format.delimiter ?? headerDelimiter(text, [",", ";"])
   const records = csvRecords(text, 1, delimiter)
   if (records.length === 0) throw new StatementError("malformed", "the file has no header")
   checkRowCount(records.length - 1, limits.maxRows)
@@ -118,15 +118,14 @@ function firstNonBlankLine(text: string): string {
   return ""
 }
 
-/** `;` when the header holds more semicolons than commas, else `,`. */
-function headerDelimiter(header: string): string {
-  let semicolons = 0
-  let commas = 0
-  for (const char of header) {
-    if (char === ";") semicolons++
-    else if (char === ",") commas++
+/** The one of two delimiters the header of `text` holds more of, the first on a tie. */
+export function headerDelimiter(text: string, [first, second]: [string, string]): string {
+  let lead = 0
+  for (const char of firstNonBlankLine(text)) {
+    if (char === second) lead++
+    else if (char === first) lead--
   }
-  return semicolons > commas ? ";" : ","
+  return lead > 0 ? second : first
 }
 
 /** A history being filled: its accounts and categories are listed once each, first seen first. */

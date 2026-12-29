@@ -14,6 +14,8 @@ export interface FakeSqlOptions {
   failOn?: string
   /** What the server answers for the resolved-schema probe. Defaults to `public`. */
   currentSchema?: string
+  /** The value a client transform returns for SHOW search_path. */
+  searchPath?: unknown
   /**
    * How many times `pg_try_advisory_lock` answers `false` before it answers `true`.
    *
@@ -112,6 +114,14 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
         return withValues(Promise.resolve([{ locked: !refused }]))
       }
       if (query.includes("pg_advisory_")) return withValues(Promise.resolve([]))
+      if (query === "RESET ALL") return withValues(Promise.resolve([]))
+      if (query === "SHOW search_path") {
+        const path = options.searchPath ?? '"$user", public'
+        return withValues(Promise.resolve([{ search_path: path }]))
+      }
+      if (query.startsWith("SELECT pg_catalog.set_config('search_path'")) {
+        return withValues(Promise.resolve([]))
+      }
       return withValues(Promise.resolve(answers.shift() ?? []))
     }
     return Object.assign(

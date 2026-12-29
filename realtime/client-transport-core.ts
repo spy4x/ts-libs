@@ -254,6 +254,7 @@ export class ClientTransport {
 
   /**
    * Send a frame and resolve with the `server.ack` that answers it.
+   * An id already awaiting an acknowledgement rejects with `bad_request` before sending.
    *
    * On timeout the frame is re-sent while attempts remain; when they are exhausted the returned
    * promise rejects with {@link AckTimeoutError}. An unacknowledged frame is therefore never
@@ -280,6 +281,11 @@ export class ClientTransport {
       & {
         id: string
       }
+    if (this.#pending.has(frame.id)) {
+      return Promise.reject(
+        new RealtimeRequestError("bad_request", "a request with this id is already pending"),
+      )
+    }
     const deferred = createDeferred<ServerMessage>()
     // The caller's await still receives the rejection; this handler only stops an ignored
     // rejection from becoming an unhandled one and taking the process down.

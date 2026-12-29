@@ -6,6 +6,45 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+## 1.168.0
+
+### Upgrade
+
+- `serve` from `@spy4x/platform/server/serve` has a new option, `maxWebSocketMessageBytes`: the
+  largest WebSocket message a client may send, enforced while the message arrives. Set it on every
+  server that upgrades sockets, such as `128 * 1024` for an app that keeps `ConnectionRegistry`'s
+  default `maxMessageBytes` of 64 KiB. On Deno that server runs on `node:http` and `ws`, needs
+  `--allow-env=WS_NO_BUFFER_UTIL,WS_NO_UTF_8_VALIDATE`, and answers plain requests more slowly than
+  `Deno.serve`, so give the sockets a port of their own (the module's second example). An app that
+  does not set it runs as before.
+- `parseZenmoney` in `@spy4x/bank-statements/app-exports` now sets `foreignAmount` on a transfer
+  between two accounts of one currency when the amount that arrived is not the amount sent. An app
+  that ignores `foreignAmount` when `foreignCurrency` equals `currency` must credit it to the
+  receiving account.
+- `parseYnab` in `@spy4x/bank-statements/app-exports` now also reads the tab-separated
+  `Register.tsv` that YNAB writes for a currency with a decimal comma, alone or in the zip. An app
+  that checks file endings must accept `.tsv`.
+
+## 1.165.0
+
+### Upgrade
+
+- `BillingEvent` from `@spy4x/billing` now includes `RefundEvent`. Add a case for
+  `BillingEventType.PaymentRefunded` to exhaustive switches. If your handler assumes every event
+  without a subscription or a purchase has a payment, narrow with `"payment" in event` before
+  reading `event.payment`. To receive it, subscribe the webhook endpoint to `charge.refunded`.
+
+## 1.164.0
+
+### Upgrade
+
+- `SUBSCRIBERS_POSTGRES_SCHEMA` now includes `subscriber_send_failures`. Before upgrading existing
+  newsletter workers, run `SUBSCRIBERS_SEND_FAILURES_POSTGRES_SCHEMA` from
+  `@spy4x/server/subscribers/postgres` as a new migration. Upgrade workers together so that older
+  workers cannot retry permanent refusals.
+- Upgrade newsletter workers that share a file log together. An older worker reads a refusal in
+  the journal as a delivery and skips that address for the rest of the issue.
+
 ## 1.160.1
 
 ### Upgrade

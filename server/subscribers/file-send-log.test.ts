@@ -22,6 +22,15 @@ describeSendLogContract("createFileSendLog", () => {
 })
 
 describe("createFileSendLog", () => {
+  it("clears a folded deferral when the journal records acceptance", async () => {
+    const log = createFileSendLog({ path: PATH, fs: fakeFs({ [PATH]: SITE_LOG }) })
+    await log.recordFailure!("second-post", "b2", "temporary")
+    await log.finish({ issue: "second-post", failed: 1, at: new Date(0) })
+    expect((await log.find("second-post"))?.deferred).toEqual(["b2"])
+    await log.record("second-post", "b2")
+    expect((await log.find("second-post"))?.deferred ?? []).toEqual([])
+  })
+
   it("reads the site's newsletter-log.json unchanged", async () => {
     const log = createFileSendLog({ path: PATH, fs: fakeFs({ [PATH]: SITE_LOG }) })
     expect(await log.find("first-post")).toEqual({

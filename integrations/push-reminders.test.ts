@@ -61,7 +61,7 @@ const TASK = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:task-1\r\n" +
  * The real sender with throwaway keys, `devices` subscribed devices of user `owner`, and a push
  * service that answers every request with `status`. `requests` counts what reached the service.
  */
-async function realSender(devices: number, status: number) {
+async function realSender(devices: number, status: number, lookup?: () => Promise<void>) {
   const subscriptions: PushSubscriptionJson[] = []
   for (let device = 0; device < devices; device++) {
     const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, [
@@ -82,7 +82,10 @@ async function realSender(devices: number, status: number) {
     vapidKeys: (await generateVapidKeyPair()).keys,
     subject: "mailto:ops@example.com",
     store: {
-      listByUser: (userId) => Promise.resolve(userId === "owner" ? subscriptions : []),
+      listByUser: async (userId) => {
+        await lookup?.()
+        return userId === "owner" ? subscriptions : []
+      },
       deleteByEndpoint: () => Promise.resolve(),
     },
     fetch: (() => {
@@ -266,6 +269,80 @@ describe("reminder delivery outcome", () => {
 })
 
 describe("reminder notify", () => {
+  it("sends only on the fresh tick when the first expires during subscription lookup", async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const { sender, world } = await realSender(1, 201, () => {
+      started.resolve()
+      return release.promise
+    })
+    const notify = createReminderNotify({ sender, userId: "owner" })
+    const timers = fakeTimers()
+    const clock = fakeClock(Date.parse("2026-10-12T09:59:30Z"))
+    let pending: ReturnType<typeof notify> | undefined
+    const runner = createReminderRunner({
+      listTasks: () => [TASK],
+      notify: (due, signal) => pending = notify(due, signal),
+      state: { load: () => Promise.resolve(null), save: () => Promise.resolve() },
+      onError: () => {},
+      zone: "UTC",
+      clock,
+      timers,
+    })
+    await runner.tick()
+    clock.advance(60_000)
+    const first = runner.tick()
+    await started.promise
+    timers.runAll()
+    await first
+    release.resolve()
+    await expect(pending).rejects.toThrow("cancelled by the caller")
+    expect(world.requests).toBe(0)
+    await runner.tick()
+    expect(world.requests).toBe(1)
+  })
+
+  for (
+    const [source, withTick] of [["shutdown", false], ["shutdown", true], ["tick", true]] as const
+  ) {
+    const context = withTick ? "with" : "without"
+    it(`cancels on ${source} during lookup ${context} a tick signal`, async () => {
+      const configured = new AbortController()
+      const tick = new AbortController()
+      const { sender, world } = await realSender(1, 201, () => {
+        const controller = source === "tick" ? tick : configured
+        controller.abort()
+        return Promise.resolve()
+      })
+      const push = Object.freeze({ signal: configured.signal, ttl: 600 })
+      const notify = createReminderNotify({ sender, userId: "owner", push })
+      const call = notify(reminder("a"), withTick ? tick.signal : undefined)
+      await expect(call).rejects.toThrow("cancelled by the caller")
+      expect(world.requests).toBe(0)
+    })
+  }
+
+  it("never fetches for an already aborted tick and still sends on a direct call", async () => {
+    const { sender, world } = await realSender(1, 201)
+    const push = Object.freeze({ ttl: 600 })
+    const notify = createReminderNotify({ sender, userId: "owner", push })
+    const call = notify(reminder("a"), AbortSignal.abort())
+    await expect(call).rejects.toThrow("cancelled by the caller")
+    expect(world.requests).toBe(0)
+    expect(await notify(reminder("b"))).toBe("delivered")
+    expect(world.requests).toBe(1)
+  })
+
+  it("keeps push options across ticks without reusing the previous signal", async () => {
+    const sender = fakeSender(() => result([delivery("sent")]))
+    const push = Object.freeze({ ttl: 600, topic: "due", urgency: "high" })
+    const notify = createReminderNotify({ sender, userId: "owner", push })
+    for (const signal of [AbortSignal.abort(), new AbortController().signal]) {
+      await notify(reminder("a"), signal)
+      expect(sender.sent.at(-1)?.options).toEqual({ ...push, signal })
+    }
+  })
+
   it("pushes the reminder's message to the user's devices with the push options", async () => {
     const sender = fakeSender(() => result([delivery("sent")]))
     const notify = createReminderNotify({ sender, userId: "owner", url: "/", push: { ttl: 600 } })

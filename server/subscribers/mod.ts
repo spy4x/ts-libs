@@ -168,10 +168,11 @@
  * **Postgres store.** `SUBSCRIBERS_POSTGRES_SCHEMA` from `@spy4x/server/subscribers/postgres` is the
  * DDL to copy into your migration: `subscribers` (primary key `(list_id, email)`, unique
  * `(list_id, key)`), `subscriber_unsubscribes` (marks, never addresses), `subscriber_sends` (the
- * send log), `subscriber_send_recipients` (one row per recorded recipient mark) and
+ * send log), `subscriber_send_recipients` (accepted marks),
+ * `subscriber_send_failures` (permanent and temporary refusals) and
  * `subscriber_send_locks` (the send locks). An app that migrated before those tables existed runs
- * `SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA` and `SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA` as new
- * migrations.
+ * `SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA`, `SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA` and
+ * `SUBSCRIBERS_SEND_FAILURES_POSTGRES_SCHEMA` for the missing tables.
  * `createPostgresSubscriberStore(sql, { listId })` and `createPostgresSendLog(sql, { listId })`
  * serve one list each, so several lists can share the tables.
  *
@@ -213,22 +214,31 @@
  *   crypto: deps.crypto,
  *   unsubscribeLink: deps.links.unsubscribe,
  *   sender,
+ *   deadline: Date.now() + 30_000,
  * }, createFileSendLog({ path: `data/newsletter-log.json` }))
- * // { status: "sent", sent, failed, skipped } | "partial" | "already-sent" | "in-progress" |
- * // "no-subscribers"
+ * const requeue = result.status === "partial" ||
+ *   (result.status === "sent" && result.failed > 0)
  * ```
  *
  * - A job with a time limit passes `deadline` (Unix milliseconds): the run stops before the next
  *   mail once it is reached and answers
- *   `{ status: "partial", sent, failed, skipped, remaining }` with the issue still open. Re-queue
- *   the send until it answers `sent`; a rerun mails only the people not yet reached.
+ *   `{ status: "partial", sent, failed, refused?, skipped, remaining }` with the issue still open.
+ * - Requeue on `partial` or on `sent` with `failed > 0`.
+ *   Use the same issue and log with a fresh deadline.
+ *   `sent` means the run finished the list. Retryable failures keep the issue open.
+ *   Permanent refusals alone and all other statuses need no retry from this worker.
  * - The first run records the audience, the marks of everyone on the list then. A rerun after a
  *   partial failure mails only the audience members the log does not list as reached. A subscriber
  *   who joined later never gets an old issue. A run after a clean one answers `already-sent` and mails
  *   nobody.
- * - A mark goes into the log only after the relay accepted that mail, so a crash costs at most the
- *   one mail in flight. A log write that fails stops the run and throws: carrying on could mail
- *   someone twice.
+ * - Each log records permanent refusals separately from deliveries. The run reports their count
+ *   as `refused` when nonzero and skips those addresses for this issue only. Temporary refusals
+ *   count as `failed` and go last on later runs. Without a structured refusal or a log that
+ *   supports `recordFailure`, a failed mail remains retryable in list order.
+ *   Upgrade file workers together. Older readers interpret refusal journal lines as deliveries.
+ * - After relay acceptance the run tries up to three times to save the delivery mark. If all
+ *   attempts fail, it throws the last error. A rerun after that failure or a crash can repeat the
+ *   mail in flight. Other log errors stop the run at once.
  * - The run holds the log's send lock, and a second call answers `in-progress` instead of waiting.
  *   The file log locks `<path>.lock`, held by the OS, so a crashed run frees it, and the lock covers
  *   the whole file: one issue sends at a time.

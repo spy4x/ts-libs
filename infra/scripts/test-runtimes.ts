@@ -38,6 +38,14 @@ export const RUNTIME_TEST_ROOTS = [
 ]
 
 /**
+ * Integration test files that also run on Node and Bun: they need no container and no `Deno.*`,
+ * and prove what a unit test's fakes cannot.
+ */
+export const RUNTIME_INTEGRATION_TESTS = [
+  "platform/server/serve-message-limit.integration.test.ts",
+]
+
+/**
  * Workspace packages and `platform/` subfolders with no root in {@link RUNTIME_TEST_ROOTS}, each
  * with the reason. One that is in neither list fails the run, so a new package or subfolder is
  * run on Node and Bun or named here, never left out unseen.
@@ -388,7 +396,7 @@ async function main(args: string[]): Promise<number> {
     ...await platformParts(),
   ])
   const files = (await Promise.all(RUNTIME_TEST_ROOTS.map(listFiles))).flat()
-  const tests = selectRuntimeTestFiles(files)
+  const tests = [...selectRuntimeTestFiles(files), ...RUNTIME_INTEGRATION_TESTS]
 
   await Deno.mkdir(".volumes", { recursive: true })
   const outdir = await Deno.makeTempDir({ dir: ".volumes", prefix: "runtimes." })

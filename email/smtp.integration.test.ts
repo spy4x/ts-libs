@@ -21,19 +21,26 @@
  * shared mailbox as it found it.
  */
 
-import { assert, assertEquals, assertFalse, assertStringIncludes } from "@std/assert"
-import { describe, it } from "@std/testing/bdd"
 import {
-  deleteMail,
+  assert,
+  assertEquals,
+  assertFalse,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "@std/assert"
+import { describe, it } from "@std/testing/bdd"
+import { HealthcheckTimeoutError, withDeadline } from "@spy4x/server/healthcheck"
+import {
   mailpitSettings,
   requireReachable,
   RESERVED_EMAIL_DOMAIN,
   smtpSettings,
   uniqueRecipient,
   uniqueSuffix,
-  waitForMail,
+  withMail,
 } from "@integration-testing"
-import { createSmtpSender, type SmtpOptions } from "./smtp.ts"
+import { createSmtpSender, type SmtpOptions, type SmtpTransportFactory } from "./smtp.ts"
 
 /** The password the adapter is configured with; no error may ever carry it. */
 const SENDER_PASSWORD = "integration-test-only"
@@ -49,8 +56,11 @@ const GREETING_TIMEOUT_MS = 500
  */
 const GREETING_BOUND_MS = 10_000
 
-/** How long a send with no timeout options may take: the 10-second defaults plus slack. */
-const DEFAULT_GREETING_BOUND_MS = 15_000
+/**
+ * How long a send with no timeout options may take: the 10-second defaults plus slack for a loaded
+ * CI agent, and still below nodemailer's own 30-second greeting default.
+ */
+const DEFAULT_GREETING_BOUND_MS = 25_000
 
 describe("smtp transport against a real mail server", () => {
   it("delivers a message the server hands back with the same subject and body", async () => {
@@ -74,17 +84,12 @@ describe("smtp transport against a real mail server", () => {
     const result = await sender.send({ to: recipient, subject, text: body })
     if (!result.ok) throw new Error(`SMTP send failed: ${result.error}`)
 
-    const delivered = await waitForMail(mailpit, recipient)
-    try {
-      // Everything the send reported is asserted in here as well, so a failure
-      // still reaches the cleanup below instead of leaving the message behind.
+    await withMail(mailpit, recipient, (delivered) => {
       assertEquals(result.accepted, [recipient])
       assertEquals(delivered.Subject, subject)
       assertEquals(delivered.To.map((address) => address.Address), [recipient])
       assertStringIncludes(delivered.Text, body)
-    } finally {
-      await deleteMail(mailpit, [delivered.ID])
-    }
+    })
   })
 
   it("delivers a non-ASCII subject, several recipients and both body parts", async () => {
@@ -115,8 +120,7 @@ describe("smtp transport against a real mail server", () => {
     const result = await sender.send({ to: [first, second], subject, text, html })
     if (!result.ok) throw new Error(`SMTP send failed: ${result.error}`)
 
-    const delivered = await waitForMail(mailpit, first)
-    try {
+    await withMail(mailpit, first, (delivered) => {
       assertEquals(result.accepted, [first, second])
       // Mailpit decodes the header it received, so an equal subject means the
       // encoding round-tripped rather than being avoided.
@@ -127,9 +131,7 @@ describe("smtp transport against a real mail server", () => {
       assertStringIncludes(delivered.Text, "Ihre Besprechung ist gebucht.")
       assertStringIncludes(delivered.HTML, "<strong>booked</strong>")
       assertStringIncludes(delivered.HTML, "会議は予約されました。")
-    } finally {
-      await deleteMail(mailpit, [delivered.ID])
-    }
+    })
   })
 
   it("reports a refused connection instead of hanging", async () => {
@@ -168,83 +170,200 @@ describe("smtp transport against a real mail server", () => {
       `the password must not reach the error: ${result.error}`,
     )
   })
+})
+
+describe("SMTP greeting on loopback", () => {
+  it("excludes slow connection setup from the silent greeting wait", async () => {
+    const slowConnect: SmtpTransportFactory = (config) => ({
+      async sendMail() {
+        await new Promise((resolve) => setTimeout(resolve, GREETING_TIMEOUT_MS + 50))
+        using _client = await Deno.connect({ hostname: "127.0.0.1", port: Number(config.port) })
+        // Give the listener a turn to accept the connection.
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        throw new Error("Greeting never received")
+      },
+    })
+    const timeouts = { greetingTimeoutMs: GREETING_TIMEOUT_MS }
+    await assertRejects(
+      () => assertGreeting(timeouts, GREETING_BOUND_MS, "silent", slowConnect),
+      Error,
+      `before the ${GREETING_TIMEOUT_MS}ms greeting timeout`,
+    )
+  })
+
+  it("rejects an unrelated failure even after a full greeting wait", () => {
+    assertThrows(
+      () => assertSilentTimeout("Connection closed", 0, GREETING_TIMEOUT_MS, GREETING_TIMEOUT_MS),
+      Error,
+      "expected a greeting timeout",
+    )
+  })
+
+  for (const phase of ["acceptance", "EHLO", "send completion"]) {
+    it(`reports a stall awaiting ${phase} and closes sockets`, async () => {
+      let client: Deno.TcpConn | undefined
+      try {
+        const stall: SmtpTransportFactory = (config) => ({
+          async sendMail() {
+            if (phase !== "acceptance") {
+              client = await Deno.connect({ hostname: "127.0.0.1", port: Number(config.port) })
+            }
+            return await new Promise<never>(() => {})
+          },
+        })
+        const error = await assertRejects(
+          () => assertGreeting({}, 1_000, phase === "EHLO" ? "delayed" : "silent", stall),
+          Error,
+        )
+        assertEquals(error.message, `SMTP deadline after 1000ms awaiting ${phase}`)
+        if (client) {
+          // Drain the delayed greeting, if any. Only EOF proves the peer closed.
+          const buffer = new Uint8Array(64)
+          while (true) {
+            const n = await withDeadline(client.read(buffer), 1_000, () => {}).catch((error) => {
+              if (!(error instanceof HealthcheckTimeoutError)) throw error
+            })
+            assert(n !== undefined, "expected the fixture to close its socket")
+            if (n === null) break
+          }
+        }
+      } finally {
+        client?.close()
+      }
+    })
+  }
+
+  it("sends EHLO after a delayed greeting", async () => {
+    await assertGreeting({ greetingTimeoutMs: GREETING_TIMEOUT_MS }, GREETING_BOUND_MS, "delayed")
+  })
 
   it("gives up on a server that accepts the connection and never greets", async () => {
-    // The previous version of this test dialled 192.0.2.1, which left loopback and
-    // depended on the routing of whatever machine ran it. It also passed with the
-    // timeouts unwired, because nodemailer's own 30-second default produced the
-    // same failure two minutes later. The bound below is 10 seconds against an
-    // injected 500 ms: generous for a loaded machine, and well under that default.
-    await assertSilentServerFails(
-      { connectionTimeoutMs: GREETING_TIMEOUT_MS, greetingTimeoutMs: GREETING_TIMEOUT_MS },
+    // The connection timeout also covers the greeting. Keep it past the test
+    // deadline so it cannot mask a missing greeting timeout.
+    await assertGreeting(
+      { connectionTimeoutMs: 60_000, greetingTimeoutMs: GREETING_TIMEOUT_MS },
       GREETING_BOUND_MS,
+      "silent",
     )
   })
 
   it("gives up on a silent server within the default timeouts", async () => {
-    // No timeout passed: the documented 10-second connect and greeting defaults have
-    // to end the send (nodemailer counts the greeting against the connect timeout).
-    // Five seconds of slack, and still far below nodemailer's own defaults.
-    await assertSilentServerFails({}, DEFAULT_GREETING_BOUND_MS)
+    // No timeout passed: the documented 10-second defaults must end the send.
+    await assertGreeting({}, DEFAULT_GREETING_BOUND_MS, "silent")
   })
 })
 
+/** Allow timer jitter only in the interval between acceptance and send settlement. */
+function assertSilentTimeout(
+  error: string,
+  acceptedAt: number,
+  settledAt: number,
+  timeoutMs: number,
+) {
+  assert(error.endsWith("Greeting never received"), "expected a greeting timeout")
+  const elapsed = settledAt - acceptedAt
+  assert(
+    elapsed >= timeoutMs * 0.8,
+    `send failed after ${Math.round(elapsed)}ms before the ${timeoutMs}ms greeting timeout`,
+  )
+}
+
 /**
- * Send to a server that completes the TCP handshake and then says nothing, and
- * assert the send fails within `boundMs`.
- *
- * That server is the case the timeout options exist for, and the only way to
- * produce it reliably is to be that server: this listener accepts on loopback and
- * never writes the 220 greeting, so the send can only end through a timeout.
+ * A silent peer must trigger the greeting timeout. A delayed greeting must get
+ * EHLO before we end the exchange. Bound both sides independently of the transport.
  */
-async function assertSilentServerFails(
+async function assertGreeting(
   timeouts: Pick<SmtpOptions, `connectionTimeoutMs` | `greetingTimeoutMs`>,
   boundMs: number,
+  greeting: "silent" | "delayed",
+  factory?: SmtpTransportFactory,
 ): Promise<void> {
-  const silent = Deno.listen({ hostname: "127.0.0.1", port: 0 })
-  const address = silent.addr as Deno.NetAddr
+  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 })
+  const address = listener.addr
   const accepted: Deno.Conn[] = []
+  const first = Promise.withResolvers<Deno.Conn>()
+  let phase = "acceptance"
+  let acceptedAt = 0
   const accepting = (async () => {
-    for await (const connection of silent) accepted.push(connection)
-  })().catch(() => {})
-
-  const sender = createSmtpSender({
-    host: address.hostname,
-    port: address.port,
-    user: "integration-test-only",
-    pass: SENDER_PASSWORD,
-    from: `ts-libs <no-reply@${RESERVED_EMAIL_DOMAIN}>`,
-    requireTls: false,
-    ...timeouts,
-  })
+    for await (const connection of listener) {
+      if (!accepted.length) acceptedAt = performance.now()
+      accepted.push(connection)
+      first.resolve(connection)
+    }
+  })().catch((error) => first.reject(error))
+  let delay: ReturnType<typeof setTimeout> | undefined
 
   try {
+    const sender = createSmtpSender(
+      {
+        host: address.hostname,
+        port: address.port,
+        user: "integration-test-only",
+        pass: SENDER_PASSWORD,
+        from: `ts-libs <no-reply@${RESERVED_EMAIL_DOMAIN}>`,
+        requireTls: false,
+        ...timeouts,
+      },
+      factory,
+    )
+
     const started = performance.now()
-    const result = await sender.send({
+    const send = sender.send({
       to: uniqueRecipient("smtp-silent"),
       subject: "never delivered",
       text: "never delivered",
+    }).then((result) => ({ result, settledAt: performance.now() }))
+    const exchange = first.promise.then(async (connection) => {
+      phase = greeting === "silent" ? "send completion" : "greeting"
+      if (greeting === "silent") return
+      await new Promise((resolve) => {
+        delay = setTimeout(resolve, 100)
+      })
+      await connection.write(new TextEncoder().encode("220 localhost ready\r\n"))
+      phase = "EHLO"
+      const command = new Uint8Array(5)
+      let offset = 0
+      while (offset < command.length) {
+        const n = await connection.read(command.subarray(offset))
+        assert(n !== null, "expected EHLO after the greeting")
+        offset += n
+      }
+      assert(new TextDecoder().decode(command) === "EHLO ", "expected EHLO after the greeting")
+      phase = "send completion"
+      await connection.closeWrite()
+    })
+    const [{ result, settledAt }] = await withDeadline(
+      Promise.all([send, exchange]),
+      boundMs,
+      () => {},
+    ).catch((error) => {
+      if (!(error instanceof HealthcheckTimeoutError)) throw error
+      throw new Error(`SMTP deadline after ${boundMs}ms awaiting ${phase}`)
     })
     const elapsed = performance.now() - started
 
-    assertFalse(result.ok, "a server that never greets must not report a successful send")
+    assertFalse(result.ok, "an incomplete SMTP exchange must not report a successful send")
     if (result.ok) return
-    assertStringIncludes(result.error, "SMTP send failed")
-    assertStringIncludes(result.error, address.hostname)
-    assertEquals(result.accepted, [])
+    assert(result.error.includes("SMTP send failed"), "expected an SMTP send failure")
+    assert(result.error.includes(address.hostname), "expected the loopback host")
+    assertEquals(result.accepted.length, 0)
     assertFalse(
       result.error.includes(SENDER_PASSWORD),
-      `the password must not reach the error: ${result.error}`,
+      "the password must not reach the error",
     )
     assertEquals(accepted.length, 1, "the transport must have reached the listener")
+    if (greeting === "silent") {
+      assertSilentTimeout(result.error, acceptedAt, settledAt, timeouts.greetingTimeoutMs ?? 10_000)
+    }
     assert(
       elapsed < boundMs,
       `the send took ${Math.round(elapsed)}ms against a ${boundMs}ms bound, so the timeout ` +
         `did not reach the transport`,
     )
   } finally {
-    silent.close()
+    listener.close()
     await accepting
+    clearTimeout(delay)
     for (const connection of accepted) {
       try {
         connection.close()

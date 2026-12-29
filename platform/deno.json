@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/platform",
-  "version": "1.162.1",
+  "version": "1.168.0",
   "exports": {
     ".": "./universal.ts",
     "./api": "./api/mod.ts",
@@ -19,6 +19,7 @@
     "./browser/offline-shell": "./browser/offline-shell.ts",
     "./browser/passkey": "./browser/passkey.ts",
     "./browser/persistent-storage": "./browser/persistent-storage.ts",
+    "./browser/preload-recovery": "./browser/preload-recovery.ts",
     "./browser/push-notifications": "./browser/push-notifications.ts",
     "./browser/runtime-config": "./browser/runtime-config.ts",
     "./browser/signed-in-hint": "./browser/signed-in-hint.ts",
@@ -69,6 +70,7 @@
     "./universal/ical-tasks-view": "./universal/ical-tasks-view.ts",
     "./universal/image-size": "./universal/image-size.ts",
     "./universal/is-record": "./universal/is-record.ts",
+    "./universal/json-stream": "./universal/json-stream.ts",
     "./universal/key-value-store": "./universal/key-value-store.ts",
     "./universal/logger": "./universal/logger.ts",
     "./universal/markdown": "./universal/markdown.ts",

@@ -75,6 +75,26 @@ Deno.test("a row with an outcome and an income on two accounts in two currencies
   ])
 })
 
+Deno.test("a transfer that lost a fee keeps the received amount, in the same currency", () => {
+  const history = parseZenmoney(exportOf(
+    "2024-03-02;;;;Card;1010;RUB;Savings;1000;RUB;;;",
+    "2024-03-03;;;;Card;500;RUB;Savings;500;RUB;;;",
+  ))
+  assertEquals(history.rowErrors, [])
+  assertEquals(
+    history.transfers.map(({ amount, currency, foreignAmount, foreignCurrency }) => ({
+      amount,
+      currency,
+      foreignAmount,
+      foreignCurrency,
+    })),
+    [
+      { amount: 101000, currency: "RUB", foreignAmount: 100000, foreignCurrency: "RUB" },
+      { amount: 50000, currency: "RUB", foreignAmount: undefined, foreignCurrency: undefined },
+    ],
+  )
+})
+
 Deno.test("a same-account two-currency row becomes two entries", () => {
   const history = parseZenmoney(exportOf(
     "2024-03-02;Exchange;Bank;swap;Card;100;USD;Card;9000;RUB;;;",

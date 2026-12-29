@@ -105,6 +105,10 @@ export interface SendFailure {
    * `<REDACTED:CREDENTIAL>` before the string reaches this field.
    */
   error: string
+  /** Sole recipient refusal. Missing or unknown gives no safe retry or suppression signal. */
+  kind?: "permanent" | "temporary" | "unknown"
+  /** SMTP reply code, including replies about the sender, authentication or message body. */
+  responseCode?: number
   /** Recipients the server accepted. Empty for a pre-send failure. */
   accepted: string[]
   /** Recipients the server refused. Empty for a pre-send failure. */

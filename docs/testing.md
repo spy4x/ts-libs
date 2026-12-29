@@ -24,7 +24,8 @@ environment, and the date exports that set a time zone. The email tests no longe
 `deno task test:runtimes` runs the unit tests of `bank-statements`, `net`, `platform/rate-limit`,
 `platform/server`, `platform/universal`, `search`, `time` and `validation`, and three single files
 of `server` (`server/db/migrate-reader-runtime.test.ts`, `server/db/sqlite-runtime.test.ts`,
-`server/subscribers/file-store-runtime.test.ts`), on Node and on Bun, as CI's `runtimes`
+`server/subscribers/file-store-runtime.test.ts`), and the integration files in
+`RUNTIME_INTEGRATION_TESTS`, which need no container, on Node and on Bun, as CI's `runtimes`
 step does (the subscriber file test checks the custom-`fs` path and that the default file
 system throws at construction on Node and Bun); `deno task test:runtimes node` or `bun` runs
 one. It needs `node` and `bun` on `PATH`,

@@ -360,6 +360,9 @@ export function completeTodo(
   if (!due && getProperty(target, "DUE")) {
     return refuse(CompleteTodoErrorCode.UnusableDate, "DUE has an invalid date or time")
   }
+  if (!todo.start && getProperty(target, "DTSTART")) {
+    return refuse(CompleteTodoErrorCode.UnusableDate, "DTSTART has an invalid date or time")
+  }
   const counted = todo.repeatFrom === RepeatFrom.Completion
   // Without a due date only a task counted from completion has a day to count from. The new DUE
   // is a date, which a DTSTART with a time cannot stand next to, and no DUE may join a DURATION.

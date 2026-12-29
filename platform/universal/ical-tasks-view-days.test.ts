@@ -147,8 +147,22 @@ Deno.test("Upcoming reaches tomorrow through 14 days ahead and skips empty days"
   ]
   const days = upcomingView(all, now, UTC)
   expect(days.map((day) => day.date)).toEqual([`2026-10-09`, `2026-10-11`, `2026-10-22`])
-  // A date-only task sorts at 23:59 of its day, so it comes after the 08:00 one.
   expect(uids(days[0].tasks)).toEqual([`d1b`, `d1`])
+})
+
+Deno.test("late deadlines precede all-day tasks in Upcoming, Today and Overdue (#1795)", () => {
+  const tasks = [
+    dated("0", "DUE;VALUE=DATE:20261008"),
+    dated("1", "DUE:20261008T165930Z"),
+    dated("2", "DUE;VALUE=DATE:20261008"),
+    fixtureTask(task("3", "Undated", [])),
+  ]
+  const days = upcomingView(tasks, new Date("2026-10-07T12:00Z"), HO_CHI_MINH)
+  expect(days.map((day) => uids(day.tasks))).toEqual([["1", "0", "2"]])
+  const before = todayView(tasks, new Date("2026-10-08T16:59:30Z"), HO_CHI_MINH)
+  expect(uids(before.today)).toEqual(["1", "0", "2"])
+  const midnight = todayView(tasks, new Date("2026-10-08T17:00Z"), HO_CHI_MINH)
+  expect(uids(midnight.overdue)).toEqual(["1", "0", "2"])
 })
 
 Deno.test("Upcoming counts its 14 days from the viewer's today", () => {
@@ -193,6 +207,32 @@ Deno.test("a due in a zone its own VTIMEZONE defines lands on the viewer's day o
   expect(uids(today.today)).toEqual([`custom`])
   const days = upcomingView([due], new Date(`2026-10-07T08:00:00Z`), BERLIN)
   expect(days.map((day) => day.date)).toEqual([`2026-10-08`])
+})
+
+Deno.test("Today and Upcoming skip the creation zone for date-only dues and keep ties", () => {
+  const parsed = fixtureTask(vtodo([
+    "DTSTAMP:20261001T080000Z",
+    "UID:b",
+    "SUMMARY:Call head office",
+    "CREATED;TZID=Head Office Time:20261001T090000",
+    "DUE;VALUE=DATE:20261008",
+  ], HEAD_OFFICE_TIME))
+  let reads = 0
+  const due = Object.freeze({
+    ...parsed,
+    get ics() {
+      reads++
+      return parsed.ics
+    },
+  })
+  const other = Object.freeze({ ...parsed, uid: "a" })
+  const tasks = Object.freeze([due, due, other])
+  const today = todayView(tasks, new Date("2026-10-08"), UTC)
+  const todayReads = reads
+  const days = upcomingView(tasks, new Date("2026-10-07"), UTC)
+  expect([todayReads, reads - todayReads]).toEqual([0, 0])
+  expect(uids(today.today)).toEqual(["b", "b", "a"])
+  expect(uids(days[0].tasks)).toEqual(["b", "b", "a"])
 })
 
 Deno.test("Today and Upcoming order a due by the zone its own VTIMEZONE defines", () => {

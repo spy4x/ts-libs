@@ -1,13 +1,14 @@
 /**
- * The reader of YNAB's "Export budget": the zip, or the register CSV inside it
- * (`<Budget> as of <date> - Register.csv`). Written from the file's shape; no YNAB code is used.
+ * The reader of YNAB's "Export Plan" (once "Export budget"): the zip, or the register inside it
+ * (`<Budget> as of <date> - Register.csv`, or `Register.tsv`, separated by tabs, for a currency
+ * written with a decimal comma). Written from the file's shape; no YNAB code is used.
  *
  * @module
  */
 
 import { decodeTextFile, parseCsv } from "@spy4x/platform/universal/csv"
 import { isCurrencyCode } from "@spy4x/platform/universal/money-core"
-import { type DateOrder, detectDateOrder, readDate, readMoney } from "./app-csv.ts"
+import { type DateOrder, detectDateOrder, headerDelimiter, readDate, readMoney } from "./app-csv.ts"
 import type {
   HistoryAccount,
   HistoryEntry,
@@ -61,9 +62,10 @@ interface RegisterRow {
 }
 
 /**
- * Read YNAB's "Export budget": the zip (only its register is read; the plan is not), or the
- * register CSV alone, as text or bytes. Every row becomes an entry on its account with
- * `inflow - outflow` as its amount, except transfers.
+ * Read YNAB's "Export Plan": the zip (only its register is read; the plan is not), or the
+ * register alone, as text or bytes, separated by commas or tabs, whichever its header holds more
+ * of. Every row becomes an entry on its account with `inflow - outflow` as its amount, except
+ * transfers.
  *
  * - Accounts: every account the register names, transfer targets too, of kind `"asset"` with
  *   `options.currency`, since the register names no kinds: a credit card is an asset here.
@@ -103,25 +105,26 @@ export async function parseYnab(
   return readRegister(text, options)
 }
 
-/** The register's text from the bytes of a zip or of the CSV itself. */
+/** The register's text from the bytes of a zip or of the register itself. */
 async function registerText(bytes: Uint8Array, maxBytes: number): Promise<string> {
   if (bytes.length > maxBytes) {
     throw new StatementError("too-large", `file is over ${maxBytes} bytes`)
   }
   if (!isZip(bytes)) return decodeTextFile(bytes).text
-  const entry = listZipEntries(bytes).find((entry) =>
-    entry.name.toLowerCase().endsWith("register.csv")
-  )
-  if (!entry) throw new StatementError("malformed", "the zip holds no register (… Register.csv)")
+  const entry = listZipEntries(bytes).find((entry) => /register\.[ct]sv$/i.test(entry.name))
+  if (!entry) {
+    throw new StatementError("malformed", "the zip holds no register (… Register.csv or .tsv)")
+  }
   return decodeTextFile(await readZipEntry(bytes, entry, maxBytes)).text
 }
 
 function readRegister(text: string, options: ParseYnabOptions): ParsedHistory {
-  const records = csvRecords(text)
+  const delimiter = headerDelimiter(text, [",", "\t"])
+  const records = csvRecords(text, 1, delimiter)
   if (records.length === 0) throw new StatementError("malformed", "the file has no header")
   checkRowCount(records.length - 1, options.maxRows)
 
-  const header = parseCsv(records[0].text)
+  const header = parseCsv(records[0].text, { delimiter })
   if (!header.ok) {
     throw new StatementError("malformed", `the header does not read: ${header.error.type}`)
   }
@@ -144,7 +147,7 @@ function readRegister(text: string, options: ParseYnabOptions): ParsedHistory {
   }
   const rows: { line: number; cell: (name: string) => string }[] = []
   for (const record of records.slice(1)) {
-    const parsed = parseCsv(record.text)
+    const parsed = parseCsv(record.text, { delimiter })
     if (!parsed.ok) {
       history.rowErrors.push({ line: record.line, reason: `csv: ${parsed.error.type}` })
       continue

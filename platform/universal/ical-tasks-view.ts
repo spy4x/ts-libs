@@ -40,7 +40,8 @@ interface Row {
   task: Task
   /** The manual position: `X-APPLE-SORT-ORDER`, or the creation time in Apple seconds. */
   position: number | undefined
-  due: number | undefined
+  day: string | undefined
+  due: Date | undefined
   /** 1 for high to 3 for low; absent for a task with no priority, which sorts last. */
   band: number | undefined
   title: string
@@ -55,29 +56,16 @@ const BAND_RANK: Record<PriorityBand, number | undefined> = {
   [PriorityBand.None]: undefined,
 }
 
-/** Whether `value` is a zoned time whose `TZID` only the task's own `VTIMEZONE` can define. */
-function needsDocument(value: TaskDate | undefined): boolean {
-  return value?.kind === IcalDateKind.Zoned && !!value.tzid && !isValidTimeZone(value.tzid)
-}
-
 /**
- * The parsed iCalendar text of `task`, when one of `values` needs it to resolve; otherwise
- * `undefined`, so the common case does not parse at all. A text that does not parse gives
- * `undefined` too, and the value is then read as {@link dateInstant} reads it without one.
+ * Parse only when the task's own `VTIMEZONE` may define an unknown zone.
+ * If parsing fails, {@link dateInstant} falls back to the viewer's zone.
  */
-function documentFor(task: Task, ...values: (TaskDate | undefined)[]): IcalComponent | undefined {
-  if (!values.some(needsDocument)) return undefined
+function documentFor(task: Task, value: TaskDate): IcalComponent | undefined {
+  if (value.kind !== IcalDateKind.Zoned || !value.tzid || isValidTimeZone(value.tzid)) {
+    return undefined
+  }
   const parsed = parseIcal(task.ics)
   return parsed.success ? parsed.output : undefined
-}
-
-/**
- * When a due value sorts. A date sorts at 23:59 of its day, after the timed dues of that day, as
- * Tasks.org sorts it. This is for ordering only: a date is still due the whole day.
- */
-function dueSortInstant(due: TaskDate, zone: string, root?: IcalComponent): number {
-  if (due.kind !== IcalDateKind.Date) return dateInstant(due, zone, root).getTime()
-  return dateInstant({ ...due, kind: IcalDateKind.Floating, time: `23:59:00` }, zone).getTime()
 }
 
 /**
@@ -100,9 +88,9 @@ const asc = (key: Key): SortRule<Key> => ({ key, direction: `asc` })
  */
 const RULES: Record<SortMode, SortRule<Key>[]> = {
   [SortMode.Manual]: [asc(`position`), asc(`title`)],
-  [SortMode.Due]: [asc(`due`), asc(`band`), asc(`title`)],
+  [SortMode.Due]: [asc(`day`), asc(`due`), asc(`band`), asc(`title`)],
   [SortMode.Priority]: [asc(`band`), asc(`title`)],
-  [SortMode.Title]: [asc(`title`), asc(`due`)],
+  [SortMode.Title]: [asc(`title`), asc(`day`), asc(`due`)],
 }
 
 /**
@@ -110,7 +98,7 @@ const RULES: Record<SortMode, SortRule<Key>[]> = {
  *
  * - Manual: `X-APPLE-SORT-ORDER` ascending, as Tasks.org shows it; a task without one counts as
  *   created-at, and ties go by title.
- * - Due: earliest first.
+ * - Due: earliest day first, with all-day tasks after that day's timed deadlines.
  * - Priority: high (1 to 4), medium (5), low (6 to 9), none; ties go by title.
  * - Title: case-insensitive, with `item 2` before `item 10`.
  */
@@ -144,10 +132,21 @@ function sortBy(
       (needsPosition && task.sortOrder === undefined && task.created !== undefined) ||
       (needsDue && task.due !== undefined)
     const root = needRoot ? rootOf(task) : undefined
+    const due = needsDue ? task.due : undefined
+    const instant = due && dateInstant(due, zone, root)
+    // Keep dateInstant's far-future fallback after valid days and before undated tasks.
+    let day: string | undefined
+    if (due && instant && instant.getTime() < 8.64e15) {
+      day = due.kind === IcalDateKind.Date || due.kind === IcalDateKind.Floating
+        ? due.date
+        : isoDateInTz(instant, zone)
+    }
     return {
       task,
       position: needsPosition ? manualPosition(task, zone, root) : undefined,
-      due: needsDue && task.due ? dueSortInstant(task.due, zone, root) : undefined,
+      day,
+      // An empty instant sorts last within the day, even if the final hour repeats.
+      due: day && due?.kind === IcalDateKind.Date ? undefined : instant,
       band: needsBand ? BAND_RANK[priorityBand(task.priority)] : undefined,
       title: task.title,
     }
@@ -296,7 +295,7 @@ export function todayView(tasks: readonly Task[], now: Date, zone: string): Toda
   const roots = new Map<Task, IcalComponent | undefined>()
   for (const task of tasks) {
     if (!isOpen(task) || !task.due) continue
-    const root = documentFor(task, task.due, task.created)
+    const root = documentFor(task, task.due)
     roots.set(task, root)
     if (isOverdue(task.due, now, zone, root)) overdue.push(task)
     else if (dateDay(task.due, zone, root) === todayDate) today.push(task)
@@ -319,11 +318,13 @@ export function upcomingView(tasks: readonly Task[], now: Date, zone: string): U
   const roots = new Map<Task, IcalComponent | undefined>()
   for (const task of tasks) {
     if (!isOpen(task) || !task.due) continue
-    const root = documentFor(task, task.due, task.created)
+    const root = documentFor(task, task.due)
     const day = dateDay(task.due, zone, root)
     if (day < first || day > last) continue
     roots.set(task, root)
-    byDay.set(day, [...(byDay.get(day) ?? []), task])
+    const bucket = byDay.get(day)
+    if (bucket) bucket.push(task)
+    else byDay.set(day, [task])
   }
   return [...byDay.keys()].sort().map((date) => ({
     date,

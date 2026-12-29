@@ -50,7 +50,22 @@ CREATE TABLE subscriber_send_recipients (
 `
 
 /**
- * The five tables, as SQL text the app runs as a migration.
+ * Run this migration on existing lists before sending with refusal tracking.
+ */
+export const SUBSCRIBERS_SEND_FAILURES_POSTGRES_SCHEMA = `
+CREATE TABLE subscriber_send_failures (
+  list_id text NOT NULL,
+  issue text NOT NULL,
+  mark text NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('permanent', 'temporary')),
+  attempt bigint GENERATED ALWAYS AS IDENTITY,
+  PRIMARY KEY (list_id, issue, mark),
+  FOREIGN KEY (list_id, issue) REFERENCES subscriber_sends (list_id, issue) ON DELETE CASCADE
+);
+`
+
+/**
+ * The six tables, as SQL text the app runs as a migration.
  *
  * Every row carries a `list_id`, so one database can hold several lists; the stores below read and
  * write only the list they were created for.
@@ -66,6 +81,8 @@ CREATE TABLE subscriber_send_recipients (
  *   record recipients in `subscriber_send_recipients` instead of rewriting `recipients`.
  * - `subscriber_send_recipients`: one row per recorded recipient mark for an issue
  *   ({@link SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA}).
+ * - `subscriber_send_failures`: one row per refused mark for an issue
+ *   ({@link SUBSCRIBERS_SEND_FAILURES_POSTGRES_SCHEMA}).
  * - `subscriber_send_locks`: one row per held send lock, the {@link SendLog.lock} of
  *   {@link createPostgresSendLog} ({@link SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA}).
  */
@@ -102,7 +119,8 @@ CREATE TABLE subscriber_sends (
   completed_at timestamptz,
   PRIMARY KEY (list_id, issue)
 );
-${SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA}${SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA}`
+${SUBSCRIBERS_SEND_RECIPIENTS_POSTGRES_SCHEMA}${SUBSCRIBERS_SEND_LOCKS_POSTGRES_SCHEMA}
+${SUBSCRIBERS_SEND_FAILURES_POSTGRES_SCHEMA}`
 
 /** What the Postgres subscriber store and send log are created for. */
 export interface PostgresSubscribersOptions {
@@ -265,13 +283,16 @@ interface SendRow {
   startedAt: Date
   audience: string[] | null
   recipients: string[] | null
+  refused: string[]
+  deferred: string[]
   sent: number | null
   failed: number | null
   completedAt: Date | null
 }
 
 /**
- * A {@link SendLog} over the `subscriber_sends`, `subscriber_send_recipients` and
+ * A {@link SendLog} over the `subscriber_sends`, `subscriber_send_recipients`,
+ * `subscriber_send_failures` and
  * `subscriber_send_locks` tables ({@link SUBSCRIBERS_POSTGRES_SCHEMA}) for the list `listId`.
  * Every method is one statement or one short transaction, so it works behind a transaction-mode
  * pooler such as PgBouncer.
@@ -301,6 +322,8 @@ export function createPostgresSendLog(
     startedAt: row.startedAt,
     ...(row.audience !== null && { audience: row.audience }),
     ...(row.recipients !== null && { recipients: row.recipients }),
+    ...(row.refused.length && { refused: row.refused }),
+    ...(row.deferred.length && { deferred: row.deferred }),
     ...(row.sent !== null && { sent: row.sent }),
     ...(row.failed !== null && { failed: row.failed }),
     ...(row.completedAt !== null && { completedAt: row.completedAt }),
@@ -321,6 +344,12 @@ export function createPostgresSendLog(
                  ORDER BY 1
                )
              END AS recipients,
+             ARRAY(SELECT mark FROM subscriber_send_failures f
+                   WHERE f.list_id = s.list_id AND f.issue = s.issue
+                     AND f.kind = 'permanent') AS refused,
+             ARRAY(SELECT mark FROM subscriber_send_failures f
+                   WHERE f.list_id = s.list_id AND f.issue = s.issue
+                     AND f.kind = 'temporary' ORDER BY f.attempt) AS deferred,
              s.sent, s.failed, s.completed_at AS "completedAt"
       FROM subscriber_sends s
       WHERE s.list_id = ${listId} AND s.issue = ${issue}
@@ -425,11 +454,33 @@ export function createPostgresSendLog(
           SELECT 1 FROM subscriber_sends
           WHERE list_id = ${listId} AND issue = ${issue}
         ),
+        cleared AS (
+          DELETE FROM subscriber_send_failures
+          WHERE list_id = ${listId} AND issue = ${issue} AND mark = ${mark}
+        ),
         inserted AS (
           INSERT INTO subscriber_send_recipients (list_id, issue, mark)
           SELECT ${listId}, ${issue}, ${mark}::text
           FROM send
           ON CONFLICT (list_id, issue, mark) DO NOTHING
+        )
+        SELECT count(*)::int AS found FROM send
+      `
+      if (rows[0].found === 0) throw neverStarted(issue)
+    },
+
+    async recordFailure(issue, mark, kind) {
+      const rows = await sql<{ found: number }[]>`
+        WITH send AS (
+          SELECT 1 FROM subscriber_sends
+          WHERE list_id = ${listId} AND issue = ${issue}
+        ),
+        recorded AS (
+          INSERT INTO subscriber_send_failures (list_id, issue, mark, kind)
+          SELECT ${listId}, ${issue}, ${mark}, ${kind} FROM send
+          ON CONFLICT (list_id, issue, mark) DO UPDATE
+          SET kind = EXCLUDED.kind, attempt = DEFAULT
+          WHERE subscriber_send_failures.kind = 'temporary'
         )
         SELECT count(*)::int AS found FROM send
       `

@@ -320,6 +320,7 @@
   "publish": {
     "exclude": [
       "**/*.test.ts",
+      "**/*_bench.ts",
       "email/fixtures",
       "server/__fixtures__",
       "server/env-age64/__fixtures__",

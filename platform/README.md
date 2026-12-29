@@ -29,6 +29,13 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/browser/microphone`](browser/microphone.ts): Record a
   short clip from the microphone, and release the microphone however the recording ends.
 - [`@spy4x/platform/browser/offline-shell`](browser/offline-shell.ts): App-shell cache for a service worker.
+  Include `navigationKey` in `shellUrls` and use content-hashed script URLs. During an update,
+  the worker stores the page only after caching its same-origin `<script src="/…">` files.
+  A failed script leaves a shared cache's previous page in place. With an older `shell-*`
+  cache, the failure rejects installation so activation cannot delete that cache.
+  First installs, other links and secondary pages are best effort. Discovery uses literal,
+  double-quoted root paths outside `neverCache` and skips inline code and dynamic imports.
+  Disabling `precacheLinkedFiles` disables this check. Runtime navigation stays network-first.
 - [`@spy4x/platform/browser/passkey`](browser/passkey.ts): The browser half of passkeys.
 - [`@spy4x/platform/browser/persistent-storage`](browser/persistent-storage.ts): Asks the browser not to evict this site's storage (IndexedDB, caches) when space runs low.
 - [`@spy4x/platform/browser/push-notifications`](browser/push-notifications.ts): Web Push in a service worker.
@@ -75,6 +82,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/universal/constants`](universal/constants.ts): Shared numeric defaults used across this package.
 - [`@spy4x/platform/universal/contact`](universal/contact.ts): The contact channels a website names.
 - [`@spy4x/platform/universal/csv`](universal/csv.ts): RFC 4180 CSV writer and reader.
+  `readCsvStream(file.stream())` reads one record at a time without a total row limit.
+  Select the encoding before reading. The field and column limits still apply.
 - [`@spy4x/platform/universal/error-reporter`](universal/error-reporter.ts): A small error reporter that posts Sentry's envelope format, which GlitchTip and Sentry accept.
 - [`@spy4x/platform/universal/errors`](universal/errors.ts): The error vocabulary a store or a form reports with, the helpers that build it, and the `Result` used to return one.
 - [`@spy4x/platform/universal/format-number`](universal/format-number.ts): Number formatting for display.
@@ -84,6 +93,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/platform/universal/image-size`](universal/image-size.ts): Read a picture's width and
   height from its WebP, PNG or SVG bytes.
 - [`@spy4x/platform/universal/is-record`](universal/is-record.ts): A type guard for a value of unknown shape read from JSON, such as an API answer.
+- [`@spy4x/platform/universal/json-stream`](universal/json-stream.ts): Reading a large JSON
+  document one item at a time, in bounded memory.
 - [`@spy4x/platform/universal/key-value-store`](universal/key-value-store.ts): The `KeyValueStore` port, on a subpath of its own so a consumer can import it without the bare `@spy4x/platform` specifier, which also pulls in `@spy4x/validation`.
 - [`@spy4x/platform/universal/markdown`](universal/markdown.ts): Markdown to HTML that is safe to put on a public page, even when the Markdown came from someone the page's visitors should not have to trust (an operator in an admin panel, a user's note).
 - [`@spy4x/platform/universal/metrics`](universal/metrics.ts): A labelled counter and its Prometheus text exposition.

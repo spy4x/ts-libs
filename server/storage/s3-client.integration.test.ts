@@ -7,17 +7,19 @@
  * harness's own `deleteObject`, not through the code under test.
  */
 
-import { assert, assertEquals, assertRejects } from "@std/assert"
+import { assert, assertEquals, assertMatch, assertRejects } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
 import {
   deleteObject,
   ensureBucket,
   garageSettings,
+  putPart,
   requireReachable,
   type S3Settings,
   s3Settings,
   uniqueKeyPrefix,
 } from "@integration-testing"
+import { StorageError } from "./errors.ts"
 import { S3Storage } from "./s3.ts"
 
 const STORES: [string, () => S3Settings][] = [["MinIO", s3Settings], ["Garage", garageSettings]]
@@ -158,6 +160,7 @@ for (const [name, settingsOf] of STORES) {
         new Uint8Array(size).fill(index + 1)
       )
       let uploadId: string | undefined
+      let passed = false
 
       try {
         uploadId = await storage.createMultipartUpload(settings.bucket, key, {
@@ -166,10 +169,7 @@ for (const [name, settingsOf] of STORES) {
         const etags: string[] = []
         for (const [index, body] of parts.entries()) {
           const url = await storage.presignUploadPart(settings.bucket, key, uploadId, index + 1)
-          const put = await fetch(url, { method: "PUT", body })
-          await put.body?.cancel()
-          assertEquals(put.status, 200)
-          etags.push(put.headers.get("etag") ?? "")
+          etags.push(await putPart(name, index + 1, url, body))
         }
 
         const listed = await storage.listParts(settings.bucket, key, uploadId)
@@ -185,7 +185,6 @@ for (const [name, settingsOf] of STORES) {
           uploadId,
           listed.map(({ partNumber, etag }) => ({ partNumber, etag })).reverse(),
         )
-        uploadId = undefined
 
         const info = await storage.head(settings.bucket, key)
         assertEquals([info?.size, info?.contentType], [10 * MIB + 123, "video/mp4"])
@@ -196,11 +195,14 @@ for (const [name, settingsOf] of STORES) {
         const digest = async (bytes: BufferSource) =>
           new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
         assertEquals(await digest(await get.arrayBuffer()), await digest(expected))
+        passed = true
       } finally {
-        if (uploadId !== undefined) {
+        if (!passed && uploadId !== undefined) {
           await storage.abortMultipartUpload(settings.bucket, key, uploadId).catch(() => {})
         }
-        await deleteObject(settings, key)
+        const deletion = deleteObject(settings, key)
+        if (passed) await deletion
+        else await deletion.catch(() => {})
       }
     })
 
@@ -209,21 +211,32 @@ for (const [name, settingsOf] of STORES) {
       const storage = await connect(settings)
       const key = `${uniqueKeyPrefix("s3client")}/aborted.mp4`
       const uploadId = await storage.createMultipartUpload(settings.bucket, key)
+      let aborted = false
+      let passed = false
 
       try {
-        const put = await fetch(
-          await storage.presignUploadPart(settings.bucket, key, uploadId, 1),
-          { method: "PUT", body: new Uint8Array(10) },
-        )
-        await put.body?.cancel()
-        assertEquals(put.status, 200)
+        const url = await storage.presignUploadPart(settings.bucket, key, uploadId, 1)
+        await putPart(name, 1, url, new Uint8Array(10))
         assertEquals((await storage.listParts(settings.bucket, key, uploadId)).length, 1)
 
         await storage.abortMultipartUpload(settings.bucket, key, uploadId)
-        await assertRejects(() => storage.listParts(settings.bucket, key, uploadId))
+        const error = await assertRejects(
+          () => storage.listParts(settings.bucket, key, uploadId),
+          StorageError,
+        )
+        assertEquals(error.status, 404)
+        assertMatch(error.message, / with HTTP 404: NoSuchUpload(?::|$)/)
+        aborted = true
         assertEquals(await storage.head(settings.bucket, key), null)
+        passed = true
       } finally {
-        await deleteObject(settings, key)
+        // Deleting the key leaves multipart parts behind. Preserve the original test failure.
+        if (!aborted) {
+          await storage.abortMultipartUpload(settings.bucket, key, uploadId).catch(() => {})
+        }
+        const deletion = deleteObject(settings, key)
+        if (passed) await deletion
+        else await deletion.catch(() => {})
       }
     })
 

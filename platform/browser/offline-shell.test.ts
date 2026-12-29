@@ -46,7 +46,7 @@ class FakeCache implements ShellCache, ShellEntryCache {
 }
 
 /** A fake worker scope with a controllable network and cache storage. */
-function setup(options: Partial<OfflineShellOptions> = {}) {
+function setup(options: Partial<OfflineShellOptions> = {}, stores = new Map<string, FakeCache>()) {
   const net = {
     online: true,
     navigatorOnLine: false,
@@ -62,7 +62,7 @@ function setup(options: Partial<OfflineShellOptions> = {}) {
     const make = net.responses.get(new URL(url).pathname)
     return Promise.resolve(make ? make() : new Response(`net:${new URL(url).pathname}`))
   }
-  const stores = new Map<string, FakeCache>()
+  net.responses.set("/", () => new Response("net:/", { headers: { "content-type": "text/html" } }))
   const listeners = new Map<string, (event: never) => void>()
   const state = { skipped: 0, claimed: 0 }
   const scope: ShellScope = {
@@ -101,12 +101,14 @@ function setup(options: Partial<OfflineShellOptions> = {}) {
   /** Send a request through the fetch listener; `null` when the worker did not respond. */
   async function request(
     url: string,
-    init: RequestInit & { mode?: RequestMode } = {},
+    init: RequestInit & { mode?: RequestMode; destination?: RequestDestination } = {},
   ): Promise<{ response: Response | null }> {
-    const { mode, ...rest } = init
+    const { mode, destination, ...rest } = init
     const req = new Request(new URL(url, ORIGIN), rest)
     // A script cannot build a navigate request, so shadow the getter the worker reads.
     if (mode === "navigate") Object.defineProperty(req, "mode", { value: "navigate" })
+    // The browser sets it from the element that asked, so shadow that getter too.
+    if (destination) Object.defineProperty(req, "destination", { value: destination })
     let responded: Promise<Response> | null = null
     const waits: Promise<unknown>[] = []
     const event: ShellFetchEvent = {
@@ -160,6 +162,39 @@ describe("linkedPaths", () => {
 })
 
 describe("install", () => {
+  const invalidPages = [
+    ["204 HTML", new Response(null, { status: 204, headers: { "content-type": "text/html" } })],
+    ["200 plain text", new Response("maintenance")],
+  ] as const
+  for (const [label, response] of invalidPages) {
+    it(`keeps the old page and rejects an update with ${label}`, async () => {
+      const s = setup({ cacheName: "shell-v2" })
+      const old = await s.scope.caches.open("shell-v1")
+      await old.put("/", new Response("old shell"))
+      s.net.responses.set("/", () => response.clone())
+      await expect(s.lifecycle("install")).rejects.toThrow("could not cache /")
+      expect([...s.stores.keys()]).toEqual(["shell-v1"])
+      expect(await (await old.match("/"))!.text()).toBe("old shell")
+    })
+
+    it(`skips ${label} on first install`, async () => {
+      const s = setup()
+      s.net.responses.set("/", () => response.clone())
+      await s.lifecycle("install")
+      expect(s.cache().size).toBe(0)
+    })
+  }
+
+  it("does not store a non-HTML navigation page through a link on another page", async () => {
+    const s = setup({ navigationKey: "/app", shellUrls: ["/", "/app"] })
+    s.net.responses.set(
+      "/",
+      () => new Response('<a href="/app">App</a>', { headers: { "content-type": "text/html" } }),
+    )
+    await s.lifecycle("install")
+    expect([...s.cache().keys()]).toEqual(["/"])
+  })
+
   it("stores the shell URLs and the files the page names", async () => {
     const s = setup({ shellUrls: ["/", "/config.json"] })
     s.net.responses.set(
@@ -300,12 +335,25 @@ describe("install", () => {
   it("does not keep a redirected shell response", async () => {
     const s = setup()
     s.net.responses.set("/", () => {
-      const response = new Response("login page")
+      const response = new Response("login page", { headers: { "content-type": "text/html" } })
       Object.defineProperty(response, "redirected", { value: true })
       return response
     })
     await s.lifecycle("install")
     expect(s.cache().size).toBe(0)
+  })
+
+  it("reads linked files from a shell page whose Content-Type case differs", async () => {
+    const s = setup()
+    s.net.responses.set(
+      "/",
+      () =>
+        new Response(`<script src="/assets/a.js"></script>`, {
+          headers: { "content-type": "TEXT/HTML" },
+        }),
+    )
+    await s.lifecycle("install")
+    expect([...s.cache().keys()].sort()).toEqual(["/", "/assets/a.js"])
   })
 
   it("skips linked files when precacheLinkedFiles is off", async () => {
@@ -331,6 +379,19 @@ describe("install", () => {
     expect(await (await oldCache.match("/"))!.text()).toBe("old shell")
   })
 
+  it("rejects an offline update and keeps both existing shell caches", async () => {
+    const s = setup({ cacheName: "shell-v2" })
+    const oldCache = await s.scope.caches.open("shell-v1")
+    const ownCache = await s.scope.caches.open("shell-v2")
+    await oldCache.put("/", new Response("old shell"))
+    await ownCache.put("/", new Response("waiting shell"))
+    s.net.online = false
+    await expect(s.lifecycle("install")).rejects.toThrow("could not cache /")
+    expect([...s.stores.keys()]).toEqual(["shell-v1", "shell-v2"])
+    expect(await (await oldCache.match("/"))!.text()).toBe("old shell")
+    expect(await (await ownCache.match("/"))!.text()).toBe("waiting shell")
+  })
+
   it("rejects install and keeps the older shell cache when the page answers 502", async () => {
     const s = setup({ cacheName: "shell-v2" })
     const oldCache = await s.scope.caches.open("shell-v1")
@@ -346,7 +407,7 @@ describe("install", () => {
     const oldCache = await s.scope.caches.open("shell-v1")
     await oldCache.put("/", new Response("old shell"))
     s.net.responses.set("/", () => {
-      const response = new Response("login page")
+      const response = new Response("login page", { headers: { "content-type": "text/html" } })
       Object.defineProperty(response, "redirected", { value: true })
       return response
     })
@@ -386,29 +447,144 @@ describe("install", () => {
     expect(await (await oldCache.match("/app"))!.text()).toBe("old app")
   })
 
-  it("still installs an update when a secondary shell URL fails", async () => {
+  it("stores the updated HTML page and skips a secondary 204 response", async () => {
     const s = setup({ cacheName: "shell-v2", shellUrls: ["/", "/config.json"] })
     const oldCache = await s.scope.caches.open("shell-v1")
     await oldCache.put("/", new Response("old shell"))
-    s.net.responses.set("/config.json", () => new Response("missing", { status: 404 }))
+    s.net.responses.set("/config.json", () => new Response(null, { status: 204 }))
     await s.lifecycle("install")
+    expect(await s.cache().get("/")!.text()).toBe("net:/")
     expect([...s.cache().keys()]).toEqual(["/"])
   })
 
-  it("still installs an update when a linked file fails", async () => {
-    const s = setup({ cacheName: "shell-v2" })
-    const oldCache = await s.scope.caches.open("shell-v1")
-    await oldCache.put("/", new Response("old shell"))
-    s.net.responses.set(
-      "/",
-      () =>
-        new Response(`<script src="/assets/a.js"></script><script src="/assets/b.js"></script>`, {
-          headers: { "content-type": "text/html" },
-        }),
-    )
-    s.net.responses.set("/assets/b.js", () => new Response("", { status: 500 }))
+  const html = (body: string) => new Response(body, { headers: { "content-type": "text/html" } })
+  const oldPage = '<script src="/assets/old.js"></script>'
+  const newPage = '<script src="/assets/new.js"></script>'
+
+  async function offlineWorker() {
+    const active = setup()
+    active.net.responses.set("/", () => html(oldPage))
+    await active.lifecycle("install")
+    active.net.online = false
+    return active
+  }
+
+  async function expectOldShell(active: ReturnType<typeof setup>) {
+    const page = await active.request("/", { mode: "navigate" })
+    expect(await page.response!.text()).toBe(oldPage)
+    const script = await active.request("/assets/old.js", { destination: "script" })
+    expect(await script.response!.text()).toBe("net:/assets/old.js")
+  }
+
+  // #1792
+  for (const fails of [false, true]) {
+    const outcome = fails ? "fails" : "succeeds"
+    it(`serves the old page while a shared-cache script write waits then ${outcome}`, async () => {
+      const active = await offlineWorker()
+      const next = setup({}, active.stores)
+      next.net.responses.set("/", () => html(newPage))
+      const cache = await next.scope.caches.open("shell-v1")
+      const started = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const put = cache.put.bind(cache)
+      cache.put = async (key, response) => {
+        if (keyOf(key) === "/assets/new.js") {
+          started.resolve()
+          await resume.promise
+          if (fails) throw new Error("quota")
+        }
+        await put(key, response)
+      }
+      const install = next.lifecycle("install")
+      await started.promise
+      try {
+        await expectOldShell(active)
+      } finally {
+        resume.resolve()
+        await install
+      }
+      if (fails) return await expectOldShell(active)
+      const page = await active.request("/", { mode: "navigate" })
+      expect(await page.response!.text()).toBe(newPage)
+      const script = await active.request("/assets/new.js", { destination: "script" })
+      expect(await script.response!.text()).toBe("net:/assets/new.js")
+    })
+  }
+
+  for (
+    const [label, make] of [
+      ["unavailable", () => {
+        throw new TypeError("offline")
+      }],
+      ["partial", () => new Response("", { status: 206 })],
+      ["redirected", () => Object.defineProperty(new Response(), "redirected", { value: true })],
+      ["HTML", () => html("fallback")],
+    ] as const
+  ) {
+    it(`keeps the active shell when a new cache gets a script that is ${label}`, async () => {
+      const active = await offlineWorker()
+      const next = setup({ cacheName: "shell-v2" }, active.stores)
+      next.net.responses.set("/", () =>
+        html(
+          newPage + '<link href="/b.js"><SCRIPT type="module" src="/b.js#entry"></SCRIPT>',
+        ))
+      next.net.responses.set("/b.js", make)
+      await expect(next.lifecycle("install")).rejects.toThrow("could not cache /")
+      expect([...active.stores.keys()]).toEqual(["shell-v1"])
+      await expectOldShell(active)
+    })
+  }
+
+  it("activates despite failed optional links and secondary scripts", async () => {
+    const active = await offlineWorker()
+    const s = setup({ cacheName: "shell-v2", shellUrls: ["/", "/help"] }, active.stores)
+    s.net.responses.set("/", () =>
+      html(
+        newPage + newPage + '<link href="/missing"><script src="/api/private"></script>' +
+          '<script src="//cdn.example.com/x"></script><script>start()</script>',
+      ))
+    s.net.responses.set("/help", () => html('<script src="/secondary.js"></script>'))
+    for (const path of ["/missing", "/secondary.js"]) {
+      s.net.responses.set(path, () => new Response("", { status: 500 }))
+    }
     await s.lifecycle("install")
-    expect([...s.cache().keys()].sort()).toEqual(["/", "/assets/a.js"])
+    await s.lifecycle("activate")
+    expect([...s.stores.keys()]).toEqual(["shell-v2"])
+    expect(s.net.calls.sort()).toEqual([
+      "/",
+      "/assets/new.js",
+      "/help",
+      "/missing",
+      "/secondary.js",
+    ])
+    s.net.online = false
+    const page = await s.request("/", { mode: "navigate" })
+    expect(await page.response!.text()).toContain(newPage)
+    const script = await s.request("/assets/new.js", { destination: "script" })
+    expect(await script.response!.text()).toBe("net:/assets/new.js")
+  })
+
+  it("keeps a shared script when its shell URL returns fallback HTML", async () => {
+    const active = await offlineWorker()
+    const next = setup({ shellUrls: ["/", "/assets/old.js"] }, active.stores)
+    next.net.responses.set("/", () => html(oldPage + newPage))
+    next.net.responses.set("/assets/old.js", () => html("fallback"))
+    await next.lifecycle("install")
+    await expectOldShell(active)
+  })
+
+  it("activates when a commented script is missing", async () => {
+    const active = await offlineWorker()
+    const next = setup({ cacheName: "shell-v2" }, active.stores)
+    const page = newPage + '<!-- <script src="/removed.js"></script> -->'
+    next.net.responses.set("/", () => html(page))
+    next.net.responses.set("/removed.js", () => new Response("", { status: 404 }))
+    await next.lifecycle("install")
+    await next.lifecycle("activate")
+    expect([...next.stores.keys()]).toEqual(["shell-v2"])
+    next.net.online = false
+    const result = await next.request("/", { mode: "navigate" })
+    expect(await result.response!.text()).toBe(page)
   })
 
   it("still installs when cacheName matches the existing cache and the page fails", async () => {
@@ -455,6 +631,36 @@ describe("activate", () => {
 })
 
 describe("fetch", () => {
+  it("returns network HTML or the network error when cache open fails", async () => {
+    const s = setup()
+    s.scope.caches.open = () => Promise.reject(new Error("storage"))
+    const { response } = await s.request("/", { mode: "navigate" })
+    expect(await response!.text()).toBe("net:/")
+    s.net.online = false
+    await expect(s.request("/", { mode: "navigate" })).rejects.toThrow("offline")
+  })
+
+  it("forwards Range and returns 206 when cache open fails", async () => {
+    const s = setup()
+    s.scope.caches.open = () => Promise.reject(new Error("storage"))
+    s.scope.fetch = (request) => {
+      expect((request as Request).headers.get("range")).toBe("bytes=3-5")
+      return Promise.resolve(new Response("abc", { status: 206 }))
+    }
+    const { response } = await s.request("/assets/audio.mp3", { headers: { range: "bytes=3-5" } })
+    expect([response!.status, await response!.text()]).toEqual([206, "abc"])
+  })
+
+  it("fetches an asset when cache match fails", async () => {
+    const s = setup()
+    const cache = await s.scope.caches.open("shell-v1")
+    cache.match = () => Promise.reject(new Error("storage"))
+    const { response } = await s.request("/assets/app.js")
+    expect(await response!.text()).toBe("net:/assets/app.js")
+    s.net.online = false
+    await expect(s.request("/assets/app.js")).rejects.toThrow("offline")
+  })
+
   it("answers a file under /assets/ from the cache without asking the network", async () => {
     const s = setup()
     const cache = await s.scope.caches.open("shell-v1")
@@ -464,12 +670,77 @@ describe("fetch", () => {
     expect(s.net.calls).toEqual([])
   })
 
+  it("replaces a cached text/html entry under /assets/ with the network response", async () => {
+    const s = setup()
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put(
+      "/assets/app.js",
+      new Response("<!doctype html>", { headers: { "content-type": "text/html" } }),
+    )
+    const { response } = await s.request("/assets/app.js")
+    expect(await response!.text()).toBe("net:/assets/app.js")
+    expect(s.net.calls).toEqual(["/assets/app.js"])
+    expect(await (await cache.match("/assets/app.js"))!.text()).toBe("net:/assets/app.js")
+  })
+
+  it("keeps serving an HTML shell file under /assets/ from the cache", async () => {
+    const s = setup({ shellUrls: ["/", "/assets/help.html"] })
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put(
+      "/assets/help.html",
+      new Response("cached help", { headers: { "content-type": "text/html" } }),
+    )
+    const { response } = await s.request("/assets/help.html")
+    expect(await response!.text()).toBe("cached help")
+    expect(s.net.calls).toEqual([])
+  })
+
+  it("replaces HTML cached for a script listed in shellUrls", async () => {
+    const s = setup({ shellUrls: ["/", "/assets/app.js?v=1"] })
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put(
+      "/assets/app.js?v=1",
+      new Response("<!doctype html>", { headers: { "content-type": "text/html" } }),
+    )
+    const { response } = await s.request("/assets/app.js?v=1", { destination: "script" })
+    expect(await response!.text()).toBe("net:/assets/app.js")
+    expect(await (await cache.match("/assets/app.js?v=1"))!.text()).toBe("net:/assets/app.js")
+  })
+
+  it("opens a cached HTML page under /assets/ without replacing the offline page", async () => {
+    const s = setup()
+    const html = { headers: { "content-type": "text/html" } }
+    const cache = await s.scope.caches.open("shell-v1")
+    await cache.put("/", new Response("home", html))
+    await cache.put("/assets/help.html", new Response("cached help", html))
+    s.net.responses.set("/assets/help.html", () => new Response("new help", html))
+    const { response } = await s.request("/assets/help.html", { mode: "navigate" })
+    expect(await response!.text()).toBe("cached help")
+    expect(await (await cache.match("/"))!.text()).toBe("home")
+    expect(s.net.calls).toEqual([])
+  })
+
   it("asks the network for a partial (Range) request, even for a cached /assets/ file", async () => {
     const s = setup()
     const cache = await s.scope.caches.open("shell-v1")
     await cache.put("/assets/movie.mp4", new Response("whole file"))
     const { response } = await s.request("/assets/movie.mp4", { headers: { range: "bytes=0-9" } })
     expect(await response!.text()).toBe("net:/assets/movie.mp4")
+  })
+
+  it("rejects offline Range requests but serves the same file for an ordinary GET", async () => {
+    const s = setup({ shellUrls: ["/", "/movie.mp4"] })
+    const cache = await s.scope.caches.open("shell-v1")
+    s.net.online = false
+    for (const path of ["/assets/movie.mp4", "/movie.mp4"]) {
+      const headers = { range: "bytes=3-5" }
+      await expect(s.request(path, { headers })).rejects.toThrow("offline")
+      await cache.put(path, new Response("whole file"))
+      await expect(s.request(path, { headers })).rejects.toThrow("offline")
+      await expect(s.request(path, { headers: { range: "" } })).rejects.toThrow("offline")
+      const { response } = await s.request(path)
+      expect(await response!.text()).toBe("whole file")
+    }
   })
 
   it("returns a 206 partial answer to the page without storing it", async () => {

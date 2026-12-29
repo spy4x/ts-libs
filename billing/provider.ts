@@ -47,6 +47,8 @@ export enum BillingEventType {
   PaymentFailed,
   /** A one-time purchase was paid. */
   PurchaseCompleted,
+  /** A payment was refunded, in part or in full. */
+  PaymentRefunded,
 }
 
 /** How often a price bills. Starts at 1, like every enum here. */
@@ -57,9 +59,20 @@ export enum BillingPeriod {
   Yearly,
 }
 
+/** Where a hosted checkout stands, as {@link BillingProvider.readCheckout} reports it. */
+export enum CheckoutStatus {
+  /** Can still be paid. */
+  Open = 1,
+  /** Finished by the customer. The payment may still be processing. */
+  Complete,
+  /** Ran out of time. It can no longer be paid. */
+  Expired,
+}
+
 /**
  * One of the app's plans, mapped to the provider's price that bills it. A plan sold for several
- * periods is listed once per period, each with its own price and {@link period}.
+ * periods is listed once per period, each with its own price and {@link period}. Another price of
+ * the same plan is listed again with an {@link offer}.
  */
 export interface PlanRef {
   /** The app's own plan ID, the only plan name the app ever passes in or reads back. */
@@ -69,9 +82,15 @@ export interface PlanRef {
   /**
    * How often {@link priceId} bills. Optional: a plan with one price may leave it out, and a
    * {@link Subscription} on that price then has no {@link Subscription.period}. Required on every
-   * listing of a plan listed more than once.
+   * listing of a plan listed more than once with the same {@link offer}.
    */
   period?: BillingPeriod
+  /**
+   * Marks another price of the same plan, such as `founding`, 1 to 200 characters. Only a
+   * {@link CheckoutRequest} that names the offer is billed at it. Leave it out for the plan's
+   * regular price.
+   */
+  offer?: string
 }
 
 /** One of the app's one-time products, mapped to the provider's price that sells it. */
@@ -100,6 +119,12 @@ export interface Subscription {
    * provider reports, never from the checkout request.
    */
   period?: BillingPeriod
+  /**
+   * The {@link PlanRef.offer} of the {@link PlanRef} that maps {@link priceId}. Absent when the
+   * price is in no {@link PlanRef}, or in one without an offer. Optional so that an app's existing
+   * doubles of this type still compile.
+   */
+  offer?: string
   /** End of the period already paid for, or `null` when the provider gives none. */
   currentPeriodEnd: Date | null
   /** `true` when the subscription ends at {@link currentPeriodEnd} instead of renewing. */
@@ -175,6 +200,27 @@ export interface Purchase {
   decimals: number
 }
 
+/** A payment's refunds so far, as an event reports them. */
+export interface RefundedPayment {
+  /**
+   * The provider's ID of the payment, as {@link Purchase.paymentId} names it (a Stripe payment
+   * intent, `pi_…`) or, for a charge without one, the charge (`ch_…`).
+   */
+  paymentId: string
+  /** The provider's customer ID, or `null` when the payment has none. */
+  customerId: string | null
+  /** The charge total, an integer in units of 10^-{@link decimals}. */
+  amount: number
+  /** The total refunded so far, not the latest refund alone, in the same unit. */
+  amountRefunded: number
+  /** `true` when the whole {@link amount} has been refunded. */
+  refunded: boolean
+  /** ISO 4217 code, upper case: `"EUR"`. */
+  currency: string
+  /** Decimals of {@link amount} and {@link amountRefunded}; see {@link Payment.decimals}. */
+  decimals: number
+}
+
 /** A subscription created, changed or ended. */
 export interface SubscriptionEvent {
   /** The provider's event ID. Record it to skip a delivery that arrives twice. */
@@ -214,8 +260,23 @@ export interface PurchaseEvent {
   purchase: Purchase
 }
 
+/**
+ * A payment that was refunded, in part or in full. It comes for any refunded payment, a
+ * subscription's included, so match {@link RefundedPayment.paymentId} against what you sold.
+ */
+export interface RefundEvent {
+  /** The provider's event ID. Record it to skip a delivery that arrives twice. */
+  id: string
+  /** The payment was refunded. */
+  type: BillingEventType.PaymentRefunded
+  /** When the provider created the event. Not an ordering: several events share a second. */
+  occurredAt: Date
+  /** The payment's refunds as of this event. */
+  refund: RefundedPayment
+}
+
 /** A verified webhook delivery, in provider-neutral terms. Narrow it on `type`. */
-export type BillingEvent = SubscriptionEvent | PaymentEvent | PurchaseEvent
+export type BillingEvent = SubscriptionEvent | PaymentEvent | PurchaseEvent | RefundEvent
 
 /**
  * Why a delivery was refused: the signature check's reasons, a payload it cannot read
@@ -245,6 +306,18 @@ export interface CheckoutRequest {
    * period the plan is not listed for is `unknown_plan`.
    */
   period?: BillingPeriod
+  /**
+   * Bills the plan's {@link PlanRef.offer} price of this name instead of its regular one, and
+   * {@link period} picks among that offer's listings. An offer the plan is not listed with is
+   * `unknown_plan`; the regular price is never billed in its place.
+   */
+  offer?: string
+  /**
+   * When the checkout stops being payable, sent in whole seconds, rounded down. Stripe accepts 30
+   * minutes to 24 hours after it creates the checkout and refuses anything else as
+   * `provider_error`; left out, the checkout lasts 24 hours.
+   */
+  expiresAt?: Date
   /** Absolute URL the provider sends the customer to after paying. */
   successUrl: string
   /** Absolute URL the provider sends the customer to when they go back without paying. */
@@ -350,6 +423,22 @@ export interface QuantityRequest {
 export interface SubscriptionRequest {
   /** The provider's subscription ID, from a {@link Subscription}. */
   subscriptionId: string
+}
+
+/** What {@link BillingProvider.readCheckout} needs. */
+export interface CheckoutStateRequest {
+  /** The provider's checkout session ID, from a {@link CheckoutSession}. */
+  checkoutId: string
+}
+
+/** A checkout as {@link BillingProvider.readCheckout} reports it. */
+export interface CheckoutState {
+  /** The provider's checkout session ID. */
+  id: string
+  /** Whether it can still be paid. */
+  status: CheckoutStatus
+  /** The subscription it created, or `null` when there is none. */
+  subscriptionId: string | null
 }
 
 /** What {@link BillingProvider.readLastPayment} needs. */
@@ -597,6 +686,11 @@ export interface BillingProvider {
    * arrive out of order and can be lost. Optional, like {@link readLastPayment}.
    */
   readSubscription?(request: SubscriptionRequest): Promise<Result<Subscription, BillingError>>
+  /**
+   * Reads whether a checkout can still be paid, and the subscription it created. Optional, like
+   * {@link readLastPayment}.
+   */
+  readCheckout?(request: CheckoutStateRequest): Promise<Result<CheckoutState, BillingError>>
   /**
    * Reads the newest payment that moved money for a subscription, with how much of it is refunded.
    * The answer is `null` when the subscription has no such payment yet, such as during a trial.

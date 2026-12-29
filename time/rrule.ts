@@ -684,7 +684,7 @@ interface Series {
   /**
    * Visit the occurrences in order, from a period safely before `refDays` (from period 0 for
    * non-plain counted rules), until `visit` returns true (`found`), the rule ends (`ended`), or
-   * {@link SEARCH_LIMIT} periods have been visited (`limit`).
+   * the search limit is reached (`limit`), immediately for impossible yearly dates.
    */
   walk(refDays: number, visit: (date: string, days: number) => boolean): `found` | `ended` | `limit`
 }
@@ -763,6 +763,26 @@ function openSeries(rule: Rrule, options: SeriesOptions): RruleResult<Series> {
     dateOnly,
     dateInZone,
     walk(refDays, visit) {
+      if (rule.freq === RruleFreq.Yearly && rule.byMonth.length) {
+        // Only February's maximum length depends on which years the interval reaches.
+        let longest = 0
+        for (const month of rule.byMonth) longest = Math.max(longest, daysInMonth(2000, month))
+        if (longest === 29) {
+          const first = fromDays(startDays).year % 400
+          // The Gregorian calendar repeats every 400 years. Stay inside Date's range.
+          for (let k = 0; k < 400; k++) {
+            const year = (first + k * rule.interval) % 400
+            if (k && year === first) break
+            longest = daysInMonth(2000 + year, 2)
+            if (longest === 29) break
+          }
+        }
+        if (
+          rule.byMonthDay.length
+            ? rule.byMonthDay.every((day) => Math.abs(day) > longest)
+            : !rule.byDay.length && fromDays(startDays).day > longest
+        ) return `limit`
+      }
       let { k, seen } = countedStart(rule, startDays, refDays, clip)
       for (let periods = 0; periods < SEARCH_LIMIT; periods++) {
         const days = periodDays(rule, startDays, k++, clip).filter((day) => day >= startDays)

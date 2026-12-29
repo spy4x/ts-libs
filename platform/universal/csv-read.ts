@@ -259,11 +259,7 @@ export function parseCsv(
   text: string,
   options: ParseCsvOptions = {},
 ): Result<string[][], CsvParseError> {
-  const { delimiter = ",", ...limits } = options
-  if (delimiter.length !== 1 || delimiter === '"' || /[\r\n]/.test(delimiter)) {
-    throw new RangeError(`csv delimiter must be one character other than a quote or line break`)
-  }
-  const checked = { ...CSV_DEFAULT_LIMITS, ...definedLimits(limits) }
+  const { delimiter, checked } = csvSettings(options)
   const input = lineFeeds(text.replace(/^\uFEFF/, ""))
   const fault = scanCsv(input, delimiter, checked)
   if (fault) return err(fault)
@@ -305,6 +301,17 @@ function scanCsv(
   limits: Required<CsvLimits>,
   onRecord?: (fields: number, line: number, end: number) => boolean,
 ): CsvParseError | null {
+  const scan = csvScanner(delimiter, limits, false)
+  const records = scan(text, true)
+  for (let step = records.next();; step = records.next()) {
+    if (step.done) return step.value
+    const { fields, line, end } = step.value
+    if (fields && onRecord && !onRecord(fields, line, end)) return null
+  }
+}
+
+/** Share the limit checks across chunks. A zero field count marks a blank line to discard. */
+function csvScanner(delimiter: string, limits: Required<CsvLimits>, streaming: boolean) {
   let line = 1
   let rows = 0
   let fields = 1
@@ -314,7 +321,7 @@ function scanCsv(
   let recordStarted = false
   let fieldStart = true
   let quoteLine = 0
-  let index = 0
+  let pending = ""
 
   const tooLong = (): CsvParseError => ({
     type: "field-too-long",
@@ -322,60 +329,164 @@ function scanCsv(
     maxFieldLength: limits.maxFieldLength,
   })
 
-  while (index < text.length) {
-    const char = text[index]
-    if (quoteLine > 0) {
-      if (char === '"') {
-        if (text[index + 1] !== '"') {
-          quoteLine = 0
+  return function* scan(
+    chunk: string,
+    final: boolean,
+  ): Generator<{ fields: number; line: number; end: number }, CsvParseError | null> {
+    const offset = pending.length
+    const text = pending + chunk
+    let index = 0
+    while (index < text.length) {
+      const char = text[index]
+      // Keep one character of lookahead for escaped quotes and CRLF across chunks.
+      if (!final && index + 1 === text.length && (char === '"' || char === "\r")) break
+      if (quoteLine > 0) {
+        if (char === '"') {
+          if (text[index + 1] !== '"') {
+            quoteLine = 0
+            index++
+            continue
+          }
           index++
-          continue
-        }
+        } else if (char === "\n") line++
+        if (++fieldLength > limits.maxFieldLength) return tooLong()
         index++
-      } else if (char === "\n") line++
-      if (++fieldLength > limits.maxFieldLength) return tooLong()
-      index++
-      continue
-    }
-    if (char === "\n" || (char === "\r" && text[index + 1] === "\n")) {
-      index += char === "\r" ? 2 : 1
-      if (recordStarted) {
-        if (++rows > limits.maxRows) {
+        continue
+      }
+      if (char === "\n" || (char === "\r" && (streaming || text[index + 1] === "\n"))) {
+        index += char === "\r" && text[index + 1] === "\n" ? 2 : 1
+        if (recordStarted && ++rows > limits.maxRows) {
           return { type: "too-many-rows", line: recordLine, maxRows: limits.maxRows }
         }
-        if (onRecord && !onRecord(fields, recordLine, index)) return null
+        yield { fields: recordStarted ? fields : 0, line: recordLine, end: index - offset }
+        line++
+        fields = 1
+        fieldLength = 0
+        fieldLine = recordLine = line
+        recordStarted = false
+        fieldStart = true
+        continue
       }
-      line++
-      fields = 1
-      fieldLength = 0
-      fieldLine = recordLine = line
-      recordStarted = false
-      fieldStart = true
-      continue
-    }
-    recordStarted = true
-    if (char === delimiter) {
-      if (++fields > limits.maxColumns) {
-        return { type: "too-many-columns", line: recordLine, maxColumns: limits.maxColumns }
+      recordStarted = true
+      if (char === delimiter) {
+        if (++fields > limits.maxColumns) {
+          return { type: "too-many-columns", line: recordLine, maxColumns: limits.maxColumns }
+        }
+        fieldLength = 0
+        fieldLine = line
+        fieldStart = true
+      } else if (char === '"' && fieldStart) {
+        quoteLine = line
+        fieldStart = false
+      } else {
+        if (++fieldLength > limits.maxFieldLength) return tooLong()
+        fieldStart = false
       }
-      fieldLength = 0
-      fieldLine = line
-      fieldStart = true
-    } else if (char === '"' && fieldStart) {
-      quoteLine = line
-      fieldStart = false
-    } else {
-      if (++fieldLength > limits.maxFieldLength) return tooLong()
-      fieldStart = false
+      index++
     }
-    index++
-  }
-  if (quoteLine > 0) return { type: "unclosed-quote", line: quoteLine }
-  if (recordStarted) {
-    if (++rows > limits.maxRows) {
-      return { type: "too-many-rows", line: recordLine, maxRows: limits.maxRows }
+    pending = text.slice(index)
+    if (!final) return null
+    if (quoteLine > 0) return { type: "unclosed-quote", line: quoteLine }
+    if (recordStarted) {
+      if (++rows > limits.maxRows) {
+        return { type: "too-many-rows", line: recordLine, maxRows: limits.maxRows }
+      }
+      yield { fields, line: recordLine, end: index - offset }
     }
-    onRecord?.(fields, recordLine, index)
+    return null
   }
-  return null
+}
+
+function csvSettings(options: ParseCsvOptions) {
+  const { delimiter = "," } = options
+  if (delimiter.length !== 1 || delimiter === '"' || /[\r\n]/.test(delimiter)) {
+    throw new RangeError(`csv delimiter must be one character other than a quote or line break`)
+  }
+  const checked = { ...CSV_DEFAULT_LIMITS, ...definedLimits(options) }
+  return { delimiter, checked }
+}
+
+/** A CSV record with its first physical line, counting from one. */
+export interface CsvRow {
+  /** The first physical line of this record. */
+  line: number
+  /** Fields in source order. */
+  fields: string[]
+}
+
+/** Options for {@link readCsvStream}. No row cap unless supplied. */
+export interface ReadCsvStreamOptions extends ParseCsvOptions {
+  /** Strict UTF-8 by default. For legacy files select the encoding before reading. */
+  encoding?: TextFileEncoding
+}
+
+/**
+ * Read CSV records on demand from bytes, retaining one bounded record and the current chunk.
+ * Accepts CR, LF or CRLF between records. Inside quotes a lone CR is data. A BOM in the selected
+ * encoding is removed. Invalid encoding and source errors throw. A CSV fault yields one final
+ * error result. Stage writes until iteration succeeds if the import must be atomic.
+ *
+ * @example
+ * ```ts
+ * import { readCsvStream } from "@spy4x/platform/universal/csv"
+ *
+ * const file = new Blob(["date,amount\n2026-02-01,42"])
+ * for await (const row of readCsvStream(file.stream())) {
+ *   if (!row.ok) throw new Error(row.error.type)
+ *   console.log(row.value.line, row.value.fields)
+ * }
+ * ```
+ */
+export async function* readCsvStream(
+  chunks: AsyncIterable<Uint8Array>,
+  options: ReadCsvStreamOptions = {},
+): AsyncGenerator<Result<CsvRow, CsvParseError>> {
+  const { delimiter, checked } = csvSettings(options)
+  checked.maxRows = options.maxRows ?? Infinity
+  const scan = csvScanner(delimiter, checked, true)
+  const decoder = new TextDecoder(options.encoding ?? "utf-8", { fatal: true })
+  let record = ""
+
+  /** Limit decoded text even when a producer hands over the whole file in one chunk. */
+  async function* decoded() {
+    const size = 64 * 1024
+    for await (const chunk of chunks) {
+      for (let start = 0; start < chunk.length; start += size) {
+        yield decoder.decode(chunk.subarray(start, start + size), { stream: true })
+      }
+    }
+    yield null
+  }
+
+  for await (const chunk of decoded()) {
+    const text = chunk ?? decoder.decode()
+    const records = scan(text, chunk === null)
+    let start = 0
+    for (let step = records.next();; step = records.next()) {
+      if (step.done) {
+        if (step.value) {
+          yield err(step.value)
+          return
+        }
+        record += text.slice(start)
+        break
+      }
+      const { fields, line, end } = step.value
+      if (fields) {
+        record += text.slice(start, end)
+        // TextDecoder removed the file BOM. A blank line keeps @std/csv from stripping data.
+        if (record.startsWith("\uFEFF")) record = "\n" + record
+        let row: string[]
+        try {
+          row = parse(record.replace(/\r$/, ""), { separator: delimiter })[0]
+        } catch {
+          yield err({ type: "malformed", line, message: `Malformed CSV record at line ${line}` })
+          return
+        }
+        yield ok({ line, fields: row })
+      }
+      record = ""
+      start = end
+    }
+  }
 }
