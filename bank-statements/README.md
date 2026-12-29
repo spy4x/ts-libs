@@ -48,9 +48,9 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
   `parseZenmoney`, which read another money app's export into accounts, categories, entries and
   transfers (`ParsedHistory`): Firefly III's transactions export, YNAB's "Export Plan" zip or its
   register (`.csv` or `.tsv`), Actual Budget's `Export data` zip, and the CSV exports of the phone
-  apps Wallet by BudgetBakers, Toshl, Spendee, Cashew and Zenmoney. The phone apps write a transfer
-  as two rows, one on each account; their readers pair the two into one transfer. sql.js loads only
-  when an Actual Budget export is read.
+  apps Wallet by BudgetBakers, Toshl, Spendee, Cashew and Zenmoney. Zenmoney writes a transfer as
+  one row. The other four write two rows, one on each account, and their readers pair the two into
+  one transfer. sql.js loads only when an Actual Budget export is read.
 
 ## Safety
 
