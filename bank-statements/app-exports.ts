@@ -1,7 +1,7 @@
 /**
  * A household's history read from another money app's export: its accounts, categories, entries
  * and transfers, amounts in minor units. It reads Firefly III's transactions export
- * ({@link parseFireflyIii}), YNAB's "Export budget", the zip or its register CSV
+ * ({@link parseFireflyIii}), YNAB's "Export Plan", the zip or its register
  * ({@link parseYnab}), Actual Budget's `Export data` zip ({@link parseActualBudget}), and the CSV
  * exports of five phone apps: Wallet by BudgetBakers ({@link parseBudgetBakersWallet}), Toshl
  * ({@link parseToshl}), Spendee ({@link parseSpendee}), Cashew ({@link parseCashew}) and Zenmoney

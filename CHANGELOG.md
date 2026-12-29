@@ -15,6 +15,13 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
   `--allow-env=WS_NO_BUFFER_UTIL,WS_NO_UTF_8_VALIDATE`, and answers plain requests more slowly than
   `Deno.serve`, so give the sockets a port of their own (the module's second example). An app that
   does not set it runs as before.
+- `parseZenmoney` in `@spy4x/bank-statements/app-exports` now sets `foreignAmount` on a transfer
+  between two accounts of one currency when the amount that arrived is not the amount sent. An app
+  that ignores `foreignAmount` when `foreignCurrency` equals `currency` must credit it to the
+  receiving account.
+- `parseYnab` in `@spy4x/bank-statements/app-exports` now also reads the tab-separated
+  `Register.tsv` that YNAB writes for a currency with a decimal comma, alone or in the zip. An app
+  that checks file endings must accept `.tsv`.
 
 ## 1.165.0
 

@@ -19,9 +19,10 @@ const HEADER = [
 
 type Row = Record<string, string>
 
-/** A register CSV with every cell quoted, as YNAB writes it. */
-function register(rows: Row[], header = HEADER): string {
-  const line = (cells: string[]) => cells.map((cell) => `"${cell.replaceAll(`"`, `""`)}"`).join(",")
+/** A register with every cell quoted, as YNAB writes it. */
+function register(rows: Row[], header = HEADER, separator = ","): string {
+  const line = (cells: string[]) =>
+    cells.map((cell) => `"${cell.replaceAll(`"`, `""`)}"`).join(separator)
   return [line(header), ...rows.map((row) => line(header.map((name) => row[name] ?? "")))]
     .join("\r\n")
 }
@@ -501,6 +502,57 @@ Deno.test("a stored register whose header declares another size than its data is
   }
 })
 
+Deno.test("a euro register separated by tabs reads as the same register with commas", async () => {
+  const rows = [
+    row("Giro", "15.03.2026", "Café, Mitte", {
+      group: "Essen",
+      category: "Restaurant",
+      Memo: "one\ttab, one comma",
+      Outflow: "12,34€",
+      Inflow: "0,00€",
+    }),
+    row("Giro", "16.03.2026", "Transfer : Sparen", { Outflow: "1.234,56€", Inflow: "0,00€" }),
+    row("Sparen", "16.03.2026", "Transfer : Giro", { Outflow: "0,00€", Inflow: "1.234,56€" }),
+  ]
+  const tabs = register(rows, HEADER, "\t")
+  const history = await parseYnab(tabs, { currency: "EUR" })
+  assertEquals(history, await parseYnab(register(rows), { currency: "EUR" }))
+  assertEquals(history.rowErrors, [])
+  assertEquals(
+    history.entries.map(({ date, payee, notes, amount }) => ({ date, payee, notes, amount })),
+    [{ date: "2026-03-15", payee: "Café, Mitte", notes: "one\ttab, one comma", amount: -1234 }],
+  )
+  assertEquals(history.transfers.map(({ from, to, amount }) => ({ from, to, amount })), [
+    { from: "Giro", to: "Sparen", amount: 123456 },
+  ])
+  assertEquals(await parseYnab(encoder.encode(`\uFEFF${tabs}`), { currency: "EUR" }), history)
+  // Without quotes, a decimal comma must not split a cell.
+  assertEquals(
+    (await parseYnab(
+      "Account\tDate\tPayee\tOutflow\tInflow\nGiro\t15.03.2026\tCafé\t12,34€\t0,00€",
+      {
+        currency: "EUR",
+      },
+    )).entries.map(({ amount }) => amount),
+    [-1234],
+  )
+})
+
+Deno.test("a register.tsv in a zip reads, whatever its case and separator", async () => {
+  const rows = [row("Giro", "15.03.2026", "Café", { Outflow: "12,34€", Inflow: "0,00€" })]
+  const names = [REGISTER.replace(".csv", ".tsv"), "REGISTER.TSV", REGISTER]
+  for (const name of names) {
+    for (const separator of ["\t", ","]) {
+      const file = zip([
+        await deflated(PLAN.replace(".csv", ".tsv"), "a\tb"),
+        await deflated(name, register(rows, HEADER, separator)),
+      ])
+      const history = await parseYnab(file, { currency: "EUR" })
+      assertEquals(history.entries.map(({ amount }) => amount), [-1234], name)
+    }
+  }
+})
+
 Deno.test("amounts read in the budget's currency format, in minor units", async () => {
   const cases: [string, string, string, number][] = [
     ["EUR", "1.234,56€", "", -123456],
@@ -627,6 +679,10 @@ Deno.test("a register without a required column is refused whole, naming what is
 Deno.test("an empty file or a header that does not read is refused whole", async () => {
   await refused("", "malformed")
   await refused(`"Account,Date`, "malformed")
+  for (const header of ["Date\tAmount", "Date;Outflow;Inflow", "a plain sentence"]) {
+    const error = await refused(`${header}\n1\t2`, "malformed")
+    assertStringIncludes(error.message, "not a YNAB register")
+  }
 })
 
 Deno.test("a row whose CSV does not read is a row error, and a cell over 10,000 characters too", async () => {
