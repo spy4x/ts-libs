@@ -27,13 +27,15 @@
  * - On Node, the response to any request with an `Upgrade` header, such as `Upgrade: h2c`, is
  *   buffered in full before it is written, and the connection closes after it. Only a WebSocket
  *   handshake can be upgraded.
- * - On Node, `shutdown()` gives its open sockets 2 seconds to finish closing, then drops the
+ * - On Node and on Deno with `maxWebSocketMessageBytes`, `shutdown()` drops connections still
+ *   waiting for their first complete request headers after 2 seconds. Requests already being
+ *   handled can finish. It gives open WebSockets 2 seconds to finish closing, then drops the
  *   connections still open, so a client that never answers the closing handshake holds it no
  *   longer than that. A large message still on its way to a slow client can lose its tail then.
  *   A socket still in its handshake is not closed by `shutdown()`; it ends when its connection
  *   does.
  * - On Bun, `shutdown()` gives every open connection 2 seconds, then drops those still open, a
- *   request still being answered included. Node drops only its sockets then, and Deno's
+ *   request still being answered included. Native Deno's
  *   `shutdown()` closes open WebSockets (`1001`) and waits for every pending request.
  * - On Bun, `idleTimeout` is disabled (`0`) so slow handlers and quiet event streams are not cut;
  *   incoming HTTP request bodies are capped at 128 MiB on Bun (whereas Deno and Node leave body

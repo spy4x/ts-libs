@@ -78,7 +78,7 @@ export interface NodeIncoming {
   url?: string
   headers: { host?: string }
   rawHeaders: string[]
-  socket: { remoteAddress?: string; remotePort?: number }
+  socket: NodeRawSocket & { remoteAddress?: string; remotePort?: number }
 }
 
 /** The members of `node:http`'s response the Node branch writes. */
@@ -93,7 +93,7 @@ export interface NodeOutgoing {
   on(event: "close", listener: () => void): void
 }
 
-/** The raw TCP socket of an upgrade request. */
+/** A TCP connection accepted by the Node server. */
 export interface NodeRawSocket {
   on(event: "error" | "close", listener: () => void): void
   end(data: Uint8Array, done: () => void): void
@@ -115,6 +115,7 @@ export interface NodeWs {
 /** The members of `node:http`, `node:stream` and `ws` the Node branch calls. */
 export interface NodeModules {
   createServer(): {
+    on(event: "connection", listener: (socket: NodeRawSocket) => void): void
     on(event: "request", listener: (req: NodeIncoming, res: NodeOutgoing) => void): void
     on(
       event: "upgrade",
@@ -541,9 +542,17 @@ function serveNode(
   const fallbackHost = `${options.hostname}:${options.port}`
   const open = new Set<BridgedSocket>()
   const live = new Set<NodeWs>()
+  const awaitingRequest = new Set<NodeRawSocket>()
   let stopping = false
 
+  // closeIdleConnections can miss clients that never finish sending their first headers.
+  server.on("connection", (socket) => {
+    awaitingRequest.add(socket)
+    socket.on("close", () => awaitingRequest.delete(socket))
+  })
+
   server.on("request", async (req, res) => {
+    awaitingRequest.delete(req.socket)
     const controller = new AbortController()
     res.on("close", () => {
       if (!res.writableFinished) controller.abort()
@@ -556,6 +565,7 @@ function serveNode(
   })
 
   server.on("upgrade", async (req, raw, head) => {
+    awaitingRequest.delete(raw)
     raw.on("error", () => {})
     try {
       await upgradeNode(req, raw, head)
@@ -623,6 +633,7 @@ function serveNode(
         new Promise<void>((done) => {
           // A client that never answers the close would hold the server for `ws`'s 30 seconds.
           const drop = setTimeout(() => {
+            for (const socket of awaitingRequest) socket.destroy()
             for (const ws of live) ws.terminate()
           }, SHUTDOWN_CLOSE_MS)
           server.close(() => {

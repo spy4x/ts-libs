@@ -426,6 +426,7 @@ function fakeNode(closed?: Promise<void>) {
     messageLimits,
     closes: () => closes,
     idleCloses: () => idleCloses,
+    connect: listeners.get.bind(listeners, "connection") as () => (socket: NodeRawSocket) => void,
     chooseProtocol: (req: NodeIncoming) => chooseProtocol(req),
     request: listeners.get.bind(listeners, "request") as () => (
       req: NodeIncoming,
@@ -456,7 +457,7 @@ function incoming(headers: Record<string, string>, url = "/socket"): NodeIncomin
     url,
     headers,
     rawHeaders: Object.entries(headers).flat(),
-    socket: { remoteAddress: "192.0.2.7", remotePort: 40000 },
+    socket: { ...rawSocket().socket, remoteAddress: "192.0.2.7", remotePort: 40000 },
   }
 }
 
@@ -761,14 +762,45 @@ describe("serve on Node", () => {
     assertEquals(ws.closed, [[1001, "server shutting down"]])
   })
 
+  it("drops only connections still awaiting their first request after 2 seconds", async () => {
+    const closed = Promise.withResolvers<void>()
+    const node = fakeNode(closed.promise)
+    const release = Promise.withResolvers<Response>()
+    const server = await serveOver(node.host)(() => release.promise, OPTIONS)
+    const pending = rawSocket()
+    const active = rawSocket()
+    const gone = rawSocket()
+    node.connect()(pending.socket)
+    node.connect()(active.socket)
+    node.connect()(gone.socket)
+    gone.hangUp()
+    const req = { ...incoming({ host: "app.test" }), socket: active.socket }
+    const request = node.request()(req, outgoing())
+
+    using time = new FakeTime()
+    const shutdown = server.shutdown()
+    await time.tickAsync(1999)
+    assertEquals(pending.written, [])
+    await time.tickAsync(1)
+    assertEquals(pending.written, ["destroyed"])
+    assertEquals(active.written, [])
+    assertEquals(gone.written, [])
+    release.resolve(new Response(null))
+    await request
+    closed.resolve()
+    await shutdown
+  })
+
   it("drops a socket whose client never answers the close 2 seconds into shutdown", async () => {
     const ws = fakeWs()
     const node = fakeNode(ws.terminated)
     node.handled.push(ws.ws)
     const server = await serveOver(node.host)(upgrading(node.host, () => {}), OPTIONS)
+    const raw = rawSocket()
+    node.connect()(raw.socket)
     await node.upgrade()(
       incoming({ host: "app.test", upgrade: "websocket" }),
-      rawSocket().socket,
+      raw.socket,
       new Uint8Array(),
     )
 
@@ -782,6 +814,7 @@ describe("serve on Node", () => {
     await time.tickAsync(1)
 
     assert(await shutdown)
+    assertEquals(raw.written, [])
   })
 
   it("stops the shutdown timer once the server has closed", async () => {
