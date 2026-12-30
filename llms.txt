@@ -1,9 +1,9 @@
-# ts-libs 1.171.1: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.172.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.171.1 after the package>, e.g. jsr:@spy4x/net@1.171.1/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.172.0 after the package>, e.g. jsr:@spy4x/net@1.172.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -42,6 +42,7 @@ statementProfile	constant	@spy4x/bank-statements	The arktype schema of Statement
 verifyStatement	function	@spy4x/bank-statements	Check a statement against its own balances.
 @spy4x/bank-statements/app-exports	module	@spy4x/bank-statements/app-exports	A household's history read from another money app's export: its accounts, categories, entries and transfers, amounts in minor units.
 ActualBudgetOptions	interface	@spy4x/bank-statements/app-exports	Options of parseActualBudget.
+AppCsvStreamOptions	interface	@spy4x/bank-statements/app-exports	Options for reading a phone export from replayable UTF-8 bytes.
 AppExportOptions	interface	@spy4x/bank-statements/app-exports	Options for the phone apps' export readers.
 DEFAULT_MAX_ACTUAL_BYTES	constant	@spy4x/bank-statements/app-exports	The default `maxBytes` of an Actual Budget export: 32 MiB of zip.
 DEFAULT_MAX_DATABASE_BYTES	constant	@spy4x/bank-statements/app-exports	The default `maxDatabaseBytes`: 128 MiB, room for years of history and Actual's sync log.
@@ -61,6 +62,7 @@ parseSpendee	function	@spy4x/bank-statements/app-exports	Read Spendee's transact
 parseToshl	function	@spy4x/bank-statements/app-exports	Read Toshl Finance's entries export.
 parseYnab	function	@spy4x/bank-statements/app-exports	Read YNAB's "Export Plan": the zip (only its register is read; the plan is not), or the register alone, as text or bytes, separated by commas or tabs, whichever its header holds more of.
 parseZenmoney	function	@spy4x/bank-statements/app-exports	Read Zenmoney's transactions export, separated by `;` (or `,`, when the header holds more commas).
+readZenmoneyBatches	function	@spy4x/bank-statements/app-exports	Read a UTF-8 Zenmoney export in batches of at most 128 source rows (up to 256 entries).
 @spy4x/bank-statements/entry	module	@spy4x/bank-statements/entry	Read one typed income or expense into an editable draft with a language model.
 EntryDraft	interface	@spy4x/bank-statements/entry	A single transaction for review.
 EntryFailure	interface	@spy4x/bank-statements/entry	Why the typed line did not produce a draft.
