@@ -44,9 +44,9 @@
  * @module
  */
 
-import { type } from "arktype"
 import type { Sql, Transaction } from "../db/index.ts"
-import { expectRowShape, identifierRewrittenBy } from "../db/postgres-migrate.ts"
+import { expectRowShape } from "../db/postgres-migrate.ts"
+import { checkIdentifier } from "../db/store-identifier.ts"
 import type { LockoutState, LockoutStore } from "./mod.ts"
 import { runIsolated } from "../auth/run-isolated.ts"
 
@@ -98,26 +98,6 @@ export interface PostgresLockoutStoreOptions {
   poolOnly?: boolean
 }
 
-const identifier = type(/^[a-z_][a-z0-9_]{0,62}$/)
-
-function checkIdentifier(sql: Sql | Transaction, role: string, name: string): string {
-  const out = identifier(name)
-  if (out instanceof type.errors) {
-    throw new TypeError(
-      `lockout ${role} name ${JSON.stringify(name)} must be a lower-case identifier of 1 to 63 ` +
-        `characters: letters, digits and underscores, not starting with a digit`,
-    )
-  }
-  const rewritten = identifierRewrittenBy(sql, name)
-  if (rewritten !== undefined) {
-    throw new TypeError(
-      `this client's transform.column.to would send the lockout ${role} name ` +
-        `${JSON.stringify(name)} as ${JSON.stringify(rewritten)}; use a client without it`,
-    )
-  }
-  return name
-}
-
 function readCount(value: unknown): number {
   const count = Number(value)
   if (!Number.isSafeInteger(count) || count < 0) {
@@ -151,15 +131,17 @@ export function createPostgresLockoutStore(options: PostgresLockoutStoreOptions)
     )
   }
   const columns = { ...DEFAULT_LOCKOUT_COLUMNS, ...options.columns }
-  const table = checkIdentifier(sql, "table", options.table)
+  const table = checkIdentifier(sql, "lockout table", options.table)
   const schema = options.schema === undefined
     ? undefined
-    : checkIdentifier(sql, "schema", options.schema)
+    : checkIdentifier(sql, "lockout schema", options.schema)
   const target = sql(schema === undefined ? table : `${schema}.${table}`)
-  const subjectColumn = sql(checkIdentifier(sql, "subject column", columns.subject))
-  const failures = sql(checkIdentifier(sql, "failures column", columns.failures))
-  const lockedUntil = sql(checkIdentifier(sql, "lockedUntil column", columns.lockedUntil))
-  const lastFailureAt = sql(checkIdentifier(sql, "lastFailureAt column", columns.lastFailureAt))
+  const subjectColumn = sql(checkIdentifier(sql, "lockout subject column", columns.subject))
+  const failures = sql(checkIdentifier(sql, "lockout failures column", columns.failures))
+  const lockedUntil = sql(checkIdentifier(sql, "lockout lockedUntil column", columns.lockedUntil))
+  const lastFailureAt = sql(
+    checkIdentifier(sql, "lockout lastFailureAt column", columns.lastFailureAt),
+  )
 
   return {
     update: async (subject, change) => {

@@ -1,3 +1,4 @@
+import { assertThrows } from "@std/assert"
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import postgres from "postgres"
@@ -38,22 +39,32 @@ describe("createPostgresQuotaStore", () => {
     for (
       const name of [`x"; DROP TABLE users; --`, "Quota", "a;drop", "a.b", "1t", "", "a".repeat(64)]
     ) {
-      expect(() => createPostgresQuotaStore({ sql, table: name })).toThrow(TypeError)
+      assertThrows(
+        () => createPostgresQuotaStore({ sql, table: name }),
+        TypeError,
+        "quota table name",
+      )
     }
   })
 
   it("refuses a schema name that is not a plain lower-case identifier", () => {
     const sql = client()
     for (const name of ["App", "a;drop", "a.b", "", "a".repeat(64)]) {
-      expect(() => createPostgresQuotaStore({ sql, table: "quota", schema: name })).toThrow(
+      assertThrows(
+        () => createPostgresQuotaStore({ sql, table: "quota", schema: name }),
         TypeError,
+        "quota schema name",
       )
     }
   })
 
   it("refuses a name the client's column transform would rewrite", () => {
     const sql = client({ transform: { column: { to: (name: string) => `${name}_x` } } })
-    expect(() => createPostgresQuotaStore({ sql, table: "quota" })).toThrow(/transform\.column\.to/)
+    assertThrows(
+      () => createPostgresQuotaStore({ sql, table: "quota" }),
+      TypeError,
+      "this client's transform.column.to would send the quota table name",
+    )
   })
 
   it("throws a TypeError when the driver's used value is not a safe count", async () => {

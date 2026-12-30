@@ -38,9 +38,9 @@
  * @module
  */
 
-import { type } from "arktype"
 import type { Sql, Transaction } from "./db/index.ts"
-import { expectRowShape, identifierRewrittenBy } from "./db/postgres-migrate.ts"
+import { expectRowShape } from "./db/postgres-migrate.ts"
+import { checkIdentifier } from "./db/store-identifier.ts"
 import type { QuotaKey, QuotaStore } from "./quota-types.ts"
 
 /** Options for {@link createPostgresQuotaStore}. */
@@ -51,25 +51,6 @@ export interface PostgresQuotaStoreOptions {
   table: string
   /** The table's schema. Defaults to the connection's `search_path`. */
   schema?: string
-}
-
-const identifier = type(/^[a-z_][a-z0-9_]{0,62}$/)
-
-function checkIdentifier(sql: Sql | Transaction, role: string, name: string): string {
-  if (identifier(name) instanceof type.errors) {
-    throw new TypeError(
-      `quota ${role} name ${JSON.stringify(name)} must be a lower-case identifier of 1 to 63 ` +
-        `characters: letters, digits and underscores, not starting with a digit`,
-    )
-  }
-  const rewritten = identifierRewrittenBy(sql, name)
-  if (rewritten !== undefined) {
-    throw new TypeError(
-      `this client's transform.column.to would send the quota ${role} name ` +
-        `${JSON.stringify(name)} as ${JSON.stringify(rewritten)}; use a client without it`,
-    )
-  }
-  return name
 }
 
 /** The `used` of a returned row; postgres.js sends a `BIGINT` as a string. */
@@ -91,10 +72,10 @@ function readUsed(rows: unknown[][]): number | undefined {
  */
 export function createPostgresQuotaStore(options: PostgresQuotaStoreOptions): QuotaStore {
   const { sql } = options
-  const table = checkIdentifier(sql, "table", options.table)
+  const table = checkIdentifier(sql, "quota table", options.table)
   const schema = options.schema === undefined
     ? undefined
-    : checkIdentifier(sql, "schema", options.schema)
+    : checkIdentifier(sql, "quota schema", options.schema)
   const target = sql(schema === undefined ? table : `${schema}.${table}`)
 
   const read = async ({ principal, window }: QuotaKey): Promise<number> =>
