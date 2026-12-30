@@ -317,6 +317,25 @@ describe("credentials", () => {
     }
   })
 
+  it("follows redirects and rejects HTML even when both body cancellations fail", async () => {
+    const cancelled: string[] = []
+    const { client } = setup(({ url }) => {
+      const body = new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelled.push(url)
+          throw new Error("cancel failed")
+        },
+      })
+      return url === TASK
+        ? new Response(body, { status: 302, headers: { Location: "/login" } })
+        : new Response(body, { headers: { "Content-Type": "text/html" } })
+    })
+    const error = failure(await client.getObject(TASK))
+    assertEquals(cancelled, [TASK, `${SERVER}/login`])
+    assertEquals(error.code, CalDavErrorCode.Server)
+    assertEquals(error.status, 200)
+  })
+
   it("rejects a 200 HTML page after same-origin 301/302/303/307/308 on GET", async () => {
     for (const status of [301, 302, 303, 307, 308]) {
       for (
