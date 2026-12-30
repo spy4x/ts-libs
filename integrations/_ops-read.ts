@@ -2,7 +2,7 @@
  * The read every operations client (`victorialogs.ts`, `victoriametrics.ts`, `glitchtip.ts`,
  * `gatus.ts`, `woodpecker.ts`) shares: a self-hosted base address, optional credentials, and one
  * `GET` through `sendJson`, so redirects are refused, answers are capped, a `429`, a `5xx` and a
- * lost answer are retried, and no credential reaches an error.
+ * lost answer are retried by default, and no credential reaches an error.
  *
  * Not an entry point: each client re-exports the types its own functions use.
  *
@@ -51,6 +51,7 @@ export interface OpsGet {
   /** Path under the base address, starting with `/`, already encoded. */
   path: string
   query?: Record<string, string | string[]>
+  retry?: false
   maxBytes: number
   /** `"text"` returns the answer as a string, for JSON lines. */
   as?: "json" | "text"
@@ -109,6 +110,7 @@ export const opsGet = async (
   if (typeof auth === "string") return { ok: false, error: auth }
   const transport = createJsonTransport(options)
   if (typeof transport === "string") return { ok: false, error: transport }
+  if (request.retry === false) transport.policy.maxAttempts = 1
 
   const params = new URLSearchParams()
   for (const [name, value] of Object.entries(request.query ?? {})) {
