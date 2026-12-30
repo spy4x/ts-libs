@@ -6,7 +6,8 @@
  * exports of five phone apps: Wallet by BudgetBakers ({@link parseBudgetBakersWallet}), Toshl
  * ({@link parseToshl}), Spendee ({@link parseSpendee}), Cashew ({@link parseCashew}) and Zenmoney
  * ({@link parseZenmoney}). The buffered readers return {@link ParsedHistory}.
- * {@link readZenmoneyBatches} yields it in batches for large exports.
+ * {@link readZenmoneyBatches} and {@link readFireflyIiiBatches} yield one per batch for large
+ * exports. Merge account and category observations across batches.
  *
  * ```ts
  * import { parseFireflyIii } from "@spy4x/bank-statements/app-exports"
@@ -74,7 +75,7 @@
  * @module
  */
 
-export { parseFireflyIii } from "./firefly-iii.ts"
+export { parseFireflyIii, readFireflyIiiBatches } from "./firefly-iii.ts"
 export { type DateOrder, parseYnab, type ParseYnabOptions } from "./ynab.ts"
 export type { AppExportOptions } from "./app-csv.ts"
 export { parseBudgetBakersWallet, readBudgetBakersWalletBatches } from "./budgetbakers-wallet.ts"

@@ -5,7 +5,7 @@
  * @module
  */
 
-import { parseCsv } from "@spy4x/platform/universal/csv"
+import { parseCsv, readCsvStream } from "@spy4x/platform/universal/csv"
 import type {
   HistoryAccount,
   HistoryAccountKind,
@@ -98,8 +98,92 @@ export function parseFireflyIii(text: string, limits: StatementLimits = {}): Par
   if (!header.ok) {
     throw new StatementError("malformed", `the header does not read: ${header.error.type}`)
   }
+  const batch = historyBatch(headerColumns(header.value[0] ?? []))
+  for (const record of records.slice(1)) {
+    const parsed = parseCsv(record.text)
+    if (!parsed.ok) {
+      batch.history.rowErrors.push({ line: record.line, reason: `csv: ${parsed.error.type}` })
+      continue
+    }
+    batch.add(parsed.value[0] ?? [], record.line)
+  }
+  return batch.history
+}
+
+const BATCH_ROWS = 64
+const BATCH_CHARACTERS = 1024 * 1024
+
+/**
+ * Read the transactions export in one pass, yielding up to 64 data rows per batch, including
+ * row errors. A batch also ends when its fields reach 1,048,576 UTF-16 code units.
+ * A single nonempty whitespace field counts as a blank line, even when quoted.
+ * Supply a fresh UTF-8 byte stream on each open. A valid header alone yields nothing.
+ * There is no file size or row cap. Bound input chunks and await each write before reading more.
+ *
+ * Accounts and categories are observations within a batch. Merge categories by name and accounts
+ * by kind and name in source order, keeping the first nonempty IBAN. For assets and liabilities,
+ * a missing currency or a disagreement means mixed currencies permanently, even if later batches
+ * agree. Splits can span batches and retain their group id.
+ *
+ * Stage writes until iteration completes. Invalid headers, malformed CSV, fields over 10,000
+ * characters and records over 1,000 columns throw {@link StatementError}. Source and decoding
+ * errors propagate. Aborting rejects on the next iteration step. Pass the same signal to the
+ * source to interrupt pending reads.
+ */
+export async function* readFireflyIiiBatches(
+  open: () => AsyncIterable<Uint8Array>,
+  signal?: AbortSignal,
+): AsyncGenerator<ParsedHistory> {
+  async function* chunks() {
+    signal?.throwIfAborted()
+    for await (const chunk of open()) {
+      signal?.throwIfAborted()
+      yield chunk
+      signal?.throwIfAborted()
+    }
+  }
+
+  let columns: Map<string, number> | undefined
+  let batch: ReturnType<typeof historyBatch> | undefined
+  let count = 0
+  let characters = 0
+  for await (const result of readCsvStream(chunks())) {
+    signal?.throwIfAborted()
+    if (!result.ok) {
+      const { line, type } = result.error
+      const large = type === "field-too-long" || type === "too-many-columns"
+      throw new StatementError(large ? "too-large" : "malformed", `csv at line ${line}: ${type}`)
+    }
+    const { fields, line } = result.value
+    if (fields.length === 1 && fields[0] && !fields[0].trim()) continue
+    if (!columns) {
+      columns = headerColumns(fields)
+      continue
+    }
+    batch ??= historyBatch(columns)
+    batch.add(fields, line)
+    // Even small values can be slices that retain the entire decoded record.
+    for (const field of fields) characters += field.length
+    if (++count === BATCH_ROWS || characters >= BATCH_CHARACTERS) {
+      yield batch.history
+      signal?.throwIfAborted()
+      batch = undefined
+      count = 0
+      characters = 0
+    }
+  }
+  signal?.throwIfAborted()
+  if (!columns) throw new StatementError("malformed", "the file has no header")
+  if (batch) {
+    yield batch.history
+    signal?.throwIfAborted()
+  }
+}
+
+/** Index the first occurrence of each column and reject incomplete headers. */
+function headerColumns(fields: string[]): Map<string, number> {
   const columns = new Map<string, number>()
-  ;(header.value[0] ?? []).forEach((name, index) => {
+  fields.forEach((name, index) => {
     const key = unescapeCell(name).trim().toLowerCase()
     if (!columns.has(key)) columns.set(key, index)
   })
@@ -108,6 +192,11 @@ export function parseFireflyIii(text: string, limits: StatementLimits = {}): Par
     throw new StatementError("malformed", `not a Firefly III export: no ${missing.join(", ")}`)
   }
 
+  return columns
+}
+
+/** Accumulate rows and deduplicate their metadata for one batch or one buffered file. */
+function historyBatch(columns: Map<string, number>) {
   const history: ParsedHistory = {
     accounts: [],
     categories: [],
@@ -137,21 +226,15 @@ export function parseFireflyIii(text: string, limits: StatementLimits = {}): Par
     }
   }
 
-  for (const record of records.slice(1)) {
-    const parsed = parseCsv(record.text)
-    if (!parsed.ok) {
-      history.rowErrors.push({ line: record.line, reason: `csv: ${parsed.error.type}` })
-      continue
-    }
-    const fields = parsed.value[0] ?? []
+  const add = (fields: string[], line: number) => {
     const cell = (name: string) => {
       const index = columns.get(name)
       return index === undefined ? "" : unescapeCell(fields[index] ?? "").trim()
     }
-    const row = readRow(cell, record.line)
+    const row = readRow(cell, line)
     if ("reason" in row) {
       history.rowErrors.push(row)
-      continue
+      return
     }
     const source = cell("source_type").toLowerCase()
     const destination = cell("destination_type").toLowerCase()
@@ -169,7 +252,7 @@ export function parseFireflyIii(text: string, limits: StatementLimits = {}): Par
     if ("to" in row) history.transfers.push(row)
     else history.entries.push(row)
   }
-  return history
+  return { history, add }
 }
 
 /** One row as an entry or a transfer, or the row error that says why it does not read. */

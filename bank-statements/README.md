@@ -57,6 +57,9 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
   up to 128 rows per batch. Merge accounts and categories by name, dropping conflicting or missing
   currencies permanently. Stage until iteration finishes successfully. sql.js loads only when an
   Actual Budget export is read.
+  For a large transactions CSV, `readFireflyIiiBatches(() => file.stream())` yields up to 64 rows
+  at a time, including errors. Merge account and category observations across batches as described
+  in the function docs. Commit staged writes only after iteration completes.
 
 For two-row transfers, use `readBudgetBakersWalletBatches`, `readToshlBatches`,
 `readSpendeeBatches` or `readCashewBatches`. Each takes `(open, scratch, options?)`.
@@ -76,8 +79,9 @@ An uploaded statement comes from a stranger. `maxBytes` (10 MiB) is checked befo
 row per transaction; the XML formats refuse a DTD; OFX 1 is read by a
 linear tokenizer. A file refused whole throws `StatementError`; a row that does not read is a row
 error with its line, and a statement with one never verifies. A buffered app export has the same
-limits, and a cell over 10,000 characters is a row error. Phone batch readers have no total size or
-row cap. A CSV fault, more than 1,000 columns or a cell over 10,000 characters aborts the stream.
+limits, and a cell over 10,000 characters is a row error. The four two-row transfer readers,
+`readZenmoneyBatches` and `readFireflyIiiBatches` have no total file size or row cap in batch mode.
+A CSV fault, more than 1,000 columns or a cell over 10,000 characters aborts the stream.
 
 In an Actual Budget export an overlong name, note, amount or date is a row error and an overlong
 currency setting is ignored. An overlong ID or sort order, or over 32 Mi characters of text in all,
