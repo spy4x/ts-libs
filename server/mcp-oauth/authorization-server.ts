@@ -1000,6 +1000,105 @@ export function createAuthorizationServer(
     return tokenError(c, "invalid_client", "client authentication failed", 401)
   }
 
+  /** Exchange a single-use authorization code for tokens and revoke its grant on replay. */
+  async function exchangeAuthorizationCode(
+    c: Context,
+    params: Params,
+    clientId: string,
+    resource: string | undefined,
+  ): Promise<Response> {
+    const code = params.get("code")
+    const verifier = params.get("code_verifier")
+    const redirectUri = params.get("redirect_uri")
+    if (code === undefined || redirectUri === undefined) {
+      return tokenError(c, "invalid_request", "code and redirect_uri are required")
+    }
+    if (verifier === undefined || !CODE_VERIFIER.test(verifier)) {
+      return tokenError(c, "invalid_request", "a valid code_verifier is required")
+    }
+    const refused = await clientRefusal(c, params, code)
+    if (refused !== undefined) return refused
+    const key = await sha256Hex(code)
+    // Another client presenting the code must neither spend it nor revoke its grant.
+    const current = await store.findCode?.(key)
+    if (current !== undefined && current.clientId !== clientId) {
+      return tokenError(c, "invalid_grant", "code was issued to another client or redirect")
+    }
+    const record = await store.consumeCode(key)
+    if (record === undefined) return tokenError(c, "invalid_grant", "unknown code")
+    if (record.usedAt !== undefined) {
+      await store.revokeGrant(record.grantId, clock.now() + revokeTtl)
+      return tokenError(c, "invalid_grant", "code already used")
+    }
+    if (record.expiresAt <= clock.now()) return tokenError(c, "invalid_grant", "code expired")
+    if (record.clientId !== clientId || record.redirectUri !== redirectUri) {
+      return tokenError(c, "invalid_grant", "code was issued to another client or redirect")
+    }
+    if (resource !== undefined && resource !== record.resource) {
+      return tokenError(c, "invalid_target", "code was issued for another resource")
+    }
+    if (!(await constantTimeEqualsText(await pkceChallenge(verifier), record.codeChallenge))) {
+      return tokenError(c, "invalid_grant", "code_verifier does not match")
+    }
+    return await issueTokens(c, record, record.scope, true, code)
+  }
+
+  /** Rotate public clients' refresh tokens and retain confidential clients' tokens. */
+  async function exchangeRefreshToken(
+    c: Context,
+    params: Params,
+    clientId: string,
+    resource: string | undefined,
+  ): Promise<Response> {
+    /** The scope a refresh asks for, within the grant's; `undefined` when it asks for more. */
+    const scopeFor = (grant: { scope: string }) => {
+      const granted = new Set(grant.scope === "" ? [] : grant.scope.split(" "))
+      return params.has("scope") ? grantedScope(params.get("scope"), granted) : grant.scope
+    }
+    const refreshToken = params.get("refresh_token")
+    if (refreshToken === undefined) {
+      return tokenError(c, "invalid_request", "refresh_token is required")
+    }
+    const refused = await clientRefusal(c, params, refreshToken)
+    if (refused !== undefined) return refused
+    const key = await sha256Hex(refreshToken)
+    const current = await store.findRefreshToken(key)
+    if (current === undefined) return tokenError(c, "invalid_grant", "unknown refresh token")
+    const confidential = isConfidential(refreshToken)
+    if (confidential && current.clientId !== clientId) {
+      return tokenError(c, "invalid_grant", "refresh token was issued to another client")
+    }
+    // A wrong resource or scope is a client mistake, not a theft signal: refuse it before the
+    // token is spent, so the next correct request is not taken for reuse.
+    if (current.usedAt === undefined) {
+      if (resource !== undefined && resource !== current.resource) {
+        return tokenError(c, "invalid_target", "refresh token was issued for another resource")
+      }
+      if (scopeFor(current) === undefined) {
+        return tokenError(c, "invalid_scope", "scope exceeds the grant")
+      }
+    }
+    // A client with a secret keeps its refresh token: the token is useless without the secret.
+    const record = confidential ? current : await store.consumeRefreshToken(key)
+    if (record === undefined) return tokenError(c, "invalid_grant", "unknown refresh token")
+    if (record.usedAt !== undefined) {
+      await store.revokeGrant(record.grantId, clock.now() + revokeTtl)
+      return tokenError(c, "invalid_grant", "refresh token already used")
+    }
+    if (record.expiresAt <= clock.now()) {
+      return tokenError(c, "invalid_grant", "refresh token expired")
+    }
+    if (record.clientId !== clientId) {
+      return tokenError(c, "invalid_grant", "refresh token was issued to another client")
+    }
+    if (resource !== undefined && resource !== record.resource) {
+      return tokenError(c, "invalid_target", "refresh token was issued for another resource")
+    }
+    const scope = scopeFor(record)
+    if (scope === undefined) return tokenError(c, "invalid_scope", "scope exceeds the grant")
+    return await issueTokens(c, record, scope, false, refreshToken)
+  }
+
   app.post(TOKEN_PATH, async (c) => {
     const params = await clientRequestParams(c)
     if (params instanceof Response) return params
@@ -1013,92 +1112,11 @@ export function createAuthorizationServer(
 
     const grantType = params.get("grant_type")
     if (grantType === "authorization_code") {
-      const code = params.get("code")
-      const verifier = params.get("code_verifier")
-      const redirectUri = params.get("redirect_uri")
-      if (code === undefined || redirectUri === undefined) {
-        return tokenError(c, "invalid_request", "code and redirect_uri are required")
-      }
-      if (verifier === undefined || !CODE_VERIFIER.test(verifier)) {
-        return tokenError(c, "invalid_request", "a valid code_verifier is required")
-      }
-      const refused = await clientRefusal(c, params, code)
-      if (refused !== undefined) return refused
-      const key = await sha256Hex(code)
-      // Another client presenting the code must neither spend it nor revoke its grant.
-      const current = await store.findCode?.(key)
-      if (current !== undefined && current.clientId !== clientId) {
-        return tokenError(c, "invalid_grant", "code was issued to another client or redirect")
-      }
-      const record = await store.consumeCode(key)
-      if (record === undefined) return tokenError(c, "invalid_grant", "unknown code")
-      if (record.usedAt !== undefined) {
-        await store.revokeGrant(record.grantId, clock.now() + revokeTtl)
-        return tokenError(c, "invalid_grant", "code already used")
-      }
-      if (record.expiresAt <= clock.now()) return tokenError(c, "invalid_grant", "code expired")
-      if (record.clientId !== clientId || record.redirectUri !== redirectUri) {
-        return tokenError(c, "invalid_grant", "code was issued to another client or redirect")
-      }
-      if (resource !== undefined && resource !== record.resource) {
-        return tokenError(c, "invalid_target", "code was issued for another resource")
-      }
-      if (!(await constantTimeEqualsText(await pkceChallenge(verifier), record.codeChallenge))) {
-        return tokenError(c, "invalid_grant", "code_verifier does not match")
-      }
-      return await issueTokens(c, record, record.scope, true, code)
+      return await exchangeAuthorizationCode(c, params, clientId, resource)
     }
-
     if (grantType === "refresh_token") {
-      /** The scope a refresh asks for, within the grant's; `undefined` when it asks for more. */
-      const scopeFor = (grant: { scope: string }) => {
-        const granted = new Set(grant.scope === "" ? [] : grant.scope.split(" "))
-        return params.has("scope") ? grantedScope(params.get("scope"), granted) : grant.scope
-      }
-      const refreshToken = params.get("refresh_token")
-      if (refreshToken === undefined) {
-        return tokenError(c, "invalid_request", "refresh_token is required")
-      }
-      const refused = await clientRefusal(c, params, refreshToken)
-      if (refused !== undefined) return refused
-      const key = await sha256Hex(refreshToken)
-      const current = await store.findRefreshToken(key)
-      if (current === undefined) return tokenError(c, "invalid_grant", "unknown refresh token")
-      const confidential = isConfidential(refreshToken)
-      if (confidential && current.clientId !== clientId) {
-        return tokenError(c, "invalid_grant", "refresh token was issued to another client")
-      }
-      // A wrong resource or scope is a client mistake, not a theft signal: refuse it before the
-      // token is spent, so the next correct request is not taken for reuse.
-      if (current.usedAt === undefined) {
-        if (resource !== undefined && resource !== current.resource) {
-          return tokenError(c, "invalid_target", "refresh token was issued for another resource")
-        }
-        if (scopeFor(current) === undefined) {
-          return tokenError(c, "invalid_scope", "scope exceeds the grant")
-        }
-      }
-      // A client with a secret keeps its refresh token: the token is useless without the secret.
-      const record = confidential ? current : await store.consumeRefreshToken(key)
-      if (record === undefined) return tokenError(c, "invalid_grant", "unknown refresh token")
-      if (record.usedAt !== undefined) {
-        await store.revokeGrant(record.grantId, clock.now() + revokeTtl)
-        return tokenError(c, "invalid_grant", "refresh token already used")
-      }
-      if (record.expiresAt <= clock.now()) {
-        return tokenError(c, "invalid_grant", "refresh token expired")
-      }
-      if (record.clientId !== clientId) {
-        return tokenError(c, "invalid_grant", "refresh token was issued to another client")
-      }
-      if (resource !== undefined && resource !== record.resource) {
-        return tokenError(c, "invalid_target", "refresh token was issued for another resource")
-      }
-      const scope = scopeFor(record)
-      if (scope === undefined) return tokenError(c, "invalid_scope", "scope exceeds the grant")
-      return await issueTokens(c, record, scope, false, refreshToken)
+      return await exchangeRefreshToken(c, params, clientId, resource)
     }
-
     return tokenError(c, "unsupported_grant_type", "grant_type is not supported")
   })
 
