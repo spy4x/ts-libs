@@ -5,7 +5,9 @@
  * ({@link parseYnab}), Actual Budget's `Export data` zip ({@link parseActualBudget}), and the CSV
  * exports of five phone apps: Wallet by BudgetBakers ({@link parseBudgetBakersWallet}), Toshl
  * ({@link parseToshl}), Spendee ({@link parseSpendee}), Cashew ({@link parseCashew}) and Zenmoney
- * ({@link parseZenmoney}). Every reader returns the same {@link ParsedHistory}.
+ * ({@link parseZenmoney}). Buffered readers return a {@link ParsedHistory}.
+ * {@link readFireflyIiiBatches} yields one per batch. Merge account and category observations
+ * across batches.
  *
  * ```ts
  * import { parseFireflyIii } from "@spy4x/bank-statements/app-exports"
@@ -62,8 +64,8 @@
  * // history.entries[0]: { account: "Cash", amount: -1234, currency: "EUR", payee: "Cafe", … }
  * ```
  *
- * The file comes from a stranger, so `maxBytes` (10 MiB for every CSV reader, 32 MiB for an
- * Actual zip) and `maxRows` (100,000) are on by default, a cell is at most 10,000 characters, and
+ * Buffered readers apply `maxBytes` (10 MiB for CSV, 32 MiB for an Actual zip) and `maxRows`
+ * (100,000) by default. A cell is at most 10,000 characters, and
  * no regular expression that can backtrack runs over the input. A zip is read with
  * `DecompressionStream`: an entry is refused before inflating when it declares more than its limit
  * (`maxBytes` for YNAB's register, 128 MiB for Actual's database), and while inflating the moment
@@ -73,7 +75,7 @@
  * @module
  */
 
-export { parseFireflyIii } from "./firefly-iii.ts"
+export { parseFireflyIii, readFireflyIiiBatches } from "./firefly-iii.ts"
 export { type DateOrder, parseYnab, type ParseYnabOptions } from "./ynab.ts"
 export type { AppExportOptions } from "./app-csv.ts"
 export { parseBudgetBakersWallet } from "./budgetbakers-wallet.ts"

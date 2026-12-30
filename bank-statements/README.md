@@ -54,6 +54,9 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
   apps Wallet by BudgetBakers, Toshl, Spendee, Cashew and Zenmoney. Zenmoney writes a transfer as
   one row. The other four write two rows, one on each account, and their readers pair the two into
   one transfer. sql.js loads only when an Actual Budget export is read.
+  For a large transactions CSV, `readFireflyIiiBatches(() => file.stream())` yields up to 64 rows
+  at a time, including errors. Merge account and category observations across batches as described
+  in the function docs. Commit staged writes only after iteration completes.
 
 ## Safety
 
@@ -61,8 +64,10 @@ An uploaded statement comes from a stranger. `maxBytes` (10 MiB) is checked befo
 `maxRows` (100,000) before any row is read, and again as a CAMT.053 batch entry splits into one
 row per transaction; the XML formats refuse a DTD; OFX 1 is read by a
 linear tokenizer. A file refused whole throws `StatementError`; a row that does not read is a row
-error with its line, and a statement with one never verifies. An app export has the same limits,
-and a cell over 10,000 characters is a row error. In an Actual Budget export an overlong name,
+error with its line, and a statement with one never verifies. Buffered app exports have the same
+limits. Cells over 10,000 characters are row errors. `readFireflyIiiBatches` has no file or row cap.
+Malformed CSV, cells over 10,000 characters or rows over 1,000 columns end the stream with an error.
+In an Actual Budget export an overlong name,
 note, amount or date is a row error and an overlong currency setting is ignored; an overlong ID or
 sort order, or over 32 Mi characters of text in all, refuses the file. A YNAB or Actual Budget zip
 is read by a small
