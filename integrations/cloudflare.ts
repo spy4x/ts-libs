@@ -39,15 +39,12 @@
  * @module
  */
 
-import { readBoundedJson } from "@spy4x/net/bounded-body"
 import { readRedirectFailure } from "./_redirect.ts"
-import { DEFAULT_REQUEST_TIMEOUT_MS, describeTransportError, isRequestTimeout } from "./retry.ts"
+import { describeThrown, readJson } from "./_umami-shared.ts"
+import { DEFAULT_REQUEST_TIMEOUT_MS } from "./retry.ts"
 
 /** Cloudflare's purge-by-URL endpoint accepts at most this many files per call. */
 export const PURGE_BATCH_SIZE = 30
-
-/** A Cloudflare answer is a few hundred bytes; anything past this is not one. */
-const MAX_RESPONSE_BYTES = 64 * 1024
 
 /** Longest Cloudflare message copied into `error`, and the most messages copied. */
 const MAX_MESSAGE_CHARS = 200
@@ -83,19 +80,6 @@ export interface CloudflarePurgeResult {
 
 const failure = (error: string): CloudflarePurgeResult => ({ success: false, output: "", error })
 
-/**
- * Reads a JSON answer under a byte cap. A body that is too large, stalls or is not JSON
- * reads as `undefined`, so the caller reports the status line alone.
- */
-const readJson = async (response: Response): Promise<unknown> => {
-  try {
-    return await readBoundedJson(response, { maxBytes: MAX_RESPONSE_BYTES, timeoutMs: 5_000 })
-  } catch {
-    // `readBoundedJson` cancels the body on every failure it throws for.
-    return undefined
-  }
-}
-
 /** Replaces every occurrence of the token, and of its trimmed form, in `text`. */
 const redactToken = (text: string, token: string): string => {
   let out = text
@@ -128,11 +112,6 @@ const describeApiFailure = (body: unknown, status: number, token: string): strin
     : ""
   return `HTTP ${status}${detail === "" ? "" : `: ${detail}`}`
 }
-
-const describeThrown = (cause: unknown, requestTimeoutMs: number): string =>
-  isRequestTimeout(cause)
-    ? `request timed out after ${requestTimeoutMs} ms`
-    : describeTransportError(cause)
 
 /**
  * Purges `urls` from a Cloudflare zone, 30 per call, and reports the outcome.

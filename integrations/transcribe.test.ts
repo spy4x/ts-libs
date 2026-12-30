@@ -259,9 +259,13 @@ describe("createTranscriptionClient", () => {
   })
 
   it("throws on a key sent over http to another host, and accepts loopback", () => {
-    assertThrows(
+    const error = assertThrows(
       () => createTranscriptionClient({ ...options, baseUrl: "http://stt.example/v1" }),
       TypeError,
+    )
+    assertEquals(
+      error.message,
+      "createTranscriptionClient: an apiKey is sent only over https or to localhost",
     )
     createTranscriptionClient({ ...options, baseUrl: "http://127.0.0.1:9/v1" })
   })
