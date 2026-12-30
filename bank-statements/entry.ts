@@ -90,6 +90,7 @@ export async function readEntry(
 
   const currency = (answer.currency ?? defaultCurrency).trim().toUpperCase()
   if (!isCurrencyCode(currency)) return err({ code: "bad-currency" })
+  if (!decimal.allows(answer.amount)) return err({ code: "bad-amount" })
   const amount = parseMoney(answer.amount, currency)
   if (!amount.ok || amount.value <= 0) return err({ code: "bad-amount" })
 
@@ -112,6 +113,9 @@ export async function readEntry(
     note: answer.note?.trim().slice(0, 500).trimEnd() || null,
   })
 }
+
+// The model must normalize decimals. Reading a decimal comma as grouping changes the amount.
+const decimal = type(/^\d+(?:\.\d+)?$/)
 
 function unique(names: readonly string[], name?: string | null): string | null {
   if (!name) return null

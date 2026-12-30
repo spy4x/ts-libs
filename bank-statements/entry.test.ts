@@ -132,6 +132,18 @@ for (
   })
 }
 
+it("accepts a decimal point but refuses ambiguous grouping for dinars", async () => {
+  const draft = { ...expense, currency: "KWD" }
+  expect(await read({ ...draft, amount: "1.234" })).toMatchObject({
+    ok: true,
+    value: { amount: 1234 },
+  })
+  expect(await read({ ...draft, amount: "1,234" })).toMatchObject({
+    ok: false,
+    error: { code: "bad-amount" },
+  })
+})
+
 it("propagates a provider error without retrying", async () => {
   let calls = 0
   const failure = new Error("provider failed")
