@@ -284,11 +284,17 @@ function safeMarked(headings: MarkdownHeading[], options: MarkdownOptions): Mark
   const { idPrefix = "", httpsOnly = false } = options
   let linkDepth = 0
   const usedIds = new Set<string>()
+  const nextSuffix = new Map<string, number>()
 
   /** `base`, or the first of `base-2`, `base-3`, … no earlier heading took. */
   const uniqueId = (base: string): string => {
     let id = base
-    for (let n = 2; usedIds.has(id); n++) id = `${base}-${n}`
+    if (usedIds.has(base)) {
+      let n = nextSuffix.get(base) ?? 2
+      do id = `${base}-${n++}`
+      while (usedIds.has(id))
+      nextSuffix.set(base, n)
+    }
     usedIds.add(id)
     return id
   }
@@ -536,7 +542,21 @@ export function renderMarkdownSegments(
   const source = markdown.replace(/\r\n|\r/g, "\n")
   /** Where the top-level block being read starts, for a tag found inside it. */
   let blockStart = 0
-  const lineAt = (offset: number) => source.slice(0, offset).split("\n").length
+  // Nested tags can match earlier text, so look up each offset independently.
+  const lineStarts = [0]
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === "\n") lineStarts.push(i + 1)
+  }
+  const lineAt = (offset: number) => {
+    let low = 0
+    let high = lineStarts.length
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2)
+      if (lineStarts[mid] <= offset) low = mid + 1
+      else high = mid
+    }
+    return low
+  }
 
   marked.use({
     extensions: [{
