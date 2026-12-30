@@ -39,13 +39,17 @@ export interface ReadEntryOptions {
 
 /** A single transaction for review. Only exact, unique account and category names survive. */
 export interface EntryDraft {
+  /** Whether the amount was spent or received. */
   kind: "expense" | "income"
   /** Positive integer in the currency's smallest unit. */
   amount: number
+  /** Uppercase ISO 4217 code from the reply or the default currency. */
   currency: string
   /** Calendar day as YYYY-MM-DD. */
   date: string
+  /** Proposed account name if it matches exactly one allowed account, otherwise null. */
   account: string | null
+  /** Proposed category name if it matches exactly one allowed category, otherwise null. */
   category: string | null
   /** At most 200 characters. */
   payee: string | null
@@ -55,6 +59,7 @@ export interface EntryDraft {
 
 /** Why the typed line did not produce a draft. */
 export interface EntryFailure {
+  /** Reason the input or model reply could not produce a draft. */
   code:
     | "empty-text"
     | "too-long"
