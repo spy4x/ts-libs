@@ -250,6 +250,20 @@ const PROPOSAL = {
 }
 
 describe("inferProfile, the model's proposal", () => {
+  for (const limit of ["maxBytes", "maxRows"] as const) {
+    it(`checks ${limit} before asking about CSV with a quoted newline`, async () => {
+      const input = encode('Name;Memo\nJane;"Back\nstube"\nJohn;Tea')
+      const port = recordingPort()
+      const options = { propose: port.propose, currency: "EUR", maxBytes: input.length, maxRows: 2 }
+      await expect(inferProfile(input, { ...options, [limit]: options[limit] - 1 }))
+        .rejects.toMatchObject({ code: "too-large" })
+      expect(port.calls).toHaveLength(0)
+      const result = await inferProfile(input, options)
+      expect(result).toMatchObject({ ok: false, error: { code: "invalid-reply" } })
+      expect(port.calls).toHaveLength(1)
+    })
+  }
+
   it("accepts a proposal that reads every row and verifies, with formats read locally", async () => {
     const port = recordingPort({ ...PROPOSAL, extra: "ignored" })
     const result = await inferProfile(encode(UNKNOWN), { currency: "EUR", propose: port.propose })
@@ -389,6 +403,51 @@ const PDF_PROPOSAL = {
 }
 
 describe("inferProfile, PDF statements", () => {
+  it("checks the first PDF read budget before asking and allows empty or exact input", async () => {
+    const port = recordingPort()
+    const options = { currency: "EUR", propose: port.propose }
+    const lines = Array(250).fill(pdfLine(1, [[50, "a".repeat(4000)]]))
+    await expect(inferProfile([{ page: 1, lines: [...lines, pdfLine(251, [[50, "a"]])] }], options))
+      .rejects.toMatchObject({ code: "too-large" })
+    expect(port.calls).toHaveLength(0)
+    for (const pages of [[], [{ page: 1, lines }]]) {
+      const result = await inferProfile(pages, options)
+      expect(result).toMatchObject({ ok: false, error: { code: "invalid-reply" } })
+    }
+    expect(port.calls).toHaveLength(2)
+  })
+
+  it("checks the PDF line limit before searching for a header or asking", async () => {
+    const port = recordingPort()
+    const lines = [pdfLine(1, [[50, "a".repeat(4097)]])]
+    await expect(inferProfile([{ page: 1, lines }], { currency: "EUR", propose: port.propose }))
+      .rejects.toMatchObject({ code: "too-large" })
+    expect(port.calls).toHaveLength(0)
+  })
+
+  it("caps the masked PDF sample at whole lines including positions and separators", async () => {
+    const port = recordingPort()
+    const lines = Array(20).fill(pdfLine(1, [[50, "a".repeat(4096)]]))
+    await inferProfile([{ page: 1, lines }], { currency: "EUR", propose: port.propose })
+    const sample = sampleOf(port.calls[0].prompt).lines
+    expect(sample).toHaveLength(15)
+    expect(sample.join("\n").length).toBeLessThanOrEqual(65_536)
+  })
+
+  for (const source of ["known", "model"]) {
+    it(`shares the PDF work limit across ${source} trials`, async () => {
+      const port = recordingPort(PDF_PROPOSAL)
+      const lines = [PDF[0].lines[2], ...Array(125).fill(pdfLine(4, [[50, "a".repeat(4096)]]))]
+      const profile = { ...builtInProfiles[0], pdf: PDF_PROPOSAL.pdf as StatementProfile["pdf"] }
+      await expect(inferProfile([{ page: 1, lines }], {
+        currency: "EUR",
+        propose: port.propose,
+        profiles: source === "known" ? [profile, profile] : [],
+      })).rejects.toMatchObject({ code: "too-large" })
+      expect(port.calls).toHaveLength(source === "known" ? 0 : 1)
+    })
+  }
+
   it("sends masked words with their positions and accepts a pdf layout that verifies", async () => {
     const port = recordingPort(PDF_PROPOSAL)
     const result = await inferProfile(PDF, { currency: "EUR", propose: port.propose })

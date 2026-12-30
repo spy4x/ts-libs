@@ -803,6 +803,20 @@ describe("parsePdfStatement wrapped descriptions and stated balances", () => {
     words,
   })
 
+  it("limits wrapped descriptions to 1024 continuation lines on one page", () => {
+    const first = line(1, 1, [
+      word("13.01.2026", 10),
+      word("Memo", 130),
+      word("1.00", 350),
+      word("2.00", 450),
+    ])
+    const more = line(2, 1, [word("x", 130)])
+    const read = (count: number) =>
+      parsePdfStatement([{ page: 1, lines: [first, ...Array(count).fill(more)] }], wrappedColumns)
+    expect(read(1024).rows[0].memo).toBe("Memo" + " x".repeat(1024))
+    expect(() => read(100_000)).toThrow(/continuation lines/)
+  })
+
   it("reads a description wrapped over the lines below its row into one memo", async () => {
     const read = await pages("wrapped.pdf")
     const statement = parsePdfStatement(read, wrappedColumns)
