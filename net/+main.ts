@@ -142,6 +142,7 @@ export {
   defaultFetcher,
   safeFetch,
   SafeFetchMethod,
+  tryCancelResponseBody,
 } from "./safe-fetch.ts"
 export type { Fetcher, SafeFetchOptions, SafeFetchResult } from "./safe-fetch.ts"
 
