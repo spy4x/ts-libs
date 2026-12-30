@@ -213,12 +213,22 @@ const parseReportPage = (body: unknown): { data: SavedReport[]; count: number } 
  * ```
  */
 export const syncUmamiReports = async (options: UmamiReportsSync): Promise<UmamiReportsResult> => {
+  const checked = checkReportSync(options)
+  if (!checked.success) return checked
+  const listed = await listReports(options, checked.websiteId)
+  if (!listed.success) return listed
+  const plan = planReports(checked, listed.output)
+  if (checked.dryRun) return { success: true, output: plan.map(({ change }) => change), error: "" }
+  return applyReports(checked, plan)
+}
+
+/** Validate the whole declaration before the first request. */
+const checkReportSync = (options: UmamiReportsSync) => {
   if (typeof options !== "object" || options === null) {
     return readFailure("invalid options: expected an options object")
   }
   const connection = checkConnection(options)
   if (typeof connection === "string") return readFailure(connection)
-  const { base, doFetch, requestTimeoutMs } = connection
   const { token, websiteId, reports, dryRun = false, retire } = options
   const refuse = (why: string) => readFailure(`invalid options: ${why}`)
   if (!isName(token)) return refuse("token is empty")
@@ -241,7 +251,16 @@ export const syncUmamiReports = async (options: UmamiReportsSync): Promise<Umami
     // An empty marker is in every description, so it would delete reports made by hand.
     if (!isName(retire.marker)) return refuse("retire.marker is empty")
   }
+  return { success: true as const, connection, token, websiteId, reports, dryRun, retire, names }
+}
 
+type CheckedSync = Extract<ReturnType<typeof checkReportSync>, { success: true }>
+
+/** Read all saved reports before planning any changes. */
+const listReports = async (
+  options: UmamiReportsSync,
+  websiteId: string,
+): Promise<UmamiReadResult<SavedReport[]>> => {
   const saved: SavedReport[] = []
   for (let page = 1;; page++) {
     if (page > MAX_REPORT_PAGES) {
@@ -257,7 +276,11 @@ export const syncUmamiReports = async (options: UmamiReportsSync): Promise<Umami
     saved.push(...read.output.data)
     if (read.output.data.length === 0 || saved.length >= read.output.count) break
   }
+  return { success: true, output: saved, error: "" }
+}
 
+/** Match declarations by name, then append eligible retirements. */
+const planReports = ({ reports, websiteId, retire, names }: CheckedSync, saved: SavedReport[]) => {
   const plan: Array<{ change: UmamiReportChange; body?: ReturnType<typeof reportBody> }> = []
   for (const report of reports) {
     const body = reportBody(websiteId, report)
@@ -281,8 +304,15 @@ export const syncUmamiReports = async (options: UmamiReportsSync): Promise<Umami
       plan.push({ change: { action: "delete", name: row.name, id: row.id } })
     }
   }
-  if (dryRun) return { success: true, output: plan.map(({ change }) => change), error: "" }
+  return plan
+}
 
+/** Write changes in order, stopping at the first failure. */
+const applyReports = async (
+  { connection, token }: CheckedSync,
+  plan: ReturnType<typeof planReports>,
+): Promise<UmamiReportsResult> => {
+  const { base, doFetch, requestTimeoutMs } = connection
   const headers = {
     Authorization: `Bearer ${token}`,
     Accept: "application/json",
