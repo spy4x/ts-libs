@@ -1,9 +1,9 @@
-# ts-libs 1.170.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.171.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.170.0 after the package>, e.g. jsr:@spy4x/net@1.170.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.171.0 after the package>, e.g. jsr:@spy4x/net@1.171.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -116,6 +116,7 @@ CheckoutState	interface	@spy4x/billing	A checkout as BillingProvider.readCheckou
 CheckoutStateRequest	interface	@spy4x/billing	What BillingProvider.readCheckout needs.
 CheckoutStatus	enum	@spy4x/billing	Where a hosted checkout stands, as BillingProvider.readCheckout reports it.
 CreditBalanceRequest	interface	@spy4x/billing	What BillingProvider.creditBalance needs to give a customer account credit.
+DisputeEvent	interface	@spy4x/billing	A verified dispute notification, separate from events that affect billing.
 FirstPaymentRequest	interface	@spy4x/billing	What BillingProvider.readFirstPayment needs.
 LastPaymentRequest	interface	@spy4x/billing	What BillingProvider.readLastPayment needs.
 PaidPayment	interface	@spy4x/billing	A payment that moved money, read from the provider when asked rather than from an event, so it shows refunds and disputes made anywhere, the provider's dashboard included.
@@ -725,6 +726,7 @@ SafeFetchMethod	enum	@spy4x/net/safe-fetch	Request methods a redirect is allowed
 SafeFetchResult	interface	@spy4x/net/safe-fetch	Successful outcome of safeFetch.
 defaultFetcher	constant	@spy4x/net/safe-fetch	Fetcher backed by the platform `fetch`.
 safeFetch	function	@spy4x/net/safe-fetch	Fetch a URL following redirects manually, validating each `Location` through the public-URL policy.
+tryCancelResponseBody	function	@spy4x/net/safe-fetch	Await cancellation of a discarded response body, ignoring cancellation errors.
 @spy4x/net/url-policy	module	@spy4x/net/url-policy	URL policy — validates that a URL is publicly routable.
 DENY_NET_ADDRESSES	constant	@spy4x/net/url-policy	Addresses to refuse at connection time, in the spelling `--deny-net` takes.
 DnsResolutionError	class	@spy4x/net/url-policy	DNS lookup failure — either the resolver threw or it returned no records.
