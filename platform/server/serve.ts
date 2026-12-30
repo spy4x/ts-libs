@@ -17,6 +17,14 @@
  * `--allow-env=WS_NO_BUFFER_UTIL,WS_NO_UTF_8_VALIDATE`, and what is said about Node below holds for
  * that server. Without the option `ws` is never run on Deno.
  *
+ * On Deno with `maxWebSocketMessageBytes`:
+ *
+ * - `ws` sends no automatic pings. Use an application heartbeat to detect and close dead sockets.
+ * - Request headers over about 16 KiB get a 431. An absolute URL in the request line gets a 400.
+ * - Separate `Cookie` headers reach the handler joined with a comma and a space.
+ * - Plain HTTP responses get no automatic `Content-Length`. Idle HTTP keep-alive connections
+ *   close after about six seconds.
+ *
  * Rare differences between the runtimes:
  *
  * - A handler that upgrades and then answers with a 3xx, 4xx or 5xx status refuses the upgrade on
@@ -146,9 +154,9 @@ export interface UpgradeWebSocketOptions {
 }
 
 /**
- * The server's end of a WebSocket: the members of a standard `WebSocket` it needs. On Deno it is
- * Deno's own `WebSocket`. It fires `open`, `message` (text as a string, binary as an
- * `ArrayBuffer`), `close` and `error` events.
+ * The server's end of a WebSocket: the members of a standard `WebSocket` it needs. On Deno without
+ * a message limit it is Deno's own `WebSocket`. It fires `open`, `message` (text as a string,
+ * binary as an `ArrayBuffer`), `close` and `error` events.
  */
 export interface ServerWebSocket extends EventTarget {
   /** `0` connecting, `1` open, `2` closing, `3` closed, as `WebSocket.readyState`. */
@@ -197,8 +205,8 @@ export interface WebSocketUpgrade {
  * Upgrades a request that {@link serve} handed to the handler, the way `Deno.upgradeWebSocket`
  * does: the handler returns `response`, and `socket` opens once the handshake completes.
  *
- * Throws when the request is not a WebSocket handshake, and on Node and Bun when it did not come
- * from {@link serve}.
+ * Throws when the request is not a WebSocket handshake or has already been upgraded, and on Node
+ * and Bun when it did not come from {@link serve}.
  */
 export function upgradeWebSocket(
   request: Request,

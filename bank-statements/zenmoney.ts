@@ -15,11 +15,14 @@
 
 import {
   type AppExportOptions,
+  type AppRow,
   collectHistory,
+  type HistoryCollector,
   readAmount,
   readAppCsv,
   readDates,
 } from "./app-csv.ts"
+import { type AppCsvStreamOptions, readAppCsvStream } from "./app-csv-stream.ts"
 import type { HistoryItem, HistoryTransfer, ParsedHistory } from "./history.ts"
 import { quote } from "./statement.ts"
 
@@ -36,6 +39,8 @@ const REQUIRED_COLUMNS = [
   "income",
   "incomecurrencyshorttitle",
 ]
+
+const format = { app: "Zenmoney", required: REQUIRED_COLUMNS }
 
 /**
  * Read Zenmoney's transactions export, separated by `;` (or `,`, when the header holds more
@@ -61,77 +66,112 @@ const REQUIRED_COLUMNS = [
  * bad date, amount or currency, an amount without its account) becomes a row error with its line.
  */
 export function parseZenmoney(text: string, options: AppExportOptions = {}): ParsedHistory {
-  const csv = readAppCsv(text, { app: "Zenmoney", required: REQUIRED_COLUMNS }, options)
+  const csv = readAppCsv(text, format, options)
   const dates = readDates(csv.rows, "date", options.dateOrder)
   const collector = collectHistory(csv.rowErrors)
+  csv.rows.forEach((row, index) => addRow(row, dates[index], collector))
+  collector.history.rowErrors.sort((left, right) => left.line - right.line)
+  return collector.history
+}
+
+/**
+ * Read a UTF-8 Zenmoney export in batches of at most 128 source rows (up to 256 entries).
+ * Each call to `open` must return the same bytes from the start, in bounded chunks. The reader
+ * probes the delimiter, scans dates unless given `dateOrder`, then reopens for mapping.
+ * There is no total file or row cap. Each field is limited to 10,000 characters and each
+ * record to 1,000 columns. CSV, encoding and source failures and cancellation throw.
+ * A single nonempty whitespace-only field counts as a blank line even if quoted.
+ * Pass the same signal to the source to interrupt pending reads.
+ *
+ * Stage each batch and commit only after normal exhaustion. Discard on failure or early exit.
+ * Accounts and categories are local to each batch. Merge each by name in first-seen order,
+ * clearing an account's currency permanently if absent or different in any batch.
+ */
+export async function* readZenmoneyBatches(
+  open: () => AsyncIterable<Uint8Array>,
+  options: AppCsvStreamOptions = {},
+): AsyncGenerator<ParsedHistory> {
+  let collector = collectHistory([])
+  let count = 0
+  for await (const { row, date } of readAppCsvStream(open, format, "date", options)) {
+    addRow(row, date, collector)
+    if (++count === 128) {
+      yield collector.history
+      options.signal?.throwIfAborted()
+      collector = collectHistory([])
+      count = 0
+    }
+  }
+  options.signal?.throwIfAborted()
+  if (count) yield collector.history
+  options.signal?.throwIfAborted()
+}
+
+/** Map one operation without splitting a currency conversion between batches. */
+function addRow({ line, cell }: AppRow, date: string | null, collector: HistoryCollector) {
   const { history } = collector
-  csv.rows.forEach(({ line, cell }, index) => {
-    const fail = (reason: string) => history.rowErrors.push({ line, reason })
-    const date = dates[index]
-    if (!date) return fail(`date ${quote(cell("date"))} does not read`)
-    const side = (name: "outcome" | "income") => {
-      const account = cell(`${name}accountname`)
-      const currency = cell(`${name}currencyshorttitle`)
-      const text = cell(name)
-      if (!account) {
-        return text === "" || /^[0.,]+$/.test(text) ? null : `${name} without an account`
-      }
-      const read = readAmount(text, currency)
-      return read.ok ? { account, currency, amount: Math.abs(read.value) } : `${name} ${read.error}`
+  const fail = (reason: string) => history.rowErrors.push({ line, reason })
+  if (!date) return fail(`date ${quote(cell("date"))} does not read`)
+  const side = (name: "outcome" | "income") => {
+    const account = cell(`${name}accountname`)
+    const currency = cell(`${name}currencyshorttitle`)
+    const text = cell(name)
+    if (!account) {
+      return text === "" || /^[0.,]+$/.test(text) ? null : `${name} without an account`
     }
-    const outcome = side("outcome")
-    if (typeof outcome === "string") return fail(outcome)
-    const income = side("income")
-    if (typeof income === "string") return fail(income)
-    if (!outcome && !income) return fail("no account")
+    const read = readAmount(text, currency)
+    return read.ok ? { account, currency, amount: Math.abs(read.value) } : `${name} ${read.error}`
+  }
+  const outcome = side("outcome")
+  if (typeof outcome === "string") return fail(outcome)
+  const income = side("income")
+  if (typeof income === "string") return fail(income)
+  if (!outcome && !income) return fail("no account")
 
-    const payee = cell("payee")
-    const comment = cell("comment")
-    const item: HistoryItem = { line, date, description: payee || comment, tags: [] }
-    if (comment) item.notes = comment
-    if (outcome) collector.account(outcome.account, outcome.currency)
-    if (income) collector.account(income.account, income.currency)
+  const payee = cell("payee")
+  const comment = cell("comment")
+  const item: HistoryItem = { line, date, description: payee || comment, tags: [] }
+  if (comment) item.notes = comment
+  if (outcome) collector.account(outcome.account, outcome.currency)
+  if (income) collector.account(income.account, income.currency)
 
-    if (outcome?.amount && income?.amount && outcome.account !== income.account) {
-      const transfer: HistoryTransfer = {
-        ...item,
-        from: outcome.account,
-        to: income.account,
-        amount: outcome.amount,
-        currency: outcome.currency,
-      }
-      if (income.currency !== outcome.currency || income.amount !== outcome.amount) {
-        transfer.foreignAmount = income.amount
-        transfer.foreignCurrency = income.currency
-      }
-      history.transfers.push(transfer)
-      return
+  if (outcome?.amount && income?.amount && outcome.account !== income.account) {
+    const transfer: HistoryTransfer = {
+      ...item,
+      from: outcome.account,
+      to: income.account,
+      amount: outcome.amount,
+      currency: outcome.currency,
     }
-    const category = cell("categoryname")
-    if (category) {
-      item.category = category
-      collector.category(category)
+    if (income.currency !== outcome.currency || income.amount !== outcome.amount) {
+      transfer.foreignAmount = income.amount
+      transfer.foreignCurrency = income.currency
     }
-    if (outcome?.amount && income?.amount && outcome.currency !== income.currency) {
-      for (
-        const [account, amount, currency] of [
-          [outcome.account, -outcome.amount, outcome.currency],
-          [income.account, income.amount, income.currency],
-        ] as const
-      ) {
-        const entry = { ...item, tags: [], account, amount, currency }
-        history.entries.push(payee ? { ...entry, payee } : entry)
-      }
-      return
+    history.transfers.push(transfer)
+    return
+  }
+  const category = cell("categoryname")
+  if (category) {
+    item.category = category
+    collector.category(category)
+  }
+  if (outcome?.amount && income?.amount && outcome.currency !== income.currency) {
+    for (
+      const [account, amount, currency] of [
+        [outcome.account, -outcome.amount, outcome.currency],
+        [income.account, income.amount, income.currency],
+      ] as const
+    ) {
+      const entry = { ...item, tags: [], account, amount, currency }
+      history.entries.push(payee ? { ...entry, payee } : entry)
     }
-    // An income on the row's only account wins; else the outcome side holds the account.
-    const own = income?.amount ? income : outcome ?? income
-    if (!own) return
-    const amount = (income?.account === own.account ? income.amount : 0) -
-      (outcome?.account === own.account ? outcome.amount : 0)
-    const entry = { ...item, account: own.account, amount: amount || 0, currency: own.currency }
-    history.entries.push(payee ? { ...entry, payee } : entry)
-  })
-  history.rowErrors.sort((left, right) => left.line - right.line)
-  return history
+    return
+  }
+  // An income on the row's only account wins; else the outcome side holds the account.
+  const own = income?.amount ? income : outcome ?? income
+  if (!own) return
+  const amount = (income?.account === own.account ? income.amount : 0) -
+    (outcome?.account === own.account ? outcome.amount : 0)
+  const entry = { ...item, account: own.account, amount: amount || 0, currency: own.currency }
+  history.entries.push(payee ? { ...entry, payee } : entry)
 }

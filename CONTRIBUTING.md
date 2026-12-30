@@ -40,6 +40,26 @@ address and the command that starts it — it never skips. `deno task test:vips`
 files named `*.vips.test.ts`, run against the `vips` and `exiftool` programs.
 [docs/testing.md](docs/testing.md) has the details.
 
+### Hourly main
+
+In Woodpecker Settings → Crons, create `hourly` on `main` with schedule `0 * * * *`.
+Leave cancellation of previous cron runs off. Keep push checks enabled during verification.
+Confirm a new SHA runs all seven steps after `hourly` and a second tick on it skips their work.
+Disable or delete the cron to roll back.
+
+| Hourly history for the current main SHA                       | Result                              |
+| ------------------------------------------------------------- | ----------------------------------- |
+| First tick                                                    | Run all checks.                     |
+| Earlier tick, regardless of status                            | Skip the suite.                     |
+| Ticks start out of order                                      | The lowest pipeline number runs.    |
+| Different SHA, branch, event or cron                          | Ignore that row.                    |
+| Full page                                                     | Read the next page before deciding. |
+| Missing current row, malformed history, HTTP or network error | Fail the guard.                     |
+
+The guard reads public pipeline history for repository 10. Follow the pipeline number in its
+log and retry failures there. A green duplicate says nothing about recovery. Woodpecker still
+starts the services and step containers on duplicates.
+
 ## Relationship to other repos
 
 These repositories import `@spy4x/*` from JSR. None shares a workspace with this repo; each pins

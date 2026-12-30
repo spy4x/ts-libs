@@ -53,7 +53,10 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
   register (`.csv` or `.tsv`), Actual Budget's `Export data` zip, and the CSV exports of the phone
   apps Wallet by BudgetBakers, Toshl, Spendee, Cashew and Zenmoney. Zenmoney writes a transfer as
   one row. The other four write two rows, one on each account, and their readers pair the two into
-  one transfer. sql.js loads only when an Actual Budget export is read.
+  one transfer. `readZenmoneyBatches` takes a factory that reopens the same UTF-8 bytes and yields
+  up to 128 rows per batch. Merge accounts and categories by name, dropping conflicting or missing
+  currencies permanently. Stage until iteration finishes successfully. sql.js loads only when an
+  Actual Budget export is read.
 
 ## Safety
 
@@ -61,11 +64,13 @@ An uploaded statement comes from a stranger. `maxBytes` (10 MiB) is checked befo
 `maxRows` (100,000) before any row is read, and again as a CAMT.053 batch entry splits into one
 row per transaction; the XML formats refuse a DTD; OFX 1 is read by a
 linear tokenizer. A file refused whole throws `StatementError`; a row that does not read is a row
-error with its line, and a statement with one never verifies. An app export has the same limits,
-and a cell over 10,000 characters is a row error. In an Actual Budget export an overlong name,
-note, amount or date is a row error and an overlong currency setting is ignored; an overlong ID or
-sort order, or over 32 Mi characters of text in all, refuses the file. A YNAB or Actual Budget zip
-is read by a small
+error with its line, and a statement with one never verifies. A buffered app export has the same
+limits, and a cell over 10,000 characters is a row error. `readZenmoneyBatches` has no total size or
+row cap. A CSV fault, more than 1,000 columns or a cell over 10,000 characters aborts the stream.
+
+In an Actual Budget export an overlong name, note, amount or date is a row error and an overlong
+currency setting is ignored. An overlong ID or sort order, or over 32 Mi characters of text in all,
+refuses the file. A YNAB or Actual Budget zip is read by a small
 reader of its own (stored and deflate entries only, at most 1,000 of them, no encryption or zip64):
 the zip is checked against `maxBytes`, and the entry's declared size against its own limit before
 it is inflated (`maxBytes` for YNAB's register, `maxDatabaseBytes` for Actual's database). The

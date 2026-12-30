@@ -16,6 +16,8 @@
 // Playwright's own types. Chromium must be installed once:
 // `deno run -A npm:playwright@1.63.0 install chromium`.
 
+import { escapeHtml } from "@spy4x/email/html"
+
 const PLAYWRIGHT = "npm:playwright@1.63.0"
 
 const OUTPUT = new URL("../../docs/social-preview.png", import.meta.url)
@@ -64,12 +66,6 @@ interface Playwright {
   chromium: { launch(opts: { headless: boolean }): Promise<Browser> }
 }
 
-/** Escapes the five characters that are special in HTML text and attribute values. */
-function escapeHtml(text: string): string {
-  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-    .replaceAll(`"`, "&quot;").replaceAll("'", "&#39;")
-}
-
 /** One import line, highlighted with the same few colours a dark editor theme would use. */
 function importHtml({ name, specifier }: ImportLine): string {
   return `<div><span class="kw">import</span> <span class="punct">{</span> ` +
@@ -78,7 +74,7 @@ function importHtml({ name, specifier }: ImportLine): string {
 }
 
 /** The whole card as one self-contained HTML document: no network, no external fonts. */
-function cardHtml(): string {
+export function cardHtml(name: string, description: string, imports: ImportLine[]): string {
   return `<!doctype html><html><head><meta charset="utf-8"><style>
     body { margin: 0; width: ${WIDTH}px; height: ${HEIGHT}px; overflow: hidden;
       background: radial-gradient(circle at 85% 20%, #0f2a4a 0, #020617 55%);
@@ -98,12 +94,12 @@ function cardHtml(): string {
     .punct { color: #94a3b8; }
   </style></head><body>
     <div class="text">
-      <div class="name">${escapeHtml(NAME)}</div>
-      <div class="line">${escapeHtml(DESCRIPTION)}</div>
+      <div class="name">${escapeHtml(name)}</div>
+      <div class="line">${escapeHtml(description)}</div>
     </div>
     <div class="card">
       <div class="dots"><span></span><span></span><span></span></div>
-      <div class="code">${IMPORTS.map(importHtml).join("")}</div>
+      <div class="code">${imports.map(importHtml).join("")}</div>
     </div>
   </body></html>`
 }
@@ -119,7 +115,7 @@ async function main(): Promise<void> {
       colorScheme: "dark",
     })
     const page = await context.newPage()
-    await page.setContent(cardHtml(), { waitUntil: "load" })
+    await page.setContent(cardHtml(NAME, DESCRIPTION, IMPORTS), { waitUntil: "load" })
     // A code line wider than its card would be cut off without any error, so fail instead.
     const overflow = await page.evaluate(
       `(() => { const c = document.querySelector(".code"); return c.scrollWidth > c.clientWidth })()`,
@@ -133,4 +129,4 @@ async function main(): Promise<void> {
   }
 }
 
-await main()
+if (import.meta.main) await main()

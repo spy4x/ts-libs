@@ -43,8 +43,7 @@
 
 import { type } from "arktype"
 import { BodyReadTimeoutError, readBoundedJson } from "@spy4x/net/bounded-body"
-import { isLoopbackHost } from "@spy4x/net/ip"
-import { TOKEN_SHAPE } from "./_json-request.ts"
+import { modelApiKey, modelEndpoint, modelTimeout } from "./_model-client.ts"
 import { describeTransportError, isRequestTimeout, releaseResponseBody } from "./retry.ts"
 
 /** Where a provider's OpenAI-compatible API lives. */
@@ -175,54 +174,19 @@ const EXTENSIONS: Record<string, string> = {
 export const createTranscriptionClient = (
   options: TranscriptionClientOptions,
 ): TranscriptionClient => {
-  if (typeof options !== "object" || options === null) {
-    throw new TypeError("createTranscriptionClient: expected an options object")
-  }
-  const endpoint: TranscriptionEndpoint = typeof options.baseUrl === "string"
-    ? { baseUrl: options.baseUrl, keyRequired: true }
-    : options.baseUrl
-  if (typeof endpoint !== "object" || endpoint === null || typeof endpoint.baseUrl !== "string") {
-    throw new TypeError(
-      "createTranscriptionClient: baseUrl must be a URL or an endpoint from TRANSCRIPTION_PRESETS",
-    )
-  }
-  let url: URL
-  try {
-    url = new URL(endpoint.baseUrl)
-  } catch {
-    throw new TypeError("createTranscriptionClient: baseUrl is not a valid URL")
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") {
-    throw new TypeError("createTranscriptionClient: baseUrl must be http or https")
-  }
-  if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") {
-    throw new TypeError(
-      "createTranscriptionClient: baseUrl must not carry credentials, a query or a hash",
-    )
-  }
-  const { apiKey } = options
-  if (apiKey !== undefined && (typeof apiKey !== "string" || !TOKEN_SHAPE.test(apiKey))) {
-    throw new TypeError("createTranscriptionClient: apiKey must be printable ASCII without spaces")
-  }
-  if (apiKey === undefined && endpoint.keyRequired !== false) {
-    throw new TypeError("createTranscriptionClient: apiKey is required for this endpoint")
-  }
-  if (apiKey !== undefined && url.protocol === "http:" && !isLoopbackHost(url.hostname)) {
-    throw new TypeError(
-      "createTranscriptionClient: an apiKey is sent only over https or to localhost",
-    )
-  }
-  if (typeof options.model !== "string" || options.model.trim() === "") {
-    throw new TypeError("createTranscriptionClient: model is required")
-  }
+  const name = "createTranscriptionClient"
+  const { endpoint, url } = modelEndpoint<TranscriptionEndpoint>(
+    name,
+    options,
+    "TRANSCRIPTION_PRESETS",
+    (baseUrl) => ({ baseUrl, keyRequired: true }),
+  )
+  const apiKey = modelApiKey(name, options, endpoint, url)
   const maxAudioBytes = options.maxAudioBytes ?? DEFAULT_MAX_AUDIO_BYTES
   if (!Number.isSafeInteger(maxAudioBytes) || maxAudioBytes <= 0) {
     throw new TypeError("createTranscriptionClient: maxAudioBytes must be a positive integer")
   }
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new TypeError("createTranscriptionClient: timeoutMs must be a positive number")
-  }
+  const timeoutMs = modelTimeout(name, options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
 
   const client: TranscriptionClient = Object.freeze({ model: options.model })
   configs.set(client, {
