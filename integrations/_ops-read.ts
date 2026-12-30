@@ -15,6 +15,7 @@ import {
   sendJson,
   TOKEN_SHAPE,
 } from "./_json-request.ts"
+import { apiBase } from "./_umami-shared.ts"
 
 /**
  * Credentials for a service behind a proxy or with its own auth: a Bearer token, or a user name
@@ -53,21 +54,6 @@ export interface OpsGet {
   maxBytes: number
   /** `"text"` returns the answer as a string, for JSON lines. */
   as?: "json" | "text"
-}
-
-/** The base address without a trailing slash, or `undefined` when it is not a usable one. */
-const baseOf = (input: unknown): string | undefined => {
-  if (typeof input !== "string") return undefined
-  try {
-    const url = new URL(input.trim())
-    if (url.protocol !== "http:" && url.protocol !== "https:") return undefined
-    if (url.search !== "" || url.hash !== "" || url.username !== "" || url.password !== "") {
-      return undefined
-    }
-    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`
-  } catch {
-    return undefined
-  }
 }
 
 /** Printable ASCII, spaces included: what `btoa` and a header take. */
@@ -112,7 +98,7 @@ export const opsGet = async (
   if (typeof options !== "object" || options === null) {
     return { ok: false, error: "invalid options: expected an options object" }
   }
-  const base = baseOf(options.baseUrl)
+  const base = apiBase(options.baseUrl)
   if (base === undefined) {
     return {
       ok: false,

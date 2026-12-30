@@ -520,10 +520,13 @@ describe("createChatClient", () => {
   })
 
   it("refuses to send a key over plain http to another host", () => {
-    assertThrows(
+    const error = assertThrows(
       () => createChatClient({ baseUrl: "http://llm.example/v1", apiKey: KEY, model: "m" }),
       TypeError,
-      "only over https",
+    )
+    assertEquals(
+      error.message,
+      "createChatClient: an apiKey is sent only over https or to localhost",
     )
   })
 

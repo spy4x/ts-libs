@@ -32,6 +32,7 @@
  * @module
  */
 
+import { webUrl } from "./_json-request.ts"
 import { readRedirectFailure } from "./_redirect.ts"
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -83,17 +84,6 @@ export interface IndexNowResult {
 }
 
 const failure = (error: string): IndexNowResult => ({ success: false, output: "", error })
-
-/** `input` parsed as an `http`/`https` URL, or `undefined`. */
-const webUrl = (input: unknown): URL | undefined => {
-  if (typeof input !== "string") return undefined
-  try {
-    const url = new URL(input)
-    return url.protocol === "http:" || url.protocol === "https:" ? url : undefined
-  } catch {
-    return undefined
-  }
-}
 
 /**
  * Submits `urls` to IndexNow and reports the outcome. Never throws: a caller that pings after a
