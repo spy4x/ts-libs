@@ -60,6 +60,18 @@ The guard reads public pipeline history for repository 10. Follow the pipeline n
 log and retry failures there. A green duplicate says nothing about recovery. Woodpecker still
 starts the services and step containers on duplicates.
 
+Enable GitHub Actions and allow the [hourly reporter](.github/workflows/hourly-report.yml)
+to read contents and write issues with the built-in token. Keep the `p1-critical` label.
+At minute 23 each hour it reads public history independently of pull requests. Only the
+lowest-numbered hourly main pipeline per commit counts. Failure or error opens a bot issue.
+Further failures appear in comments until a later full success closes it. The next failure
+opens a new issue.
+
+Keep the hidden markers on issues and comments, including closed ones. Each poll checks
+them before posting up to 200 missed failures. If a request fails, inspect the Actions log.
+The next poll resumes from GitHub and Woodpecker history. To roll back, disable **Report
+failed hourly checks** in Actions and cancel any active report job. The cron keeps running.
+
 ## Relationship to other repos
 
 These repositories import `@spy4x/*` from JSR. None shares a workspace with this repo; each pins
