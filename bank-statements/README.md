@@ -40,6 +40,9 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/bank-statements/infer`](infer.ts): `inferProfile`, which asks a language model for a
   profile when no known one reads a file, `maskSample` and `profilePrompt`. The model is a port the
   app passes in, so this package sends nothing by itself.
+- [`@spy4x/bank-statements/entry`](entry.ts): `readEntry` asks a model for one typed income or
+  expense. Send `instructions` as the system message and `data` as the user message. The draft
+  uses the supplied reference day and default currency and keeps only unique, exact name matches.
 - [`@spy4x/bank-statements/purchase`](purchase.ts): `readPurchase`, which asks a language model
   for a draft expense (merchant, total, currency, date, items) from the text of an order, receipt
   or billing page, with `purchaseInstructions` and `purchasePage`. The model is a port here too.

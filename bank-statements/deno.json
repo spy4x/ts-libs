@@ -7,6 +7,7 @@
     "./pdf-worker": "./pdf-worker.ts",
     "./infer": "./infer.ts",
     "./purchase": "./purchase.ts",
+    "./entry": "./entry.ts",
     "./app-exports": "./app-exports.ts"
   },
   "publish": {
