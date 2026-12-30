@@ -478,6 +478,11 @@ export function isPublicIpv6(addr: string): boolean {
   const groups = parseIpv6Groups(addr)
   if (!groups) return false
 
+  return classifyEmbeddedIpv4(groups) ?? isPublicNativeIpv6(groups)
+}
+
+/** Classify embedded IPv4 and overlapping special addresses. Native IPv6 returns undefined. */
+function classifyEmbeddedIpv4(groups: number[]): boolean | undefined {
   const [a, b, c, d, e, f, g, h] = groups
 
   // IPv4-mapped IPv6: ::ffff:a.b.c.d  → first 80 bits zero, then 0xffff
@@ -516,6 +521,11 @@ export function isPublicIpv6(addr: string): boolean {
   // 2002::/16 — 6to4 (RFC 3056), deprecated by RFC 7526. The second and third
   // groups are an IPv4 address, so `2002:7f00:1::` is 127.0.0.1 in costume.
   if (a === 0x2002) return false
+  return undefined
+}
+
+/** Check native IPv6 prefixes after ruling out embedded IPv4. */
+function isPublicNativeIpv6([a, b, c, d]: number[]): boolean {
   // 100::/64 discard prefix — block the whole prefix, not just the all-zero
   // address (RFC 6666). Any address whose first 64 bits are 0x0100:: is
   // reserved for discard.
