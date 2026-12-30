@@ -380,11 +380,13 @@ export function readRow(
  * The CSV records of `text` from line `fromLine` on, each with its 1-based first line. A record
  * runs on past a line break only while a quote opened at the start of a field (split on
  * `delimiter`) is still open, with `""` as an escaped quote; blank lines are skipped. One pass.
+ * When supplied, `maxRows` stops the scan as soon as the records after the header exceed it.
  */
 export function csvRecords(
   text: string,
   fromLine = 1,
   delimiter = ",",
+  maxRows?: number,
 ): { line: number; text: string }[] {
   let line = 1
   let start = 0
@@ -410,7 +412,10 @@ export function csvRecords(
     }
     if (char === 10 || at === text.length) {
       const body = text.slice(start, at).replace(/\r$/, "")
-      if (body.trim() !== "") records.push({ line: recordLine, text: body })
+      if (body.trim() !== "") {
+        records.push({ line: recordLine, text: body })
+        if (maxRows !== undefined) checkRowCount(records.length - 1, maxRows)
+      }
       start = at + 1
       recordLine = line + 1
       fieldStart = true

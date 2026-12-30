@@ -1511,6 +1511,19 @@ Deno.test("patchEvent refuses clearing DTSTART or changing kind/TZID with except
   assertEquals(serializeIcal(root), text)
 })
 
+Deno.test("patchEvent reports the raw EXDATE item between unescaped commas", () => {
+  const root = parse([
+    "BEGIN:VEVENT",
+    "DTSTART:20261005T100000Z",
+    "EXDATE:20261012T100000Z,bad\\,date\\\\,20261019T100000Z",
+    "END:VEVENT",
+    "",
+  ].join("\r\n"))
+  const result = patchEvent(root, { start: utc("2026-10-05", "11:00:00") }, { now: NOW })
+  assertEquals(result.error?.code, IcalErrorCode.InvalidValue)
+  assertEquals(result.error?.message, 'cannot shift EXDATE value "bad\\\\,date\\\\\\\\"')
+})
+
 Deno.test("patchEvent refuses malformed or mismatched EXDATE and out-of-range shifts", () => {
   const badExdate = [
     "BEGIN:VCALENDAR",

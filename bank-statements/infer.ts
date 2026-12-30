@@ -57,6 +57,8 @@ import { csvRecords, foldHeader, type StatementProfile, statementProfile } from 
 import { isHeaderWord } from "./header-words.ts"
 import { builtInProfiles, guessProfileAndDates, matchProfile } from "./profiles.ts"
 import {
+  DEFAULT_MAX_BYTES,
+  DEFAULT_MAX_ROWS,
   type ParsedStatement,
   type RowError,
   StatementError,
@@ -72,6 +74,9 @@ const SCAN_LINES = 60
 
 /** How much of the decoded text the sample is cut from. */
 const SAMPLE_CHARACTERS = 65_536
+
+const PDF_LINE_CHARACTERS = 4096
+const PDF_TRIAL_CHARACTERS = 1_000_000
 
 /**
  * What the model proposes: the structure of a profile, without the date pattern and the number
@@ -172,6 +177,10 @@ export type InferFailure =
  * format; each matching profile of `options.profiles`; {@link guessProfileAndDates}; and only when
  * none of them verifies, one proposal of `options.propose` from a masked sample. A PDF statement
  * goes in as its extracted pages and tries the profiles with a `pdf` layout, then the model.
+ * PDF lines may have up to 4,096 characters. All PDF reads together may scan 1,000,000
+ * characters, counting at least one per line. The masked PDF sample stops at the last whole
+ * line within 65,536 characters. Before asking about CSV, `maxRows` counts nonblank records
+ * after the detected header (the first record when no header stands out).
  *
  * A guessed or proposed profile picks the first date pattern that fits. When another pattern also
  * verifies but reads other dates (a file whose days are all 12 or lower), the statement's
@@ -191,6 +200,10 @@ export async function inferProfile(
     return await inferPdf(input, { currency, propose, profiles, sampleRows, limits })
   }
 
+  const maxBytes = limits.maxBytes ?? DEFAULT_MAX_BYTES
+  if (input.length > maxBytes) {
+    throw new StatementError("too-large", `file is over ${maxBytes} bytes`)
+  }
   const format = detectFormat(input)
   if (format === "pdf") {
     throw new StatementError("unsupported", "a PDF goes in as the pages extractPdfLines reads")
@@ -226,6 +239,7 @@ export async function inferProfile(
     .map((line) => line.replace(/\r$/, ""))
   const { delimiter } = sniffCsv(text)
   const header = findHeader(lines, (line) => csvCells(line, delimiter).length)
+  csvRecords(text, (header ?? 0) + 1, delimiter, limits.maxRows ?? DEFAULT_MAX_ROWS)
   const start = sampleStart(header)
   const masked = maskSample(lines.slice(start), {
     headerRow: header === undefined ? undefined : header - start,
@@ -278,20 +292,47 @@ async function inferPdf(
       limits: StatementLimits
     },
 ): Promise<Result<InferredProfile, InferFailure>> {
-  const read = (profile: StatementProfile) => parsePdfStatement(pages, profile, options.limits)
+  let cost = 0
+  const lines: PdfLine[] = []
+  for (const page of pages) {
+    for (const line of page.lines) {
+      if (line.text.length > PDF_LINE_CHARACTERS) {
+        throw new StatementError("too-large", `PDF line over ${PDF_LINE_CHARACTERS} characters`)
+      }
+      cost += Math.max(1, line.text.length)
+      if (cost > PDF_TRIAL_CHARACTERS) {
+        throw new StatementError("too-large", "PDF exceeds the profile search budget")
+      }
+      lines.push(line)
+    }
+  }
+  let remaining = PDF_TRIAL_CHARACTERS
+  const read = (profile: StatementProfile) => {
+    remaining -= Math.max(1, cost)
+    if (remaining < 0) {
+      throw new StatementError("too-large", "PDF exceeds the profile search budget")
+    }
+    return parsePdfStatement(pages, profile, options.limits)
+  }
   for (const profile of options.profiles) {
     if (!profile.pdf) continue
     const statement = read(profile)
     if (isVerified(statement)) return ok({ source: "known", profile, statement })
   }
 
-  const lines = pages.flatMap((page) => page.lines)
-  const texts = lines.map((line) => line.text)
+  const texts = lines.slice(0, SCAN_LINES).map((line) => line.text)
   const header = findHeader(texts)
   const start = sampleStart(header)
   // A PDF line has no cell count to confirm a header, so a name right above the first row could
   // pass for one: every PDF line is masked whole, and the model reads the columns from positions.
-  const masked = lines.slice(start, start + checkSampleRows(options.sampleRows)).map(maskPdfLine)
+  const masked: string[] = []
+  let space = SAMPLE_CHARACTERS
+  for (const line of lines.slice(start, start + checkSampleRows(options.sampleRows))) {
+    const row = maskPdfLine(line)
+    if (row.length > space) break
+    masked.push(row)
+    space -= row.length + 1
+  }
   const reply = await ask(options.propose, profilePrompt(masked, { pdf: true }), pdfProposal)
   if (!reply.ok) return reply
   const proposal = reply.value

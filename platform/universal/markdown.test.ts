@@ -266,6 +266,29 @@ describe("renderMarkdown: headings", () => {
     ])
   })
 
+  it("checks at most two ids per repeated heading on average", () => {
+    const count = 32
+    let probes = 0
+    const has = Set.prototype.has
+    try {
+      Set.prototype.has = function (id) {
+        if (typeof id === "string" && /^intro(-\d+)?$/.test(id)) probes++
+        return has.call(this, id)
+      }
+      const { headings } = renderMarkdown("# Intro\n".repeat(count))
+      expect(headings.at(-1)?.id).toBe("intro-32")
+    } finally {
+      Set.prototype.has = has
+    }
+    expect(probes).toBeGreaterThan(0)
+    expect(probes).toBeLessThanOrEqual(2 * count)
+  })
+
+  it("dedupes literal ids whether they precede or follow generated ids", () => {
+    const { headings } = renderMarkdown("# a\n# a-2\n# a\n# a-2\n# a-3")
+    expect(headings.map((h) => h.id)).toEqual(["a", "a-2", "a-3", "a-2-2", "a-3-2"])
+  })
+
   it("dedupes repeated headings, skipping an id a literal heading already took", () => {
     const { headings } = renderMarkdown("## Intro\n## Intro-2\n## Intro\n## Intro")
     expect(headings.map((h) => h.id)).toEqual(["intro", "intro-2", "intro-3", "intro-4"])
@@ -324,12 +347,38 @@ describe("renderMarkdown: headings", () => {
   })
 
   it("starts ids over on every call", () => {
-    expect(renderMarkdown("## A").headings[0].id).toBe("a")
-    expect(renderMarkdown("## A").headings[0].id).toBe("a")
+    for (let i = 0; i < 2; i++) {
+      expect(renderMarkdown("## A\n## A").headings.map((h) => h.id)).toEqual(["a", "a-2"])
+    }
   })
 })
 
 describe("renderMarkdownSegments: component tags", () => {
+  it("counts component lines without splitting every preceding line again", () => {
+    const md = "<Chart />\n".repeat(32)
+    const split = String.prototype.split
+    let chars = 0
+    try {
+      String.prototype.split = new Proxy(split, {
+        apply(target, text, args) {
+          if (args[0] === "\n" && text.startsWith("<Chart")) chars += text.length
+          return Reflect.apply(target, text, args)
+        },
+      })
+      const { segments } = renderMarkdownSegments(md)
+      expect(segments.map((s) => s.kind === "component" && s.line)).toEqual(
+        Array.from({ length: 32 }, (_, i) => i + 1),
+      )
+    } finally {
+      String.prototype.split = split
+    }
+    expect(chars).toBeLessThanOrEqual(md.length)
+  })
+
+  it("returns no segments for an empty document", () => {
+    expect(renderMarkdownSegments("")).toEqual({ segments: [], headings: [], problems: [] })
+  })
+
   it("splits a post with two tags into five segments with parsed props and lines", () => {
     const md = [
       "Intro paragraph.",
@@ -432,6 +481,32 @@ describe("renderMarkdownSegments: component tags", () => {
 })
 
 describe("renderMarkdownSegments: problems", () => {
+  it("uses the enclosing block's line when a nested tag cannot be located", () => {
+    const md = "Intro\n\n> quote\n> <Box />"
+    const indexOf = String.prototype.indexOf
+    try {
+      String.prototype.indexOf = function (search, start) {
+        if (this === md && search === "<Box />") return -1
+        return indexOf.call(this, search, start)
+      }
+      expect(renderMarkdownSegments(md).problems).toMatchObject([{ line: 3, code: "nested" }])
+    } finally {
+      String.prototype.indexOf = indexOf
+    }
+  })
+
+  it("counts mixed line breaks even when a nested tag matches an earlier line", () => {
+    const md = "Intro\r\n<Chart />\r<Gauge>\n\n> <Box />\n> <Other />\n> <Box />"
+    const { segments, problems } = renderMarkdownSegments(md)
+    expect(segments[1]).toMatchObject({ kind: "component", line: 2 })
+    expect(problems.map((p) => [p.line, p.code])).toEqual([
+      [3, "syntax"],
+      [5, "nested"],
+      [6, "nested"],
+      [5, "nested"],
+    ])
+  })
+
   for (
     const [line, reason] of [
       ["<Gauge level={15}>", "close itself"],

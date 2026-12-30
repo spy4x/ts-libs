@@ -22,8 +22,8 @@
  * `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`,
  * `invoice.payment_failed`, `charge.refunded`, and `checkout.session.completed` and
  * `checkout.session.async_payment_succeeded` for a paid one-time purchase that
- * `createPurchaseCheckout` started. Every other verified event, and a checkout session that reports
- * no such purchase, parses to `null`.
+ * `createPurchaseCheckout` started. Other verified deliveries have `event: null`, with a
+ * `dispute` for `charge.dispute.created` and `charge.dispute.closed`.
  *
  * @module
  */
@@ -285,12 +285,27 @@ const sessionResponseSchema = type({
   ),
 })
 
+// JavaScript dates can represent up to 100 million days from the epoch.
+const timestampSeconds = "0 <= number.integer <= 8640000000000"
+
 const eventSchema = type({
   id: "string > 0",
   type: "string > 0",
-  created: "number.integer >= 0",
+  created: timestampSeconds,
   "api_version?": "string | null",
   data: { object: "object" },
+})
+
+const expandableId = type(STRIPE_ID).or({ id: STRIPE_ID }).pipe((ref) =>
+  typeof ref === "string" ? ref : ref.id
+)
+
+const stripeDisputeSchema = type({
+  id: STRIPE_ID,
+  charge: expandableId,
+  "payment_intent?": expandableId.or("null"),
+  status: "string > 0",
+  evidence_details: { "due_by?": type(timestampSeconds).or("null") },
 })
 
 const stripeSubscriptionSchema = type({
@@ -956,7 +971,10 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     }
   }
 
-  /** Order payments by settlement time, retaining the invoice date for the caller. */
+  /**
+   * Picks the invoice's earliest payment by settlement time, or its newest with `latest`. The
+   * answer's `paidAt` is the invoice date.
+   */
   const invoicePayment = (
     invoice: PaidInvoice,
     latest: boolean,
@@ -1491,13 +1509,15 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       const paymentType = PAYMENT_EVENTS.get(event.type)
       const purchaseEvent = PURCHASE_EVENTS.has(event.type)
       const refundEvent = event.type === "charge.refunded"
+      const disputeEvent = event.type === "charge.dispute.created" ||
+        event.type === "charge.dispute.closed"
       // Another major release moves fields this adapter reads as optional, so the event would
       // pass with them silently null. A monthly version of the same release has no breaking
       // change. Only handled events are checked: the rest parse to `null`.
       const version = event.api_version ?? null
       if (
         (subscriptionType !== undefined || paymentType !== undefined || purchaseEvent ||
-          refundEvent) &&
+          refundEvent || disputeEvent) &&
         (version === null || majorRelease(version) !== majorRelease(STRIPE_API_VERSION))
       ) {
         return {
@@ -1507,6 +1527,25 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
             `".${
               majorRelease(STRIPE_API_VERSION)
             }" version: put the webhook endpoint on that release`,
+        }
+      }
+
+      if (disputeEvent) {
+        const dispute = stripeDisputeSchema(event.data.object)
+        if (dispute instanceof type.errors) return malformed(`${event.type}: ${dispute.summary}`)
+        return {
+          ok: true,
+          event: null,
+          dispute: {
+            id: event.id,
+            occurredAt,
+            phase: event.type === "charge.dispute.created" ? "created" : "closed",
+            disputeId: dispute.id,
+            chargeId: dispute.charge,
+            paymentIntentId: dispute.payment_intent ?? null,
+            status: dispute.status,
+            evidenceDueBy: fromSeconds(dispute.evidence_details.due_by),
+          },
         }
       }
 

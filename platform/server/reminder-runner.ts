@@ -373,8 +373,7 @@ export function createReminderRunner(options: ReminderRunnerOptions): ReminderRu
       return report(error, "list-tasks")
     }
     // A source that failed keeps the window open, as a failed notify does: the next tick reads
-    // it again, `sent` skips what the healthy sources already delivered, and the failed source's
-    // reminders go out once.
+    // it again and skips the reminders already recorded in `sent`.
     const { tasks, delivered: allRead } = collectTasks(listed, report)
     let delivered = allRead
     const window = { after: new Date(after), upTo: new Date(now) }

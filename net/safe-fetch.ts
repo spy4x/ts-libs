@@ -410,7 +410,7 @@ export async function safeFetch(
 
       if (hop === maxRedirects) {
         // Consume the redirect body so the socket can be reused, then throw.
-        await tryCancel(response)
+        await tryCancelResponseBody(response)
         throw new UrlValidationError(
           "too_many_redirects",
           `Exceeded ${maxRedirects} redirects`,
@@ -423,7 +423,7 @@ export async function safeFetch(
       // Cancelling here — before the header is even looked at — is what makes
       // "a refused chain does not leak a socket" true on every path out of this
       // loop, rather than on the two that were remembered.
-      await tryCancel(response)
+      await tryCancelResponseBody(response)
 
       if (!location) {
         throw new UrlValidationError(
@@ -602,7 +602,8 @@ function isBodyless(method: string): boolean {
   return upper === SafeFetchMethod.Get || upper === SafeFetchMethod.Head
 }
 
-async function tryCancel(response: Response): Promise<void> {
+/** Await cancellation of a discarded response body, ignoring cancellation errors. */
+export async function tryCancelResponseBody(response: Response): Promise<void> {
   try {
     await response.body?.cancel()
   } catch {

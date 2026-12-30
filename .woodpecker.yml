@@ -5,7 +5,7 @@
 # webhook delivered (`bad_habit`). No precedent for the fix exists in that repo's
 # git history (`git log --all | grep -i bad_habit` finds nothing, and no sibling
 # repo under ~/sync/code carries that fix), so this is the standard Woodpecker
-# shape: pushes to main, pull requests targeting main, and tag builds. PRs are
+# shape: pushes and cron runs on main, pull requests targeting main, and tag builds. PRs are
 # what the reviewer gate needs. A tag build runs the same checks and then publishes to JSR
 # (#78). Tags get their own entry because a tag build has no branch to match `main` against.
 #
@@ -18,7 +18,7 @@
 # body rewrites cost no run; removing `[WIP]` runs those Woodpecker steps once more on the head
 # its last push already ran. Other metadata events (labels, review requests) run nothing.
 when:
-  - event: [push, pull_request]
+  - event: [push, pull_request, cron]
     branch: main
   # `CI_PIPELINE_EVENT_REASON` joins the reasons with commas; GitHub sends one per event.
   - event: pull_request_metadata
@@ -35,7 +35,7 @@ matrix:
 
 variables:
   # The agent lane of each event. A release tag and `now/<slug>` pull requests take the reserved
-  # `now/` lane, so a release never waits behind the queue of pull requests. On a push the source
+  # `now/` lane, so a release never waits behind pull requests. On push and cron the source
   # branch is empty, which leaves the run to the general agents. Each event needs an anchor, those
   # `when` leaves out too.
   - &route_push { lane: "${CI_COMMIT_SOURCE_BRANCH:0:4}" }
@@ -176,12 +176,12 @@ steps:
   # The diff `deno task lines:check` reads (#1066): the Deno image has no git, so this step writes
   # the change against its merge base with `main` to a file. The clone has no `main` ref, as in
   # `on-main`, so it fetches one. No merge base fails the step rather than checking nothing. On a
-  # push to `main` or a tag the base is the commit itself, and the diff is empty. On a pull request
+  # push or cron run on `main` or a tag the base is the commit itself, so the diff is empty. On a PR
   # GitHub's `check` takes the diff with its own git.
   added-lines:
     image: alpine/git:2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c
     when:
-      - event: [push, tag]
+      - event: [push, tag, cron]
     commands:
       - mkdir -p .volumes
       - git fetch --no-tags --depth=2147483647 origin main
@@ -192,7 +192,7 @@ steps:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
     depends_on: [added-lines]
     when:
-      - event: [push, tag]
+      - event: [push, tag, cron]
     environment:
       LINE_WIDTH_DIFF: .volumes/added-lines.diff
     commands:
@@ -218,7 +218,7 @@ steps:
     image: docker.io/library/node:26.13.0-bookworm@sha256:fa52d1669505e29b58c042875b1d65c229e0787a3610fd52869b22b68e480853
     depends_on: [added-lines]
     when:
-      - event: [push, tag]
+      - event: [push, tag, cron]
     commands:
       - |
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/deno.zip https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-unknown-linux-gnu.zip
@@ -291,7 +291,7 @@ steps:
     image: antonshubin/ts-libs-ci:vips-deno2.9.7-2@sha256:72ab46b42057738014f758eff6cc109aa3cdfd0ea305870e6a87a7db75ec9458
     depends_on: [check]
     when:
-      - event: [push, tag]
+      - event: [push, tag, cron]
     commands:
       - deno task install:retry
       - deno task test:vips

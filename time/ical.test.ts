@@ -246,6 +246,11 @@ Deno.test("a written parameter value with : ; or , is quoted and one with a newl
   assertEquals(serializeIcal(root).split("\r\n")[1], `X-A;X-P="a;b",plain,say ^'hi^'^nnow:1`)
 })
 
+Deno.test("readList keeps escaped commas and splits after an escaped backslash", () => {
+  const todo = parse("BEGIN:VTODO\r\nCATEGORIES:a,b\\,c,d\\\\,e,,f,\r\nEND:VTODO\r\n")
+  assertEquals(readList(todo, "CATEGORIES"), ["a", "b,c", "d\\", "e", "", "f", ""])
+})
+
 Deno.test("readList merges every CATEGORIES line and splits only on unescaped commas", async () => {
   const thunderbird = child(parse(await fixture("thunderbird-sample.ics")), "VTODO")
   assertEquals(readList(thunderbird, "CATEGORIES"), ["Work", "Reports", "Q4"])
@@ -842,7 +847,7 @@ Deno.test("time/ical and time/ical-tasks and their local imports use web-platfor
   // ical-tasks.ts adds itself, ical-tasks-todo.ts, ical-tasks-read.ts, ical-tasks-write.ts,
   // ical-tasks-patch.ts, ical-tasks-complete.ts, ical-duration.ts, rrule.ts, and rrule's locale.ts
   // and rrule-words/en.ts to the files ical.ts reaches.
-  for (const [entry, count] of [["./ical.ts", 8], ["./ical-tasks.ts", 18]] as const) {
+  for (const [entry, count] of [["./ical.ts", 9], ["./ical-tasks.ts", 19]] as const) {
     const seen = new Set<string>()
     const queue = [new URL(entry, import.meta.url)]
     while (queue.length > 0) {
