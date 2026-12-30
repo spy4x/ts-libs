@@ -61,7 +61,7 @@ for (const delimiter of [",", "\t"]) {
     "one-byte chunks preserve lines, errors, names and late date evidence with " +
       JSON.stringify(delimiter),
     async () => {
-      const text = ("\uFEFF" + header +
+      const text = ("\uFEFF\t\t\r\n" + header +
         'A,01/02/2024,Café,1.234,,"one\r\ntwo",Food\r\n' +
         "A,01/02/2024,Bob,no,,Lunch,Food\r\n" +
         "B,bad,Shop,1,,Lunch,Food\r\n" +

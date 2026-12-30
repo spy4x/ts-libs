@@ -95,7 +95,11 @@ export async function* parseYnabBatches(
         )
       }
       const { fields, line } = result.value
-      if (fields.length === 1 && !fields[0].trim()) continue
+      if (
+        (fields.length === 1 || (!columns && delimiter === "\t")) && fields.every((s) => !s.trim())
+      ) {
+        continue
+      }
       if (!columns) columns = registerColumns(fields)
       else yield registerCells(columns, fields, line)
     }
