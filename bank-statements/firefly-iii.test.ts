@@ -1,5 +1,5 @@
-import { assertEquals, assertThrows } from "@std/assert"
-import { parseFireflyIii } from "./app-exports.ts"
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert"
+import { parseFireflyIii, readFireflyIiiBatches } from "./app-exports.ts"
 import { StatementError } from "./statement.ts"
 
 /** Firefly III's transactions header, as its export writes it, with two of its meta columns. */
@@ -616,4 +616,192 @@ Deno.test("a file over maxRows is refused whole", () => {
   const error = assertThrows(() => parseFireflyIii(text, { maxRows: 2 }), StatementError)
   assertEquals(error.code, "too-large")
   assertEquals(parseFireflyIii(text, { maxRows: 3 }).entries.length, 3)
+})
+
+const encoder = new TextEncoder()
+
+/** Split every byte, including the BOM, multibyte characters and quoted line breaks. */
+function batches(text: string) {
+  return readFireflyIiiBatches(async function* () {
+    for (const byte of encoder.encode(text)) yield Uint8Array.of(byte)
+  })
+}
+
+Deno.test("batches require a valid header and yield nothing for a header alone", async () => {
+  for (const text of ["", "amount,date\n", '"type']) {
+    await assertRejects(() => Array.fromAsync(batches(text)), StatementError)
+  }
+  assertEquals(await Array.fromAsync(batches(exportOf([]))), [])
+})
+
+Deno.test("batches preserve signed splits, balances, transfers and physical lines", async () => {
+  const csv = "\uFEFF" + exportOf([
+    { ...withdrawal, description: 'Café, "茶"\n🍵' },
+    { ...withdrawal, type: "Deposit", amount: "2" },
+    { ...withdrawal, date: "invalid" },
+    {
+      ...withdrawal,
+      type: "Opening balance",
+      source_type: "Initial balance account",
+      source_name: "Books",
+      destination_type: "Asset account",
+      destination_name: "Cash",
+    },
+    { ...withdrawal, destination_type: "Loan", destination_name: "Loan" },
+    {
+      ...withdrawal,
+      type: "Transfer",
+      destination_type: "Asset account",
+      destination_name: "Cash",
+      foreign_amount: "15",
+      foreign_currency_code: "USD",
+    },
+  ]).replace("\n", "\n \t\n").replaceAll("\n", "\r\n")
+  const histories = await Array.fromAsync(batches(csv))
+  assertEquals(histories, [parseFireflyIii(csv)])
+  const [history] = histories
+  assertEquals(history.entries.map((e) => [e.line, e.amount, e.groupId]), [
+    [3, -1234, "10"],
+    [5, 200, "10"],
+    [7, 1234, "10"],
+  ])
+  assertEquals(history.accounts.some((a) => a.name === "Books"), false)
+  assertEquals(history.transfers.map((t) => [t.to, t.foreignAmount]), [
+    ["Loan", undefined],
+    ["Cash", 1500],
+  ])
+  assertEquals(history.rowErrors.map((e) => e.line), [6])
+})
+
+Deno.test("batches count errors and report account and category changes", async () => {
+  const rows = [
+    { ...withdrawal, source_iban: "" },
+    withdrawal,
+    { ...withdrawal, currency_code: "USD", source_iban: "later" },
+    withdrawal,
+    { ...withdrawal, source_name: "Cash" },
+    ...Array<Row>(59).fill({ ...withdrawal, type: "bad" }),
+    { ...withdrawal, source_iban: "next" },
+    {
+      ...withdrawal,
+      currency_code: "JPY",
+      amount: "1",
+      source_name: "Cash",
+    },
+  ]
+  const [first, second] = await Array.fromAsync(batches(exportOf(rows)))
+  assertEquals(first.rowErrors.length, 59)
+  assertEquals(first.accounts, [
+    { name: "Checking", kind: "asset", iban: checking.source_iban },
+    { name: "Cafe", kind: "expense" },
+    { name: "Cash", kind: "asset", iban: checking.source_iban, currency: "EUR" },
+  ])
+  assertEquals(second.accounts.find((a) => a.name === "Cash")?.currency, "JPY")
+  assertEquals(second.accounts[0], {
+    name: "Checking",
+    kind: "asset",
+    iban: "next",
+    currency: "EUR",
+  })
+  assertEquals(first.categories, [{ name: "Food" }])
+  assertEquals(second.categories, first.categories)
+  assertEquals(second.entries[0].groupId, first.entries[3].groupId)
+})
+
+Deno.test("batches flush a wide record before reading more rows", async () => {
+  const wide = ("," + "x".repeat(10_000)).repeat(105)
+  const csv = exportOf([withdrawal]).trimEnd() + wide + "\ninvalid\n"
+  const [first, second] = await Array.fromAsync(
+    readFireflyIiiBatches(() => new Blob([csv]).stream()),
+  )
+  assertEquals(first.rowErrors.length, 0)
+  assertEquals(second.rowErrors[0].line, 3)
+})
+
+Deno.test("batches stop reading while a large distinct export is consumed", async () => {
+  let produced = 0
+  let bytes = 0
+  let consumed = 0
+  let opens = 0
+  async function* open() {
+    opens++
+    yield encoder.encode(exportOf([]))
+    while (produced < 20_001) {
+      const name = String(++produced)
+      const row = exportOf([{
+        ...withdrawal,
+        source_name: name,
+        category: name,
+        notes: "x".repeat(150),
+      }])
+      const chunk = encoder.encode(row.slice(row.indexOf("\n") + 1))
+      bytes += chunk.length
+      yield chunk
+    }
+  }
+  for await (const batch of readFireflyIiiBatches(open)) {
+    const count = batch.entries.length
+    assert(count > 0 && count <= 64)
+    assertEquals(batch.categories.length, count)
+    assertEquals(batch.accounts.length, count + 1)
+    consumed += count
+    await Promise.resolve()
+    assertEquals(produced, consumed)
+  }
+  assertEquals(opens, 1)
+  assertEquals(consumed, 20_001)
+  assert(bytes > 5 * 1024 ** 2)
+})
+
+Deno.test("batches reject malformed and oversized records after staged rows", async () => {
+  const prefix = exportOf(Array<Row>(64).fill(withdrawal))
+  for (
+    const [tail, reason] of [
+      ['"unfinished', "unclosed-quote"],
+      ["x".repeat(10_001), "field-too-long"],
+      [",".repeat(1000), "too-many-columns"],
+    ]
+  ) {
+    const stream = batches(prefix + tail)
+    assertEquals((await stream.next()).done, false)
+    const error = await assertRejects(() => stream.next(), StatementError, reason)
+    assertEquals(error.code, reason === "unclosed-quote" ? "malformed" : "too-large")
+  }
+})
+
+Deno.test("batches propagate a late source failure", async () => {
+  const stream = readFireflyIiiBatches(async function* () {
+    yield encoder.encode(exportOf(Array<Row>(64).fill(withdrawal)))
+    throw new Error("read failed")
+  })
+  assertEquals((await stream.next()).done, false)
+  await assertRejects(() => stream.next(), Error, "read failed")
+})
+
+Deno.test("batches reject cancellation and close the source before another read", async () => {
+  const controller = new AbortController()
+  let closed = false
+  const stream = readFireflyIiiBatches(async function* () {
+    try {
+      yield encoder.encode(exportOf(Array<Row>(64).fill(withdrawal)))
+      throw new Error("read after cancellation")
+    } finally {
+      closed = true
+    }
+  }, controller.signal)
+  assertEquals((await stream.next()).done, false)
+  controller.abort(new Error("cancelled"))
+  await assertRejects(() => stream.next(), Error, "cancelled")
+  assert(closed)
+})
+
+Deno.test("batches check cancellation between fragments of an unfinished record", async () => {
+  const controller = new AbortController()
+  const stream = readFireflyIiiBatches(async function* () {
+    yield encoder.encode(exportOf([]) + '"unfinished')
+    controller.abort(new Error("cancelled"))
+    yield new Uint8Array()
+    throw new Error("read after cancellation")
+  }, controller.signal)
+  await assertRejects(() => stream.next(), Error, "cancelled")
 })
