@@ -334,20 +334,22 @@ export async function readBoundedBody(
   source: BodySource,
   options: BodyReadOptions = {},
 ): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = []
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
+  let body = new Uint8Array()
   let total = 0
   for await (const chunk of readBoundedChunks(source, options)) {
-    chunks.push(chunk)
-    total += chunk.byteLength
+    // Copy before the next read so small views cannot retain large backing stores.
+    const needed = total + chunk.byteLength
+    if (needed > body.length) {
+      const capacity = Math.min(maxBytes, Math.max(needed, body.length * 2))
+      const grown = new Uint8Array(capacity)
+      grown.set(body)
+      body = grown
+    }
+    body.set(chunk, total)
+    total = needed
   }
-
-  const body = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    body.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return body
+  return total === body.length ? body : body.slice(0, total)
 }
 
 /**
