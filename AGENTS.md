@@ -139,9 +139,10 @@ For hourly setup and rollback, see [CONTRIBUTING.md](CONTRIBUTING.md#hourly-main
 line per task; a failing task also prints its errors (`infra/scripts/check.ts`). It needs no
 containers, so a package PR can be verified anywhere.
 
-On a pull request GitHub runs CI's `check`, `runtimes` and `vips` (`.github/workflows/checks.yml`,
-required status `checks`) and Woodpecker runs `jsr-exists` and the integration steps. `main` and tag
-builds run all of them on Woodpecker. A change to a moved step goes into both files;
+On a pull request GitHub runs `check` and Woodpecker runs `jsr-exists` and `pr-scan`. Full runs
+add GitHub's `runtimes` and `vips` and both Woodpecker integration suites. See
+[CONTRIBUTING.md](CONTRIBUTING.md#pull-request-checks) for scope and rollback. `main` and tag
+builds run the full suite on Woodpecker without the PR scan. Change a moved step in both workflows.
 `infra/scripts/github-checks.test.ts` fails when they drift.
 
 Run `deno task check:push` as the last command before every push, after any edit since the last

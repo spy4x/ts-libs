@@ -122,16 +122,33 @@ an exact version in its own manifest, so read the version there.
 `ci.antonshubin.com` (repo id `10`). Its pipeline and publish logs are public and were checked for
 secret values before the badge was added (no token, password or connection string with embedded
 credentials appears in the most recent push build or the most recent tag/publish build — see the
-PR that added this section for the exact commands run). A pull request's `check`, `runtimes` and
-`vips` run on GitHub Actions instead (`.github/workflows/checks.yml`, status `checks`), without a
-secret; publishing stays on Woodpecker.
+PR that added this section for the exact commands run). Publishing stays on Woodpecker.
 
 **Scheduled checks.** A Woodpecker cron on `main` runs the same checks as a push. Only a `v*` tag
 can publish. Configure the schedule separately in Woodpecker. To stop scheduled checks, disable
 the schedule there or remove `cron` from the workflow and step event lists in `.woodpecker.yml`
 and update `infra/scripts/github-checks.test.ts` to match.
 
-**CI cancel setting.** Woodpecker's repository setting "Cancel previous pipelines" lives only in its
+### Pull request checks
+
+Review and both required statuses still gate every merge. GitHub's `checks` requires the cold
+install, `check` (including unit tests and schema verification) and dry publish. Woodpecker's
+`ci/woodpecker/pr/woodpecker` requires JSR package verification and a redacted Gitleaks scan of
+the commits since the merge base. Woodpecker applies the same checks on eligible metadata edits.
+
+Both workflows use `infra/scripts/pr-mode.ts`. Only listed Markdown docs and ordinary TypeScript
+files directly under `time/`, `search/` and `tasks/` qualify for quick checks. Sensitive names
+(including migrations, payments and sign-in), unknown paths and empty changes require full checks.
+Both sides of renames count. Full checks add Node and Bun, image tools and both database integration
+suites. Pushes to main, hourly checks and release tags keep their full coverage.
+
+To restore full checks on every PR, make `prMode` return `"full"` for every input and update
+the quick cases in `infra/scripts/pr-mode.test.ts` to expect full. Verify both integration suites,
+`runtimes` and `vips` run on a docs PR. Leave branch protection and the scan in place.
+
+### CI cancel setting
+
+Woodpecker's repository setting "Cancel previous pipelines" lives only in its
 UI and API, so it is written down here (#1238). It cancels on `pull_request` and
 `pull_request_metadata` (#1368), so two quick edits of a ready pull request leave one run; never on
 `push`: the push pipeline on `main` is the first run of the merged tree, and two green PRs can break
