@@ -4,19 +4,19 @@
  * `server/db/postgres.test.ts` asserts the options object the driver is handed and
  * says so in its own header: "the claim that they reach the wire is the one thing
  * here a reviewer should treat as untested". This is the test that opens the socket.
- * It stays a round trip — create, insert, select — because its job is to prove the
- * tier works end to end, not to test the driver.
+ * It covers a round trip, cancellation during preparation and failures at commit.
  *
- * Isolation: every run creates its own schema, named from a random suffix, and drops
+ * Isolation: every run creates its own schema or table with a random suffix and drops
  * it in a `finally`. Two runs against the same container never see each other's
  * tables.
  */
 
-import { assertEquals, assertRejects } from "@std/assert"
+import { assert, assertEquals, assertRejects } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
+import postgres from "postgres"
 import { postgresSettings, requireReachable, uniqueIdentifier } from "@integration-testing"
 import type { Sql } from "./ports.ts"
-import { createSql } from "./postgres.ts"
+import { buildPostgresOptions, createSql } from "./postgres.ts"
 
 describe("postgres against a real server", () => {
   it("writes a row in its own schema and reads it back", async () => {
@@ -43,6 +43,43 @@ describe("postgres against a real server", () => {
       await sql.end()
     }
   })
+
+  it("cancels a blocked first read and reuses the backend before unlock", async () => {
+    const settings = postgresSettings()
+    await requireReachable(settings.address)
+    const table = uniqueIdentifier("it_db_cancel")
+    const options = { connection: settings.connection, max: 1 }
+    const owner = createSql(options)
+    const reader = postgres({ ...buildPostgresOptions(options), query_timeout: 2 })
+
+    try {
+      await owner`CREATE TABLE ${owner(table)} (id integer PRIMARY KEY)`
+      // A broken driver still gets a server error (55P03) instead of waiting forever.
+      await reader`SET lock_timeout = '8s'`
+      const [{ pid }] = await reader`SELECT pg_backend_pid() AS pid`
+      await owner.begin(async (tx) => {
+        await tx`LOCK TABLE ${tx(table)} IN ACCESS EXCLUSIVE MODE`
+        // No warm-up: the lock must block Describe, before the first Execute (#1859).
+        const read = assertRejects(() => reader`SELECT id FROM ${reader(table)} WHERE id = ${1}`)
+        let blocked = false
+        const deadline = Date.now() + 4000
+        while (!blocked && Date.now() < deadline) {
+          const [row] = await tx`SELECT pg_backend_pid() = ANY(pg_blocking_pids(${pid})) AS blocked`
+          blocked = row.blocked
+          if (!blocked) await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        const error = await read as { code?: string; cause?: { code?: string } }
+        assert(blocked, "The reader never waited on the table lock")
+        assertEquals(error.code, "QUERY_TIMEOUT")
+        assertEquals(error.cause?.code, "57014")
+        const [next] = await reader`SELECT pg_backend_pid() AS pid`
+        assertEquals(next.pid, pid)
+      })
+    } finally {
+      await owner`DROP TABLE IF EXISTS ${owner(table)}`
+      await Promise.all([reader.end(), owner.end()])
+    }
+  })
 })
 
 /** The ways a single write reaches the server, each against a schema whose `c.p` is deferred. */
@@ -58,7 +95,7 @@ const DEFERRED_WRITES: Array<[string, (sql: Sql, schema: string) => Promise<unkn
   ],
 ]
 
-describe("postgres@4.2.0 against a real server — a deferred constraint at implicit commit", () => {
+describe("postgres against a real server — a deferred constraint at implicit commit", () => {
   // `postgres@3.4.7` resolved a single statement from the server's `CommandComplete`, which
   // arrives before the implicit commit that checks a `DEFERRABLE INITIALLY DEFERRED` constraint,
   // so a write that commit refused was reported as saved (porsager/postgres#1117, #134 here).
