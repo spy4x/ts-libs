@@ -26,7 +26,10 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
 
 - [`@spy4x/bank-statements`](mod.ts): `readStatement`, the parsers, profiles and
   `verifyStatement`, and `payeeKey`, which reduces a row's payee to a key that stays the same across
-  card numbers and references.
+  card numbers and references. For large CSV files,
+  `parseProfileBatches(() => file.stream(), builtInProfiles)`
+  detects an exact match and reopens the file. Pass a single profile to read once. Stage each
+  batch and commit only after successful completion. Discard staged changes on early exit or error.
 - [`@spy4x/bank-statements/pdf`](pdf.ts): `extractPdfLines`, which reads a PDF's text into lines
   of positioned words, and `parsePdfStatement`, which reads those lines with a profile's `pdf`
   layout. A separate entry, so pdf.js stays out of apps that do not read PDF. The layout can join
@@ -57,7 +60,12 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
 
 ## Safety
 
-An uploaded statement comes from a stranger. `maxBytes` (10 MiB) is checked before decoding and
+`parseProfileBatches` checks the byte and row limits as it reads. For trusted migrations, pass
+`{ maxBytes: Infinity, maxRows: Infinity }` to lift those limits. Fields still have a 10,000
+character limit and records a 1,000 column limit. A single field of spaces counts as a blank
+line even when quoted. Malformed CSV ends iteration with an error.
+
+For buffered uploads, `maxBytes` (10 MiB) is checked before decoding and
 `maxRows` (100,000) before any row is read, and again as a CAMT.053 batch entry splits into one
 row per transaction; the XML formats refuse a DTD; OFX 1 is read by a
 linear tokenizer. A file refused whole throws `StatementError`; a row that does not read is a row

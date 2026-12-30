@@ -46,6 +46,7 @@ export { detectFormat, readStatement, type ReadStatementOptions } from "./detect
 export { parseMt940 } from "./mt940.ts"
 export { parseOfx } from "./ofx.ts"
 export { payeeKey } from "./payee.ts"
+export { parseProfileBatches } from "./profile-batches.ts"
 export {
   foldHeader,
   parseWithProfile,
