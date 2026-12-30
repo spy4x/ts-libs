@@ -1024,8 +1024,9 @@ Deno.test(`time/rrule, its catalogs and their local imports use web-platform API
   }
   assertEquals(
     seen.size,
-    19,
-    `rrule.ts, ical.ts, ical-timezone.ts, windows-zones.ts, ics-core.ts, tz.ts, formatter-cache.ts, date.ts, locale.ts, first-weekday.ts and the nine catalogs`,
+    20,
+    `rrule.ts, ical.ts, ical-list.ts, ical-timezone.ts, windows-zones.ts, ics-core.ts, ` +
+      `tz.ts, formatter-cache.ts, date.ts, locale.ts, first-weekday.ts and the nine catalogs`,
   )
 })
 
