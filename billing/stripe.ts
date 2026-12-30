@@ -1001,6 +1001,29 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     ) > 1
     const strict = latest || split
     const paidAt = fromSeconds(invoice.status_transitions.paid_at)
+
+    const hasMatchingPaymentId = (payment: typeof entries[number]["payment"]): boolean => {
+      const charge = payment.type === "charge" && payment.charge?.startsWith("ch_") &&
+        !payment.payment_intent
+      const intent = payment.type === "payment_intent" &&
+        payment.payment_intent?.startsWith("pi_") &&
+        !payment.charge
+      return !!(charge || intent) && !payment.payment_record
+    }
+
+    /** Only a single payment can safely inherit its invoice's timestamp. */
+    const settlementTime = (entry: typeof entries[number], invoiceDate: Date): number | null => {
+      const seconds = entry.status_transitions?.paid_at
+      if (
+        (seconds === null && strict) ||
+        (seconds === undefined && (split || (latest && entries.length > 1)))
+      ) {
+        return null
+      }
+      const time = typeof seconds === "number" ? seconds * 1000 : invoiceDate.getTime()
+      return Number.isFinite(new Date(time).getTime()) ? time : null
+    }
+
     for (const entry of entries) {
       if (entry.status !== "paid") {
         if (entry.status !== "open" && entry.status !== "canceled") return incomplete()
@@ -1013,29 +1036,14 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       }
       accounted += amount
       const paymentId = payment.payment_intent ?? payment.charge
-      if (strict) {
-        const charge = payment.type === "charge" && payment.charge?.startsWith("ch_") &&
-          !payment.payment_intent
-        const intent = payment.type === "payment_intent" &&
-          payment.payment_intent?.startsWith("pi_") &&
-          !payment.charge
-        if ((!charge && !intent) || payment.payment_record) return incomplete()
-      }
+      if (strict && !hasMatchingPaymentId(payment)) return incomplete()
       if (paymentId === undefined || paymentId === null) continue
       if (!PAYMENT_ID.test(paymentId)) {
         return failure("malformed_response", "Stripe's invoice payment has an unknown ID")
       }
       if (!paidAt || !Number.isFinite(paidAt.getTime())) return incomplete()
-      // Only a single payment can safely inherit its invoice's timestamp.
-      const seconds = entry.status_transitions?.paid_at
-      if (
-        (seconds === null && strict) ||
-        (seconds === undefined && (split || (latest && entries.length > 1)))
-      ) {
-        return incomplete()
-      }
-      const paymentTime = typeof seconds === "number" ? seconds * 1000 : paidAt.getTime()
-      if (!Number.isFinite(new Date(paymentTime).getTime())) return incomplete()
+      const paymentTime = settlementTime(entry, paidAt)
+      if (paymentTime === null) return incomplete()
       if (selected && paymentTime === selected.paymentTime) selected.tied = true
       if (
         selected === null ||
