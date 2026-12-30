@@ -319,17 +319,44 @@ const BARE_URL = String.raw`${ADDRESS_SCHEME}(?:${MASK}|[^\s"';&|<>()])+`
 
 /** Mask the rest of a URL split by shell quotes, after scrub has masked each address. */
 function scrubUrlSuffixes(command: string): string {
-  const tokens = new RegExp(`${QUOTED_URL}|${BARE_URL}|\\\\[\\s\\S]|["'\\n]`, "gi")
+  const tokens = new RegExp(`${QUOTED_URL}|${BARE_URL}|\\\\[\\s\\S]|["'\\n(){}[\\]]`, "gi")
+  // Shell quotes can contain their own JSON. Keep its brackets local to the quote.
+  const structures: string[] = []
+  const quoted: string[] = []
+  const objectKey = /\s*(?:\\?["']|[\w$]+\s*:)/y
+  let inner = ""
   const field = /&[^\s=;&|<>()]+=/y
   let outer = ""
   let result = ""
   let kept = 0
   for (let match; (match = tokens.exec(command));) {
     const [url] = match
+    const context = outer ? quoted : structures
+    if (outer && context.length && (url === '\\"' || (url !== outer && /^["']$/.test(url)))) {
+      if (!inner || inner === url) inner = inner ? "" : url
+      continue
+    }
     if (url.startsWith("\\")) continue
     if (url.length === 1) {
+      if (inner && url !== outer && url !== "\n") continue
+      if ("([{".includes(url)) {
+        // A shell group like { curl -H Accept: ...; } has no object key.
+        objectKey.lastIndex = tokens.lastIndex
+        context.push(url === "{" && !objectKey.test(command) ? "" : url)
+        continue
+      }
+      if (")]}".includes(url)) {
+        context.pop()
+        continue
+      }
       // An apostrophe in a comment cannot open a quote on the next command line.
-      outer = url === "\n" || outer === url ? "" : outer || url
+      if (url === "\n" || outer === url) {
+        inner = ""
+        quoted.length = 0
+        outer = ""
+      } else if (!outer) {
+        outer = url
+      }
       continue
     }
 
@@ -338,8 +365,11 @@ function scrubUrlSuffixes(command: string): string {
       if (!/["']/.test(command[start])) continue
       if (url.endsWith("\\") && command[start] === '"') {
         tokens.lastIndex = ++start
+        inner = ""
       } else if (command[start] === outer) {
         tokens.lastIndex = ++start
+        inner = ""
+        quoted.length = 0
         outer = ""
       }
     }
@@ -351,8 +381,14 @@ function scrubUrlSuffixes(command: string): string {
     if (/[,:\]}]/.test(command[start])) {
       let before = match.index - 1
       if (command[before] === '"' && command[before - 1] === "\\") before -= 2
-      while (before >= 0 && /[ \t]/.test(command[before])) before--
-      if (/[({[,:]/.test(command[before])) continue
+      while (before >= 0 && /\s/.test(command[before])) before--
+      const open = context.at(-1)
+      const previous = command[before]
+      if (
+        open && (previous === open || previous === "," || (open === "{" && previous === ":")) &&
+        (command[start] === "," || (open === "{" && ":}".includes(command[start])) ||
+          (open === "[" && command[start] === "]"))
+      ) continue
     }
     let quote = ""
     let pathEnd = start

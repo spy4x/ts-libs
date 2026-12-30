@@ -1346,6 +1346,45 @@ describe("scrubCommand", () => {
     })
   }
 
+  it("masks the URL after a header in a shell group (#1707)", () => {
+    expect(scrubCommand('{ curl -H Accept: "https://example.com":8080?code=sample -I; }')).toBe(
+      '{ curl -H Accept: "https://example.com":8080?<REDACTED> -I; }',
+    )
+  })
+
+  for (const prefix of ["curl -H Accept:", "echo a,", "echo [{x:1}],", "call(x):"]) {
+    it(`masks attached URL values after ${prefix} (#1707)`, () => {
+      for (const quote of ["'", '"']) {
+        const origin = `${prefix} ${quote}https://example.com`
+        for (
+          const [suffix, expected] of [
+            [`${quote}:8080?code=sample`, `${quote}:8080?<REDACTED>`],
+            [`${quote}:8080#sample`, `${quote}:8080#<REDACTED>`],
+            [`/p?code=one${quote},two`, `/p?<REDACTED>${quote}`],
+            [`/p#one${quote}:two`, `/p#<REDACTED>${quote}`],
+          ]
+        ) {
+          expect(scrubCommand(`${origin}${suffix} -I`)).toBe(`${origin}${expected} -I`)
+        }
+      }
+    })
+  }
+
+  for (
+    const input of [
+      '{"a":1, "https://example.com/p?x=1": [ "https://example.com/p?x=1",2]}',
+      'call(x, [1, "https://example.com/p?x=1"], "https://example.com/p?x=1", opts)',
+      'call(\n  {"url":\n    "https://example.com/p?x=1"},\n  "https://example.com/p?x=1", opts)',
+      'curl -d \'{"nested": { "url": "https://example.com/p?x=1","n":1}}\' -I',
+      'curl -d \'{"n":"]","url":"https://example.com/p?x=1","ok":1}\' -I',
+      String.raw`curl -d "{\"s\":\"[\",\"url\": \"https://example.com/p?x=1\",\"n\":1}" -I`,
+    ]
+  ) {
+    it(`preserves nested delimiters in ${input} (#1707)`, () => {
+      expect(scrubCommand(input)).toBe(input.replaceAll("x=1", "<REDACTED>"))
+    })
+  }
+
   for (const mark of [",", ":", "]", "}"]) {
     it(`masks a URL continuation after ${mark} in a shell word (#1707)`, () => {
       expect(scrubCommand(`curl "https://example.com/p?code=one"${mark}two -I`)).toBe(
@@ -1548,11 +1587,12 @@ describe("scrubCommand", () => {
     expect(scrubCommand("echo x-secret-y > k")).toBe("echo x-secret-y > k")
   })
 
-  it("masks repeated flags and names in linear time", async () => {
+  it("masks repeated flags, names and nested URLs in linear time", async () => {
     // Sizes in characters, below the 4,000 that `scrubText` cuts to: past the cut, a quadratic
     // pattern would look capped.
     const shapes = [
       (size: number) => "--token-".repeat(size / 8),
+      (size: number) => 'f(["https://a/p?x=1"],x) '.repeat(size / 25),
       (size: number) => "a_key_".repeat(size / 6),
       (size: number) => `mysql ${" -x".repeat(size / 3)}`,
     ]
