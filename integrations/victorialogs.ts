@@ -172,12 +172,26 @@ export const queryVictoriaLogs = async (
  * unbalanced.
  */
 const scopeQueryTime = (query: string, from: string, to: string): string | undefined => {
+  const window = `_time:[${from}, ${to})`
+  const pos = firstQueryToken(query)
+  if (pos === query.length) return window
+  const options = splitLeadingOptions(query, pos)
+  if (!options) return undefined
+  const parts = splitFilterAndPipes(options.rest)
+  if (!parts) return undefined
+  const filter = parts.body === "" ? "" : ` (${parts.body})`
+  const suffix = parts.pipes === "" ? "" : ` ${parts.pipes}`
+  return `${options.prefix}${window}${filter}${suffix}`
+}
+
+/** Skip whitespace and header comments only when looking for a leading options clause. */
+const firstQueryToken = (query: string): number => {
   let pos = 0
   while (pos < query.length) {
     const ch = query[pos]
     if (ch === "#") {
       const nl = query.indexOf("\n", pos)
-      if (nl === -1) return `_time:[${from}, ${to})`
+      if (nl === -1) return query.length
       pos = nl + 1
     } else if (ch.trim() === "") {
       pos++
@@ -185,6 +199,11 @@ const scopeQueryTime = (query: string, from: string, to: string): string | undef
       break
     }
   }
+  return pos
+}
+
+/** Keep the original query intact unless it starts with a balanced options clause. */
+const splitLeadingOptions = (query: string, pos: number) => {
   let prefix = ""
   let rest = query
   if (query.startsWith("options", pos)) {
@@ -210,6 +229,11 @@ const scopeQueryTime = (query: string, from: string, to: string): string | undef
       rest = query.slice(i)
     }
   }
+  return { prefix, rest }
+}
+
+/** Split at the first top-level pipe and keep a trailing comment clear of the closing paren. */
+const splitFilterAndPipes = (rest: string) => {
   let depth = 0
   let quote: string | null = null
   let inComment = false
@@ -252,11 +276,9 @@ const scopeQueryTime = (query: string, from: string, to: string): string | undef
   if (depth !== 0) return undefined
   const filter = (pipeIndex === -1 ? rest : rest.slice(0, pipeIndex)).trim()
   const pipes = pipeIndex === -1 ? "" : rest.slice(pipeIndex).trimStart()
-  const window = `_time:[${from}, ${to})`
-  const suffix = pipes === "" ? "" : ` ${pipes}`
-  if (!hasFilterToken) return `${prefix}${window}${suffix}`
+  if (!hasFilterToken) return { body: "", pipes }
   const body = commentAtLastNonWs ? `${filter}\n` : filter
-  return `${prefix}${window} (${body})${suffix}`
+  return { body, pipes }
 }
 
 /**
