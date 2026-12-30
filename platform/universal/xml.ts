@@ -368,7 +368,8 @@ function tokenize(text: string, options: XmlParseOptions): XmlElement {
   }
   return root as unknown as XmlElement
 
-  function readStartTag(from: number): number {
+  /** Scan through the closing bracket, decoding values before resolving any names. */
+  function scanStartTag(from: number) {
     let at = from
     while (
       at < text.length && !isSpace(text[at]) && text[at] !== ">" &&
@@ -415,12 +416,11 @@ function tokenize(text: string, options: XmlParseOptions): XmlElement {
       rawAttributes.push([name, decodeEntities(raw)])
       at = close + 1
     }
-    if (stack.length === 0 && root !== null) {
-      fail(XmlErrorCode.Malformed, "more than one root element")
-    }
-    if (stack.length >= maxDepth) {
-      fail(XmlErrorCode.TooLarge, `elements nested deeper than ${maxDepth}`)
-    }
+    return { qname, rawAttributes, selfClosing, end: at + 1 }
+  }
+
+  /** Check raw names for duplicates and collect declarations for the entire tag. */
+  function collectDeclarations(rawAttributes: [string, string][]) {
     let declared: Map<string, NamespaceBinding> | null = null
     const seen = new Set<string>()
     for (const [name, value] of rawAttributes) {
@@ -434,13 +434,15 @@ function tokenize(text: string, options: XmlParseOptions): XmlElement {
       declared ??= new Map()
       declared.set(declaredPrefix, internNamespace(value))
     }
-    const [prefix, local] = splitQName(qname)
-    const element: XmlElement = {
-      namespace: resolvePrefix(stack, declared, prefix, qname).uri,
-      name: local,
-      attributes: [],
-      children: [],
-    }
+    return declared
+  }
+
+  /** Resolve attribute names without applying the default namespace. */
+  function resolveAttributes(
+    rawAttributes: [string, string][],
+    declared: Map<string, NamespaceBinding> | null,
+  ): XmlAttribute[] {
+    const attributes: XmlAttribute[] = []
     const attributeNames = new Set<string>()
     for (const [name, value] of rawAttributes) {
       if (name === "xmlns" || name.startsWith("xmlns:")) continue
@@ -452,13 +454,33 @@ function tokenize(text: string, options: XmlParseOptions): XmlElement {
       const key = `${binding.id} ${attributeLocal}`
       if (attributeNames.has(key)) fail(XmlErrorCode.Malformed, `duplicate attribute ${clip(name)}`)
       attributeNames.add(key)
-      element.attributes.push({ namespace: binding.uri, name: attributeLocal, value })
+      attributes.push({ namespace: binding.uri, name: attributeLocal, value })
+    }
+    return attributes
+  }
+
+  /** Attach the element and keep its scope open unless the tag closes itself. */
+  function readStartTag(from: number): number {
+    const { qname, rawAttributes, selfClosing, end } = scanStartTag(from)
+    if (stack.length === 0 && root !== null) {
+      fail(XmlErrorCode.Malformed, "more than one root element")
+    }
+    if (stack.length >= maxDepth) {
+      fail(XmlErrorCode.TooLarge, `elements nested deeper than ${maxDepth}`)
+    }
+    const declared = collectDeclarations(rawAttributes)
+    const [prefix, local] = splitQName(qname)
+    const element: XmlElement = {
+      namespace: resolvePrefix(stack, declared, prefix, qname).uri,
+      name: local,
+      attributes: resolveAttributes(rawAttributes, declared),
+      children: [],
     }
     const parent = stack.at(-1)
     if (parent === undefined) root = element
     else parent.element.children.push(element)
     if (!selfClosing) stack.push({ qname, element, declared })
-    return at + 1
+    return end
   }
 }
 

@@ -240,26 +240,19 @@ const MAX_COUNT = 1_000_000
  */
 const SEARCH_LIMIT = 100_000
 
-/**
- * Parse the value of an `RRULE` property (a leading `RRULE:` is accepted). Names and
- * enumerated values are case-insensitive. Returns {@link RruleErrorCode.Unsupported} naming the
- * first part, in text order, that is outside the subset, and {@link RruleErrorCode.Malformed}
- * for a broken value.
- */
-export function parseRrule(text: string): RruleResult<Rrule> {
+/** Reject malformed assignments before checking support in insertion order. */
+function collectRruleParts(text: string): RruleResult<Map<string, string>> {
   const body = text.trim().replace(/^RRULE:/i, ``)
   if (body === ``) return fail(RruleErrorCode.Malformed, `empty rule`)
   const parts = new Map<string, string>()
-  const order: string[] = []
   for (const piece of body.split(`;`)) {
     const eq = piece.indexOf(`=`)
     if (eq <= 0) return fail(RruleErrorCode.Malformed, `"${piece}" is not NAME=VALUE`)
     const name = piece.slice(0, eq).toUpperCase()
     if (parts.has(name)) return fail(RruleErrorCode.Malformed, `${name} appears twice`, name)
     parts.set(name, piece.slice(eq + 1))
-    order.push(name)
   }
-  for (const name of order) {
+  for (const name of parts.keys()) {
     if (!SUPPORTED_PARTS.has(name)) {
       return fail(RruleErrorCode.Unsupported, `${name} is not supported`, name)
     }
@@ -268,6 +261,43 @@ export function parseRrule(text: string): RruleResult<Rrule> {
       return fail(RruleErrorCode.Unsupported, `FREQ=${value} is not supported`, `FREQ`)
     }
   }
+  return ok(parts)
+}
+
+/** Validate each BYDAY entry and keep the first occurrence of each weekday and ordinal. */
+function byDayPart(raw: string | undefined): RruleDay[] | RruleResult<never> {
+  if (raw === undefined) return []
+  const byDay: RruleDay[] = []
+  const seenByDay = new Set<string>()
+  for (const item of raw.split(`,`)) {
+    const match = /^([+-]?\d{1,2})?(MO|TU|WE|TH|FR|SA|SU)$/i.exec(item)
+    if (!match) return fail(RruleErrorCode.Malformed, `"${item}" is not a BYDAY entry`, `BYDAY`)
+    const weekday = WEEKDAY_BY_CODE[match[2]!.toUpperCase()]!
+    const ordinal = match[1] === undefined ? undefined : Number(match[1])
+    if (ordinal !== undefined && (ordinal === 0 || Math.abs(ordinal) > 5)) {
+      return fail(RruleErrorCode.Malformed, `ordinal in "${item}" is out of range`, `BYDAY`)
+    }
+    const key = `${ordinal ?? ``}:${weekday}`
+    if (seenByDay.has(key)) continue
+    seenByDay.add(key)
+    byDay.push(ordinal === undefined ? { weekday } : { weekday, ordinal })
+  }
+  if (byDay.length === 0) {
+    return fail(RruleErrorCode.Malformed, `BYDAY is empty`, `BYDAY`)
+  }
+  return byDay
+}
+
+/**
+ * Parse the value of an `RRULE` property (a leading `RRULE:` is accepted). Names and
+ * enumerated values are case-insensitive. Returns {@link RruleErrorCode.Unsupported} naming the
+ * first part, in text order, that is outside the subset, and {@link RruleErrorCode.Malformed}
+ * for a broken value.
+ */
+export function parseRrule(text: string): RruleResult<Rrule> {
+  const collected = collectRruleParts(text)
+  if (!collected.success) return collected
+  const parts = collected.output
   const freqText = parts.get(`FREQ`)?.toUpperCase()
   if (freqText === undefined) return fail(RruleErrorCode.Malformed, `FREQ is missing`, `FREQ`)
   const freq = FREQ_BY_NAME[freqText]
@@ -290,24 +320,8 @@ export function parseRrule(text: string): RruleResult<Rrule> {
   const byMonthDay = listPart(parts.get(`BYMONTHDAY`), `BYMONTHDAY`, 1, 31, true)
   if (!Array.isArray(byMonthDay)) return byMonthDay
 
-  const byDay: RruleDay[] = []
-  const seenByDay = new Set<string>()
-  for (const item of parts.get(`BYDAY`)?.split(`,`) ?? []) {
-    const match = /^([+-]?\d{1,2})?(MO|TU|WE|TH|FR|SA|SU)$/i.exec(item)
-    if (!match) return fail(RruleErrorCode.Malformed, `"${item}" is not a BYDAY entry`, `BYDAY`)
-    const weekday = WEEKDAY_BY_CODE[match[2]!.toUpperCase()]!
-    const ordinal = match[1] === undefined ? undefined : Number(match[1])
-    if (ordinal !== undefined && (ordinal === 0 || Math.abs(ordinal) > 5)) {
-      return fail(RruleErrorCode.Malformed, `ordinal in "${item}" is out of range`, `BYDAY`)
-    }
-    const key = `${ordinal ?? ``}:${weekday}`
-    if (seenByDay.has(key)) continue
-    seenByDay.add(key)
-    byDay.push(ordinal === undefined ? { weekday } : { weekday, ordinal })
-  }
-  if (parts.has(`BYDAY`) && byDay.length === 0) {
-    return fail(RruleErrorCode.Malformed, `BYDAY is empty`, `BYDAY`)
-  }
+  const byDay = byDayPart(parts.get(`BYDAY`))
+  if (!Array.isArray(byDay)) return byDay
 
   // Tasks.org deletes BYDAY from a daily or yearly rule, so no answer of ours could match it.
   if (byDay.length > 0 && (freq === RruleFreq.Daily || freq === RruleFreq.Yearly)) {

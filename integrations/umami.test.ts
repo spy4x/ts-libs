@@ -800,8 +800,9 @@ Deno.test("syncUmamiReports reports a failed list without the token", async () =
   assert(!result.error.includes(TOKEN))
 })
 
-Deno.test("syncUmamiReports deletes a retired report only by exact name and with the marker", async () => {
+Deno.test("syncUmamiReports deletes a retired report only if undeclared and marked", async () => {
   const marker = "Managed by code."
+  const declared = { ...SIGNUP_GOAL, description: marker }
   const retiredRow = (n: number, name: string, description: string | null): SavedRow => ({
     ...HAND_MADE,
     id: reportId(n),
@@ -810,19 +811,21 @@ Deno.test("syncUmamiReports deletes a retired report only by exact name and with
     description,
   })
   const { rows, calls, fetcher } = fakeReports([
+    { ...savedState()[0], description: marker },
     retiredRow(20, "Funnel: old", `Old funnel. ${marker}`),
     retiredRow(21, "Funnel: old, by hand", null),
     retiredRow(22, "Funnel: old copy", `A copy. ${marker}`),
     retiredRow(23, "Funnel: old, by hand", "Kept by hand."),
   ])
   const result = await sync(fetcher, {
-    reports: [SIGNUP_GOAL],
-    retire: { names: ["Funnel: old", "Funnel: old, by hand"], marker },
+    reports: [declared, DOCS_GOAL],
+    retire: { names: ["Funnel: old", "Funnel: old, by hand", declared.name], marker },
   })
   assertEquals(result, {
     success: true,
     output: [
-      { action: "create", name: SIGNUP_GOAL.name, id: reportId(900) },
+      { action: "unchanged", name: declared.name, id: reportId(1) },
+      { action: "create", name: DOCS_GOAL.name, id: reportId(900) },
       { action: "delete", name: "Funnel: old", id: reportId(20) },
     ],
     error: "",
@@ -831,7 +834,13 @@ Deno.test("syncUmamiReports deletes a retired report only by exact name and with
     calls.filter((call) => call.method === "DELETE").map((call) => new URL(call.url).pathname),
     [`/api/reports/${reportId(20)}`],
   )
-  assertEquals(rows.map((row) => row.id), [reportId(21), reportId(22), reportId(23), reportId(900)])
+  assertEquals(rows.map((row) => row.id), [
+    reportId(1),
+    reportId(21),
+    reportId(22),
+    reportId(23),
+    reportId(900),
+  ])
 })
 
 Deno.test("syncUmamiReports refuses reports that cannot work before any request", async () => {
