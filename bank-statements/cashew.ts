@@ -19,6 +19,12 @@ import {
   readDates,
   type TransferLeg,
 } from "./app-csv.ts"
+import type { AppCsvStreamOptions } from "./app-csv-stream.ts"
+import {
+  type MapTransferRow,
+  readTransferBatches,
+  type TransferScratch,
+} from "./transfer-batches.ts"
 import type { HistoryItem, ParsedHistory } from "./history.ts"
 import { quote } from "./statement.ts"
 
@@ -50,43 +56,51 @@ const REQUIRED_COLUMNS = ["account", "amount", "currency", "title", "note", "dat
  * bad date, amount or currency, no account) becomes a row error with its line.
  */
 export function parseCashew(text: string, options: AppExportOptions = {}): ParsedHistory {
-  const csv = readAppCsv(
-    text,
-    { app: "Cashew", required: REQUIRED_COLUMNS, delimiter: "," },
-    options,
-  )
+  const csv = readAppCsv(text, format, options)
   const dates = readDates(csv.rows, "date", options.dateOrder)
   const collector = collectHistory(csv.rowErrors)
   const legs: TransferLeg[] = []
-  csv.rows.forEach(({ line, cell }, index) => {
-    const fail = (reason: string) => collector.history.rowErrors.push({ line, reason })
-    const account = cell("account")
-    if (!account) return fail("no account")
-    const date = dates[index]
-    if (!date) return fail(`date ${quote(cell("date"))} does not read`)
-    const currency = cell("currency")
-    const amount = readAmount(cell("amount"), currency)
-    if (!amount.ok) return fail(amount.error)
-
-    const note = cell("note")
-    const item: HistoryItem = { line, date, description: cell("title"), tags: [] }
-    if (note) item.notes = note
-    collector.account(account, currency)
-    if (isTransferNote(note)) {
-      legs.push({ item, account, amount: amount.value, currency, key: `${date}\n${note}` })
-      return
-    }
-    const parent = cell("category name")
-    const sub = cell("subcategory name")
-    const category = parent && sub ? `${parent}: ${sub}` : parent
-    if (category) {
-      item.category = category
-      collector.category(category)
-    }
-    collector.history.entries.push({ ...item, account, amount: amount.value, currency })
-  })
+  csv.rows.forEach((row, index) => addRow(row, dates[index], collector, legs))
   pairTransferLegs(legs, collector)
   return collector.history
+}
+
+/** Read a replayable Cashew export in batches of 128 source rows. See {@link TransferScratch}. */
+export function readCashewBatches(
+  open: () => AsyncIterable<Uint8Array>,
+  scratch: TransferScratch,
+  options: AppCsvStreamOptions = {},
+): AsyncGenerator<ParsedHistory> {
+  return readTransferBatches(open, scratch, options, format, addRow)
+}
+
+const format = { app: "Cashew", required: REQUIRED_COLUMNS, delimiter: "," }
+
+const addRow: MapTransferRow = ({ line, cell }, date, collector, legs) => {
+  const fail = (reason: string) => collector.history.rowErrors.push({ line, reason })
+  const account = cell("account")
+  if (!account) return fail("no account")
+  if (!date) return fail(`date ${quote(cell("date"))} does not read`)
+  const currency = cell("currency")
+  const amount = readAmount(cell("amount"), currency)
+  if (!amount.ok) return fail(amount.error)
+
+  const note = cell("note")
+  const item: HistoryItem = { line, date, description: cell("title"), tags: [] }
+  if (note) item.notes = note
+  collector.account(account, currency)
+  if (isTransferNote(note)) {
+    legs.push({ item, account, amount: amount.value, currency, key: `${date}\n${note}` })
+    return
+  }
+  const parent = cell("category name")
+  const sub = cell("subcategory name")
+  const category = parent && sub ? `${parent}: ${sub}` : parent
+  if (category) {
+    item.category = category
+    collector.category(category)
+  }
+  collector.history.entries.push({ ...item, account, amount: amount.value, currency })
 }
 
 /** Whether a note is Cashew's transfer note: a first line, then `From → To` or `From ← To`. */

@@ -58,6 +58,17 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
   currencies permanently. Stage until iteration finishes successfully. sql.js loads only when an
   Actual Budget export is read.
 
+For two-row transfers, use `readBudgetBakersWalletBatches`, `readToshlBatches`,
+`readSpendeeBatches` or `readCashewBatches`. Each takes `(open, scratch, options?)`.
+Return the same UTF-8 bytes in bounded chunks on every open. Give each import a fresh private
+disk-backed `TransferScratch` with asynchronous string `get`, `set` and `clear`. Preserve exact keys
+(including multiline notes), return `undefined` for absent keys, and reject on storage errors.
+The reader stages transfer legs there, resolves exact matches before currency conversions,
+then replays the file in batches of up to 128 source rows. A transfer appears at its outgoing
+line. Merge metadata as for Zenmoney. Pass `options.signal` to pending I/O too. The reader
+clears scratch on completion, failure or early exit. Commit only after successful exhaustion,
+discarding staged batches otherwise.
+
 ## Safety
 
 An uploaded statement comes from a stranger. `maxBytes` (10 MiB) is checked before decoding and
@@ -65,7 +76,7 @@ An uploaded statement comes from a stranger. `maxBytes` (10 MiB) is checked befo
 row per transaction; the XML formats refuse a DTD; OFX 1 is read by a
 linear tokenizer. A file refused whole throws `StatementError`; a row that does not read is a row
 error with its line, and a statement with one never verifies. A buffered app export has the same
-limits, and a cell over 10,000 characters is a row error. `readZenmoneyBatches` has no total size or
+limits, and a cell over 10,000 characters is a row error. Phone batch readers have no total size or
 row cap. A CSV fault, more than 1,000 columns or a cell over 10,000 characters aborts the stream.
 
 In an Actual Budget export an overlong name, note, amount or date is a row error and an overlong
