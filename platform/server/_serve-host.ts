@@ -279,19 +279,21 @@ function arrayBufferOf(bytes: Uint8Array): ArrayBuffer {
 /** Turns one request's upgrade into a socket: set by the Node and Bun branches per request. */
 type Upgrader = (options: UpgradeWebSocketOptions) => WebSocketUpgrade
 
-const upgraders = new WeakMap<Request, Upgrader>()
+// A consumed request must stay distinct from one served by native Deno.
+const upgraders = new WeakMap<Request, Upgrader | null>()
 
 /** `upgradeWebSocket` of `./serve.ts` over `host`. */
 export function upgradeOver(host: ServeHost): typeof import("./serve.ts").upgradeWebSocket {
   return (request, options = {}) => {
     const upgrade = upgraders.get(request)
+    if (upgrade === null) throw new TypeError("upgradeWebSocket: request already upgraded")
     // On Deno, only a server with a message limit registers its requests.
     if (host.Deno && !upgrade) return host.Deno.upgradeWebSocket(request, options)
     if (!upgrade) throw new TypeError("upgradeWebSocket: this request did not come from serve()")
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       throw new TypeError("upgradeWebSocket: the request is not a WebSocket handshake")
     }
-    upgraders.delete(request)
+    upgraders.set(request, null)
     return upgrade(options)
   }
 }
@@ -576,7 +578,7 @@ function serveNode(
       })
     }
     const response = request ? await answer(handler, request, peerOf(req)) : badRequest()
-    if (request) upgraders.delete(request)
+    if (request && !socket) upgraders.delete(request)
     // A redirect or an error status refuses the upgrade even after the handler upgraded, as Deno
     // does. Here the client gets the handler's response; Deno sends it nothing.
     if (!socket || response.status >= 300) {
