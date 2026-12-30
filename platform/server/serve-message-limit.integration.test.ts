@@ -36,22 +36,27 @@ interface TestServer {
   port: number
   /** The length of each message the app received. */
   received: number[]
+  binary: ArrayBuffer[]
 }
 
 /** Answers a plain request with `plain`, and each socket message with its length. */
 async function start(options: Partial<ServeOptions>): Promise<TestServer> {
   let port = 0
   const received: number[] = []
+  const binary: ArrayBuffer[] = []
   const server = await serve((request) => {
     if (!request.headers.has("upgrade")) return new Response("plain")
     const { socket, response } = upgradeWebSocket(request, { protocol: "user.1" })
     socket.addEventListener("message", (event) => {
-      received.push(event.data.length)
-      socket.send(String(event.data.length))
+      const data = event.data
+      if (data instanceof ArrayBuffer) binary.push(data)
+      const length = typeof data === "string" ? data.length : data.byteLength
+      received.push(length)
+      socket.send(String(length))
     })
     return response
   }, { hostname: "127.0.0.1", port: 0, onListen: (addr) => port = addr.port, ...options })
-  return { server, port, received }
+  return { server, port, received, binary }
 }
 
 /** Opens a socket by hand, so a test can send a message and never finish it. */
@@ -115,6 +120,22 @@ function release(connection: TcpConnection): void {
     // Closed already.
   }
 }
+
+it("delivers only the binary payload at the WebSocket message limit", async () => {
+  const { server, port, binary } = await start({ maxWebSocketMessageBytes: 2 })
+  const client = new WebSocket(`ws://127.0.0.1:${port}/`, "user.1")
+  try {
+    await next(client, "open")
+    const answer = next<MessageEvent>(client, "message")
+    client.send(new Uint8Array([0, 255]))
+    await answer
+    assertEquals(binary[0]?.byteLength, 2)
+    assertEquals(new Uint8Array(binary[0]), new Uint8Array([0, 255]))
+  } finally {
+    client.close()
+    await server.shutdown()
+  }
+})
 
 describe("serve with maxWebSocketMessageBytes, over a real connection", () => {
   it("ends a socket once an unfinished message in pieces passes the limit", async () => {

@@ -274,7 +274,7 @@ function closeEvent(code: number, reason: string): Event {
 
 /** A copy of a binary frame as the `ArrayBuffer` a standard `WebSocket` hands out. */
 function arrayBufferOf(bytes: Uint8Array): ArrayBuffer {
-  return bytes.slice().buffer as ArrayBuffer
+  return new Uint8Array(bytes).buffer
 }
 
 /** Turns one request's upgrade into a socket: set by the Node and Bun branches per request. */
