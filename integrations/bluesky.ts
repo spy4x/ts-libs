@@ -92,6 +92,7 @@ import {
   httpsOrigin,
   type JsonClientOptions,
   type JsonOutcome,
+  type JsonRequest,
   sendJson,
   TOKEN_SHAPE,
   webUrl,
@@ -683,17 +684,56 @@ export const uploadBlueskyVideo = async (
   if (notPublic !== undefined) return failure(notPublic)
 
   const secrets = [session.accessJwt]
-  const read = {
-    service: SERVICE,
-    method: "GET",
-    maxBytes: MAX_SMALL_BYTES,
-    idempotent: true,
-  } as const
+  const uploadToken = await authorizeVideoUpload(transport, session, pds, secrets)
+  if (!uploadToken.success) return uploadToken
 
+  const headers = authorized(uploadToken.output)
+  headers.set("Content-Type", "video/mp4")
+  const query = new URLSearchParams({ did: session.did, name: `${uuidV7()}.mp4` })
+  const { answer, job } = await sendVideoJob(
+    { ...withBudget(transport, uploadTimeoutMs), requestTimeoutMs: uploadTimeoutMs },
+    {
+      service: SERVICE,
+      method: "POST",
+      url: `${BLUESKY_VIDEO_SERVICE}/xrpc/app.bsky.video.uploadVideo?${query}`,
+      headers,
+      body: options.data,
+      maxBytes: MAX_SMALL_BYTES,
+      // The service answers the video it already has when the same bytes come twice.
+      idempotent: true,
+      secrets,
+    },
+  )
+  if (job === undefined && !answer.ok) return failure(answer.message)
+  if (job !== undefined && (job.blob !== undefined || !alreadyExists(job))) {
+    const settled = settleJob(job, secrets)
+    if (settled !== undefined) return settled
+  }
+  if (!job?.jobId) {
+    const reason = jobReason(job, secrets)
+    return failure(`bluesky answer has no video job${reason === "" ? "" : `: ${reason}`}`)
+  }
+  return pollVideoJob(transport, job.jobId, secrets, processingTimeoutMs)
+}
+
+const videoRead = {
+  service: SERVICE,
+  method: "GET",
+  maxBytes: MAX_SMALL_BYTES,
+  idempotent: true,
+} as const
+
+/** Checks upload limits and records both service tokens for redaction. */
+const authorizeVideoUpload = async (
+  transport: PostTransport,
+  session: Pick<BlueskySession, "service" | "accessJwt">,
+  pds: string,
+  secrets: string[],
+) => {
   /** Asks the account's host for a token that allows `lxm` on `aud`. */
   const serviceToken = async (query: Record<string, string>) => {
     const outcome = await sendJson(transport, {
-      ...read,
+      ...videoRead,
       url: `${session.service}/xrpc/com.atproto.server.getServiceAuth?${new URLSearchParams(
         query,
       )}`,
@@ -713,7 +753,7 @@ export const uploadBlueskyVideo = async (
   })
   if (!limitsToken.success) return limitsToken
   const limitsAnswer = await sendJson(transport, {
-    ...read,
+    ...videoRead,
     url: `${BLUESKY_VIDEO_SERVICE}/xrpc/app.bsky.video.getUploadLimits`,
     headers: authorized(limitsToken.output),
     secrets,
@@ -730,64 +770,45 @@ export const uploadBlueskyVideo = async (
     )
   }
 
-  const uploadToken = await serviceToken({
+  return serviceToken({
     aud: `did:web:${new URL(pds).hostname}`,
     lxm: "com.atproto.repo.uploadBlob",
     exp: String(Math.floor(Date.now() / 1000) + UPLOAD_TOKEN_SECONDS),
   })
-  if (!uploadToken.success) return uploadToken
+}
 
-  /** The job in an error answer that still leads to a blob: an already processed video has one. */
+/** Keep a usable job from an error across retries of this request only. */
+const sendVideoJob = async (transport: PostTransport, request: JsonRequest) => {
+  const { secrets } = request
   let known: typeof VideoJob.infer | undefined
   const detail = (body: unknown) => {
     const job = readJob(body, secrets)
     if (job !== undefined && (job.blob !== undefined || alreadyExists(job))) known = job
     return jobReason(job, secrets)
   }
-  const headers = authorized(uploadToken.output)
-  headers.set("Content-Type", "video/mp4")
-  const query = new URLSearchParams({ did: session.did, name: `${uuidV7()}.mp4` })
-  const sent = await sendJson(
-    { ...withBudget(transport, uploadTimeoutMs), requestTimeoutMs: uploadTimeoutMs },
-    {
-      service: SERVICE,
-      method: "POST",
-      url: `${BLUESKY_VIDEO_SERVICE}/xrpc/app.bsky.video.uploadVideo?${query}`,
-      headers,
-      body: options.data,
-      maxBytes: MAX_SMALL_BYTES,
-      // The service answers the video it already has when the same bytes come twice.
-      idempotent: true,
-      secrets,
-      detail,
-    },
-  )
-  const job = sent.ok ? readJob(sent.body, secrets) : known
-  if (job === undefined && !sent.ok) return failure(sent.message)
-  if (job !== undefined && (job.blob !== undefined || !alreadyExists(job))) {
-    const settled = settleJob(job, secrets)
-    if (settled !== undefined) return settled
-  }
-  if (!job?.jobId) {
-    const reason = jobReason(job, secrets)
-    return failure(`bluesky answer has no video job${reason === "" ? "" : `: ${reason}`}`)
-  }
+  const answer = await sendJson(transport, { ...request, detail })
+  return { answer, job: answer.ok ? readJob(answer.body, secrets) : known }
+}
 
+/** Poll until the job settles or the processing budget runs out. */
+const pollVideoJob = async (
+  transport: PostTransport,
+  jobId: string,
+  secrets: readonly string[],
+  processingTimeoutMs: number,
+): Promise<BlueskyBlobResult> => {
   const deadline = Date.now() + processingTimeoutMs
   const polls = Math.ceil(processingTimeoutMs / VIDEO_POLL_MS)
   for (let poll = 1; poll <= polls && Date.now() < deadline; poll++) {
-    known = undefined
     const left = Math.min(deadline - Date.now(), transport.policy.totalBudgetMs)
-    const answer = await sendJson(withBudget(transport, left), {
-      ...read,
+    const { answer, job: status } = await sendVideoJob(withBudget(transport, left), {
+      ...videoRead,
       url: `${BLUESKY_VIDEO_SERVICE}/xrpc/app.bsky.video.getJobStatus?${new URLSearchParams({
-        jobId: job.jobId,
+        jobId,
       })}`,
       headers: new Headers({ Accept: "application/json" }),
       secrets,
-      detail,
     })
-    const status = answer.ok ? readJob(answer.body, secrets) : known
     if (answer.ok && status === undefined) return failure("bluesky answer has no video job")
     const done = status && settleJob(status, secrets)
     if (done !== undefined) return done
