@@ -71,6 +71,11 @@ PR that added this section for the exact commands run). A pull request's `check`
 `vips` run on GitHub Actions instead (`.github/workflows/checks.yml`, status `checks`), without a
 secret; publishing stays on Woodpecker.
 
+**Scheduled checks.** A Woodpecker cron on `main` runs the same checks as a push. Only a `v*` tag
+can publish. Configure the schedule separately in Woodpecker. To stop scheduled checks, disable
+the schedule there or remove `cron` from the workflow and step event lists in `.woodpecker.yml`
+and update `infra/scripts/github-checks.test.ts` to match.
+
 **CI cancel setting.** Woodpecker's repository setting "Cancel previous pipelines" lives only in its
 UI and API, so it is written down here (#1238). It cancels on `pull_request` and
 `pull_request_metadata` (#1368), so two quick edits of a ready pull request leave one run; never on
