@@ -1,7 +1,7 @@
 /**
  * `@spy4x/server/sign-in` — the building blocks a sign-in method stands on: server-side sessions
  * behind an app-supplied store, the signed session cookie, Hono middleware and guards, password
- * hashing with a pepper, and authenticator-app codes.
+ * hashing with a pepper, authenticator-app codes and recovery codes.
  *
  * The account model, sign-in keys and challenges (`AuthStore`) are in `@spy4x/server/auth`.
  *
@@ -15,6 +15,7 @@
  * | `middleware.ts` | `createAuth`: Hono `parseAuth`, the guards, `startSession` and `endSession`         |
  * | `password.ts`   | `createPasswordHasher`: PBKDF2-HMAC-SHA-256 with a pepper, parameters in the value  |
  * | `totp.ts`       | Authenticator-app codes: random secret, enrolment URI and QR code, `verifyTotp`     |
+ * | `recovery-codes.ts` | Single-use recovery codes: a new set, and the hash of a typed code      |
  *
  * To make a hash for an app's config, such as one owner's password, run the `password-hash` CLI with
  * the pepper the app runs with. It reads the password from standard input, typed without echo at a
@@ -216,3 +217,4 @@ export {
   type TotpVerifyOptions,
   verifyTotp,
 } from "./totp.ts"
+export { generateRecoveryCodes, hashRecoveryCode, type RecoveryCodes } from "./recovery-codes.ts"
