@@ -94,11 +94,8 @@ function integers(text: string): number[] {
   return out
 }
 
-/**
- * The wall clocks (as {@link wallMs}) at which a yearly rule changes the offset in each of
- * `years`. `start` is the part's `DTSTART`, which gives the time of day and the defaults.
- */
-function yearlyOnsets(rule: string, start: number, from: number, years: number[]): number[] {
+/** Validate the supported yearly rule parts and fill in defaults from DTSTART. */
+function parseYearlyRule(rule: string, start: number) {
   const parts = new Map<string, string>()
   for (const piece of rule.trim().split(";")) {
     const eq = piece.indexOf("=")
@@ -127,30 +124,46 @@ function yearlyOnsets(rule: string, start: number, from: number, years: number[]
   if (parts.has("UNTIL") && !until) throw new Unusable()
   const timeOfDay = start -
     wallMs(first.getUTCFullYear(), first.getUTCMonth() + 1, first.getUTCDate())
+  return { month, byDay, monthDays, defaultDay: first.getUTCDate(), until, timeOfDay }
+}
 
+/** Select the numbered weekday before intersecting with BYMONTHDAY. At most one day may match. */
+function onsetDay(year: number, rule: ReturnType<typeof parseYearlyRule>): number | undefined {
+  const { month, byDay, monthDays, defaultDay } = rule
+  const length = new Date(wallMs(year, month + 1, 0)).getUTCDate()
+  let days = Array.from({ length }, (_, index) => index + 1)
+  if (byDay) {
+    const weekday = WEEKDAYS.indexOf(byDay[2]!)
+    days = days.filter((day) => new Date(wallMs(year, month, day)).getUTCDay() === weekday)
+    const nth = Number(byDay[1] ?? 0)
+    const index = nth > 0 ? nth - 1 : days.length + nth
+    if (nth !== 0) days = days[index] === undefined ? [] : [days[index]]
+  }
+  if (monthDays) {
+    const allowed = monthDays.map((day) => day < 0 ? length + day + 1 : day)
+    days = days.filter((day) => allowed.includes(day))
+  } else if (!byDay) {
+    days = days.filter((day) => day === defaultDay)
+  }
+  if (days.length > 1) throw new Unusable()
+  return days[0]
+}
+
+/**
+ * The wall clocks (as {@link wallMs}) at which a yearly rule changes the offset in each of
+ * `years`. `start` is the part's `DTSTART`, which gives the time of day and the defaults.
+ */
+function yearlyOnsets(rule: string, start: number, from: number, years: number[]): number[] {
+  const parsed = parseYearlyRule(rule, start)
+  const { month, until, timeOfDay } = parsed
   const lastYear = until ? new Date(until.ms).getUTCFullYear() : undefined
   const wanted = new Set(years)
   if (lastYear !== undefined) [-1, 0, 1].forEach((step) => wanted.add(lastYear + step))
   const out: number[] = []
   for (const year of wanted) {
-    const length = new Date(wallMs(year, month + 1, 0)).getUTCDate()
-    let days = Array.from({ length }, (_, index) => index + 1)
-    if (byDay) {
-      const weekday = WEEKDAYS.indexOf(byDay[2]!)
-      days = days.filter((day) => new Date(wallMs(year, month, day)).getUTCDay() === weekday)
-      const nth = Number(byDay[1] ?? 0)
-      const index = nth > 0 ? nth - 1 : days.length + nth
-      if (nth !== 0) days = days[index] === undefined ? [] : [days[index]]
-    }
-    if (monthDays) {
-      const allowed = monthDays.map((day) => day < 0 ? length + day + 1 : day)
-      days = days.filter((day) => allowed.includes(day))
-    } else if (!byDay) {
-      days = days.filter((day) => day === first.getUTCDate())
-    }
-    if (days.length > 1) throw new Unusable()
-    if (days.length === 0) continue
-    const onset = wallMs(year, month, days[0]!) + timeOfDay
+    const day = onsetDay(year, parsed)
+    if (day === undefined) continue
+    const onset = wallMs(year, month, day) + timeOfDay
     if (onset < start) continue
     // UNTIL with a `Z` is an instant; the onset is a wall clock in the offset before the change.
     if (until && (until.utc ? onset - from : onset) > until.ms) continue
