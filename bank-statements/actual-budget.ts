@@ -350,7 +350,15 @@ function readBudget(
   }
 
   const textBudget = { remaining: MAX_TOTAL_TEXT }
-  const accountRows = readTable(db, "accounts", maxRows, textBudget)
+  const read = (table: keyof typeof QUERIES) => readTable(db, table, maxRows, textBudget)
+  const accounts = readAccounts(read("accounts"), currency, history)
+  const lookups = readLookups(read, history)
+  readTransactions(read("transactions"), accounts, lookups, currency, decimals, history)
+  return history
+}
+
+/** Reserve literal names before assigning suffixes so later accounts keep their names. */
+function readAccounts(accountRows: SqlValue[][], currency: string, history: ParsedHistory) {
   const reserved = new Set<string>()
   for (const [, name, tombstone] of accountRows) {
     if (tombstone === 1) continue
@@ -383,28 +391,30 @@ function readBudget(
     const account: HistoryAccount = { name: uniqueName, kind: "asset", currency }
     history.accounts.push(account)
   }
+  return accounts
+}
 
+/** Index live payees and categories alongside their merge targets. */
+function readLookups(read: (table: keyof typeof QUERIES) => SqlValue[][], history: ParsedHistory) {
   const payeeTargets = new Map(
-    readTable(db, "payee_mapping", maxRows, textBudget).map(([id, to]) => [text(id), text(to)]),
+    read("payee_mapping").map(([id, to]) => [text(id), text(to)]),
   )
   const payees = new Map<string, { name: string; transferAccount: string }>()
-  for (
-    const [id, name, transferAccount, tombstone] of readTable(db, "payees", maxRows, textBudget)
-  ) {
+  for (const [id, name, transferAccount, tombstone] of read("payees")) {
     if (tombstone !== 1) {
       payees.set(text(id), { name: text(name), transferAccount: text(transferAccount) })
     }
   }
 
   const groups = new Map<string, string>()
-  for (const [id, name, tombstone] of readTable(db, "category_groups", maxRows, textBudget)) {
+  for (const [id, name, tombstone] of read("category_groups")) {
     if (tombstone !== 1) groups.set(text(id), text(name))
   }
   const categoryTargets = new Map(
-    readTable(db, "category_mapping", maxRows, textBudget).map(([id, to]) => [text(id), text(to)]),
+    read("category_mapping").map(([id, to]) => [text(id), text(to)]),
   )
   const categories = new Map<string, HistoryCategory>()
-  for (const [id, name, group, tombstone] of readTable(db, "categories", maxRows, textBudget)) {
+  for (const [id, name, group, tombstone] of read("categories")) {
     if (tombstone === 1) continue
     const category: HistoryCategory = { name: text(name) }
     const groupName = groups.get(text(group))
@@ -414,8 +424,19 @@ function readBudget(
       history.categories.push(category)
     }
   }
+  return { payeeTargets, payees, categoryTargets, categories }
+}
 
-  const transactions = readTable(db, "transactions", maxRows, textBudget).map((
+/** Index both sides of splits and transfers before appending entries, transfers and row errors. */
+function readTransactions(
+  transactionRows: SqlValue[][],
+  accounts: Map<string, string>,
+  { payeeTargets, payees, categoryTargets, categories }: ReturnType<typeof readLookups>,
+  currency: string,
+  decimals: number,
+  history: ParsedHistory,
+) {
+  const transactions = transactionRows.map((
     [id, isParent, isChild, account, category, amount, payee, notes, date, parent, transfer],
     index,
   ) => ({
@@ -517,7 +538,6 @@ function readBudget(
     }
     history.entries.push(entry)
   }
-  return history
 }
 
 /**
