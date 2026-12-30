@@ -1,6 +1,7 @@
 {
   "bump": ["deno", "task", "release:bump", "{version}"],
   "checks": [["deno", "task", "check:cold", "install:frozen", "check", "publish:dry"]],
+  "readiness": ["deno", "task", "release:ready", "{commit}"],
   "tag": "v{version}",
   "jsr": [
     "@spy4x/bank-statements",

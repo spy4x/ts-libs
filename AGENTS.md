@@ -92,9 +92,10 @@ tests): a new member is optional, or it waits for 2.0 (#565).
    A change to any `*_POSTGRES_*` SQL export needs a line naming it under `### Upgrade` in the
    `## Unreleased` section of `CHANGELOG.md`, saying what an app must run (#1432). `schemas:check`
    and `release:bump` refuse the change without it.
-2. After it merges, tag that merge commit on `main` with `v<version>` and push the tag without
-   asking. Woodpecker's `publish` step runs `deno publish` with the `JSR_TOKEN` secret after the
-   unit and integration steps pass.
+2. Tag the merged bump on `main` only after Woodpecker records a full pass on that commit.
+   The recipe waits for it. The tag build verifies it again and runs its own checks before
+   `publish` runs `deno publish` with the `JSR_TOKEN` secret. See
+   [Release a batch or hotfix](CONTRIBUTING.md#release-a-batch-or-hotfix).
 
 A version already on JSR is skipped, so the `publish` step retries a failed or stalled
 `deno publish` itself, three attempts of 10 minutes each; restart the pipeline only after all

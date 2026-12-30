@@ -169,6 +169,9 @@
     // `CHANGELOG.md`, or changes nothing and fails. The background lead runs it from
     // `.ringmaster/release.json`.
     "release:bump": "deno run --allow-read --allow-write --allow-run=deno infra/scripts/release-bump.ts",
+    "release:pass": "deno run --frozen-lockfile --allow-net=ci.antonshubin.com infra/scripts/release-pass.ts require",
+    "release:ready": "deno run --frozen-lockfile --allow-net=ci.antonshubin.com infra/scripts/release-pass.ts recipe",
+    "release:hotfix": "bash infra/scripts/release-hotfix.sh",
     // `jsr:published <version>`: after a tag build's `publish` step, polls JSR for up to five
     // minutes and fails, notifying ntfy, when a member does not list `<version>` (#914). Plain
     // `--allow-net` because the ntfy host comes from the `NTFY_URL` secret and is not in the repo.

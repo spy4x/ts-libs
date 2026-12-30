@@ -40,6 +40,29 @@ address and the command that starts it — it never skips. `deno task test:vips`
 files named `*.vips.test.ts`, run against the `vips` and `exiftool` programs.
 [docs/testing.md](docs/testing.md) has the details.
 
+### Release a batch or hotfix
+
+Group routine changes into one daily batch at the end of the lead's wave or session.
+An open app PR blocked on a release or a security or data-loss fix can go sooner.
+The daily batch adds no scheduled release. Follow [Releasing](AGENTS.md#releasing) for
+the version bump, cold checks and review in either case.
+
+After merge the recipe polls `deno task release:ready <merge-sha>`. Only a successful
+Woodpecker push on `main` or the first hourly run on that exact commit counts. All seven
+checks must pass. Later hourly runs skip the work. Missing or active runs return `pending`
+for another tick. Once ready, the recipe pushes the tag. The tag build verifies the same
+pass and runs its own suite before publishing.
+
+For an urgent release from a clean checkout of the merged bump, run
+`deno task release:hotfix <full-merge-sha> v<version>`. It checks HEAD, ancestry and package
+versions, requires the same pass immediately and pushes only the checked SHA.
+
+On failure inspect the main run, retry a transient failure and rerun the gate. If the API is
+unavailable, wait for recovery. If code failed, fix or revert it through review and release
+the corrected commit with a new bump. Retry a stalled publish on its original tag.
+Never move a tag. To roll back a published version, pin consumers to the previous version
+until the corrected release is available.
+
 ### Hourly main
 
 In Woodpecker Settings → Crons, create `hourly` on `main` with schedule `0 * * * *`.
