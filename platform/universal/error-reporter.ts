@@ -349,8 +349,8 @@ function scrubUrlSuffixes(command: string): string {
         context.pop()
         continue
       }
-      // An apostrophe in a comment cannot open a quote on the next command line.
-      if (url === "\n" || outer === url) {
+      // Keep multiline payloads together, but forget stray quotes in shell comments.
+      if ((url === "\n" && !quoted.length) || outer === url) {
         inner = ""
         quoted.length = 0
         outer = ""

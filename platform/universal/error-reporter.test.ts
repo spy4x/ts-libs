@@ -1376,6 +1376,8 @@ describe("scrubCommand", () => {
       'call(x, [1, "https://example.com/p?x=1"], "https://example.com/p?x=1", opts)',
       'call(\n  {"url":\n    "https://example.com/p?x=1"},\n  "https://example.com/p?x=1", opts)',
       'curl -d \'{"nested": { "url": "https://example.com/p?x=1","n":1}}\' -I',
+      'curl -d \'{\n  "url":"https://example.com/p?x=1"}\' -I',
+      'curl -d \'{\n  "url":"https://example.com/p?x=1","n":1\n}\' -I',
       'curl -d \'{"n":"]","url":"https://example.com/p?x=1","ok":1}\' -I',
       String.raw`curl -d "{\"s\":\"[\",\"url\": \"https://example.com/p?x=1\",\"n\":1}" -I`,
     ]
