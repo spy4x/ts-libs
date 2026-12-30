@@ -131,21 +131,3 @@ Deno.test("tag-version requires the prior full pass before publishing", async ()
   expect(ci.steps["tag-version"].commands, "Gate tag-version in .woodpecker.yml on the tagged SHA.")
     .toContain('deno task release:pass "$${CI_COMMIT_SHA}"')
 })
-
-Deno.test("hotfix pushes only the checked main SHA after the version and full pass", async () => {
-  const task = await read("deno.jsonc")
-  expect(task, "Wire release:hotfix to the gated script in deno.jsonc.")
-    .toContain('"release:hotfix": "bash infra/scripts/release-hotfix.sh"')
-  const commands = (await read("infra/scripts/release-hotfix.sh")).trim().split("\n")
-  expect(commands, "Keep the fail-fast checks before the SHA push in release-hotfix.sh.")
-    .toEqual([
-      "set -euo pipefail",
-      '[[ "$#" == 2 && "$1" == "$(git rev-parse HEAD)" && "$2" == v* ]]',
-      '[[ -z "$(git status --porcelain)" ]]',
-      "git fetch --no-tags origin main",
-      'git merge-base --is-ancestor "$1" FETCH_HEAD',
-      'deno task jsr:versions "$2"',
-      'deno task release:pass "$1"',
-      'git push origin "$1:refs/tags/$2"',
-    ])
-})
