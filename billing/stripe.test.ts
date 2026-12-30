@@ -3150,6 +3150,122 @@ describe("parseEvent: one-time purchases", () => {
   })
 })
 
+describe("parseEvent: disputes", () => {
+  const dispute = {
+    id: "du_1",
+    charge: "ch_1",
+    payment_intent: "pi_1",
+    status: "needs_response",
+    evidence_details: { due_by: 1800100000 },
+  }
+  const event = {
+    id: "evt_1",
+    type: "charge.dispute.created",
+    created: 1800000000,
+    api_version: STRIPE_API_VERSION,
+    data: { object: dispute },
+  }
+  const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+  const provider = billing()
+  const parse = async (value: unknown) => {
+    const body = encode(value)
+    return await provider.parseEvent(body, { "Stripe-Signature": await stripeSignature(body) })
+  }
+  const expected = {
+    id: "evt_1",
+    occurredAt: new Date(1800000000000),
+    phase: "created",
+    disputeId: "du_1",
+    chargeId: "ch_1",
+    paymentIntentId: "pi_1",
+    status: "needs_response",
+    evidenceDueBy: new Date(1800100000000),
+  }
+
+  it("returns the same created dispute on each signed delivery", async () => {
+    for (let delivery = 0; delivery < 2; delivery++) {
+      expect(await parse(event)).toEqual({ ok: true, event: null, dispute: expected })
+    }
+  })
+
+  it("reads expanded references on a closed dispute", async () => {
+    const object = {
+      ...dispute,
+      charge: { id: "ch_2" },
+      payment_intent: { id: "pi_2" },
+      status: "won",
+      evidence_details: { due_by: null },
+    }
+    expect(await parse({ ...event, type: "charge.dispute.closed", data: { object } })).toEqual({
+      ok: true,
+      event: null,
+      dispute: {
+        ...expected,
+        phase: "closed",
+        status: "won",
+        chargeId: "ch_2",
+        paymentIntentId: "pi_2",
+        evidenceDueBy: null,
+      },
+    })
+  })
+
+  for (const missing of [null, undefined]) {
+    it(`accepts intent and deadline set to ${missing}`, async () => {
+      const object = { ...dispute, payment_intent: missing, evidence_details: { due_by: missing } }
+      expect(await parse({ ...event, data: { object } })).toEqual({
+        ok: true,
+        event: null,
+        dispute: { ...expected, paymentIntentId: null, evidenceDueBy: null },
+      })
+    })
+  }
+
+  const invalid = {
+    "empty id": { id: "" },
+    "missing charge": { charge: undefined },
+    "empty charge": { charge: "" },
+    "invalid charge": { charge: { id: "" } },
+    "invalid intent": { payment_intent: {} },
+    "empty intent": { payment_intent: "" },
+    "empty status": { status: "" },
+    "invalid evidence": { evidence_details: "bad" },
+    "negative deadline": { evidence_details: { due_by: -1 } },
+    "fractional deadline": { evidence_details: { due_by: 1.5 } },
+    "out-of-range deadline": { evidence_details: { due_by: 8640000000001 } },
+  }
+  for (const [name, fields] of Object.entries(invalid)) {
+    it(`rejects a dispute with ${name}`, async () => {
+      const result = await parse({ ...event, data: { object: { ...dispute, ...fields } } })
+      expect(result.ok === false && result.reason).toBe("malformed_payload")
+    })
+  }
+
+  for (const fields of [{ id: "" }, { created: 8640000000001 }, { created: 1.5 }]) {
+    it(`rejects a malformed dispute envelope ${JSON.stringify(fields)}`, async () => {
+      const result = await parse({ ...event, ...fields })
+      expect(result.ok === false && result.reason).toBe("malformed_payload")
+    })
+  }
+
+  for (const api_version of ["2020-08-27", undefined]) {
+    it(`rejects dispute API version ${api_version}`, async () => {
+      const result = await parse({ ...event, api_version })
+      expect(result.ok === false && result.reason).toBe("unsupported_api_version")
+    })
+  }
+
+  it("refuses unsigned disputes", async () => {
+    const result = await provider.parseEvent(encode(event), {})
+    expect(result.ok === false && result.reason).toBe("missing_signature")
+  })
+
+  it("ignores dispute updates even without a version", async () => {
+    expect(await parse({ ...event, type: "charge.dispute.updated", api_version: undefined }))
+      .toEqual({ ok: true, event: null })
+  })
+})
+
 describe("parseEvent: refunds", () => {
   const parse = async (edit: (charge: Record<string, unknown>) => void) => {
     const body = await editedFixture("charge.refunded", edit)

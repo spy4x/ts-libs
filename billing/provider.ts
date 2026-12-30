@@ -277,6 +277,26 @@ export interface RefundEvent {
   refund: RefundedPayment
 }
 
+/** A verified dispute notification, separate from events that affect billing. */
+export interface DisputeEvent {
+  /** The provider's event ID. Record it to skip a duplicate delivery. */
+  id: string
+  /** When the provider created the event. */
+  occurredAt: Date
+  /** Which change triggered the notification. */
+  phase: "created" | "closed"
+  /** The provider's dispute ID, shared by both notifications. */
+  disputeId: string
+  /** The disputed charge. */
+  chargeId: string
+  /** The charge's payment intent, if any. */
+  paymentIntentId: string | null
+  /** The provider's dispute status at the time of the event. */
+  status: string
+  /** The deadline to submit evidence, if given. */
+  evidenceDueBy: Date | null
+}
+
 /** A verified webhook delivery, in provider-neutral terms. Narrow it on `type`. */
 export type BillingEvent = SubscriptionEvent | PaymentEvent | PurchaseEvent | RefundEvent
 
@@ -291,11 +311,11 @@ export type BillingEventRejectReason =
   | "unsupported_api_version"
 
 /**
- * Result of {@link BillingProvider.parseEvent}. `event: null` is a verified delivery of a type this
- * package does not handle: answer it with a 2xx so the provider stops sending it.
+ * Result of {@link BillingProvider.parseEvent}. Dispute notifications have `event: null` and a
+ * `dispute`. A verified delivery with neither can be acknowledged with a 2xx and ignored.
  */
 export type ParseEventResult =
-  | { ok: true; event: BillingEvent | null }
+  | { ok: true; event: BillingEvent | null; dispute?: DisputeEvent }
   | { ok: false; reason: BillingEventRejectReason; message: string }
 
 /** What {@link BillingProvider.createCheckout} needs to start a subscription checkout. */
@@ -739,7 +759,7 @@ export interface BillingProvider {
     request: CancelAtPeriodEndRequest,
   ): Promise<Result<Subscription, BillingError>>
   /**
-   * Verifies a webhook delivery's signature and turns it into a {@link BillingEvent}. Pass the raw
+   * Verifies a webhook delivery and reads its billing event or dispute, if any. Pass the raw
    * body bytes exactly as received: the body is parsed only after the signature passes.
    */
   parseEvent(
