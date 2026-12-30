@@ -190,7 +190,7 @@ export interface TransferLeg {
 }
 
 /** How many waiting legs one cross-currency fallback leg looks through for its partner. */
-const PAIR_SCAN = 64
+export const PAIR_SCAN = 64
 
 /**
  * Pairs legs of the same key, opposite sign and different accounts in two passes, first in first

@@ -20,6 +20,12 @@ import {
   readDates,
   type TransferLeg,
 } from "./app-csv.ts"
+import type { AppCsvStreamOptions } from "./app-csv-stream.ts"
+import {
+  type MapTransferRow,
+  readTransferBatches,
+  type TransferScratch,
+} from "./transfer-batches.ts"
 import type { HistoryItem, ParsedHistory } from "./history.ts"
 import { quote } from "./statement.ts"
 
@@ -54,39 +60,51 @@ const TYPES: Record<string, { sign: 1 | -1; transfer: boolean }> = {
  * unknown type, a bad date, amount or currency, no wallet) becomes a row error with its line.
  */
 export function parseSpendee(text: string, options: AppExportOptions = {}): ParsedHistory {
-  const csv = readAppCsv(text, { app: "Spendee", required: REQUIRED_COLUMNS }, options)
+  const csv = readAppCsv(text, format, options)
   const dates = readDates(csv.rows, "date", options.dateOrder)
   const collector = collectHistory(csv.rowErrors)
   const legs: TransferLeg[] = []
-  csv.rows.forEach(({ line, cell }, index) => {
-    const fail = (reason: string) => collector.history.rowErrors.push({ line, reason })
-    const account = cell("wallet")
-    if (!account) return fail("no wallet")
-    const date = dates[index]
-    if (!date) return fail(`date ${quote(cell("date"))} does not read`)
-    const typeName = cell("type").toLowerCase()
-    if (!Object.hasOwn(TYPES, typeName)) return fail(`unknown type ${quote(cell("type"))}`)
-    const type = TYPES[typeName]
-    const currency = cell("currency")
-    const read = readAmount(cell("amount"), currency)
-    if (!read.ok) return fail(read.error)
-    const amount = type.sign * Math.abs(read.value) || 0
-
-    const note = cell("note")
-    const tags = cell("labels").split(",")
-      .map((label) => label.trim().replace(/^#/, ""))
-      .filter((label) => label !== "")
-    const item: HistoryItem = { line, date, description: note, tags }
-    if (note) item.notes = note
-    const category = cell("category name")
-    if (category && !type.transfer) {
-      item.category = category
-      collector.category(category)
-    }
-    collector.account(account, currency)
-    if (type.transfer) legs.push({ item, account, amount, currency, key: cell("date") })
-    else collector.history.entries.push({ ...item, account, amount, currency })
-  })
+  csv.rows.forEach((row, index) => addRow(row, dates[index], collector, legs))
   pairTransferLegs(legs, collector)
   return collector.history
+}
+
+/** Read a replayable Spendee export in batches of 128 source rows. See {@link TransferScratch}. */
+export function readSpendeeBatches(
+  open: () => AsyncIterable<Uint8Array>,
+  scratch: TransferScratch,
+  options: AppCsvStreamOptions = {},
+): AsyncGenerator<ParsedHistory> {
+  return readTransferBatches(open, scratch, options, format, addRow)
+}
+
+const format = { app: "Spendee", required: REQUIRED_COLUMNS }
+
+const addRow: MapTransferRow = ({ line, cell }, date, collector, legs) => {
+  const fail = (reason: string) => collector.history.rowErrors.push({ line, reason })
+  const account = cell("wallet")
+  if (!account) return fail("no wallet")
+  if (!date) return fail(`date ${quote(cell("date"))} does not read`)
+  const typeName = cell("type").toLowerCase()
+  if (!Object.hasOwn(TYPES, typeName)) return fail(`unknown type ${quote(cell("type"))}`)
+  const type = TYPES[typeName]
+  const currency = cell("currency")
+  const read = readAmount(cell("amount"), currency)
+  if (!read.ok) return fail(read.error)
+  const amount = type.sign * Math.abs(read.value) || 0
+
+  const note = cell("note")
+  const tags = cell("labels").split(",")
+    .map((label) => label.trim().replace(/^#/, ""))
+    .filter((label) => label !== "")
+  const item: HistoryItem = { line, date, description: note, tags }
+  if (note) item.notes = note
+  const category = cell("category name")
+  if (category && !type.transfer) {
+    item.category = category
+    collector.category(category)
+  }
+  collector.account(account, currency)
+  if (type.transfer) legs.push({ item, account, amount, currency, key: cell("date") })
+  else collector.history.entries.push({ ...item, account, amount, currency })
 }

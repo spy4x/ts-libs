@@ -22,6 +22,12 @@ import {
   tagList,
   type TransferLeg,
 } from "./app-csv.ts"
+import type { AppCsvStreamOptions } from "./app-csv-stream.ts"
+import {
+  type MapTransferRow,
+  readTransferBatches,
+  type TransferScratch,
+} from "./transfer-batches.ts"
 import type { HistoryItem, ParsedHistory } from "./history.ts"
 import { quote } from "./statement.ts"
 
@@ -57,51 +63,59 @@ export function parseBudgetBakersWallet(
   text: string,
   options: AppExportOptions = {},
 ): ParsedHistory {
-  const csv = readAppCsv(
-    text,
-    { app: "Wallet by BudgetBakers", required: REQUIRED_COLUMNS },
-    options,
-  )
+  const csv = readAppCsv(text, format, options)
   const dates = readDates(csv.rows, "date", options.dateOrder)
   const collector = collectHistory(csv.rowErrors)
   const legs: TransferLeg[] = []
-  csv.rows.forEach(({ line, cell }, index) => {
-    const fail = (reason: string) => collector.history.rowErrors.push({ line, reason })
-    const account = cell("account")
-    if (!account) return fail("no account")
-    const date = dates[index]
-    if (!date) return fail(`date ${quote(cell("date"))} does not read`)
-    const type = cell("type").toLowerCase()
-    const sign = type === "income" ? 1 : type === "expense" || type === "expenses" ? -1 : 0
-    if (sign === 0) return fail(`unknown type ${quote(cell("type"))}`)
-    const currency = cell("currency")
-    const read = readAmount(cell("amount"), currency)
-    if (!read.ok) return fail(read.error)
-    const amount = sign * Math.abs(read.value) || 0
-
-    const payee = cell("payee")
-    const note = cell("note")
-    const item: HistoryItem = {
-      line,
-      date,
-      description: payee || note,
-      tags: tagList(cell("labels")),
-    }
-    if (note) item.notes = note
-    collector.account(account, currency)
-    const category = cell("category")
-    const transfer = cell("transfer").toLowerCase() === "true"
-    if (category && !(transfer && category.toLowerCase() === TRANSFER_CATEGORY)) {
-      item.category = category
-      collector.category(category)
-    }
-    if (transfer) {
-      legs.push({ item, account, amount, currency, key: cell("date") })
-      return
-    }
-    const entry = { ...item, account, amount, currency }
-    collector.history.entries.push(payee ? { ...entry, payee } : entry)
-  })
+  csv.rows.forEach((row, index) => addRow(row, dates[index], collector, legs))
   pairTransferLegs(legs, collector)
   return collector.history
+}
+
+/** Read Wallet by BudgetBakers in batches of up to 128 source rows. See {@link TransferScratch}. */
+export function readBudgetBakersWalletBatches(
+  open: () => AsyncIterable<Uint8Array>,
+  scratch: TransferScratch,
+  options: AppCsvStreamOptions = {},
+): AsyncGenerator<ParsedHistory> {
+  return readTransferBatches(open, scratch, options, format, addRow)
+}
+
+const format = { app: "Wallet by BudgetBakers", required: REQUIRED_COLUMNS }
+
+const addRow: MapTransferRow = ({ line, cell }, date, collector, legs) => {
+  const fail = (reason: string) => collector.history.rowErrors.push({ line, reason })
+  const account = cell("account")
+  if (!account) return fail("no account")
+  if (!date) return fail(`date ${quote(cell("date"))} does not read`)
+  const type = cell("type").toLowerCase()
+  const sign = type === "income" ? 1 : type === "expense" || type === "expenses" ? -1 : 0
+  if (sign === 0) return fail(`unknown type ${quote(cell("type"))}`)
+  const currency = cell("currency")
+  const read = readAmount(cell("amount"), currency)
+  if (!read.ok) return fail(read.error)
+  const amount = sign * Math.abs(read.value) || 0
+
+  const payee = cell("payee")
+  const note = cell("note")
+  const item: HistoryItem = {
+    line,
+    date,
+    description: payee || note,
+    tags: tagList(cell("labels")),
+  }
+  if (note) item.notes = note
+  collector.account(account, currency)
+  const category = cell("category")
+  const transfer = cell("transfer").toLowerCase() === "true"
+  if (category && !(transfer && category.toLowerCase() === TRANSFER_CATEGORY)) {
+    item.category = category
+    collector.category(category)
+  }
+  if (transfer) {
+    legs.push({ item, account, amount, currency, key: cell("date") })
+    return
+  }
+  const entry = { ...item, account, amount, currency }
+  collector.history.entries.push(payee ? { ...entry, payee } : entry)
 }

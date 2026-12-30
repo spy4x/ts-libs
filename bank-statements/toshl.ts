@@ -24,6 +24,12 @@ import {
   tagList,
   type TransferLeg,
 } from "./app-csv.ts"
+import type { AppCsvStreamOptions } from "./app-csv-stream.ts"
+import {
+  type MapTransferRow,
+  readTransferBatches,
+  type TransferScratch,
+} from "./transfer-batches.ts"
 import type { HistoryItem, ParsedHistory } from "./history.ts"
 import { quote } from "./statement.ts"
 
@@ -66,51 +72,59 @@ const TRANSFER_CATEGORIES = new Set(["transfer", "transaction"])
  * bad date, amount or currency, no account) becomes a row error with its line.
  */
 export function parseToshl(text: string, options: AppExportOptions = {}): ParsedHistory {
-  const csv = readAppCsv(
-    text,
-    { app: "Toshl", required: REQUIRED_COLUMNS, aliases: ALIASES, delimiter: "," },
-    options,
-  )
+  const csv = readAppCsv(text, format, options)
   const dates = readDates(csv.rows, "date", options.dateOrder)
   const collector = collectHistory(csv.rowErrors)
   const legs: TransferLeg[] = []
-  csv.rows.forEach(({ line, cell }, index) => {
-    const fail = (reason: string) => collector.history.rowErrors.push({ line, reason })
-    const account = cell("account")
-    if (!account) return fail("no account")
-    const date = dates[index]
-    if (!date) return fail(`date ${quote(cell("date"))} does not read`)
-    const currency = cell("currency")
-    if (!isCurrencyCode(currency)) return fail(`unknown currency ${quote(currency)}`)
-    const expense = readMoney(cell("expense amount"), currency)
-    if (!expense.ok) return fail(`expense ${expense.error}`)
-    const income = readMoney(cell("income amount"), currency)
-    if (!income.ok) return fail(`income ${income.error}`)
-    // An expense takes money out whatever its sign; an income keeps its own, so a negative one
-    // takes money out too.
-    const amount = income.value - Math.abs(expense.value)
-
-    const description = cell("description")
-    const item: HistoryItem = { line, date, description, tags: tagList(cell("tags")) }
-    if (description) item.notes = description
-    collector.account(account, currency)
-    const category = cell("category")
-    if (TRANSFER_CATEGORIES.has(category.toLowerCase())) {
-      // Both rows of a transfer are worth the same in the main currency, whatever each one's is.
-      const mainCurrency = cell("main currency")
-      const main = isCurrencyCode(mainCurrency)
-        ? readMoney(cell("in main currency"), mainCurrency)
-        : undefined
-      const worth = main?.ok ? `${Math.abs(main.value)} ${mainCurrency}` : ""
-      legs.push({ item, account, amount, currency, key: `${date}\n${worth}` })
-      return
-    }
-    if (category) {
-      item.category = category
-      collector.category(category)
-    }
-    collector.history.entries.push({ ...item, account, amount, currency })
-  })
+  csv.rows.forEach((row, index) => addRow(row, dates[index], collector, legs))
   pairTransferLegs(legs, collector)
   return collector.history
+}
+
+/** Read a replayable Toshl export in batches of 128 source rows. See {@link TransferScratch}. */
+export function readToshlBatches(
+  open: () => AsyncIterable<Uint8Array>,
+  scratch: TransferScratch,
+  options: AppCsvStreamOptions = {},
+): AsyncGenerator<ParsedHistory> {
+  return readTransferBatches(open, scratch, options, format, addRow)
+}
+
+const format = { app: "Toshl", required: REQUIRED_COLUMNS, aliases: ALIASES, delimiter: "," }
+
+const addRow: MapTransferRow = ({ line, cell }, date, collector, legs) => {
+  const fail = (reason: string) => collector.history.rowErrors.push({ line, reason })
+  const account = cell("account")
+  if (!account) return fail("no account")
+  if (!date) return fail(`date ${quote(cell("date"))} does not read`)
+  const currency = cell("currency")
+  if (!isCurrencyCode(currency)) return fail(`unknown currency ${quote(currency)}`)
+  const expense = readMoney(cell("expense amount"), currency)
+  if (!expense.ok) return fail(`expense ${expense.error}`)
+  const income = readMoney(cell("income amount"), currency)
+  if (!income.ok) return fail(`income ${income.error}`)
+  // An expense takes money out whatever its sign; an income keeps its own, so a negative one
+  // takes money out too.
+  const amount = income.value - Math.abs(expense.value)
+
+  const description = cell("description")
+  const item: HistoryItem = { line, date, description, tags: tagList(cell("tags")) }
+  if (description) item.notes = description
+  collector.account(account, currency)
+  const category = cell("category")
+  if (TRANSFER_CATEGORIES.has(category.toLowerCase())) {
+    // Both rows of a transfer are worth the same in the main currency, whatever each one's is.
+    const mainCurrency = cell("main currency")
+    const main = isCurrencyCode(mainCurrency)
+      ? readMoney(cell("in main currency"), mainCurrency)
+      : undefined
+    const worth = main?.ok ? `${Math.abs(main.value)} ${mainCurrency}` : ""
+    legs.push({ item, account, amount, currency, key: `${date}\n${worth}` })
+    return
+  }
+  if (category) {
+    item.category = category
+    collector.category(category)
+  }
+  collector.history.entries.push({ ...item, account, amount, currency })
 }
