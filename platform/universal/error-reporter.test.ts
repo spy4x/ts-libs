@@ -1234,6 +1234,37 @@ describe("secrets known by their shape", () => {
 })
 
 describe("scrubCommand", () => {
+  for (
+    const path of [
+      '"https://example.com/a b?code=sample"',
+      "'https://example.com/a b?code=sample'",
+      '"https://example.com/a b#sample"',
+      "https://example.com/a\\ b?code=sample",
+      "https://example.com/a\\ b\\ c#sample",
+      '{"url":"https://example.com/a b?code=sample","keep":1}',
+      '"https://example.com",a?code=sample',
+      '"https://example.com"]a?code=sample',
+      '"https://example.com/a b"',
+      "https://example.com/a\\ b",
+    ]
+  ) {
+    it("keeps the path and masks any URL suffix in " + path + " (#1713)", () => {
+      const command = "curl " + path + " -I"
+      expect(scrubCommand(command)).toBe(command.replace(/(?:code=)?sample/, "<REDACTED>"))
+    })
+  }
+
+  it("ends a bare URL at unescaped whitespace (#1713)", () => {
+    const command = "curl https://example.com/a b?code=sample -I"
+    expect(scrubCommand(command)).toBe(command)
+  })
+
+  it("masks a query after a space in an unfinished quote (#1713)", () => {
+    expect(scrubCommand('curl "https://example.com/a b?code=sample')).toBe(
+      'curl "https://example.com/a b?<REDACTED>',
+    )
+  })
+
   const payload = String.raw`curl -d "{\"url\":\"https://example.com/p\",\"n\":1}"`
   for (
     const [name, command, expected] of [
@@ -1594,6 +1625,7 @@ describe("scrubCommand", () => {
     // pattern would look capped.
     const shapes = [
       (size: number) => "--token-".repeat(size / 8),
+      (size: number) => '"https://a/p q?x=1" '.repeat(size / 20),
       (size: number) => 'f(["https://a/p?x=1"],x) '.repeat(size / 25),
       (size: number) => "a_key_".repeat(size / 6),
       (size: number) => `mysql ${" -x".repeat(size / 3)}`,

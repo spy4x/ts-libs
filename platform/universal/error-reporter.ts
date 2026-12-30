@@ -227,10 +227,11 @@ function scrubAddresses(word: string, redactPathAfter: string[], command: boolea
   // Where the last such character before the word's last `@` ends, or 0 without one.
   const unsureBefore = UP_TO_BREAK.exec(upToAt)?.[0].length ?? 0
   return word.replace(ADDRESS, (url: string, scheme: string, offset: number) => {
-    // Keep the closing escape of an embedded string. URL would turn it into a path
-    // separator or discard it with the query, changing the surrounding command's quotes.
-    const escaped = command && word.slice(offset - 2, offset) === '\\"' &&
-      url.endsWith("\\") && word[offset + url.length] === '"'
+    // Keep escapes before a closing quote or whitespace. URL would turn the backslash
+    // into a path separator or discard it with the query.
+    const escaped = command && url.endsWith("\\") &&
+      ((word.slice(offset - 2, offset) === '\\"' && word[offset + url.length] === '"') ||
+        (offset + url.length === word.length && /(?:^|[^\\])(?:\\\\)*\\$/.test(url)))
     const clean = escaped
       ? scrubUrl(url.slice(0, -1), redactPathAfter) + "\\"
       : scrubUrl(url, redactPathAfter)
@@ -314,7 +315,7 @@ const PREFIXED_TOKEN = new RegExp(
 const COMMAND_VALUE = String.raw`("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`
 // Match quoted URLs as a whole, including spaces in a path. Track other quotes so a
 // closing quote after a header or flag is distinct from the start of a quoted value.
-const QUOTED_URL = String.raw`"${ADDRESS_SCHEME}(?:[^"\\]|\\[\s\S])*"|'${ADDRESS_SCHEME}[^']*'`
+const QUOTED_URL = String.raw`"${ADDRESS_SCHEME}(?:[^"\\]|\\[\s\S])*"?|'${ADDRESS_SCHEME}[^']*'?`
 const BARE_URL = String.raw`${ADDRESS_SCHEME}(?:${MASK}|[^\s"';&|<>()])+`
 
 /** Mask the rest of a URL split by shell quotes, after scrub has masked each address. */
@@ -361,7 +362,20 @@ function scrubUrlSuffixes(command: string): string {
     }
 
     let start = tokens.lastIndex
-    if (!/^["']/.test(url)) {
+    if (/^["']/.test(url)) {
+      // scrubAddresses saw only the first word. Mask the suffix inside the quotes
+      // before checking whether the shell word continues outside them.
+      const suffix = url.search(/[?#]/)
+      if (suffix !== -1 && /\s/.test(url)) {
+        const end = url.endsWith(url[0]) ? start - 1 : start
+        const at = match.index + suffix
+        result += command.slice(kept, at) + scrubUrl(command.slice(at, end))
+        kept = end
+      }
+    } else if (url.endsWith("\\") && /\s/.test(command[start])) {
+      // Let the suffix scan consume the escape and its space together.
+      start--
+    } else {
       if (!/["']/.test(command[start])) continue
       if (url.endsWith("\\") && command[start] === '"') {
         tokens.lastIndex = ++start
