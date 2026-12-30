@@ -24,6 +24,7 @@ import {
   type ParsedStatement,
   quote,
   type RowError,
+  StatementError,
   type StatementLimits,
   type StatementRow,
 } from "./statement.ts"
@@ -425,6 +426,8 @@ const MAX_PATTERN_LINE_WORDS = 500
  */
 const MAX_PATTERN_FILE_WORDS = 50_000
 
+const MAX_CONTINUATIONS = 1024
+
 /**
  * Read the lines of a PDF statement with a profile that has a `pdf` layout. Each line becomes
  * the profile's columns, and those go through the same row reader as a CSV row, so the result
@@ -438,7 +441,8 @@ const MAX_PATTERN_FILE_WORDS = 50_000
  * `openingBalanceLabel` and `closingBalanceLabel`, the lines that state the balances become the
  * statement's `openingBalance` and `closingBalance`, so `verifyStatement` checks the first and
  * last rows too (`PdfLayoutOptions`). A balance is read in the profile's fixed currency,
- * or else in the first row's.
+ * or else in the first row's. More than 1,024 continuation lines on one row throws a
+ * `"too-large"` {@link StatementError}.
  *
  * The profile is checked against {@link statementProfile} first; a bad one, or one without a
  * `pdf` layout, throws a `TypeError`.
@@ -457,20 +461,24 @@ export function parsePdfStatement(
   const accepts = tokenTest(profile)
   const wrapColumn = layout.wrappedDescriptions ? profile.description : undefined
   // Each line that starts like a row, with its cells or the reason it has none.
-  const candidates: { line: PdfLine; cells: string[] | string }[] = []
+  const candidates: { line: PdfLine; cells: string[] | string; parts?: string[] }[] = []
   let opening: PdfLine | undefined
   let closing: PdfLine | undefined
   // Where the words of a line that continues the last row's description must start; null when
   // the next line cannot continue one.
   let wrap: PdfColumnRange | null = null
-  /** Join `line` to the last row's description when it continues it, and say whether it did. */
+  /** Collect continuations so each memo is joined only once. */
   const joinWrapped = (line: PdfLine) => {
-    const cells = candidates.at(-1)?.cells
-    if (!wrap || wrapColumn === undefined || typeof cells !== "object") return false
+    const last = candidates.at(-1)
+    if (!wrap || wrapColumn === undefined || !last || typeof last.cells === "string") return false
     const { from, to } = wrap
     // Whole words: a right-aligned total wider than the row's amount starts inside the range.
     if (!line.words.every(({ x, width }) => x >= from && x + width <= to)) return false
-    cells[wrapColumn] = `${cells[wrapColumn] ?? ""} ${line.text}`.trim()
+    const parts = last.parts ??= [last.cells[wrapColumn] ?? ""]
+    if (parts.length > MAX_CONTINUATIONS) {
+      throw new StatementError("too-large", `over ${MAX_CONTINUATIONS} continuation lines`)
+    }
+    parts.push(line.text)
     return true
   }
   /** A dated balance fills the entire description, even when the bank also prints fees. */
@@ -529,7 +537,10 @@ export function parsePdfStatement(
   checkRowCount(candidates.length, limits.maxRows)
   const rows: StatementRow[] = []
   const rowErrors: RowError[] = []
-  for (const { line, cells } of candidates) {
+  for (const { line, cells, parts } of candidates) {
+    if (parts && wrapColumn !== undefined && typeof cells !== "string") {
+      cells[wrapColumn] = parts.join(" ").trim()
+    }
     const row = typeof cells === "string" ? cells : readRow(cells, line.line, profile)
     if (typeof row === "string") rowErrors.push({ line: line.line, reason: row })
     else rows.push(row)
