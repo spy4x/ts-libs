@@ -365,26 +365,36 @@ export function readDate(text: string, order: DateOrder): string | null {
 
 /** The date order every date in `texts` fits, or a `malformed` error when none or two do. */
 export function detectDateOrder(texts: string[]): DateOrder {
-  let dayFirst = false
-  let monthFirst = false
-  let short = false
-  for (const text of texts) {
+  const dates = new DateEvidence()
+  for (const text of texts) dates.add(text)
+  return dates.order()
+}
+
+/** Infer a register's order without keeping all of its dates. */
+export class DateEvidence {
+  #dayFirst = false
+  #monthFirst = false
+  #short = false
+
+  add(text: string): void {
     const parts = dateParts(text)
-    if (!parts || parts[0].length === 4) continue
-    short = true
-    if (Number(parts[0]) > 12) dayFirst = true
-    else if (Number(parts[1]) > 12) monthFirst = true
+    if (!parts || parts[0].length === 4) return
+    this.#short = true
+    if (Number(parts[0]) > 12) this.#dayFirst = true
+    else if (Number(parts[1]) > 12) this.#monthFirst = true
   }
-  if (!short) return "ymd"
-  if (dayFirst && monthFirst) {
-    throw new StatementError("malformed", "dates are day-first and month-first; pass dateOrder")
+  order(): DateOrder {
+    if (!this.#short) return "ymd"
+    if (this.#dayFirst && this.#monthFirst) {
+      throw new StatementError("malformed", "dates are day-first and month-first; pass dateOrder")
+    }
+    if (this.#dayFirst) return "dmy"
+    if (this.#monthFirst) return "mdy"
+    throw new StatementError(
+      "malformed",
+      "no date tells day-first from month-first; pass dateOrder",
+    )
   }
-  if (dayFirst) return "dmy"
-  if (monthFirst) return "mdy"
-  throw new StatementError(
-    "malformed",
-    "no date tells day-first from month-first; pass dateOrder",
-  )
 }
 
 /**

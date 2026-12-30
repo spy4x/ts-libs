@@ -74,7 +74,13 @@
  */
 
 export { parseFireflyIii } from "./firefly-iii.ts"
-export { type DateOrder, parseYnab, type ParseYnabOptions } from "./ynab.ts"
+export {
+  type DateOrder,
+  parseYnab,
+  parseYnabBatches,
+  type ParseYnabBatchesOptions,
+  type ParseYnabOptions,
+} from "./ynab.ts"
 export type { AppExportOptions } from "./app-csv.ts"
 export { parseBudgetBakersWallet } from "./budgetbakers-wallet.ts"
 export { parseToshl } from "./toshl.ts"
