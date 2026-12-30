@@ -111,6 +111,41 @@ describe("serve's shutdown, over a real connection", () => {
 })
 
 describe("serve on Node, over a real connection", () => {
+  it("bounds shutdown with silent and partial requests while answering a valid one", async () => {
+    const host = { process: {}, loadNode: currentServeHost().loadNode }
+    const handling = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let port = 0
+    const server = await serveOver(host)(async () => {
+      handling.resolve()
+      await release.promise
+      return new Response("done")
+    }, { hostname: "127.0.0.1", port: 0, onListen: (addr) => port = addr.port })
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    try {
+      const address = { hostname: "127.0.0.1", port }
+      using _silent = await Deno.connect(address)
+      using partial = await Deno.connect(address)
+      await partial.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: local"))
+      const answer = fetch(`http://127.0.0.1:${port}/`).then((response) => response.text())
+      await handling.promise
+      const shutdown = server.shutdown()
+      release.resolve()
+      assertEquals(await answer, "done")
+      await Promise.race([
+        shutdown,
+        new Promise((_, reject) => {
+          deadline = setTimeout(() => reject(new Error("shutdown took over 5 s")), 5000)
+        }),
+      ])
+      await server.finished
+    } finally {
+      clearTimeout(deadline)
+      release.resolve()
+      await server.shutdown()
+    }
+  })
+
   it("does not let a client that never answers the close hold shutdown for 30 seconds", async () => {
     // The Node branch with the real `node:http` and `ws`, run through Deno's Node compatibility.
     const host = { process: {}, loadNode: currentServeHost().loadNode }
