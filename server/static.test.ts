@@ -831,6 +831,17 @@ for (const withOpenAt of [true, false]) {
   })
 }
 
+for (const offset of [0, 1]) {
+  const range = `bytes=${offset}-${offset}`
+  Deno.test(`serveFile: ${range} returns exactly byte ${offset} without openAt`, async () => {
+    const { fs, state } = memoryFile(false)
+    const response = await serveFile(get({ Range: range }), "/v.mp4", { fs })
+    assertEquals(response!.status, 206)
+    assertEquals(await response!.text(), String(offset))
+    assertEquals(state.closed, 1)
+  })
+}
+
 Deno.test("serveFile: reads open-ended and suffix ranges, and clamps the end", async () => {
   const { fs } = memoryFile(true)
   const read = async (range: string) => {
