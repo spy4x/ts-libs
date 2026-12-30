@@ -131,6 +131,8 @@ export as of the last release, which `schemas:check` compares the code with.
 
 ## Checks
 
+For hourly setup and rollback, see [CONTRIBUTING.md](CONTRIBUTING.md#hourly-main).
+
 `deno task check` runs `fmt:check`, `lint`, `lines:check`, `ts:check`, `doc:examples`, `doc:lint`,
 `llms:check`, `schemas:check`, `test`, `test:bundle` and `test:heavy` in parallel and prints one
 line per task; a failing task also prints its errors (`infra/scripts/check.ts`). It needs no

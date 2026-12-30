@@ -106,6 +106,7 @@ import {
   TOKEN_SHAPE,
   webUrl,
 } from "./_json-request.ts"
+import { authorizeUrl, checkString } from "./_oauth.ts"
 import type { PostTransport } from "./_post.ts"
 import { isRedirect } from "./_redirect.ts"
 import {
@@ -397,11 +398,6 @@ const googleDetail = (body: unknown): string | undefined => {
   return undefined
 }
 
-const checkString = (value: unknown, name: string): string | undefined =>
-  typeof value === "string" && TOKEN_SHAPE.test(value)
-    ? undefined
-    : `invalid options: ${name} must be a non-empty string without spaces`
-
 const checkClient = (options: YoutubeClientOptions): string | undefined =>
   checkString(options.clientId, "clientId") ?? checkString(options.clientSecret, "clientSecret")
 
@@ -457,29 +453,11 @@ const postToken = (
  * token. Throws a `TypeError` when an argument is unusable, since a wrong address is a programming
  * error.
  */
-export const youtubeAuthorizeUrl = (options: YoutubeAuthorizeUrlOptions): string => {
-  const problem = checkString(options?.clientId, "clientId") ??
-    checkString(options?.state, "state") ??
-    (webUrl(options?.redirectUri) === undefined
-      ? "invalid options: redirectUri must be an http or https URL"
-      : undefined)
-  if (problem !== undefined) throw new TypeError(problem)
-  const scopes = options.scopes ?? YOUTUBE_DEFAULT_SCOPES
-  if (scopes.length === 0 || !scopes.every((scope) => SCOPE.test(scope))) {
-    throw new TypeError("invalid options: scopes must be a non-empty list of scope names")
-  }
-  const url = new URL(AUTHORIZE)
-  url.search = new URLSearchParams({
-    response_type: "code",
-    client_id: options.clientId,
-    redirect_uri: options.redirectUri,
-    state: options.state,
-    scope: scopes.join(" "),
+export const youtubeAuthorizeUrl = (options: YoutubeAuthorizeUrlOptions): string =>
+  authorizeUrl(options, AUTHORIZE, YOUTUBE_DEFAULT_SCOPES, SCOPE, {
     access_type: "offline",
     prompt: "consent",
-  }).toString()
-  return url.href
-}
+  })
 
 /**
  * Trades the callback's `code` for the owner's tokens. Never throws.

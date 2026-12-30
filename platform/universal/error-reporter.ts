@@ -186,7 +186,8 @@ export function scrubUrl(url: string, redactPathAfter: string[] = []): string {
  * last `:`, which may start the value of a secret name (`postgres://host,password: …`). The scheme
  * may follow a `_` or a digit, as in `_postgres://…`.
  */
-const ADDRESS = /([a-z][a-z\d+.-]{0,30}:\/\/)[^\s"'<>)]*[^\s"'<>):]/gi
+const ADDRESS_SCHEME = String.raw`[a-z][a-z\d+.-]{0,30}://`
+const ADDRESS = new RegExp(String.raw`(${ADDRESS_SCHEME})[^\s"'<>)]*[^\s"'<>):]`, "gi")
 /**
  * Text up to its last character that may end an address or its host: the start of a path, query or
  * fragment, a separator between fields, a quote or a bracket.
@@ -226,7 +227,13 @@ function scrubAddresses(word: string, redactPathAfter: string[], command: boolea
   // Where the last such character before the word's last `@` ends, or 0 without one.
   const unsureBefore = UP_TO_BREAK.exec(upToAt)?.[0].length ?? 0
   return word.replace(ADDRESS, (url: string, scheme: string, offset: number) => {
-    const clean = scrubUrl(url, redactPathAfter)
+    // Keep the closing escape of an embedded string. URL would turn it into a path
+    // separator or discard it with the query, changing the surrounding command's quotes.
+    const escaped = command && word.slice(offset - 2, offset) === '\\"' &&
+      url.endsWith("\\") && word[offset + url.length] === '"'
+    const clean = escaped
+      ? scrubUrl(url.slice(0, -1), redactPathAfter) + "\\"
+      : scrubUrl(url, redactPathAfter)
     // An address's own `://` ends where its credentials start, so its slashes do not count.
     if (offset + scheme.length < unsureBefore) return clean.replace("://", UNSURE)
     // Undo only the slash URL added to a quoted origin. Keep every other scrubUrl change.
@@ -305,6 +312,132 @@ const PREFIXED_TOKEN = new RegExp(
 
 /** A value in a command: quoted, past escaped quotes, or else up to the next space. */
 const COMMAND_VALUE = String.raw`("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`
+// Match quoted URLs as a whole, including spaces in a path. Track other quotes so a
+// closing quote after a header or flag is distinct from the start of a quoted value.
+const QUOTED_URL = String.raw`"${ADDRESS_SCHEME}(?:[^"\\]|\\[\s\S])*"|'${ADDRESS_SCHEME}[^']*'`
+const BARE_URL = String.raw`${ADDRESS_SCHEME}(?:${MASK}|[^\s"';&|<>()])+`
+
+/** Mask the rest of a URL split by shell quotes, after scrub has masked each address. */
+function scrubUrlSuffixes(command: string): string {
+  const tokens = new RegExp(`${QUOTED_URL}|${BARE_URL}|\\\\[\\s\\S]|["'\\n(){}[\\]]`, "gi")
+  // Shell quotes can contain their own JSON. Keep its brackets local to the quote.
+  const structures: string[] = []
+  const quoted: string[] = []
+  const objectKey = /\s*(?:\\?["']|[\w$]+\s*:)/y
+  let inner = ""
+  const field = /&[^\s=;&|<>()]+=/y
+  let outer = ""
+  let result = ""
+  let kept = 0
+  for (let match; (match = tokens.exec(command));) {
+    const [url] = match
+    const context = outer ? quoted : structures
+    if (outer && context.length && (url === '\\"' || (url !== outer && /^["']$/.test(url)))) {
+      if (!inner || inner === url) inner = inner ? "" : url
+      continue
+    }
+    if (url.startsWith("\\")) continue
+    if (url.length === 1) {
+      if (inner && url !== outer && url !== "\n") continue
+      if ("([{".includes(url)) {
+        // A shell group like { curl -H Accept: ...; } has no object key.
+        objectKey.lastIndex = tokens.lastIndex
+        context.push(url === "{" && !objectKey.test(command) ? "" : url)
+        continue
+      }
+      if (")]}".includes(url)) {
+        context.pop()
+        continue
+      }
+      // Keep multiline payloads together, but forget stray quotes in shell comments.
+      if ((url === "\n" && !quoted.length) || outer === url) {
+        inner = ""
+        quoted.length = 0
+        outer = ""
+      } else if (!outer) {
+        outer = url
+      }
+      continue
+    }
+
+    let start = tokens.lastIndex
+    if (!/^["']/.test(url)) {
+      if (!/["']/.test(command[start])) continue
+      if (url.endsWith("\\") && command[start] === '"') {
+        tokens.lastIndex = ++start
+        inner = ""
+      } else if (command[start] === outer) {
+        tokens.lastIndex = ++start
+        inner = ""
+        quoted.length = 0
+        outer = ""
+      }
+    }
+
+    // Commas, colons and closing brackets can continue a shell word. Treat them as
+    // delimiters only where the URL also starts as a property, argument or array item.
+    const masked = /[?#]/.test(url)
+    if (masked && command[start] === "`") continue
+    if (/[,:\]}]/.test(command[start])) {
+      let before = match.index - 1
+      if (command[before] === '"' && command[before - 1] === "\\") before -= 2
+      while (before >= 0 && /\s/.test(command[before])) before--
+      const open = context.at(-1)
+      const previous = command[before]
+      if (
+        open && (previous === open || previous === "," || (open === "{" && previous === ":")) &&
+        (command[start] === "," || (open === "{" && ":}".includes(command[start])) ||
+          (open === "[" && command[start] === "]"))
+      ) continue
+    }
+    let quote = ""
+    let pathEnd = start
+    let pathQuote = ""
+    let part = ""
+    let hasQuery = false
+    let hasHash = false
+    let end = start
+    for (; end < command.length; end++) {
+      let c = command[end]
+      if (c === "\\" && quote !== "'" && end + 1 < command.length) {
+        c = command[++end]
+      } else if (c === quote) {
+        quote = ""
+        if (!part) {
+          pathEnd = end + 1
+          pathQuote = ""
+        }
+        continue
+      } else if (!quote && (c === '"' || c === "'")) {
+        if (c === outer) break
+        quote = c
+        continue
+      } else if (command.startsWith(MASK, end)) {
+        end += MASK.length - 1
+      } else {
+        if (!quote && /[\s;|<>()]/.test(c)) break
+        field.lastIndex = end
+        if (!quote && c === "&" && !field.test(command)) break
+      }
+      if (part === "#") hasHash = true
+      else if (c === "#") part = "#"
+      else if (part === "?") hasQuery = true
+      else if (c === "?") part = "?"
+      else {
+        pathEnd = end + 1
+        pathQuote = quote
+      }
+    }
+    tokens.lastIndex = end
+    if (!masked && !hasQuery && !hasHash) continue
+    result += command.slice(kept, masked ? start : pathEnd)
+    if (!masked) result += pathQuote
+    if (!masked && hasQuery) result += "?" + MASK
+    if (hasHash && !url.includes("#")) result += "#" + MASK
+    kept = end
+  }
+  return result + command.slice(kept)
+}
 /** Where a command word starts: the text's start, a space, a quote or a shell separator. */
 const WORD_START = String.raw`(^|[\s;&|("'])`
 /** Words that make a name secret in a command, wider than `SECRET_NAME`: `KEY`, `PASS`, `AUTH`. */
@@ -376,7 +509,7 @@ const AWS_CONFIGURE_SECRET = new RegExp(
  * A shell command with secrets masked. Unlike {@link scrubText}, this preserves wildcard
  * character classes ending in a literal opening bracket and noncapturing word alternatives
  * between word boundaries. A quoted bare origin keeps its spelling if URL parsing only added
- * a slash.
+ * a slash. Queries and fragments stay masked across adjoining quoted and unquoted pieces.
  *
  * It also masks `NAME=value` whose name holds a secret word, flags that name a secret
  * (`--password x`, `--token=x`), `-u user:password`, MySQL's attached `-pX`, and the `-p X` of
@@ -391,7 +524,7 @@ const AWS_CONFIGURE_SECRET = new RegExp(
  * `podman` or `nerdctl`.
  */
 export function scrubCommand(command: string): string {
-  return scrub(command, [], true)
+  const masked = scrub(command, [], true)
     .replace(
       SECRET_ASSIGNMENT,
       (found: string, start: string, name: string, value: string) =>
@@ -406,6 +539,7 @@ export function scrubCommand(command: string): string {
     .replace(MYSQL_PASSWORD, `$1${MASK}`)
     .replace(PASSWORD_P_FLAG, `$1${MASK}`)
     .replace(AWS_CONFIGURE_SECRET, `$1${MASK}`)
+  return scrubUrlSuffixes(masked)
 }
 
 /**

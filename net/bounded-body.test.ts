@@ -270,6 +270,29 @@ describe("readBoundedText", () => {
 })
 
 describe("readBoundedBody", () => {
+  it("copies each byte before the stream reuses its backing store", async () => {
+    const expected = Uint8Array.from({ length: 257 }, (_, i) => i + 1)
+    let previous = new Uint8Array()
+    let index = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        previous.fill(0)
+        if (index === expected.length) return controller.close()
+        previous = new Uint8Array(64 * 1024).subarray(42, 43)
+        previous[0] = expected[index++]
+        controller.enqueue(previous)
+      },
+    }, { highWaterMark: 0 })
+    const bytes = await readBoundedBody({ body, headers: new Headers() }, { maxBytes: 301 })
+    assertEquals(bytes, expected)
+    assertEquals(bytes.buffer.byteLength, expected.length)
+  })
+
+  it("reads a large single chunk intact", async () => {
+    const chunk = new Uint8Array(128 * 1024).fill(42)
+    assertEquals(await readBoundedBody(response(chunkedStream([chunk]))), chunk)
+  })
+
   it("returns the raw bytes", async () => {
     const body = await readBoundedBody(response(new Uint8Array([1, 2, 3])), { maxBytes: 3 })
     assertEquals([...body], [1, 2, 3])

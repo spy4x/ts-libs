@@ -60,8 +60,12 @@ const woodpecker = parse(await read(".woodpecker.yml")) as {
 /** The Woodpecker steps GitHub runs on a pull request; each job has its step's name. */
 const MOVED = ["check", "runtimes", "vips"]
 
-/** A step's commands as the shell sees them, after Woodpecker turns `$$` into `$`. */
-const commands = (step: Step) => step.commands.map((line) => line.replaceAll("$$", "$").trim())
+const skipDuplicate = 'if [ "$CI_PIPELINE_EVENT" = cron ] && ' +
+  "[ -f /woodpecker/skip-hourly ]; then exit 0; fi"
+
+/** Compare commands after the separately checked cron guard and Woodpecker's dollar expansion. */
+const commands = (step: Step) =>
+  step.commands.slice(1).map((line) => line.replaceAll("$$", "$").trim())
 
 /** Normalizes a step's `run` string while keeping every key so unexpected overrides fail. */
 const normalizeStep = (step: WorkflowStep) =>
@@ -224,6 +228,30 @@ describe(".github/workflows/checks.yml", () => {
 })
 
 describe(".woodpecker.yml beside the GitHub workflow", () => {
+  it("checks hourly main history before any suite command", () => {
+    const steps = woodpecker.steps
+    expect(steps.hourly?.when, "Run .woodpecker.yml's hourly guard only on hourly main.")
+      .toEqual({ event: "cron", branch: "main", cron: "hourly" })
+    expect(
+      steps.hourly.commands,
+      "Run hourly.ts in .woodpecker.yml before checking for duplicates.",
+    )
+      .toEqual([expect.stringMatching(/^deno run .* infra\/scripts\/hourly\.ts$/)])
+    expect(steps["added-lines"].depends_on, "Wait for hourly in .woodpecker.yml when present.")
+      .toEqual([{ name: "hourly", optional: true }])
+    for (
+      const name of [
+        ...MOVED,
+        "added-lines",
+        "jsr-exists",
+        "integration",
+        "integration-postgres-18",
+      ]
+    ) {
+      expect(steps[name].commands[0], `Guard ${name} first in .woodpecker.yml.`).toBe(skipDuplicate)
+    }
+  })
+
   it("accepts cron only on main and keeps the push, PR, metadata and tag filters", () => {
     expect(woodpecker.when, "Restrict .woodpecker.yml to the supported events and refs.").toEqual([
       { event: ["push", "pull_request", "cron"], branch: "main" },

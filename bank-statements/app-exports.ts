@@ -5,9 +5,9 @@
  * ({@link parseYnab}), Actual Budget's `Export data` zip ({@link parseActualBudget}), and the CSV
  * exports of five phone apps: Wallet by BudgetBakers ({@link parseBudgetBakersWallet}), Toshl
  * ({@link parseToshl}), Spendee ({@link parseSpendee}), Cashew ({@link parseCashew}) and Zenmoney
- * ({@link parseZenmoney}). Buffered readers return a {@link ParsedHistory}.
- * {@link readFireflyIiiBatches} yields one per batch. Merge account and category observations
- * across batches.
+ * ({@link parseZenmoney}). The buffered readers return {@link ParsedHistory}.
+ * {@link readZenmoneyBatches} and {@link readFireflyIiiBatches} yield one per batch for large
+ * exports. Merge account and category observations across batches.
  *
  * ```ts
  * import { parseFireflyIii } from "@spy4x/bank-statements/app-exports"
@@ -64,8 +64,8 @@
  * // history.entries[0]: { account: "Cash", amount: -1234, currency: "EUR", payee: "Cafe", … }
  * ```
  *
- * Buffered readers apply `maxBytes` (10 MiB for CSV, 32 MiB for an Actual zip) and `maxRows`
- * (100,000) by default. A cell is at most 10,000 characters, and
+ * The buffered readers use `maxBytes` (10 MiB for CSV readers, 32 MiB for an
+ * Actual zip) and `maxRows` (100,000) by default. A cell is at most 10,000 characters, and
  * no regular expression that can backtrack runs over the input. A zip is read with
  * `DecompressionStream`: an entry is refused before inflating when it declares more than its limit
  * (`maxBytes` for YNAB's register, 128 MiB for Actual's database), and while inflating the moment
@@ -82,7 +82,8 @@ export { parseBudgetBakersWallet } from "./budgetbakers-wallet.ts"
 export { parseToshl } from "./toshl.ts"
 export { parseSpendee } from "./spendee.ts"
 export { parseCashew } from "./cashew.ts"
-export { parseZenmoney } from "./zenmoney.ts"
+export type { AppCsvStreamOptions } from "./app-csv-stream.ts"
+export { parseZenmoney, readZenmoneyBatches } from "./zenmoney.ts"
 export {
   type ActualBudgetOptions,
   DEFAULT_MAX_ACTUAL_BYTES,

@@ -133,8 +133,7 @@
 
 import { type Type, type } from "arktype"
 import { BodyReadTimeoutError, readBoundedJson } from "@spy4x/net/bounded-body"
-import { isLoopbackHost } from "@spy4x/net/ip"
-import { TOKEN_SHAPE } from "./_json-request.ts"
+import { modelApiKey, modelEndpoint, modelTimeout } from "./_model-client.ts"
 import { isRedirect } from "./_redirect.ts"
 import { describeTransportError, isRequestTimeout, releaseResponseBody } from "./retry.ts"
 
@@ -338,27 +337,13 @@ const configs = new WeakMap<ChatClient, ClientConfig>()
  * ```
  */
 export const createChatClient = (options: ChatClientOptions): ChatClient => {
-  if (typeof options !== "object" || options === null) {
-    throw new TypeError("createChatClient: expected an options object")
-  }
-  const endpoint: LlmEndpoint = typeof options.baseUrl === "string"
-    ? { baseUrl: options.baseUrl, keyRequired: true, maxTokensField: "max_tokens" }
-    : options.baseUrl
-  if (typeof endpoint !== "object" || endpoint === null || typeof endpoint.baseUrl !== "string") {
-    throw new TypeError("createChatClient: baseUrl must be a URL or an endpoint from LLM_PRESETS")
-  }
-  let url: URL
-  try {
-    url = new URL(endpoint.baseUrl)
-  } catch {
-    throw new TypeError("createChatClient: baseUrl is not a valid URL")
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") {
-    throw new TypeError("createChatClient: baseUrl must be http or https")
-  }
-  if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") {
-    throw new TypeError("createChatClient: baseUrl must not carry credentials, a query or a hash")
-  }
+  const name = "createChatClient"
+  const { endpoint, url } = modelEndpoint<LlmEndpoint>(
+    name,
+    options,
+    "LLM_PRESETS",
+    (baseUrl) => ({ baseUrl, keyRequired: true, maxTokensField: "max_tokens" }),
+  )
   if (
     endpoint.maxTokensField !== "max_tokens" && endpoint.maxTokensField !== "max_completion_tokens"
   ) {
@@ -366,23 +351,8 @@ export const createChatClient = (options: ChatClientOptions): ChatClient => {
       "createChatClient: maxTokensField must be max_tokens or max_completion_tokens",
     )
   }
-  const { apiKey } = options
-  if (apiKey !== undefined && (typeof apiKey !== "string" || !TOKEN_SHAPE.test(apiKey))) {
-    throw new TypeError("createChatClient: apiKey must be printable ASCII without spaces")
-  }
-  if (apiKey === undefined && endpoint.keyRequired !== false) {
-    throw new TypeError("createChatClient: apiKey is required for this endpoint")
-  }
-  if (apiKey !== undefined && url.protocol === "http:" && !isLoopbackHost(url.hostname)) {
-    throw new TypeError("createChatClient: an apiKey is sent only over https or to localhost")
-  }
-  if (typeof options.model !== "string" || options.model.trim() === "") {
-    throw new TypeError("createChatClient: model is required")
-  }
-  const timeoutMs = options.timeoutMs ?? LLM_DEFAULT_TIMEOUT_MS
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new TypeError("createChatClient: timeoutMs must be a positive number")
-  }
+  const apiKey = modelApiKey(name, options, endpoint, url)
+  const timeoutMs = modelTimeout(name, options.timeoutMs ?? LLM_DEFAULT_TIMEOUT_MS)
 
   const client: ChatClient = Object.freeze({ model: options.model })
   configs.set(client, {
