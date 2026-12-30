@@ -1,3 +1,4 @@
+import { assertThrows } from "@std/assert"
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import postgres from "postgres"
@@ -30,17 +31,30 @@ describe("createPostgresLockoutStore", () => {
   it("refuses a table, schema or column name that is not a plain lower-case identifier", () => {
     const sql = client()
     for (const name of [`x"; DROP TABLE users; --`, "Users", "a.b", "1table", "", "a".repeat(64)]) {
-      expect(() => createPostgresLockoutStore({ sql, table: name })).toThrow(TypeError)
-      expect(() => createPostgresLockoutStore({ sql, table: "t", schema: name })).toThrow(TypeError)
-      expect(() => createPostgresLockoutStore({ sql, table: "t", columns: { failures: name } }))
-        .toThrow(TypeError)
+      assertThrows(
+        () => createPostgresLockoutStore({ sql, table: name }),
+        TypeError,
+        "lockout table name",
+      )
+      assertThrows(
+        () => createPostgresLockoutStore({ sql, table: "t", schema: name }),
+        TypeError,
+        "lockout schema name",
+      )
+      assertThrows(
+        () => createPostgresLockoutStore({ sql, table: "t", columns: { failures: name } }),
+        TypeError,
+        "lockout failures column name",
+      )
     }
   })
 
   it("refuses a name the client's column transform would rewrite", () => {
     const sql = client({ transform: { column: { to: (name: string) => `${name}_x` } } })
-    expect(() => createPostgresLockoutStore({ sql, table: "lockouts" })).toThrow(
-      /transform\.column\.to/,
+    assertThrows(
+      () => createPostgresLockoutStore({ sql, table: "lockouts" }),
+      TypeError,
+      "this client's transform.column.to would send the lockout table name",
     )
   })
 
