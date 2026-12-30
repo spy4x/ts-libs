@@ -1,9 +1,9 @@
-# ts-libs 1.169.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.170.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.169.0 after the package>, e.g. jsr:@spy4x/net@1.169.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.170.0 after the package>, e.g. jsr:@spy4x/net@1.170.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -61,6 +61,10 @@ parseSpendee	function	@spy4x/bank-statements/app-exports	Read Spendee's transact
 parseToshl	function	@spy4x/bank-statements/app-exports	Read Toshl Finance's entries export.
 parseYnab	function	@spy4x/bank-statements/app-exports	Read YNAB's "Export Plan": the zip (only its register is read; the plan is not), or the register alone, as text or bytes, separated by commas or tabs, whichever its header holds more of.
 parseZenmoney	function	@spy4x/bank-statements/app-exports	Read Zenmoney's transactions export, separated by `;` (or `,`, when the header holds more commas).
+@spy4x/bank-statements/entry	module	@spy4x/bank-statements/entry	Read one typed income or expense into an editable draft with a language model.
+EntryDraft	interface	@spy4x/bank-statements/entry	A single transaction for review.
+EntryFailure	interface	@spy4x/bank-statements/entry	Why the typed line did not produce a draft.
+readEntry	function	@spy4x/bank-statements/entry	Read one line, refusing blank text or more than 2,000 UTF-16 units before asking the model.
 @spy4x/bank-statements/infer	module	@spy4x/bank-statements/infer	A statement profile proposed by a language model, for a CSV file or PDF statement that no known profile reads.
 DEFAULT_SAMPLE_ROWS	constant	@spy4x/bank-statements/infer	How many lines a sample has by default.
 InferFailure	type	@spy4x/bank-statements/infer	Why no profile was found.
