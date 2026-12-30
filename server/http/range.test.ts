@@ -67,6 +67,22 @@ Deno.test("windowStream: cancellation forwards the reason and closes once", asyn
   assertEquals(closed, 1)
 })
 
+Deno.test("windowStream: cancelling during a pending read closes once", async () => {
+  let closed = 0
+  const started = Promise.withResolvers<void>()
+  const body = new ReadableStream<Uint8Array>({
+    pull() {
+      started.resolve()
+    },
+  }, { highWaterMark: 0 })
+  const reader = windowStream({ body, close: () => closed++ }, 0, 2).getReader()
+  const pending = reader.read()
+  await started.promise
+  await reader.cancel()
+  await pending
+  assertEquals(closed, 1)
+})
+
 Deno.test("windowStream: a failed read errors the stream and closes once", async () => {
   let closed = 0
   const body = new ReadableStream<Uint8Array>({

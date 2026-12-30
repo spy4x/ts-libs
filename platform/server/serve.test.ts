@@ -371,6 +371,17 @@ describe("serve on Bun", () => {
 describe("upgradeWebSocket on Node and Bun", () => {
   it("refuses a request that serve did not hand to the handler", () => {
     assertThrows(() => upgradeOver({ process: {} })(handshake()), TypeError, "did not come from")
+    assertThrows(() => upgradeOver(fakeBun().host)(handshake()), TypeError, "did not come from")
+  })
+
+  it("refuses a plain request handed to the Bun handler", async () => {
+    const bun = fakeBun()
+    await serveOver(bun.host)((request) => {
+      assertThrows(() => upgradeOver(bun.host)(request), TypeError, "not a WebSocket handshake")
+      return new Response(null)
+    }, OPTIONS)
+    const response = await bun.options().fetch(new Request("http://app.test/"), bun.server)
+    assertEquals(response?.status, 200)
   })
 })
 
@@ -852,6 +863,46 @@ describe("serve on Node", () => {
 })
 
 describe("serve's message limit", () => {
+  for (const runtime of ["Deno", "Node", "Bun"]) {
+    it(`rejects a second upgrade during and after the handler on ${runtime}`, async () => {
+      const node = fakeNode()
+      const bun = fakeBun()
+      const host = runtime === "Bun" ? bun.host : node.host
+      if (runtime === "Deno") {
+        host.Deno = {
+          serve: () => {
+            throw new Error("expected node:http")
+          },
+          upgradeWebSocket: () => ({ socket: new BridgedSocket(), response: new Response(null) }),
+        }
+      }
+      const upgrade = upgradeOver(host)
+      const requests: Request[] = []
+      const errors: unknown[] = []
+      await serveOver(host)((request) => {
+        const { response } = upgrade(request)
+        requests.push(request)
+        try {
+          upgrade(request)
+        } catch (error) {
+          errors.push(error)
+        }
+        return response
+      }, { ...OPTIONS, maxWebSocketMessageBytes: 1024 })
+
+      for (let i = 0; i < 2; i++) {
+        if (runtime === "Bun") await bun.options().fetch(handshake(), bun.server)
+        else {
+          const req = incoming({ host: "app.test", upgrade: "websocket" })
+          await node.upgrade()(req, rawSocket().socket, new Uint8Array())
+        }
+      }
+      assertEquals(requests.length, 2)
+      assertEquals(errors.map((error) => error instanceof TypeError), [true, true])
+      for (const request of requests) assertThrows(() => upgrade(request), TypeError)
+    })
+  }
+
   it("is 64 MiB on Node when the app sets none, and otherwise the app's", async () => {
     const node = fakeNode()
     await serveOver(node.host)(echoPeer, OPTIONS)

@@ -67,6 +67,7 @@ import {
   TOKEN_SHAPE,
   webUrl,
 } from "./_json-request.ts"
+import { authorizeUrl, checkString } from "./_oauth.ts"
 import type { Clock } from "./retry.ts"
 
 const AUTHORIZE = "https://www.linkedin.com/oauth/v2/authorization"
@@ -235,36 +236,12 @@ const escapeCommentary = (text: string): string =>
     return startsWord && /^[\p{L}\p{N}]/u.test(text.slice(offset + 1)) ? "#" : "\\#"
   })
 
-const checkString = (value: unknown, name: string): string | undefined =>
-  typeof value === "string" && TOKEN_SHAPE.test(value)
-    ? undefined
-    : `invalid options: ${name} must be a non-empty string without spaces`
-
 /**
  * Builds the address that asks the member to sign in and grant `scopes`. Throws a `TypeError`
  * when an argument is unusable, since a wrong sign-in address is a programming error.
  */
-export const linkedinAuthorizeUrl = (options: LinkedinAuthorizeUrlOptions): string => {
-  const problem = checkString(options?.clientId, "clientId") ??
-    checkString(options?.state, "state") ??
-    (webUrl(options?.redirectUri) === undefined
-      ? "invalid options: redirectUri must be an http or https URL"
-      : undefined)
-  if (problem !== undefined) throw new TypeError(problem)
-  const scopes = options.scopes ?? LINKEDIN_DEFAULT_SCOPES
-  if (scopes.length === 0 || !scopes.every((scope) => SCOPE.test(scope))) {
-    throw new TypeError("invalid options: scopes must be a non-empty list of scope names")
-  }
-  const url = new URL(AUTHORIZE)
-  url.search = new URLSearchParams({
-    response_type: "code",
-    client_id: options.clientId,
-    redirect_uri: options.redirectUri,
-    state: options.state,
-    scope: scopes.join(" "),
-  }).toString()
-  return url.href
-}
+export const linkedinAuthorizeUrl = (options: LinkedinAuthorizeUrlOptions): string =>
+  authorizeUrl(options, AUTHORIZE, LINKEDIN_DEFAULT_SCOPES, SCOPE)
 
 /**
  * Trades the callback's `code` for the member's tokens. Never throws.

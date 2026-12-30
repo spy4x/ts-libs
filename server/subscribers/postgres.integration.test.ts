@@ -367,7 +367,7 @@ describe("createPostgresSendLog on a real server", () => {
   it("stops before the next recipient when another run takes the expired lock", async () => {
     const { sql, close } = await openSchema()
     try {
-      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 500 })
+      const log = createPostgresSendLog(sql, { listId: `news` })
       const crypto = createSubscriptionCrypto({ secret: `fixture-secret-not-real-0123456789` })
       const letter = renderLetter({
         blocks: [{ html: `<p>Hi</p>`, text: `Hi` }],
@@ -384,8 +384,14 @@ describe("createPostgresSendLog on a real server", () => {
       let secondLock: Awaited<ReturnType<typeof log.lock>>
       const sender: EmailSender = {
         async send(message) {
-          await pause(700)
-          secondLock = await log.lock(`post`)
+          if (sent.length === 0) {
+            await sql`
+              UPDATE subscriber_send_locks
+              SET expires_at = clock_timestamp() - interval '1 second'
+              WHERE list_id = 'news' AND issue = 'post'
+            `
+            secondLock = await log.lock(`post`)
+          }
           sent.push(message.to as string)
           return { ok: true, accepted: [message.to as string], duplicates: [] }
         },
@@ -403,6 +409,7 @@ describe("createPostgresSendLog on a real server", () => {
       }, log)).rejects.toThrow(`was lost`)
       expect(secondLock).toBeDefined()
       expect(sent).toEqual([`one@example.com`])
+      await secondLock!.renew!()
       expect(await log.lock(`post`)).toBeUndefined()
       await secondLock!.release()
     } finally {

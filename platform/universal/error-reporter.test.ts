@@ -1234,6 +1234,207 @@ describe("secrets known by their shape", () => {
 })
 
 describe("scrubCommand", () => {
+  const payload = String.raw`curl -d "{\"url\":\"https://example.com/p\",\"n\":1}"`
+  for (
+    const [name, command, expected] of [
+      [
+        "escaped JSON before a header and password",
+        `${payload} -H "Referer: https://example.com/p?x=1" --password "two words" -I`,
+        `${payload} -H "Referer: https://example.com/p?<REDACTED>" --password <REDACTED> -I`,
+      ],
+      [
+        "escaped quotes inside ssh",
+        'ssh host "curl -s \\"https://example.com/p?x=1\\"" && echo next',
+        'ssh host "curl -s \\"https://example.com/p?<REDACTED>\\"" && echo next',
+      ],
+      [
+        "a comment before a header and password",
+        '# don\'t\ncurl -H "Referer: https://example.com/p?x=1" --password "two words"',
+        '# don\'t\ncurl -H "Referer: https://example.com/p?<REDACTED>" --password <REDACTED>',
+      ],
+      [
+        "a JSON key",
+        "'{\"https://example.com/p?x=1\":42}'",
+        "'{\"https://example.com/p?<REDACTED>\":42}'",
+      ],
+      [
+        "a closing backtick",
+        "`curl 'https://example.com/p?x=1'`",
+        "`curl 'https://example.com/p?<REDACTED>'`",
+      ],
+    ]
+  ) {
+    it(`preserves command structure around ${name} (#1707)`, () => {
+      expect(scrubCommand(command)).toBe(expected)
+    })
+  }
+
+  for (const quote of ["'", '"']) {
+    const origin = `${quote}https://example.com${quote}`
+    for (
+      const [suffix, masked] of [
+        ["?code=sample", "?<REDACTED>"],
+        ["#sample", "#<REDACTED>"],
+        ["?code=sample#part", "?<REDACTED>#<REDACTED>"],
+        ['?code="two words"\\&code=again#part', "?<REDACTED>#<REDACTED>"],
+        ["?token=sample", "?<REDACTED>"],
+        ["?code=<REDACTED>", "?<REDACTED>"],
+        ["?#part", "#<REDACTED>"],
+        ["?", "?"],
+        ["#", "#"],
+      ]
+    ) {
+      it(`masks ${origin}${suffix} and keeps the next argument (#1707)`, () => {
+        expect(scrubCommand(`curl ${origin}${suffix} -I`)).toBe(`curl ${origin}${masked} -I`)
+      })
+    }
+
+    it(`keeps separate suffixes and non-URLs beside ${origin} (#1707)`, () => {
+      const command = `echo ${origin} ?code=sample #part ${quote}file${quote}?code=sample`
+      expect(scrubCommand(command)).toBe(command)
+      expect(scrubText(`${origin}?code=sample`)).toBe(
+        `${quote}https://example.com/${quote}?code=sample`,
+      )
+    })
+  }
+
+  for (
+    const [input, masked] of [
+      ['"https://example.com"?a=one&code=private&&echo', '"https://example.com"?<REDACTED>&&echo'],
+      ['"https://example.com""?code=private"', '"https://example.com"?<REDACTED>'],
+      ['https://example.com"?code=private"', "https://example.com/?<REDACTED>"],
+      ['"https://example.com?code="private', '"https://example.com/?<REDACTED>"'],
+      ['"https://example.com/a b"?code=private', '"https://example.com/a b"?<REDACTED>'],
+      [
+        "curl '--url=https://example.com'#priv -I",
+        "curl '--url=https://example.com/'#<REDACTED> -I",
+      ],
+      [
+        'curl -H "Referer: https://example.com"?code=priv -I https://example.com',
+        'curl -H "Referer: https://example.com/"?<REDACTED> -I https://example.com/',
+      ],
+      [
+        '{"url":"https://example.com/p?x=1","name":"bob"}',
+        '{"url":"https://example.com/p?<REDACTED>","name":"bob"}',
+      ],
+      [
+        'fetch("https://example.com/p?x=1", opts)',
+        'fetch("https://example.com/p?<REDACTED>", opts)',
+      ],
+      ["['https://example.com/p?x=1','bob']", "['https://example.com/p?<REDACTED>','bob']"],
+      ['"https://example.com"\\?code=priv', '"https://example.com"?<REDACTED>'],
+      ['"https://example.com"\\#priv', '"https://example.com"#<REDACTED>'],
+      ['"https://example.com"?x=1"&code=priv"', '"https://example.com"?<REDACTED>'],
+      ['"https://example.com?x=1""&code=priv"', '"https://example.com/?<REDACTED>"'],
+      ['"https://example.com":8080?x=1', '"https://example.com":8080?<REDACTED>'],
+      ['"https://example.com/"p?code=priv', '"https://example.com/"p?<REDACTED>'],
+      ['"https://example.com""?"', '"https://example.com""?"'],
+      [
+        '{"url":"https://example.com","next":"https://example.com/p?x=1"}',
+        '{"url":"https://example.com","next":"https://example.com/p?<REDACTED>"}',
+      ],
+      ['"https://example.com/""a b"?code=priv', '"https://example.com/""a b"?<REDACTED>'],
+      ['https://example.com/p?code="priv"', "https://example.com/p?<REDACTED>"],
+      [
+        `bash -c "curl 'https://example.com'?code=private" && echo`,
+        `bash -c "curl 'https://example.com'?<REDACTED>" && echo`,
+      ],
+    ]
+  ) {
+    it(`masks the whole query in ${input} and keeps the next word (#1707)`, () => {
+      expect(scrubCommand(`${input} next`)).toBe(`${masked} next`)
+    })
+  }
+
+  it("masks the URL after a header in a shell group (#1707)", () => {
+    expect(scrubCommand('{ curl -H Accept: "https://example.com":8080?code=sample -I; }')).toBe(
+      '{ curl -H Accept: "https://example.com":8080?<REDACTED> -I; }',
+    )
+  })
+
+  for (const prefix of ["curl -H Accept:", "echo a,", "echo [{x:1}],", "call(x):"]) {
+    it(`masks attached URL values after ${prefix} (#1707)`, () => {
+      for (const quote of ["'", '"']) {
+        const origin = `${prefix} ${quote}https://example.com`
+        for (
+          const [suffix, expected] of [
+            [`${quote}:8080?code=sample`, `${quote}:8080?<REDACTED>`],
+            [`${quote}:8080#sample`, `${quote}:8080#<REDACTED>`],
+            [`/p?code=one${quote},two`, `/p?<REDACTED>${quote}`],
+            [`/p#one${quote}:two`, `/p#<REDACTED>${quote}`],
+          ]
+        ) {
+          expect(scrubCommand(`${origin}${suffix} -I`)).toBe(`${origin}${expected} -I`)
+        }
+      }
+    })
+  }
+
+  for (
+    const input of [
+      '{"a":1, "https://example.com/p?x=1": [ "https://example.com/p?x=1",2]}',
+      'call(x, [1, "https://example.com/p?x=1"], "https://example.com/p?x=1", opts)',
+      'call(\n  {"url":\n    "https://example.com/p?x=1"},\n  "https://example.com/p?x=1", opts)',
+      'curl -d \'{"nested": { "url": "https://example.com/p?x=1","n":1}}\' -I',
+      'curl -d \'{\n  "url":"https://example.com/p?x=1"}\' -I',
+      'curl -d \'{\n  "url":"https://example.com/p?x=1","n":1\n}\' -I',
+      'curl -d \'{"n":"]","url":"https://example.com/p?x=1","ok":1}\' -I',
+      String.raw`curl -d "{\"s\":\"[\",\"url\": \"https://example.com/p?x=1\",\"n\":1}" -I`,
+    ]
+  ) {
+    it(`preserves nested delimiters in ${input} (#1707)`, () => {
+      expect(scrubCommand(input)).toBe(input.replaceAll("x=1", "<REDACTED>"))
+    })
+  }
+
+  for (const mark of [",", ":", "]", "}"]) {
+    it(`masks a URL continuation after ${mark} in a shell word (#1707)`, () => {
+      expect(scrubCommand(`curl "https://example.com/p?code=one"${mark}two -I`)).toBe(
+        'curl "https://example.com/p?<REDACTED>" -I',
+      )
+      expect(scrubCommand(`curl "https://example.com/p#one"${mark}two?code=sample -I`)).toBe(
+        'curl "https://example.com/p#<REDACTED>" -I',
+      )
+    })
+
+    it(`keeps ${mark} before a path and masks its query in a shell word (#1707)`, () => {
+      expect(scrubCommand(`curl "https://example.com"${mark}/p?code=sample#part -I`)).toBe(
+        `curl "https://example.com"${mark}/p?<REDACTED>#<REDACTED> -I`,
+      )
+    })
+  }
+
+  it("keeps a separately quoted path before its query (#1707)", () => {
+    expect(scrubCommand(`curl "https://example.com"'/p?code=sample' -I`)).toBe(
+      `curl "https://example.com"'/p'?<REDACTED> -I`,
+    )
+  })
+
+  it("keeps the closing brace after a masked JSON value (#1707)", () => {
+    expect(scrubCommand('{"url": "https://example.com/p?x=1"}')).toBe(
+      '{"url": "https://example.com/p?<REDACTED>"}',
+    )
+  })
+
+  it("masks a quoted suffix cut before its closing quote (#1707)", () => {
+    expect(scrubCommand('"https://example.com"?code=\'unfinished -I')).toBe(
+      '"https://example.com"?<REDACTED>',
+    )
+  })
+
+  it("masks a fragment after a quoted URL with a masked query (#1707)", () => {
+    expect(scrubCommand('"https://example.com/a?code=one"#two')).toBe(
+      '"https://example.com/a?<REDACTED>"#<REDACTED>',
+    )
+  })
+
+  it("masks suffixes on quoted paths on both sides of a shell separator (#1707)", () => {
+    expect(scrubCommand('curl "https://example.com/a"?code=one;curl "https://example.com"#two'))
+      .toBe(
+        'curl "https://example.com/a"?<REDACTED>;curl "https://example.com"#<REDACTED>',
+      )
+  })
+
   for (
     const [name, command] of [
       ["a glob character class", "85:const GLOB = /[*?[]/"],
@@ -1388,11 +1589,12 @@ describe("scrubCommand", () => {
     expect(scrubCommand("echo x-secret-y > k")).toBe("echo x-secret-y > k")
   })
 
-  it("masks repeated flags and names in linear time", async () => {
+  it("masks repeated flags, names and nested URLs in linear time", async () => {
     // Sizes in characters, below the 4,000 that `scrubText` cuts to: past the cut, a quadratic
     // pattern would look capped.
     const shapes = [
       (size: number) => "--token-".repeat(size / 8),
+      (size: number) => 'f(["https://a/p?x=1"],x) '.repeat(size / 25),
       (size: number) => "a_key_".repeat(size / 6),
       (size: number) => `mysql ${" -x".repeat(size / 3)}`,
     ]

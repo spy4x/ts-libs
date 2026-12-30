@@ -161,7 +161,7 @@ services:
 # The integration steps share no state, so they start together once `check` is green
 # (#962). Woodpecker runs the steps in stages: a step with no `depends_on` goes in the first
 # stage, a step goes in the stage after the last of its dependencies, and a stage starts only
-# when the whole stage before it has ended. So every step after `added-lines` names what it
+# when the whole stage before it has ended. So every step after `hourly` names what it
 # waits for, and a slow or failing step in the first stage would hold back or skip `check`
 # (#1238). A dependency on a step that `when` left out is a config error unless it is
 # `optional`, so on a pull request the integration steps start at once.
@@ -173,16 +173,27 @@ services:
 # attempts, and its own command finds the cache filled; `check` retries `install:frozen` inside
 # `check:cold` instead, since that script gives each task an empty cache.
 steps:
+  hourly:
+    image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
+    when:
+      event: cron
+      branch: main
+      cron: hourly
+    commands:
+      - deno run --frozen-lockfile --allow-env=CI_PIPELINE_NUMBER,CI_COMMIT_SHA --allow-net=ci.antonshubin.com --allow-write=/woodpecker/skip-hourly infra/scripts/hourly.ts
+
   # The diff `deno task lines:check` reads (#1066): the Deno image has no git, so this step writes
   # the change against its merge base with `main` to a file. The clone has no `main` ref, as in
   # `on-main`, so it fetches one. No merge base fails the step rather than checking nothing. On a
   # push or cron run on `main` or a tag the base is the commit itself, so the diff is empty. On a PR
   # GitHub's `check` takes the diff with its own git.
   added-lines:
+    depends_on: [{ name: hourly, optional: true }]
     image: alpine/git:2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c
     when:
       - event: [push, tag, cron]
     commands:
+      - &skip_duplicate 'if [ "$CI_PIPELINE_EVENT" = cron ] && [ -f /woodpecker/skip-hourly ]; then exit 0; fi'
       - mkdir -p .volumes
       - git fetch --no-tags --depth=2147483647 origin main
       - git merge-base FETCH_HEAD HEAD > .volumes/added-lines.base
@@ -196,6 +207,7 @@ steps:
     environment:
       LINE_WIDTH_DIFF: .volumes/added-lines.diff
     commands:
+      - *skip_duplicate
       - deno --version
       # `check:cold` (#112), not `check`: `CI=true` alone does not freeze `deno.lock` — a task
       # that resolves an import missing from the lockfile rewrites it and still exits 0. The
@@ -220,6 +232,7 @@ steps:
     when:
       - event: [push, tag, cron]
     commands:
+      - *skip_duplicate
       - |
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/deno.zip https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-unknown-linux-gnu.zip
           echo "c6527f24f4b16031d3ae4fa9f658d5f11534c8d84ce7dc8502420280919c3490  /tmp/deno.zip" | sha256sum -c -
@@ -239,6 +252,7 @@ steps:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
     depends_on: [{ name: added-lines, optional: true }]
     commands:
+      - *skip_duplicate
       - deno task install:retry
       - deno task jsr:exists
 
@@ -259,6 +273,7 @@ steps:
       TS_LIBS_IT_RADICALE_URL: http://radicale:5232
       TS_LIBS_IT_STALWART_URL: http://stalwart:8080
     commands:
+      - *skip_duplicate
       - deno task install:retry
       - deno task test:integration
 
@@ -281,6 +296,7 @@ steps:
       TS_LIBS_IT_RADICALE_URL: http://radicale:5232
       TS_LIBS_IT_STALWART_URL: http://stalwart:8080
     commands:
+      - *skip_duplicate
       - deno task install:retry
       - deno task test:integration
 
@@ -293,6 +309,7 @@ steps:
     when:
       - event: [push, tag, cron]
     commands:
+      - *skip_duplicate
       - deno task install:retry
       - deno task test:vips
 

@@ -74,8 +74,23 @@ export function readAppCsv(text: string, format: AppCsvFormat, limits: Statement
   if (!header.ok) {
     throw new StatementError("malformed", `the header does not read: ${header.error.type}`)
   }
+  const columns = appColumns(header.value[0] ?? [], format)
+  const csv: AppCsv = { rows: [], rowErrors: [] }
+  for (const record of records.slice(1)) {
+    const parsed = parseCsv(record.text, { delimiter })
+    if (!parsed.ok) {
+      csv.rowErrors.push({ line: record.line, reason: `csv: ${parsed.error.type}` })
+      continue
+    }
+    csv.rows.push(appRow(record.line, parsed.value[0] ?? [], columns))
+  }
+  return csv
+}
+
+/** Match header names once, keeping the first occurrence of each. */
+export function appColumns(names: string[], format: AppCsvFormat): Map<string, number> {
   const columns = new Map<string, number>()
-  ;(header.value[0] ?? []).forEach((name, index) => {
+  names.forEach((name, index) => {
     // `trim()` also drops a byte-order mark before the first name.
     let key = name.trim().toLowerCase()
     if (format.aliases && Object.hasOwn(format.aliases, key)) key = format.aliases[key]
@@ -86,23 +101,17 @@ export function readAppCsv(text: string, format: AppCsvFormat, limits: Statement
     throw new StatementError("malformed", `not a ${format.app} export: no ${missing.join(", ")}`)
   }
 
-  const csv: AppCsv = { rows: [], rowErrors: [] }
-  for (const record of records.slice(1)) {
-    const parsed = parseCsv(record.text, { delimiter })
-    if (!parsed.ok) {
-      csv.rowErrors.push({ line: record.line, reason: `csv: ${parsed.error.type}` })
-      continue
-    }
-    const fields = parsed.value[0] ?? []
-    csv.rows.push({
-      line: record.line,
-      cell: (name) => {
-        const index = columns.get(name)
-        return index === undefined ? "" : (fields[index] ?? "").trim()
-      },
-    })
+  return columns
+}
+
+export function appRow(line: number, fields: string[], columns: Map<string, number>): AppRow {
+  return {
+    line,
+    cell(name) {
+      const index = columns.get(name)
+      return index === undefined ? "" : (fields[index] ?? "").trim()
+    },
   }
-  return csv
 }
 
 /** The first non-blank line of `text`, without a trailing carriage return. */
@@ -365,35 +374,36 @@ export function readDate(text: string, order: DateOrder): string | null {
 
 /** The date order every date in `texts` fits, or a `malformed` error when none or two do. */
 export function detectDateOrder(texts: string[]): DateOrder {
-  const dates = new DateEvidence()
-  for (const text of texts) dates.add(text)
-  return dates.order()
+  const detector = dateOrderDetector()
+  for (const text of texts) detector.add(text)
+  return detector.order()
 }
 
-/** Infer a register's order without keeping all of its dates. */
-export class DateEvidence {
-  #dayFirst = false
-  #monthFirst = false
-  #short = false
-
-  add(text: string): void {
-    const parts = dateParts(text)
-    if (!parts || parts[0].length === 4) return
-    this.#short = true
-    if (Number(parts[0]) > 12) this.#dayFirst = true
-    else if (Number(parts[1]) > 12) this.#monthFirst = true
-  }
-  order(): DateOrder {
-    if (!this.#short) return "ymd"
-    if (this.#dayFirst && this.#monthFirst) {
-      throw new StatementError("malformed", "dates are day-first and month-first; pass dateOrder")
-    }
-    if (this.#dayFirst) return "dmy"
-    if (this.#monthFirst) return "mdy"
-    throw new StatementError(
-      "malformed",
-      "no date tells day-first from month-first; pass dateOrder",
-    )
+/** Collect only the evidence needed to decide the order, even for a long stream. */
+export function dateOrderDetector() {
+  let dayFirst = false
+  let monthFirst = false
+  let short = false
+  return {
+    add(text: string) {
+      const parts = dateParts(text)
+      if (!parts || parts[0].length === 4) return
+      short = true
+      if (Number(parts[0]) > 12) dayFirst = true
+      else if (Number(parts[1]) > 12) monthFirst = true
+    },
+    order(): DateOrder {
+      if (!short) return "ymd"
+      if (dayFirst && monthFirst) {
+        throw new StatementError("malformed", "dates are day-first and month-first; pass dateOrder")
+      }
+      if (dayFirst) return "dmy"
+      if (monthFirst) return "mdy"
+      throw new StatementError(
+        "malformed",
+        "no date tells day-first from month-first; pass dateOrder",
+      )
+    },
   }
 }
 

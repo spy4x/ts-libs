@@ -10,8 +10,8 @@ import { decodeTextFile, parseCsv, readCsvStream } from "@spy4x/platform/univers
 import { isCurrencyCode } from "@spy4x/platform/universal/money-core"
 import {
   type AppRow,
-  DateEvidence,
   type DateOrder,
+  dateOrderDetector,
   detectDateOrder,
   headerDelimiter,
   readDate,
@@ -108,7 +108,7 @@ export async function* parseYnabBatches(
 
   let order = options.dateOrder
   if (!order) {
-    const dates = new DateEvidence()
+    const dates = dateOrderDetector()
     for await (const row of rows()) dates.add(row.cell("date"))
     order = dates.order()
   }
