@@ -239,6 +239,12 @@ function scrubAddresses(word: string, redactPathAfter: string[], command: boolea
     if (offset + scheme.length < unsureBefore) return clean.replace("://", UNSURE)
     // Undo only the slash URL added to a quoted origin. Keep every other scrubUrl change.
     const quote = word[offset - 1]
+    // ADDRESS includes a closing backtick. A bare host placeholder also loses its case.
+    // Only undo those normalizations when no credentials or suffix were scrubbed.
+    if (command && quote === "`" && url.endsWith("`") && clean === url + "/") return url
+    if (
+      command && /^https?:\/\/\$\{[A-Za-z_]\w*\}$/.test(url) && clean === url.toLowerCase() + "/"
+    ) return url
     if (
       command && (quote === '"' || quote === "'") && word[offset + url.length] === quote &&
       clean === url + "/"
@@ -522,7 +528,8 @@ const AWS_CONFIGURE_SECRET = new RegExp(
 /**
  * A shell command with secrets masked. Unlike {@link scrubText}, this preserves wildcard
  * character classes ending in a literal opening bracket and noncapturing word alternatives
- * between word boundaries. A quoted bare origin keeps its spelling if URL parsing only added
+ * between word boundaries, heading patterns, strict null comparisons and bare URL host
+ * placeholders. A quoted bare origin keeps its spelling if URL parsing only added
  * a slash. Queries and fragments stay masked across adjoining quoted and unquoted pieces.
  *
  * It also masks `NAME=value` whose name holds a secret word, flags that name a secret
@@ -626,6 +633,11 @@ function scrub(text: string, redactPathAfter: string[], command: boolean): strin
       SECRET_VALUE,
       (found: string, name: string, value: string, at: number, all: string) => {
         if (isOnOffSetting(name, value)) return found
+        // Require spaces on both sides. An assignment's value can itself start with "=".
+        if (
+          command && name.endsWith(" =") && value === "==" &&
+          /^ null\b/.test(all.slice(at + found.length))
+        ) return found
         // A quoted value may close inside an unsure address, before the end of its word: the
         // marker stays for the next step to mask the rest of the word.
         const wordGoesOn = /\S/.test(all[at + found.length] ?? "")
@@ -651,6 +663,10 @@ function scrub(text: string, redactPathAfter: string[], command: boolean): strin
       ) => {
         const hash = hashAfterQuery ?? hashOnly ?? ""
         if (!query && !hash) return found
+        if (
+          command && path === "/^" && hashOnly === "#" &&
+          /^ [A-Za-z]+\//.test(all.slice(at + found.length))
+        ) return found
         // Require the closing syntax too: a query can start with a bracket or a colon.
         if (command && query && !hash) {
           if (/^\/\[\**$/.test(path) && /^[*?]*\[\]\/$/.test(query)) return found

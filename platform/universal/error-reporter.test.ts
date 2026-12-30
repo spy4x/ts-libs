@@ -1235,6 +1235,42 @@ describe("secrets known by their shape", () => {
 
 describe("scrubCommand", () => {
   for (
+    const literal of [
+      "/^## Tasks/",
+      "`https://example.com`",
+      "sessions === null",
+      "https://${DOMAIN}",
+    ]
+  ) {
+    it("keeps " + literal + " in source text (#1740)", () => {
+      const command = ("const value = " + literal + " ").repeat(2)
+      expect(scrubCommand(command)).toBe(command)
+    })
+  }
+
+  it("masks password values starting with equals beside a comparison (#1740)", () => {
+    expect(scrubCommand("password=sample password==sample password===sample sessions === null"))
+      .toBe("password=<REDACTED> password=<REDACTED> password=<REDACTED> sessions === null")
+  })
+
+  it("drops credentials and masks both URL suffixes beside literals (#1740)", () => {
+    expect(scrubCommand("/^## Tasks/ https://u:sample@example.com/p?q=sample#sample"))
+      .toBe("/^## Tasks/ https://example.com/p?<REDACTED>#<REDACTED>")
+    expect(scrubCommand("https://${DOMAIN}?q=sample#sample")).toBe(
+      "https://${domain}/?<REDACTED>#<REDACTED>",
+    )
+  })
+
+  it("masks ambiguous assignments, queries and fragments near source syntax (#1740)", () => {
+    expect(scrubCommand("/^?sample## Tasks/")).toBe("/^?<REDACTED>#<REDACTED> Tasks/")
+    expect(scrubCommand("password ===sample null")).toBe("password =<REDACTED> null")
+    expect(scrubCommand("/^## Tasks")).toBe("/^#<REDACTED> Tasks")
+    expect(scrubCommand("`https://example.com?q=sample#sample`")).toBe(
+      "`https://example.com/?<REDACTED>#<REDACTED>",
+    )
+  })
+
+  for (
     const path of [
       '"https://example.com/a b?code=sample"',
       "'https://example.com/a b?code=sample'",
@@ -1625,6 +1661,7 @@ describe("scrubCommand", () => {
     // pattern would look capped.
     const shapes = [
       (size: number) => "--token-".repeat(size / 8),
+      (size: number) => "/^## Tasks/ sessions === null https://${DOMAIN} ".repeat(size / 50),
       (size: number) => '"https://a/p q?x=1" '.repeat(size / 20),
       (size: number) => 'f(["https://a/p?x=1"],x) '.repeat(size / 25),
       (size: number) => "a_key_".repeat(size / 6),
