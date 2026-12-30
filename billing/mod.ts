@@ -82,8 +82,8 @@
  *   without), and a period the plan is not listed for is `unknown_plan`. `Subscription.period` is the
  *   period of the listing that maps the price Stripe reports, never the one the checkout asked for,
  *   and is absent for a price in no `PlanRef` or in one without a period. A plan listed once may leave
- *   `period` out and behaves as before; a plan listed twice for one period, or twice with a listing
- *   that has none, throws at start-up.
+ *   `period` out; a plan listed twice for one offer (or for none) and one period, or twice for one
+ *   offer with a listing that has no period, throws at start-up.
  * - **Seats.** `updateQuantity({ subscriptionId, quantity, idempotencyKey })` sets how many seats the
  *   plan's item bills, for per-seat pricing. The change adds a charge or a credit for the rest of
  *   the current period to the next invoice; nothing is charged now (Stripe's
@@ -99,19 +99,21 @@
  *   answer. None of them changes what the app stores: the webhook that follows does.
  *   - `readLastPayment({ subscriptionId })` answers the newest payment that moved money: its
  *     payment intent or charge ID, invoice, amount, currency, decimals, `paidAt`, `amountRefunded`
- *     and `refunded` (nothing left to refund). It reads the ten newest paid invoices and skips one
- *     paid with 0, such as a trial's, or paid outside Stripe; with none left it answers `null`.
- *     The refund state comes from the charge, so a refund made in Stripe's dashboard shows. Two
- *     calls. The charge also gives `disputed` (the customer opened a chargeback, whatever its
- *     outcome) and `cardFingerprint` (the same direct card number gives the same value across
- *     customers; wallet payments such as Apple Pay or Google Pay may carry the tokenized number's
- *     fingerprint instead of the physical card's, so a match is evidence of the same card while no
- *     match proves nothing; `null` for a payment that was not by card). A charge that does not say
- *     whether it is disputed is `malformed_response`, never read as undisputed.
+ *     and `refunded` (nothing left to refund). It reads up to 20 pages of 100 paid invoices,
+ *     compares their payment times and skips an invoice paid with 0, such as a trial's, or paid
+ *     outside Stripe; with none left it answers `null`. Past 20 pages it answers `provider_error`.
+ *     The refund state comes from the charge, so a refund made in Stripe's dashboard shows. One
+ *     call per page, then one for the charge. The charge also gives `disputed` (the customer opened
+ *     a chargeback, whatever its outcome) and `cardFingerprint` (the same direct card number gives
+ *     the same value across customers; wallet payments such as Apple Pay or Google Pay may carry
+ *     the tokenized number's fingerprint instead of the physical card's, so a match is evidence of
+ *     the same card while no match proves nothing; `null` for a payment that was not by card). A
+ *     charge that does not say whether it is disputed is `malformed_response`, never read as
+ *     undisputed.
  *   - `readFirstPayment({ customerId })` answers the customer's first payment that moved money,
  *     in the same shape, across all their invoices. Stripe lists invoices only newest first, so it
- *     reads every page of ten paid invoices and keeps the one paid earliest, then reads its
- *     charge. Past 200 paid invoices it answers `invalid_request` rather than a later payment.
+ *     reads every page of 100 paid invoices and keeps the one paid earliest, then reads its
+ *     charge. Past 20 pages it answers `provider_error` rather than a later payment.
  *   - `creditBalance({ customerId, amount, currency, description?, idempotencyKey })` adds credit
  *     the customer's next invoices use before charging: a customer balance transaction of
  *     `-amount`. `amount` is a positive safe integer in the unit `PaidPayment.amount` uses; zero,

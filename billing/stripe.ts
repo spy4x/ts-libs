@@ -956,7 +956,10 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
     }
   }
 
-  /** Order payments by settlement time, retaining the invoice date for the caller. */
+  /**
+   * Picks the invoice's earliest payment by settlement time, or its newest with `latest`. The
+   * answer's `paidAt` is the invoice date.
+   */
   const invoicePayment = (
     invoice: PaidInvoice,
     latest: boolean,

@@ -80,8 +80,8 @@ export interface HistoryTransfer extends HistoryItem {
   /** The ISO 4217 code of `amount`. */
   currency: string
   /**
-   * What reached `to`, when it is another currency, or another amount of the same one because a
-   * fee was lost on the way (Zenmoney).
+   * What reached `to`, when it is another currency, or another amount of the same one, usually
+   * because of a lost fee (Zenmoney).
    */
   foreignAmount?: number
   /** The ISO 4217 code of `foreignAmount`. */

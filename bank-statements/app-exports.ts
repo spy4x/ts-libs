@@ -45,9 +45,10 @@
  * const history = await parseActualBudget(zip, { currency: "EUR" })
  * ```
  *
- * The phone apps write each row's currency, so their readers need none. Each one pairs the two
- * rows its app writes for a transfer into one {@link HistoryTransfer}, and reads short dates in the
- * order the file's dates tell, or in `dateOrder`:
+ * The phone apps write each row's currency, so their readers need none. Zenmoney writes a transfer
+ * as one row; the other four readers pair the two rows their app writes for it into one
+ * {@link HistoryTransfer}. All five read short dates in `dateOrder`, or in the order the file's
+ * dates tell:
  *
  * ```ts
  * import { parseBudgetBakersWallet } from "@spy4x/bank-statements/app-exports"

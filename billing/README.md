@@ -74,8 +74,10 @@ A second price of a plan, such as a founding price for the first buyers, is list
 Only a checkout that names the offer is billed at it, and its subscriptions report the offer. An
 offer the plan is not listed with is `unknown_plan`, never the regular price.
 
-To hold a limited place while a checkout can still be paid, set `expiresAt` (30 minutes to 24
-hours from now). Free the place once `readCheckout` answers `Expired`.
+To hold a limited place while a checkout can still be paid, set `expiresAt` to more than 30 minutes
+and at most 24 hours after Stripe creates the checkout. Save it with the reservation: a retry with
+the same `idempotencyKey` must send the same `expiresAt`. Free the place once `readCheckout` answers
+`Expired`. A `Complete` checkout never becomes `Expired`, so settle it by reading its subscription.
 
 ```ts
 import { CheckoutStatus, createStripeBilling } from "@spy4x/billing"

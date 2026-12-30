@@ -58,7 +58,8 @@ const BAND_RANK: Record<PriorityBand, number | undefined> = {
 
 /**
  * Parse only when the task's own `VTIMEZONE` may define an unknown zone.
- * If parsing fails, {@link dateInstant} falls back to the viewer's zone.
+ * If parsing fails, {@link dateInstant} can still map a Windows zone name. It reads any other
+ * unknown zone in the viewer's zone.
  */
 function documentFor(task: Task, value: TaskDate): IcalComponent | undefined {
   if (value.kind !== IcalDateKind.Zoned || !value.tzid || isValidTimeZone(value.tzid)) {

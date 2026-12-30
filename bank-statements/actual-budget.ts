@@ -196,7 +196,7 @@ function loadSqlJs() {
  * Throws a {@link StatementError}: `"too-large"` over `maxBytes` or `maxDatabaseBytes`, checked
  * before the database opens, over 1,000 tables, indexes, views and triggers, counted in the
  * file's bytes before SQLite loads them, over `maxRows` in any table, found when its read returns
- * one row past the limit, when a non-name/note cell exceeds 10,000 characters, or when total text
+ * one row past the limit, when an ID or sort order exceeds 10,000 characters, or when total text
  * across all tables exceeds {@link MAX_TOTAL_TEXT} characters; `"malformed"` when the file is not
  * a zip, holds no `db.sqlite`, or that is not SQLite or has broken schema pages, or lacks one of
  * Actual's tables or defines one twice; `"unsupported"` for a zip it does not read (encrypted,
@@ -256,8 +256,8 @@ function rows(db: SqlDatabase, sql: string): SqlValue[][] {
  * The rows of `table`, read by its query in {@link QUERIES} with a `LIMIT` one past `maxRows`, then
  * sorted as {@link ORDER} says. A count would not do: SQLite counts through an index, and the file
  * brings its own, which may list none of the rows. Throws `"too-large"` when the read returns more
- * than `maxRows` rows, when a non-name/note cell exceeds {@link MAX_TEXT}, or when `textBudget`
- * runs out.
+ * than `maxRows` rows, when an ID or sort order exceeds {@link MAX_TEXT} characters, or when
+ * `textBudget` runs out.
  */
 function readTable(
   db: SqlDatabase,

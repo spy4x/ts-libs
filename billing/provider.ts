@@ -65,7 +65,9 @@ export enum CheckoutStatus {
   Open = 1,
   /** Finished by the customer. The payment may still be processing. */
   Complete,
-  /** Ran out of time. It can no longer be paid. */
+  /**
+   * Expired, by running out of time or by being expired early in Stripe. It can no longer be paid.
+   */
   Expired,
 }
 
