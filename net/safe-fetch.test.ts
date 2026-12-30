@@ -6,6 +6,7 @@ import {
   type Fetcher,
   safeFetch,
   SafeFetchMethod,
+  tryCancelResponseBody,
 } from "./safe-fetch.ts"
 import { withProperties } from "@integration-testing"
 import { fakeFetch } from "./_fake-fetcher.test.ts"
@@ -153,6 +154,44 @@ function recordingFetcher(): { fetcher: Fetcher; urls: string[] } {
   }
   return { fetcher, urls }
 }
+
+describe("tryCancelResponseBody", () => {
+  it("resolves when the body is absent", async () => {
+    await tryCancelResponseBody(new Response())
+  })
+
+  it("resolves after the body has been consumed", async () => {
+    const response = new Response("done")
+    await response.text()
+    await tryCancelResponseBody(response)
+  })
+
+  it("attempts cancellation once and resolves even when cancel rejects", async () => {
+    const body = new ReadableStream<Uint8Array>()
+    let attempts = 0
+    body.cancel = () => {
+      attempts++
+      return Promise.reject(new Error("cancel failed"))
+    }
+    await tryCancelResponseBody(new Response(body))
+    assertEquals(attempts, 1)
+  })
+
+  it("waits for cancellation of an unread body and cancels only once", async () => {
+    const body = new ReadableStream<Uint8Array>()
+    const cancelled = Promise.withResolvers<void>()
+    let attempts = 0
+    body.cancel = () => {
+      attempts++
+      return cancelled.promise
+    }
+    const result = tryCancelResponseBody(new Response(body))
+    assertEquals(await Promise.race([result, "pending"]), "pending")
+    cancelled.resolve()
+    await result
+    assertEquals(attempts, 1)
+  })
+})
 
 describe("safeFetch", () => {
   it("returns the response on a 200 with no redirects", async () => {
