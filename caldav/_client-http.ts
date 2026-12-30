@@ -24,6 +24,7 @@ import {
   PayloadTooLargeError,
   readBoundedText,
 } from "@spy4x/net/bounded-body"
+import { tryCancelResponseBody } from "@spy4x/net/safe-fetch"
 import { encodeBase64 } from "@std/encoding"
 import {
   type CalDavClientOptions,
@@ -252,7 +253,7 @@ export async function send(settings: Settings, call: Call, exchange: Exchange): 
       fail(CalDavErrorCode.Server, "the server redirected and the runtime hid the target")
     }
     if (REDIRECT_STATUSES.has(response.status)) {
-      await discard(response)
+      await tryCancelResponseBody(response)
       const location = response.headers.get("Location")
       const target = location === null ? null : resolveHref(location, url)
       if (target === null) {
@@ -292,7 +293,7 @@ export async function send(settings: Settings, call: Call, exchange: Exchange): 
     // reading the body so it is never taken for a saved write or returned as iCalendar data.
     // Limited to 200: servers such as Nextcloud answer a confirmed 201 create with `text/html`.
     if (hop > 0 && response.status === 200 && isHtmlContentType(response.headers)) {
-      await discard(response)
+      await tryCancelResponseBody(response)
       fail(CalDavErrorCode.Server, "the server redirected to an HTML page", {
         status: response.status,
       })
@@ -550,12 +551,4 @@ export function failForStatus(
       fail(CalDavErrorCode.TooLarge, "the server refused the request as too large", details)
   }
   fail(CalDavErrorCode.Server, message, details)
-}
-
-export async function discard(response: Response): Promise<void> {
-  try {
-    await response.body?.cancel()
-  } catch {
-    // Best effort: the body of a redirect is never read.
-  }
 }
