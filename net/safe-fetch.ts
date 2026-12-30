@@ -420,9 +420,9 @@ export async function safeFetch(
       const location = response.headers.get("location")
 
       // Nothing below reads the redirect body, and everything below can throw.
-      // Cancelling here — before the header is even looked at — is what makes
-      // "a refused chain does not leak a socket" true on every path out of this
-      // loop, rather than on the two that were remembered.
+      // Cancelling here — after reading `Location`, before validating the target —
+      // is what makes "a refused chain does not leak a socket" true on every path
+      // out of this loop, rather than on the two that were remembered.
       await tryCancelResponseBody(response)
 
       if (!location) {

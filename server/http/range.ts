@@ -1,6 +1,7 @@
 /**
- * The `Range` request header (RFC 9110, section 14), for a handler that answers part of a file
- * with `206 Partial Content`, such as a video a browser seeks in.
+ * The `Range` request header (RFC 9110, section 14) and the stream that sends the requested bytes,
+ * for a handler that answers part of a file with `206 Partial Content`, such as a video a browser
+ * seeks in.
  *
  * @module
  */

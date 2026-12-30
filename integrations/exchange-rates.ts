@@ -435,7 +435,7 @@ const API_KEY = /^[A-Za-z0-9]{8,64}$/
  * data: an app's own API or MCP server must never return them.
  *
  * A base it does not support, or a date it has no data for, lists every quote as missing. A bad
- * key, an inactive account, a used-up quota or a plan without history is an error.
+ * key, an inactive account or a used-up quota is an error. So is `daily` on a plan without history.
  *
  * @throws {TypeError} When an option is malformed; the message names the option, not its value.
  */

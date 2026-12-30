@@ -9,8 +9,8 @@
  *   release (any `….endive` version). A monthly version of that release has no breaking change and
  *   is accepted. Stripe's dashboard offers only the account's default or the latest version; for
  *   an older exact one, create the endpoint through Stripe's API with `api_version` set. A
- *   subscription, payment, checkout session or refund event on another major release, or with no
- *   version, is refused as `unsupported_api_version`, naming both.
+ *   subscription, payment, checkout session, refund or dispute event on another major release, or
+ *   with no version, is refused as `unsupported_api_version`, naming both.
  * - **Webhooks.** `Stripe-Signature` is checked by `verifyWebhookRequest` from
  *   `@spy4x/integrations/webhooks`, constant-time, with a five-minute window. The body is parsed
  *   only after the signature passes. A delivery that arrives twice inside the window passes twice:
