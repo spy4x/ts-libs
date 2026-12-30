@@ -241,25 +241,7 @@ export function createSmtpSender(
 
   return {
     async send(message: EmailMessage): Promise<SendResult> {
-      // Tracing never stops a mail: a value that could inject a header or a log line is
-      // replaced or masked instead of failing the send. A refused message is traced too, and
-      // its `trace` is unchecked, so any shape is read without throwing.
-      const given: unknown = message?.trace
-      const { requestId: givenId, ip: givenIp }: Record<string, unknown> =
-        typeof given === "object" && given !== null ? given as Record<string, unknown> : {}
-      const replaced = givenId !== undefined &&
-        (typeof givenId !== "string" || !REQUEST_ID.test(givenId))
-      const requestId = givenId === undefined || replaced ? uuidV7() : givenId as string
-      const ip = givenIp === undefined
-        ? ""
-        : ` ip=${typeof givenIp === "string" && parseIp(givenIp) !== null ? givenIp : "invalid"}`
-      const trace = `requestId=${requestId}${replaced ? " requestIdReplaced=1" : ""}${ip}`
-      // A log sink that throws never changes what a send returns: the mail may already be out.
-      const logSend = (outcome: string, to = "") => {
-        try {
-          log(`[email:smtp] outcome=${outcome} ${trace}${to}`)
-        } catch { /* logging never changes a send */ }
-      }
+      const { requestId, logSend } = prepareTrace(message?.trace, log)
 
       let parsed: MessageAddresses
       try {
@@ -320,36 +302,10 @@ export function createSmtpSender(
         }
       } catch (error) {
         logSend("failed", to)
-        const smtp = error as SmtpError | null
-        const code = smtp?.responseCode
-        const responseCode = typeof code === "number" && Number.isInteger(code) &&
-            code >= 200 && code < 600
-          ? code
-          : undefined
-        const refused = smtp?.code === "EENVELOPE" && smtp.command === "RCPT TO" &&
-            Array.isArray(smtp.rejected)
-          ? smtp.rejected
-          : []
-        // Nodemailer picks one reply for a group. Only classify a single, unambiguous refusal.
-        const refusedAddresses = new Set(refused)
-        const rejected = envelope.filter((address) => refusedAddresses.has(address))
-        const details = smtp?.rejectedErrors
-        const soleRefusal = envelope.length === 1 && refused.length === 1 &&
-          rejected.length === 1 &&
-          (smtp?.recipient === undefined || smtp.recipient === envelope[0]) &&
-          (details === undefined ||
-            (Array.isArray(details) && details.length === 1 &&
-              details[0]?.recipient === envelope[0] && details[0].code === "EENVELOPE" &&
-              details[0].command === "RCPT TO" &&
-              details[0].responseCode === responseCode))
         return {
           ok: false,
           accepted: [],
-          rejected,
-          kind: soleRefusal && responseCode !== undefined && responseCode >= 400
-            ? responseCode >= 500 ? "permanent" : "temporary"
-            : "unknown",
-          ...(responseCode !== undefined && { responseCode }),
+          ...classifyFailure(error, envelope),
           duplicates: recipients.duplicates,
           error: smtpDiagnostic(
             `SMTP send failed (${options.host}, ${envelope.length} recipient(s)): ` +
@@ -361,6 +317,58 @@ export function createSmtpSender(
       }
     },
   }
+}
+
+/** Prepare safe header and log values even for messages refused before parsing. */
+function prepareTrace(given: unknown, log: (line: string) => void) {
+  const { requestId: givenId, ip: givenIp }: Record<string, unknown> =
+    typeof given === "object" && given !== null ? given as Record<string, unknown> : {}
+  const replaced = givenId !== undefined &&
+    (typeof givenId !== "string" || !REQUEST_ID.test(givenId))
+  const requestId = givenId === undefined || replaced ? uuidV7() : givenId as string
+  const ip = givenIp === undefined
+    ? ""
+    : ` ip=${typeof givenIp === "string" && parseIp(givenIp) !== null ? givenIp : "invalid"}`
+  const trace = `requestId=${requestId}${replaced ? " requestIdReplaced=1" : ""}${ip}`
+  // A log sink that throws never changes what a send returns: the mail may already be out.
+  const logSend = (outcome: string, to = "") => {
+    try {
+      log(`[email:smtp] outcome=${outcome} ${trace}${to}`)
+    } catch { /* logging never changes a send */ }
+  }
+  return { requestId, logSend }
+}
+
+/** Nodemailer picks one reply for a group. Only classify a single, unambiguous refusal. */
+function classifyFailure(error: unknown, envelope: readonly string[]) {
+  const smtp = error as SmtpError | null
+  const code = smtp?.responseCode
+  const responseCode = typeof code === "number" && Number.isInteger(code) &&
+      code >= 200 && code < 600
+    ? code
+    : undefined
+  const refused = smtp?.code === "EENVELOPE" && smtp.command === "RCPT TO" &&
+      Array.isArray(smtp.rejected)
+    ? smtp.rejected
+    : []
+  const refusedAddresses = new Set(refused)
+  const rejected = envelope.filter((address) => refusedAddresses.has(address))
+  const details = smtp?.rejectedErrors
+  const soleRefusal = envelope.length === 1 && refused.length === 1 &&
+    rejected.length === 1 &&
+    (smtp?.recipient === undefined || smtp.recipient === envelope[0]) &&
+    (details === undefined ||
+      (Array.isArray(details) && details.length === 1 &&
+        details[0]?.recipient === envelope[0] && details[0].code === "EENVELOPE" &&
+        details[0].command === "RCPT TO" &&
+        details[0].responseCode === responseCode))
+  return {
+    rejected,
+    kind: soleRefusal && responseCode !== undefined && responseCode >= 400
+      ? responseCode >= 500 ? "permanent" : "temporary"
+      : "unknown",
+    ...(responseCode !== undefined && { responseCode }),
+  } as const
 }
 
 /**
