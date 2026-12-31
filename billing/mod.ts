@@ -153,8 +153,9 @@
  *   did send it, so log it and answer with a 2xx, or Stripe retries it for days. A signed event
  *   from an endpoint on another API release is `unsupported_api_version` (see "API version"). A
  *   verified event of a type not listed below is `{ ok: true, event: null }`: answer it with a 2xx.
- * - **Duplicates.** A delivery Stripe sends twice inside the window passes twice. Record `event.id`
- *   or `dispute.id` and skip an ID you have seen, as Stripe's documentation advises.
+ * - **Duplicates.** A delivery Stripe sends twice inside the window passes twice. Record
+ *   `event.id`, `dispute.id` or `refundFailure.id` and skip an ID you have seen, as Stripe's
+ *   documentation advises.
  * - **Re-read on webhook.** Stripe delivers events out of order, `occurredAt` is per second and no
  *   ordering, and a delivery can be lost. For a subscription event, record what
  *   `readSubscription({ subscriptionId: event.subscription.id })` answers, not
@@ -205,10 +206,14 @@
  * | `checkout.session.completed`               | `PurchaseCompleted`    |
  * | `checkout.session.async_payment_succeeded` | `PurchaseCompleted`    |
  * | `charge.refunded`                          | `PaymentRefunded`      |
+ * | `refund.failed`                            | none (`refundFailure`) |
  *
  * `charge.dispute.created` and `charge.dispute.closed` return a {@link DisputeEvent} in
  * `dispute` with `event: null`. Check `dispute` before ignoring a null event to receive alerts.
  * Its `disputedAmount` is `null` when Stripe sent no readable amount; the dispute still counts.
+ *
+ * `refund.failed` returns a {@link RefundFailure} in `refundFailure` with `event: null`. Its
+ * `amount` is that refund's own, not how much of the payment is still refunded.
  *
  * A checkout session event is a purchase only when `createPurchaseCheckout` started it (its
  * metadata names the product) and it is paid or needed no payment (`payment_status` `paid` or
@@ -217,8 +222,8 @@
  * parse to `null`.
  *
  * A refund event comes for a partial refund too (`refunded` is `false`, `amountRefunded` is the
- * total so far) and for any charge, a subscription's included. A refund that later fails sends no
- * event this package handles.
+ * total so far) and for any charge, a subscription's included. A refund can fail
+ * later, which arrives as `refundFailure`: "Refunds" in the README says how to weigh the two.
  *
  * | Stripe status                    | `SubscriptionStatus` |
  * | -------------------------------- | -------------------- |
@@ -287,6 +292,7 @@ export type {
   Refund,
   RefundedPayment,
   RefundEvent,
+  RefundFailure,
   RefundRequest,
   Subscription,
   SubscriptionEvent,

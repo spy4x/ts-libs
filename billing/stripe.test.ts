@@ -3381,6 +3381,171 @@ describe("parseEvent: refunds", () => {
   })
 })
 
+describe("parseEvent: failed refunds", () => {
+  const refund = {
+    id: "re_1",
+    amount: 1500,
+    currency: "eur",
+    payment_intent: "pi_1",
+    charge: "ch_1",
+    status: "failed",
+  }
+  const event = {
+    id: "evt_1",
+    type: "refund.failed",
+    created: 1800000000,
+    api_version: STRIPE_API_VERSION,
+    data: { object: refund },
+  }
+  const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+  const provider = billing()
+  const parse = async (value: unknown) => {
+    const body = encode(value)
+    return await provider.parseEvent(body, { "Stripe-Signature": await stripeSignature(body) })
+  }
+  const parseRefund = (fields: Record<string, unknown>) =>
+    parse({ ...event, data: { object: { ...refund, ...fields } } })
+  const expected = {
+    id: "evt_1",
+    occurredAt: new Date(1800000000000),
+    refundId: "re_1",
+    paymentId: "pi_1",
+    amount: 1500,
+    currency: "EUR",
+    decimals: 2,
+  }
+
+  it("returns the same failed refund on each signed delivery", async () => {
+    for (let delivery = 0; delivery < 2; delivery++) {
+      expect(await parse(event)).toEqual({ ok: true, event: null, refundFailure: expected })
+    }
+  })
+
+  const payments: Record<string, [Record<string, unknown>, string | null]> = {
+    "an expanded payment intent": [{ payment_intent: { id: "pi_2" } }, "pi_2"],
+    "an expanded charge and a null intent": [
+      { payment_intent: null, charge: { id: "ch_2" } },
+      "ch_2",
+    ],
+    "a charge and a null intent": [{ payment_intent: null }, "ch_1"],
+    "a charge and no intent": [{ payment_intent: undefined }, "ch_1"],
+    "a null intent and a null charge": [{ payment_intent: null, charge: null }, null],
+    "no intent and no charge": [{ payment_intent: undefined, charge: undefined }, null],
+  }
+  for (const [name, [fields, paymentId]] of Object.entries(payments)) {
+    it(`gives payment ${paymentId} for a failed refund with ${name}`, async () => {
+      expect(await parseRefund(fields))
+        .toEqual({ ok: true, event: null, refundFailure: { ...expected, paymentId } })
+    })
+  }
+
+  it("gives the failed refund's own amount, in yen with no decimals", async () => {
+    expect(await parseRefund({ amount: 500, currency: "jpy" })).toEqual({
+      ok: true,
+      event: null,
+      refundFailure: { ...expected, amount: 500, currency: "JPY", decimals: 0 },
+    })
+  })
+
+  it("names the payment as charge.refunded does, with and without an intent", async () => {
+    for (const payment_intent of ["pi_1", null]) {
+      const object = {
+        id: "ch_1",
+        customer: null,
+        payment_intent,
+        amount: 4900,
+        amount_refunded: 1500,
+        refunded: false,
+        currency: "eur",
+      }
+      const refunded = parsedEvent(
+        await parse({ ...event, type: "charge.refunded", data: { object } }),
+      )
+      if (refunded?.type !== BillingEventType.PaymentRefunded) throw new Error("expected a refund")
+      const failed = await parseRefund({ payment_intent })
+      expect(failed.ok && failed.refundFailure?.paymentId).toBe(refunded.refund.paymentId)
+    }
+  })
+
+  const invalid = {
+    "no id": { id: undefined },
+    "an empty id": { id: "" },
+    "an id with a slash": { id: "re/1" },
+    "no amount": { amount: undefined },
+    "a negative amount": { amount: -1 },
+    "a fractional amount": { amount: 15.5 },
+    "an amount past the safe integers": { amount: 9007199254740992 },
+    "no currency": { currency: undefined },
+    "an empty currency": { currency: "" },
+    "a currency that is not three letters": { currency: "eu1" },
+    "an intent without an id": { payment_intent: {} },
+    "an empty intent": { payment_intent: "" },
+    "a charge without an id": { charge: {} },
+    "an empty charge": { charge: "" },
+  }
+  for (const [name, fields] of Object.entries(invalid)) {
+    it(`rejects a failed refund with ${name}`, async () => {
+      const result = await parseRefund(fields)
+      expect(result.ok === false && result.reason).toBe("malformed_payload")
+    })
+  }
+
+  for (const api_version of ["2025-03-31.basil", undefined]) {
+    it(`rejects a failed refund on API version ${api_version}`, async () => {
+      const result = await parse({ ...event, api_version })
+      expect(result.ok === false && result.reason).toBe("unsupported_api_version")
+    })
+  }
+
+  it("refuses a failed refund that is unsigned or changed after signing", async () => {
+    const unsigned = await provider.parseEvent(encode(event), {})
+    expect(unsigned.ok === false && unsigned.reason).toBe("missing_signature")
+    const signature = await stripeSignature(encode(event))
+    const changed = encode({ ...event, data: { object: { ...refund, amount: 1 } } })
+    const tampered = await provider.parseEvent(changed, { "Stripe-Signature": signature })
+    expect(tampered.ok === false && tampered.reason).toBe("signature_mismatch")
+  })
+
+  for (const type of ["refund.updated", "refund.created"]) {
+    it(`ignores ${type} even without a version`, async () => {
+      expect(await parse({ ...event, type, api_version: undefined }))
+        .toEqual({ ok: true, event: null })
+    })
+  }
+
+  it("reports no failed refund for charge.refunded", async () => {
+    const { body, headers } = await signedFixture("charge.refunded")
+    const result = await provider.parseEvent(body, headers)
+    expect(parsedEvent(result)?.type).toBe(BillingEventType.PaymentRefunded)
+    expect("refundFailure" in result).toBe(false)
+  })
+
+  it("leaves an app's exhaustive switch over billing events compiling", async () => {
+    // Fails the type check when `BillingEventType` gains a member, as a new `BillingEvent` needs.
+    const handledBy = (type: BillingEventType): string => {
+      switch (type) {
+        case BillingEventType.SubscriptionCreated:
+        case BillingEventType.SubscriptionUpdated:
+        case BillingEventType.SubscriptionCanceled:
+          return "subscription"
+        case BillingEventType.PaymentSucceeded:
+        case BillingEventType.PaymentFailed:
+          return "payment"
+        case BillingEventType.PurchaseCompleted:
+          return "purchase"
+        case BillingEventType.PaymentRefunded:
+          return "refund"
+        default: {
+          const unknown: never = type
+          return unknown
+        }
+      }
+    }
+    const failed = parsedEvent(await parse(event))
+    expect(failed === null ? "ignored" : handledBy(failed.type)).toBe("ignored")
+  })
+})
+
 describe("offer prices", () => {
   const MONTHLY = "price_pro_monthly_0000"
   const YEARLY = "price_pro_yearly_0000"

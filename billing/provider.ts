@@ -304,6 +304,33 @@ export interface DisputeEvent {
   disputedAmount?: { amount: number; currency: string; decimals: number } | null
 }
 
+/**
+ * A verified notice that a refund failed, so the customer did not get its money. It is separate
+ * from {@link BillingEvent}, so an app's exhaustive switch over that type still compiles.
+ */
+export interface RefundFailure {
+  /** The provider's event ID. Record it to skip a duplicate delivery. */
+  id: string
+  /** When the provider created the event. */
+  occurredAt: Date
+  /** The provider's ID of the refund that failed. */
+  refundId: string
+  /**
+   * The payment the refund was for, the same ID as {@link RefundedPayment.paymentId}, or `null`
+   * when the provider names none.
+   */
+  paymentId: string | null
+  /**
+   * What this refund alone would have returned, not the payment's total: an integer in units of
+   * 10^-{@link decimals}.
+   */
+  amount: number
+  /** ISO 4217 code, upper case: `"EUR"`. */
+  currency: string
+  /** Decimals of {@link amount}; see {@link Payment.decimals}. */
+  decimals: number
+}
+
 /** A verified webhook delivery, in provider-neutral terms. Narrow it on `type`. */
 export type BillingEvent = SubscriptionEvent | PaymentEvent | PurchaseEvent | RefundEvent
 
@@ -319,10 +346,16 @@ export type BillingEventRejectReason =
 
 /**
  * Result of {@link BillingProvider.parseEvent}. Dispute notifications have `event: null` and a
- * `dispute`. A verified delivery with neither can be acknowledged with a 2xx and ignored.
+ * `dispute`; a refund that failed has `event: null` and a `refundFailure`. A verified delivery with
+ * none of the three can be acknowledged with a 2xx and ignored.
  */
 export type ParseEventResult =
-  | { ok: true; event: BillingEvent | null; dispute?: DisputeEvent }
+  | {
+    ok: true
+    event: BillingEvent | null
+    dispute?: DisputeEvent
+    refundFailure?: RefundFailure
+  }
   | { ok: false; reason: BillingEventRejectReason; message: string }
 
 /** What {@link BillingProvider.createCheckout} needs to start a subscription checkout. */
@@ -787,8 +820,9 @@ export interface BillingProvider {
     request: CancelAtPeriodEndRequest,
   ): Promise<Result<Subscription, BillingError>>
   /**
-   * Verifies a webhook delivery and reads its billing event or dispute, if any. Pass the raw
-   * body bytes exactly as received: the body is parsed only after the signature passes.
+   * Verifies a webhook delivery and reads its billing event, dispute or failed refund, if any.
+   * Pass the raw body bytes exactly as received: the body is parsed only after the signature
+   * passes.
    */
   parseEvent(
     rawBody: Uint8Array | ArrayBuffer,

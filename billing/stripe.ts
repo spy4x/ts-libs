@@ -23,7 +23,8 @@
  * `invoice.payment_failed`, `charge.refunded`, and `checkout.session.completed` and
  * `checkout.session.async_payment_succeeded` for a paid one-time purchase that
  * `createPurchaseCheckout` started. Other verified deliveries have `event: null`, with a
- * `dispute` for `charge.dispute.created` and `charge.dispute.closed`.
+ * `dispute` for `charge.dispute.created` and `charge.dispute.closed`, and a `refundFailure` for
+ * `refund.failed`.
  *
  * @module
  */
@@ -319,6 +320,16 @@ const stripeDisputedAmountSchema = type({
 }).pipe((disputed) => {
   const currency = disputed.currency.toUpperCase()
   return { amount: disputed.amount, currency, decimals: stripeDecimals(currency) }
+})
+
+/** The refund a `refund.failed` event carries. */
+const stripeFailedRefundSchema = type({
+  id: STRIPE_ID,
+  "payment_intent?": expandableId.or("null"),
+  "charge?": expandableId.or("null"),
+  // 9007199254740991 is Number.MAX_SAFE_INTEGER.
+  amount: "0 <= number.integer <= 9007199254740991",
+  currency: /^[A-Za-z]{3}$/,
 })
 
 /** The part of a charge that `readCharge` answers. */
@@ -1563,13 +1574,14 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       const refundEvent = event.type === "charge.refunded"
       const disputeEvent = event.type === "charge.dispute.created" ||
         event.type === "charge.dispute.closed"
+      const refundFailedEvent = event.type === "refund.failed"
       // Another major release moves fields this adapter reads as optional, so the event would
       // pass with them silently null. A monthly version of the same release has no breaking
       // change. Only handled events are checked: the rest parse to `null`.
       const version = event.api_version ?? null
       if (
         (subscriptionType !== undefined || paymentType !== undefined || purchaseEvent ||
-          refundEvent || disputeEvent) &&
+          refundEvent || disputeEvent || refundFailedEvent) &&
         (version === null || majorRelease(version) !== majorRelease(STRIPE_API_VERSION))
       ) {
         return {
@@ -1599,6 +1611,25 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
             status: dispute.status,
             evidenceDueBy: fromSeconds(dispute.evidence_details.due_by),
             disputedAmount: disputedAmount instanceof type.errors ? null : disputedAmount,
+          },
+        }
+      }
+
+      if (refundFailedEvent) {
+        const refund = stripeFailedRefundSchema(event.data.object)
+        if (refund instanceof type.errors) return malformed(`${event.type}: ${refund.summary}`)
+        const currency = refund.currency.toUpperCase()
+        return {
+          ok: true,
+          event: null,
+          refundFailure: {
+            id: event.id,
+            occurredAt,
+            refundId: refund.id,
+            paymentId: refund.payment_intent ?? refund.charge ?? null,
+            amount: refund.amount,
+            currency,
+            decimals: stripeDecimals(currency),
           },
         }
       }
