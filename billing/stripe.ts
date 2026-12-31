@@ -304,6 +304,15 @@ const expandableId = type(STRIPE_ID).or({ id: STRIPE_ID }).pipe((ref) =>
   typeof ref === "string" ? ref : ref.id
 )
 
+/**
+ * Names the fields a check refused, without their values. Apps log these messages, and the errors'
+ * `summary` quotes a refused {@link expandableId} object whole, with a customer's email and name.
+ */
+const refusedFields = (errors: type.errors): string => {
+  const fields = Object.keys(errors.byPath).join(", ")
+  return fields === "" ? "not an object" : `missing or invalid ${fields}`
+}
+
 const stripeDisputeSchema = type({
   id: STRIPE_ID,
   charge: expandableId,
@@ -1399,7 +1408,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       if (!answer.ok) return answer
       const charge = stripeChargeOwnerSchema(answer.value)
       if (charge instanceof type.errors) {
-        return failure("malformed_response", `Stripe's charge: ${charge.summary}`)
+        return failure("malformed_response", `Stripe's charge: ${refusedFields(charge)}`)
       }
       if (charge.id !== checked.chargeId) {
         return failure("malformed_response", "Stripe answered another charge")
@@ -1606,7 +1615,9 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
 
       if (disputeEvent) {
         const dispute = stripeDisputeSchema(event.data.object)
-        if (dispute instanceof type.errors) return malformed(`${event.type}: ${dispute.summary}`)
+        if (dispute instanceof type.errors) {
+          return malformed(`${event.type}: ${refusedFields(dispute)}`)
+        }
         const disputedAmount = stripeDisputedAmountSchema(event.data.object)
         return {
           ok: true,
@@ -1627,7 +1638,9 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
 
       if (refundFailedEvent) {
         const refund = stripeFailedRefundSchema(event.data.object)
-        if (refund instanceof type.errors) return malformed(`${event.type}: ${refund.summary}`)
+        if (refund instanceof type.errors) {
+          return malformed(`${event.type}: ${refusedFields(refund)}`)
+        }
         const currency = refund.currency.toUpperCase()
         return {
           ok: true,

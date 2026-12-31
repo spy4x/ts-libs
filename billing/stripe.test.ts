@@ -3225,14 +3225,40 @@ describe("parseEvent: disputes", () => {
     })
   }
 
-  it("gives a disputed amount in yen no decimals", async () => {
-    const object = { ...dispute, amount: 500, currency: "jpy" }
-    expect(await parse({ ...event, data: { object } })).toEqual({
-      ok: true,
-      event: null,
-      dispute: { ...expected, disputedAmount: { amount: 500, currency: "JPY", decimals: 0 } },
+  for (
+    const disputedAmount of [
+      { amount: 0, currency: "EUR", decimals: 2 },
+      { amount: 500, currency: "JPY", decimals: 0 },
+      { amount: 1500, currency: "KWD", decimals: 3 },
+    ]
+  ) {
+    const { amount, currency, decimals } = disputedAmount
+    it(`reads a disputed ${amount} ${currency} with ${decimals} decimals`, async () => {
+      const object = { ...dispute, amount, currency: currency.toLowerCase() }
+      expect(await parse({ ...event, data: { object } }))
+        .toEqual({ ok: true, event: null, dispute: { ...expected, disputedAmount } })
     })
-  })
+  }
+
+  const personal: Record<string, [Record<string, unknown>, string]> = {
+    "an expanded intent": [
+      { payment_intent: { id: "", receipt_email: "jane@example.com" } },
+      "payment_intent",
+    ],
+    "an expanded charge": [
+      { charge: { id: "jane@example.com", receipt_email: "jane@example.com" } },
+      "charge.id",
+    ],
+  }
+  for (const [name, [fields, field]] of Object.entries(personal)) {
+    it(`names the field but no value when it refuses a dispute with ${name}`, async () => {
+      expect(await parse({ ...event, data: { object: { ...dispute, ...fields } } })).toEqual({
+        ok: false,
+        reason: "malformed_payload",
+        message: `charge.dispute.created: missing or invalid ${field}`,
+      })
+    })
+  }
 
   const unreadableAmount = {
     "no amount": { amount: undefined },
@@ -3466,6 +3492,15 @@ describe("parseEvent: failed refunds", () => {
       const failed = await parseRefund({ payment_intent })
       expect(failed.ok && failed.refundFailure?.paymentId).toBe(refunded.refund.paymentId)
     }
+  })
+
+  it("names the field but no value when it refuses an expanded charge", async () => {
+    const charge = { id: "", billing_details: { email: "jane@example.com" } }
+    expect(await parseRefund({ charge })).toEqual({
+      ok: false,
+      reason: "malformed_payload",
+      message: "refund.failed: missing or invalid charge",
+    })
   })
 
   const invalid = {
@@ -3720,6 +3755,39 @@ describe("readCharge", () => {
     it(`refuses an answer with ${name} as malformed`, async () => {
       const result = await read(edit)
       expect(!result.ok && result.error.code).toBe("malformed_response")
+    })
+  }
+
+  const expanded = { id: "", email: "jane@example.com", name: "Jane Doe" }
+  const refused: Record<string, [Record<string, unknown>, string]> = {
+    "an expanded customer": [{ customer: expanded }, "customer"],
+    "an email as the customer": [{ customer: "jane@example.com" }, "customer"],
+    "two refused fields": [{ customer: expanded, created: -1 }, "created, customer"],
+  }
+  for (const [name, [fields, named]] of Object.entries(refused)) {
+    it(`names the refused fields but no value for ${name}`, async () => {
+      expect(await read((object) => Object.assign(object, fields))).toEqual({
+        ok: false,
+        error: {
+          code: "malformed_response",
+          message: `Stripe's charge: missing or invalid ${named}`,
+          status: null,
+        },
+      })
+    })
+  }
+
+  for (const answer of ["jane@example.com", null]) {
+    it(`refuses the answer ${JSON.stringify(answer)} as not an object`, async () => {
+      const { fetcher } = scripted([json(answer)])
+      expect(await billing({ fetch: fetcher }).readCharge({ chargeId })).toEqual({
+        ok: false,
+        error: {
+          code: "malformed_response",
+          message: "Stripe's charge: not an object",
+          status: null,
+        },
+      })
     })
   }
 
