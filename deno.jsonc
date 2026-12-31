@@ -160,14 +160,14 @@
     // `publish` runs.
     "jsr:versions": "deno run --allow-read infra/scripts/jsr-packages.ts versions",
     // Fails when a `*_POSTGRES_*` SQL export changed since the last release
-    // (`infra/postgres-schemas.json`) and `CHANGELOG.md` has no "Upgrade" line naming it under
-    // `## Unreleased` (#1432). Only `release:bump` writes the snapshot. See
+    // (`infra/postgres-schemas.json`) and no upgrade note names it (#1432), or when a note file in
+    // `changelog.d/` is malformed. Only `release:bump` writes the snapshot. See
     // `infra/scripts/postgres-schemas.ts`.
     "schemas:check": "deno run --allow-read infra/scripts/postgres-schemas.ts",
     // `release:bump <X.Y.Z>`: sets that version in every member's `deno.json`, regenerates
-    // `llms.txt` and `infra/postgres-schemas.json` at it and renames `## Unreleased` in
-    // `CHANGELOG.md`, or changes nothing and fails. The background lead runs it from
-    // `.ringmaster/release.json`.
+    // `llms.txt` and `infra/postgres-schemas.json` at it, folds `changelog.d/` into
+    // `CHANGELOG.md`, renames `## Unreleased` there and deletes the note files, or changes nothing
+    // and fails. The background lead runs it from `.ringmaster/release.json`.
     "release:bump": "deno run --allow-read --allow-write --allow-run=deno infra/scripts/release-bump.ts",
     "release:pass": "deno run --frozen-lockfile --allow-net=ci.antonshubin.com infra/scripts/release-pass.ts require",
     "release:ready": "deno run --frozen-lockfile --allow-net=ci.antonshubin.com infra/scripts/release-pass.ts recipe",

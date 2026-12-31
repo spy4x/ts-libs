@@ -1,8 +1,8 @@
 # Changelog
 
-Upgrade notes per release: what an app must do when it moves to that version. A change to any
-`*_POSTGRES_*` export needs a bullet under `## Unreleased` > `### Upgrade` naming it
-(`deno task schemas:check`).
+Upgrade notes per release: what an app must do when it moves to that version. A new note goes in
+its own file, `changelog.d/<slug>.md`, never by hand in this file: only `deno task release:bump`
+writes it. A change to any `*_POSTGRES_*` export needs a note naming it (`deno task schemas:check`).
 
 ## Unreleased
 
