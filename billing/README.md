@@ -199,8 +199,44 @@ invoice link arrives, then reconcile them when it does. Your app decides how to 
 refunds. `amountRefunded` is cumulative, so don't add deliveries together or let an older partial
 refund overwrite a full one.
 
-A refund that later fails (the buyer's bank returns the money to Stripe) sends `refund.failed`,
-which this package does not handle.
+### Refunds that fail
+
+A refund can fail after `PaymentRefunded` arrived, such as when the buyer's bank returns the money
+to Stripe. Subscribe the webhook endpoint to `refund.failed` too, or a buyer can end up with neither
+the money nor the purchase. It parses to `refundFailure` with `event: null`.
+
+`refundFailure.amount` is the failed refund's own amount, not how much of the payment is still
+refunded. You don't need that total to tell whether a payment is refunded in full. It is only while
+its newest `PaymentRefunded` with `refunded: true` is later than its newest failure:
+
+```ts
+import type { BillingProvider } from "@spy4x/billing"
+
+declare const billing: BillingProvider, rawBody: Uint8Array, headers: Headers
+declare function saveRefundFailure(id: string, paymentId: string, occurredAt: Date): Promise<void>
+
+const parsed = await billing.parseEvent(rawBody, headers)
+if (parsed.ok && parsed.refundFailure) {
+  const { id, paymentId, occurredAt } = parsed.refundFailure
+  // Save it even when you have no refund for this payment yet, then decide again.
+  if (paymentId !== null) await saveRefundFailure(id, paymentId, occurredAt)
+}
+
+/** Both dates are the `occurredAt` of the payment's newest event of that kind. */
+function isRefundedInFull(fullRefundAt: Date | null, failureAt: Date | null): boolean {
+  if (fullRefundAt === null) return false
+  return failureAt === null || fullRefundAt > failureAt // the same second is not refunded
+}
+```
+
+- Decide with this rule on both events, instead of revoking on `refunded` alone. Give the purchase
+  back when the answer turns to `false`.
+- Deliveries can arrive out of order, so a failure can come before its refund. Compare the events'
+  `occurredAt`, never the order they arrived in.
+- `paymentId` is the same ID as `refund.paymentId`, or `null` when Stripe names no payment. Alert
+  someone about those: the refund is in Stripe's dashboard under `refundId`.
+- Stripe calls a canceled refund a kind of failed refund, but its documentation does not say which
+  event reports one. Don't rely on `refund.failed` for it.
 
 ## Disputes
 
