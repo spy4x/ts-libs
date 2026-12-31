@@ -6,6 +6,8 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+## 1.178.0
+
 ### Upgrade
 
 - `discoverMigrations` and `runMigrations` from `@spy4x/server/db` now order migration files by
