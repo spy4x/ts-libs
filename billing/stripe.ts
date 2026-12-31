@@ -245,6 +245,9 @@ const subscriptionIdSchema = type({ subscriptionId: STRIPE_ID })
 /** A request that names one customer: `readFirstPayment`'s. */
 const customerIdSchema = type({ customerId: STRIPE_ID })
 
+/** `readCharge`'s request: any {@link STRIPE_ID} but a payment intent's, which is no charge. */
+const chargeIdSchema = type({ chargeId: /^(?!pi_)[A-Za-z0-9_]+$/ })
+
 const refundRequestSchema = type({
   paymentId: PAYMENT_ID,
   idempotencyKey: IDEMPOTENCY_KEY,
@@ -306,6 +309,23 @@ const stripeDisputeSchema = type({
   "payment_intent?": expandableId.or("null"),
   status: "string > 0",
   evidence_details: { "due_by?": type(timestampSeconds).or("null") },
+})
+
+/** Read apart from {@link stripeDisputeSchema}, so an unreadable amount never loses the dispute. */
+const stripeDisputedAmountSchema = type({
+  // 9007199254740991 is Number.MAX_SAFE_INTEGER.
+  amount: "0 <= number.integer <= 9007199254740991",
+  currency: /^[A-Za-z]{3}$/,
+}).pipe((disputed) => {
+  const currency = disputed.currency.toUpperCase()
+  return { amount: disputed.amount, currency, decimals: stripeDecimals(currency) }
+})
+
+/** The part of a charge that `readCharge` answers. */
+const stripeChargeOwnerSchema = type({
+  id: STRIPE_ID,
+  customer: expandableId.or("null"),
+  created: timestampSeconds,
 })
 
 const stripeSubscriptionSchema = type({
@@ -954,7 +974,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
   }
 
   /** Reads a payment intent's latest charge, or a charge, as Stripe holds it, still unchecked. */
-  const readCharge = async (paymentId: string): Promise<Result<unknown, BillingError>> => {
+  const fetchCharge = async (paymentId: string): Promise<Result<unknown, BillingError>> => {
     const isIntent = paymentId.startsWith("pi_")
     const answer = await send(
       "GET",
@@ -1073,7 +1093,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
   const toPaidPayment = async (
     found: InvoicePayment,
   ): Promise<Result<PaidPayment, BillingError>> => {
-    const object = await readCharge(found.paymentId)
+    const object = await fetchCharge(found.paymentId)
     if (!object.ok) return object
     const charge = stripePaidChargeSchema(object.value)
     if (charge instanceof type.errors) {
@@ -1170,7 +1190,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
    * payment is what a refund that went through leaves behind.
    */
   const readDoneRefund = async (paymentId: string): Promise<Refund | null> => {
-    const object = await readCharge(paymentId)
+    const object = await fetchCharge(paymentId)
     const charge = object.ok ? stripeChargeSchema(object.value) : undefined
     if (charge === undefined || charge instanceof type.errors || !charge.refunded) return null
     const query = new URLSearchParams()
@@ -1347,6 +1367,30 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
         return failure("invalid_request", `first payment request: ${checked.summary}`)
       }
       return await readPayment("customer", checked.customerId)
+    },
+
+    async readCharge(request) {
+      const checked = chargeIdSchema(request)
+      if (checked instanceof type.errors) {
+        return failure("invalid_request", `charge request: ${checked.summary}`)
+      }
+      const answer = await fetchCharge(checked.chargeId)
+      if (!answer.ok) return answer
+      const charge = stripeChargeOwnerSchema(answer.value)
+      if (charge instanceof type.errors) {
+        return failure("malformed_response", `Stripe's charge: ${charge.summary}`)
+      }
+      if (charge.id !== checked.chargeId) {
+        return failure("malformed_response", "Stripe answered another charge")
+      }
+      return {
+        ok: true,
+        value: {
+          id: charge.id,
+          customerId: charge.customer,
+          createdAt: new Date(charge.created * 1000),
+        },
+      }
     },
 
     async creditBalance(request) {
@@ -1541,6 +1585,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
       if (disputeEvent) {
         const dispute = stripeDisputeSchema(event.data.object)
         if (dispute instanceof type.errors) return malformed(`${event.type}: ${dispute.summary}`)
+        const disputedAmount = stripeDisputedAmountSchema(event.data.object)
         return {
           ok: true,
           event: null,
@@ -1553,6 +1598,7 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
             paymentIntentId: dispute.payment_intent ?? null,
             status: dispute.status,
             evidenceDueBy: fromSeconds(dispute.evidence_details.due_by),
+            disputedAmount: disputedAmount instanceof type.errors ? null : disputedAmount,
           },
         }
       }
