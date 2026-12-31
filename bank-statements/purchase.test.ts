@@ -149,6 +149,42 @@ describe("readPurchase", () => {
     expect(draft.items[0].name).toBe("m".repeat(200))
   })
 
+  it("drops an emoji the name limit would split, and the space before it", async () => {
+    for (const kept of ["m".repeat(199), "m".repeat(198)]) {
+      const long = `${kept.padEnd(199, " ")}😀`
+      const draft = await draftOf(reply({ merchant: long, items: [{ name: long, amount: "1" }] }))
+      expect(draft.merchant).toBe(kept)
+      expect(draft.items[0].name).toBe(kept)
+    }
+  })
+
+  it("keeps an emoji that ends on the name limit", async () => {
+    const kept = `${"m".repeat(198)}😀`
+    const long = `${kept}tail`
+    const draft = await draftOf(reply({ merchant: long, items: [{ name: long, amount: "1" }] }))
+    expect(draft.merchant).toBe(kept)
+    expect(draft.items[0].name).toBe(kept)
+  })
+
+  it("sends a page of whole characters when maxChars would split an emoji", async () => {
+    for (const text of ["xx😀", "xx 😀"]) {
+      const port = recordingPort(reply())
+      await readPurchase(text, { propose: port.propose, maxChars: text.length - 1 })
+      expect(port.calls[0].page).toBe("<page>\nxx\n</page>")
+    }
+  })
+
+  it("keeps an emoji that ends on maxChars", () => {
+    expect(purchasePage("xx😀tail", 4)).toBe("<page>\nxx😀\n</page>")
+  })
+
+  it("refuses an emoji that maxChars leaves nothing of as empty-text", async () => {
+    const port = recordingPort(reply())
+    const result = await readPurchase("😀", { propose: port.propose, maxChars: 1 })
+    expect(result).toMatchObject({ ok: false, error: { code: "empty-text" } })
+    expect(port.calls).toHaveLength(0)
+  })
+
   it("keeps the first 50 items", async () => {
     const items = Array.from({ length: 60 }, (_, i) => ({ name: `item ${i}`, amount: "1" }))
     const draft = await draftOf(reply({ items }))

@@ -1,3 +1,5 @@
+import { cutText } from "./cut-text.ts"
+
 /** Words that only label a number, dropped when the number next to them is removed. */
 const LABELS = new Set(["card", "id", "no", "nr", "ref"])
 
@@ -170,9 +172,7 @@ class KeyBuilder {
  */
 export function payeeKey(payee: string): string {
   const builder = new KeyBuilder()
-  let text = payee.slice(0, PAYEE_KEY_MAX_INPUT)
-  // A cut through a surrogate pair would leave half a character.
-  if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1)
+  const text = cutText(payee, PAYEE_KEY_MAX_INPUT)
   for (const word of text.normalize("NFKC").toLowerCase().split(/\s+/)) {
     if (word !== "") builder.add(word)
   }

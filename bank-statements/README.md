@@ -142,10 +142,11 @@ it reads every row and the file's balances add up; a file without balances is re
 the statement's `datePatterns` lists both, as for a guessed profile and a QIF; the app asks the
 person.
 
-`readPurchase` sends a model the page text as given, trimmed and clipped to 20,000 characters
-(`maxChars`) in one slice, inside `<page>` tags that a `</page>` in the text cannot close. Nothing
-is masked, so a caller sends only the text the person chose to share. The instructions are a
-separate message that never holds page text and tell the model to ignore instructions in the page.
+`readPurchase` sends a model the page text as given, trimmed and clipped to at most 20,000
+characters (`maxChars`) without splitting an emoji, inside `<page>` tags that a `</page>` in the
+text cannot close. Nothing is masked, so a caller sends only the text the person chose to share.
+The instructions are a separate message that never holds page text and tell the model to ignore
+instructions in the page.
 The reply is checked here: an ISO 4217 currency, a total above zero, no negative item, and no
 amount with more fraction digits than the currency allows.
 
