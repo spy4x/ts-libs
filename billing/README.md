@@ -256,8 +256,9 @@ const parsed = await billing.parseEvent(rawBody, headers)
 if (parsed.ok && parsed.dispute) {
   const charge = await billing.readCharge({ chargeId: parsed.dispute.chargeId })
   if (charge.ok) await showDispute(charge.value.customerId, parsed.dispute.disputeId)
-  // Otherwise keep the dispute and read `charge.error.status`: 404 means Stripe has no such charge,
-  // while `null` (no answer), 429 or a 5xx may pass, so try again later.
+  // Otherwise keep the dispute and read `charge.error`. A `code` of `network_error` (no whole
+  // answer), or a `status` of 429 or 5xx, may pass, so try again later. A `status` of 404 means
+  // Stripe has no such charge. `invalid_request` and `malformed_response` are unlikely to pass.
 }
 ```
 
