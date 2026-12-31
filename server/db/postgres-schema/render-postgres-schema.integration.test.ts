@@ -395,6 +395,39 @@ COMMENT ON COLUMN books.title IS 'As printed';
     })
   })
 
+  it("orders what hangs off a table by name, not by creation", async () => {
+    await withDatabase(async (bench) => {
+      const base = `
+        CREATE TABLE books (id integer PRIMARY KEY, a integer, b integer);
+        CREATE FUNCTION noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN new; END';`
+      const parts = [
+        "CREATE INDEX first_index ON books (a)",
+        "CREATE INDEX second_index ON books (b)",
+        "ALTER TABLE books ADD CONSTRAINT first_check CHECK (a > 0)",
+        "ALTER TABLE books ADD CONSTRAINT second_check CHECK (b > 0)",
+        "ALTER TABLE books ADD CONSTRAINT first_key FOREIGN KEY (a) REFERENCES books",
+        "ALTER TABLE books ADD CONSTRAINT second_key FOREIGN KEY (b) REFERENCES books",
+        "CREATE TRIGGER first_trigger BEFORE INSERT ON books " +
+        "FOR EACH ROW EXECUTE FUNCTION noop()",
+        "CREATE TRIGGER second_trigger BEFORE UPDATE ON books " +
+        "FOR EACH ROW EXECUTE FUNCTION noop()",
+        "CREATE POLICY first_policy ON books USING (a > 0)",
+        "CREATE POLICY second_policy ON books USING (b > 0)",
+        "CREATE FUNCTION price(a integer) RETURNS integer RETURN a",
+        "CREATE FUNCTION price(a integer, b integer) RETURNS integer RETURN b",
+      ]
+      const forward = await bench.schema()
+      await bench.run(forward, [base, ...parts].join(";\n"))
+      const backward = await bench.schema()
+      await bench.run(backward, [base, ...parts.toReversed()].join(";\n"))
+
+      assertEquals(
+        await renderPostgresSchema(bench.sql, backward),
+        await renderPostgresSchema(bench.sql, forward),
+      )
+    })
+  })
+
   it("lists a foreign key from another schema on the table it points at", async () => {
     await withDatabase(async (bench) => {
       const home = await bench.schema()
