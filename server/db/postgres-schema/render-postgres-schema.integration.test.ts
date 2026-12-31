@@ -110,7 +110,8 @@ async function catalogOf(bench: Workbench, schema: string): Promise<string[]> {
   await bench.run(schema, "SELECT 1")
   const queries = [
     `SELECT 'relation', relname, relkind, relpersistence, relrowsecurity, relforcerowsecurity,
-       reloptions::text FROM pg_class WHERE relnamespace = $1::regnamespace`,
+       (SELECT array_agg(o ORDER BY o) FROM unnest(reloptions) o)::text
+     FROM pg_class WHERE relnamespace = $1::regnamespace`,
     `SELECT 'column', table_name, column_name,
        row_number() OVER (PARTITION BY table_name ORDER BY ordinal_position),
        data_type, udt_name, is_nullable, column_default, collation_name, is_generated,
@@ -206,7 +207,7 @@ const EXTRAS = `
     CHECK (id > 0 AND manager BETWEEN 1 AND 100));
   CREATE TABLE staff (id integer PRIMARY KEY, store integer REFERENCES stores);
   ALTER TABLE stores ADD FOREIGN KEY (manager) REFERENCES staff ON UPDATE CASCADE DEFERRABLE;
-  CREATE UNLOGGED TABLE drafts (id serial, body text NOT NULL);
+  CREATE UNLOGGED TABLE drafts (id serial, body text COLLATE "C" NOT NULL);
   ALTER TABLE drafts FORCE ROW LEVEL SECURITY;
   CREATE POLICY drafts_write ON drafts AS RESTRICTIVE FOR INSERT WITH CHECK (body <> '');
   CREATE UNIQUE INDEX drafts_body ON drafts (lower(body)) NULLS NOT DISTINCT;
@@ -225,6 +226,13 @@ const EXTRAS = `
   CREATE TRIGGER stores_delete BEFORE DELETE ON stores
     FOR EACH ROW EXECUTE FUNCTION refuse_delete();
   ALTER TABLE stores DISABLE TRIGGER stores_delete;
+  CREATE TRIGGER stores_replica BEFORE INSERT ON stores
+    FOR EACH ROW EXECUTE FUNCTION refuse_delete();
+  ALTER TABLE stores ENABLE REPLICA TRIGGER stores_replica;
+  CREATE TRIGGER stores_always BEFORE UPDATE ON stores
+    FOR EACH ROW EXECUTE FUNCTION refuse_delete();
+  ALTER TABLE stores ENABLE ALWAYS TRIGGER stores_always;
+  CREATE FUNCTION place() RETURNS bigint LANGUAGE internal WINDOW AS 'window_row_number';
   CREATE CONSTRAINT TRIGGER staff_check AFTER INSERT ON staff DEFERRABLE
     FOR EACH ROW EXECUTE FUNCTION refuse_delete();
   COMMENT ON VIEW cheap IS 'Under ten';
@@ -417,9 +425,24 @@ COMMENT ON COLUMN books.title IS 'As printed';
         "CREATE FUNCTION price(a integer, b integer) RETURNS integer RETURN b",
       ]
       const forward = await bench.schema()
-      await bench.run(forward, [base, ...parts].join(";\n"))
+      // The same view options, stored in the opposite order.
+      const view = "CREATE VIEW ids WITH"
+      const select = "AS SELECT id FROM books"
+      await bench.run(
+        forward,
+        [base, ...parts, `${view} (security_barrier = true, security_invoker = true) ${select}`]
+          .join(";\n"),
+      )
       const backward = await bench.schema()
-      await bench.run(backward, [base, ...parts.toReversed()].join(";\n"))
+      await bench.run(
+        backward,
+        [
+          base,
+          ...parts.toReversed(),
+          `${view} (security_invoker = true) ${select}`,
+          "ALTER VIEW ids SET (security_barrier = true)",
+        ].join(";\n"),
+      )
 
       assertEquals(
         await renderPostgresSchema(bench.sql, backward),
@@ -452,6 +475,12 @@ COMMENT ON COLUMN books.title IS 'As printed';
     await withDatabase(async (bench) => {
       const schema = await bench.schema()
       await bench.run(schema, "CREATE EXTENSION isn SCHEMA " + schema)
+      // A table and its serial's sequence that belong to the extension.
+      await bench.run(
+        schema,
+        "CREATE TABLE codes (id serial); ALTER EXTENSION isn ADD TABLE codes; " +
+          "ALTER EXTENSION isn ADD SEQUENCE codes_id_seq",
+      )
 
       const files = await renderPostgresSchema(bench.sql, schema)
 
@@ -634,6 +663,42 @@ lines" (id integer REFERENCES "Order ""x""");
           "CREATE TABLE t (id integer GENERATED ALWAYS AS IDENTITY); " +
           "ALTER SEQUENCE t_id_seq SET UNLOGGED",
           "identity sequence persistence unlike its table: t_id_seq",
+        ],
+        [
+          "CREATE TABLE t (id integer GENERATED ALWAYS AS IDENTITY); " +
+          "ALTER SEQUENCE t_id_seq AS bigint",
+          "identity sequence type unlike its column: t_id_seq",
+        ],
+        [
+          "CREATE TABLE t (id bigint GENERATED ALWAYS AS IDENTITY); " +
+          "ALTER SEQUENCE t_id_seq AS smallint",
+          "identity sequence type unlike its column: t_id_seq",
+        ],
+        [
+          "CREATE VIEW v AS SELECT 1 AS id; CREATE SEQUENCE ticket OWNED BY v.id",
+          "sequence owned by something other than a table: ticket",
+        ],
+        [
+          "CREATE EXTENSION citext; CREATE TABLE t (id integer); " +
+          "ALTER EXTENSION citext ADD TABLE t; CREATE SEQUENCE ticket OWNED BY t.id",
+          "sequence owned by an extension's table: ticket",
+        ],
+        [
+          "CREATE TYPE flags; " +
+          "CREATE FUNCTION flags_in(cstring) RETURNS flags LANGUAGE internal STRICT AS 'int4in'; " +
+          "CREATE FUNCTION flags_out(flags) RETURNS cstring LANGUAGE internal STRICT " +
+          "AS 'int4out'; " +
+          "CREATE TYPE flags (INPUT = flags_in, OUTPUT = flags_out, LIKE = int4, CATEGORY = 'A')",
+          "base or shell type: flags",
+        ],
+        [`${table} COMMENT ON TYPE t IS 'x'`, "comment on a row or array type: t"],
+        [
+          "CREATE VIEW v AS SELECT 1 AS a; COMMENT ON TYPE v IS 'x'",
+          "comment on a row or array type: v",
+        ],
+        [
+          "CREATE TYPE color AS ENUM ('red'); COMMENT ON TYPE color[] IS 'x'",
+          "comment on a row or array type: _color",
         ],
       ]
       await bench.sql`SET allow_in_place_tablespaces = on`

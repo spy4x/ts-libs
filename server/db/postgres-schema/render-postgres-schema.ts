@@ -26,6 +26,9 @@ import { oneLine, pathSegment, sorted } from "./text.ts"
  * The same objects give the same text, whatever order they were created in. The schema's name does
  * not appear, except where a function body, a function's `SET` or a literal holds it. Owners,
  * grants, security labels and the schema's own comment are left out on purpose.
+ * An extension's version, and publication membership, are left out too. Indexes, triggers,
+ * policies, rules and constraints on an extension's own table are neither rendered nor refused:
+ * Postgres does not record whether the extension made them.
  *
  * It throws, naming the object, when the schema is missing or holds anything it would not render
  * faithfully, such as a partitioned table, a materialized view or a range type. Do not run it while

@@ -197,7 +197,9 @@ export async function readCatalog(tx: Transaction, schemaOid: string): Promise<C
   const relations = records<Relation>(
     await rows(tx`
       SELECT c.oid::text, c.relkind = 'v', c.relname, quote_ident(c.relname),
-        c.relpersistence = 'u', array_to_string(c.reloptions, ', '), c.relrowsecurity,
+        c.relpersistence = 'u',
+        (SELECT string_agg(o, ', ' ORDER BY o COLLATE "C") FROM unnest(c.reloptions) o),
+        c.relrowsecurity,
         c.relforcerowsecurity, quote_literal(obj_description(c.oid, 'pg_class')),
         CASE WHEN c.relkind = 'v' THEN pg_get_viewdef(c.oid) END
       FROM pg_class c

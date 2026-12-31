@@ -34,8 +34,15 @@ export async function refuseUnsupported(tx: Transaction, schemaOid: string): Pro
         AND ${notMember(tx, "pg_type", tx`pg_type.oid`)}
       UNION ALL
       SELECT typname::text, 'base or shell type' FROM pg_type
-      WHERE typnamespace = ${schemaOid}::oid AND typtype IN ('b', 'p') AND typcategory <> 'A'
+      WHERE typnamespace = ${schemaOid}::oid AND typtype IN ('b', 'p')
+        AND NOT EXISTS (SELECT 1 FROM pg_type e WHERE e.typarray = pg_type.oid)
         AND ${notMember(tx, "pg_type", tx`pg_type.oid`)}
+      UNION ALL
+      SELECT t.typname, 'comment on a row or array type' FROM pg_type t
+      LEFT JOIN pg_class c ON c.oid = t.typrelid
+      WHERE t.typnamespace = ${schemaOid}::oid AND obj_description(t.oid, 'pg_type') IS NOT NULL
+        AND (c.relkind IN ('r', 'v') OR EXISTS (SELECT 1 FROM pg_type e WHERE e.typarray = t.oid))
+        AND ${notMember(tx, "pg_type", tx`t.oid`)}
       UNION ALL
       SELECT r.relname, p.property FROM rel r CROSS JOIN LATERAL (VALUES
         (r.relkind = 'p', 'partitioned table'),
@@ -85,12 +92,20 @@ export async function refuseUnsupported(tx: Transaction, schemaOid: string): Pro
       FROM rel r JOIN pg_trigger g ON g.tgrelid = r.oid
       WHERE g.tgisinternal AND g.tgenabled <> 'O'
       UNION ALL
-      SELECT r.relname, 'identity sequence persistence unlike its table'
+      SELECT r.relname, p.property
       FROM rel r
+      JOIN pg_sequence s ON s.seqrelid = r.oid
       JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = r.oid
-        AND d.refclassid = 'pg_class'::regclass AND d.deptype = 'i'
+        AND d.refclassid = 'pg_class'::regclass AND d.refobjsubid > 0 AND d.deptype IN ('a', 'i')
       JOIN pg_class o ON o.oid = d.refobjid
-      WHERE r.relkind = 'S' AND r.relpersistence <> o.relpersistence
+      JOIN pg_attribute a ON a.attrelid = o.oid AND a.attnum = d.refobjsubid
+      CROSS JOIN LATERAL (VALUES
+        (o.relkind <> 'r', 'sequence owned by something other than a table'),
+        (NOT ${notMember(tx, "pg_class", tx`o.oid`)}, 'sequence owned by an extension''s table'),
+        (d.deptype = 'i' AND r.relpersistence <> o.relpersistence,
+          'identity sequence persistence unlike its table'),
+        (d.deptype = 'i' AND s.seqtypid <> a.atttypid, 'identity sequence type unlike its column')
+      ) p(found, property) WHERE p.found
     )
     SELECT object, property FROM found
     ORDER BY property COLLATE "C", object COLLATE "C" LIMIT 1
