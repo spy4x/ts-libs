@@ -1,9 +1,9 @@
-# ts-libs 1.178.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.179.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.178.0 after the package>, e.g. jsr:@spy4x/net@1.178.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.179.0 after the package>, e.g. jsr:@spy4x/net@1.179.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -1918,6 +1918,7 @@ Sql	type	@spy4x/server/db	The tag function `postgres` exposes, narrowed to what 
 Transaction	type	@spy4x/server/db	A transaction handle, as `sql.begin` hands it to its callback.
 likeContains	function	@spy4x/server/db	`value` with every `\`, `%` and `_` escaped by a backslash, wrapped in `%…%`: a `LIKE` pattern that matches any text containing `value` as it is written.
 purgeDatabase	function	@spy4x/server/db	Drop every base table in `options.schema`, `CASCADE`.
+renderPostgresSchema	function	@spy4x/server/db	Render one schema of a Postgres database (18 or newer) as text: path to file content, in path order, with `INDEX.md` listing every object.
 @spy4x/server/db/migrate	module	@spy4x/server/db/migrate	The migration runner both adapters share.
 AppliedMigration	interface	@spy4x/server/db/migrate	One row of the history table, as a driver reads it back.
 Migration	interface	@spy4x/server/db/migrate	One pending migration, resolved from disk.

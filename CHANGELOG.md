@@ -6,6 +6,13 @@ writes it. A change to any `*_POSTGRES_*` export needs a note naming it (`deno t
 
 ## Unreleased
 
+## 1.179.0
+
+### Upgrade
+
+- `createLogger` now ignores an error's own `toJSON()`, so extra fields it added, or a message it
+  redacted, no longer apply: log the fields you need by name.
+
 ## 1.178.0
 
 ### Upgrade
