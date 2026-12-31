@@ -21,6 +21,12 @@
  * `` sql`… WHERE email ILIKE ${likeContains(search)}` ``. SQLite has no default escape, so name it:
  * `WHERE email LIKE ? ESCAPE '\'`.
  *
+ * ## Reading a schema as text: `renderPostgresSchema`
+ *
+ * `renderPostgresSchema(sql, schema)` returns one Postgres schema as small text files: a map of
+ * path to text, one file per table, view, function name, type, free sequence and extension, plus
+ * `INDEX.md`. It writes nothing itself and throws on anything it would not render faithfully.
+ *
  * ## Purging
  *
  * `purgeDatabase` refuses unless `ENV` names one of `SAFE_ENV_VALUES` — `dev`, `development`, `local`,
@@ -124,5 +130,7 @@ export {
 } from "./postgres-purge.ts"
 
 export { likeContains } from "./like.ts"
+
+export { renderPostgresSchema } from "./postgres-schema/render-postgres-schema.ts"
 
 export type { RowCache, Sql, Transaction } from "./ports.ts"
