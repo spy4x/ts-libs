@@ -1,8 +1,9 @@
 /**
  * `deno task schemas:check`: fails when a `*_POSTGRES_*` SQL export changed, was added or was
- * removed since the last release without an "Upgrade" note in `CHANGELOG.md`, because an app that
- * bumps the library must then run a migration (#1432). The baseline is
- * `infra/postgres-schemas.json`, the SQL as of the last release; only `release:bump` writes it.
+ * removed since the last release without an upgrade note, because an app that bumps the library
+ * must then run a migration (#1432). A note is a `changelog.d/<slug>.md` file of `- ` bullets,
+ * which `release:bump` folds into `CHANGELOG.md`; a malformed one fails the check too. The baseline
+ * is `infra/postgres-schemas.json`, the SQL as of the last release; only `release:bump` writes it.
  * The check never calls git.
  *
  * @module
@@ -14,6 +15,10 @@ const EXPORT_LINE = /^export const ([A-Z0-9_]*_POSTGRES_[A-Z0-9_]*) =/gm
 /** Directories that hold no published code. */
 const SKIPPED_DIR = /^(node_modules|testdata|(__)?fixtures(__)?|\..*)$/
 const UNRELEASED = /^## Unreleased[ \t]*$/m
+/** The only name a note file under `changelog.d/` may have. */
+const FRAGMENT_NAME = /^[a-z0-9][a-z0-9-]*\.md$/
+/** A line a `- ` bullet may follow without a blank line: a bullet or its indented continuation. */
+const LIST_LINE = /^(- |\s)/
 
 /** A module with the `*_POSTGRES_*` names its text exports and its loaded exports. */
 export interface SchemaModule {
@@ -105,6 +110,97 @@ export function snapshotText(schemas: Map<string, string>): string {
   return `${JSON.stringify(sorted, null, 2)}\n`
 }
 
+/** The files the release scripts read; `Deno` is one. */
+export interface ReadFiles {
+  readTextFile(path: URL): Promise<string>
+  readDir(path: URL): AsyncIterable<{ name: string; isFile: boolean }>
+}
+
+/**
+ * The notes in `changelog.d/`, file name to text. A missing folder holds none: git drops an empty
+ * folder after a release.
+ *
+ * @throws When an entry is not a file named like `add-index.md`, so no note is silently lost.
+ */
+export async function readFragments(
+  root: URL,
+  files: ReadFiles = Deno,
+): Promise<Map<string, string>> {
+  const dir = new URL("changelog.d/", root)
+  const fragments = new Map<string, string>()
+  try {
+    for await (const { name, isFile } of files.readDir(dir)) {
+      if (!isFile || !FRAGMENT_NAME.test(name)) {
+        throw new Error(`changelog.d/${name} is not a note file named like add-index.md`)
+      }
+      fragments.set(name, await files.readTextFile(new URL(name, dir)))
+    }
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) throw error
+  }
+  return fragments
+}
+
+/**
+ * The changelog with every note's bullets under `## Unreleased`, `### Upgrade`, in file-name order.
+ * Unchanged without notes.
+ *
+ * @param fragments File name to text, as {@link readFragments} returns it.
+ * @throws When a note does not start with `- ` or holds a heading, or there are notes and no
+ *   `## Unreleased` heading.
+ */
+export function addFragments(changelog: string, fragments: Map<string, string>): string {
+  if (fragments.size === 0) return changelog
+  const notes = [...fragments.keys()].sort().map((name) => {
+    const note = fragments.get(name)!.trimEnd()
+    if (!note.startsWith("- ") || /^#/m.test(note)) {
+      throw new Error(`changelog.d/${name} must start with "- " and hold no heading`)
+    }
+    return note
+  })
+  const lines = changelog.split("\n")
+  const start = lines.findIndex((line) => UNRELEASED.test(line))
+  if (start === -1) throw new Error("CHANGELOG.md has no `## Unreleased` heading")
+  /** The index of the first line after `from` that matches `heading`, or `limit`. */
+  const next = (from: number, heading: RegExp, limit: number) => {
+    const found = lines.findIndex((line, i) => i > from && i < limit && heading.test(line))
+    return found === -1 ? limit : found
+  }
+  const end = next(start, /^## /, lines.length)
+  const upgrade = next(start, /^### Upgrade[ \t]*$/, end)
+  let at = upgrade === end ? end : next(upgrade, /^### /, end)
+  while (lines[at - 1].trim() === "") at--
+  const head = lines.slice(0, at)
+  if (upgrade === end) head.push("", "### Upgrade")
+  for (const note of notes) {
+    if (!LIST_LINE.test(head[head.length - 1])) head.push("")
+    head.push(...note.split("\n"))
+  }
+  return [...head, ...lines.slice(at)].join("\n")
+}
+
+/**
+ * What a release is checked against: the given current SQL, the snapshot, and `CHANGELOG.md` with
+ * the notes of `changelog.d/` folded in. `fragments` are those notes' files.
+ *
+ * @throws When the snapshot or a note is refused.
+ */
+export async function readSchemaState(
+  root: URL,
+  current: Map<string, string>,
+  files: ReadFiles = Deno,
+) {
+  const fragments = await readFragments(root, files)
+  return {
+    current,
+    snapshot: parseSnapshot(
+      await files.readTextFile(new URL("infra/postgres-schemas.json", root)),
+    ),
+    changelog: addFragments(await files.readTextFile(new URL("CHANGELOG.md", root)), fragments),
+    fragments,
+  }
+}
+
 /** The lines of the `### Upgrade` subsections inside `## Unreleased`, or `undefined` without it. */
 function unreleasedUpgrade(changelog: string): string | undefined {
   const lines = changelog.split("\n")
@@ -162,8 +258,8 @@ export function assertNotes(
   const missing = missingNotes(current, snapshot, changelog)
   if (missing.length > 0) {
     throw new Error(
-      `a schema export changed since the last release without an upgrade note. Add a line naming ` +
-        `each in backticks under "## Unreleased" > "### Upgrade" in CHANGELOG.md, saying what an ` +
+      `a schema export changed since the last release without an upgrade note. Add ` +
+        `changelog.d/<slug>.md with a "- " bullet naming each in backticks, saying what an ` +
         `app must run:\n${missing.map((name) => `  \`${name}\``).join("\n")}`,
     )
   }
@@ -172,11 +268,11 @@ export function assertNotes(
 if (import.meta.main) {
   const root = new URL("../../", import.meta.url)
   try {
-    assertNotes(
+    const { current, snapshot, changelog } = await readSchemaState(
+      root,
       await discoverSchemas(root),
-      parseSnapshot(await Deno.readTextFile(new URL("infra/postgres-schemas.json", root))),
-      await Deno.readTextFile(new URL("CHANGELOG.md", root)),
     )
+    assertNotes(current, snapshot, changelog)
   } catch (error) {
     console.error(`schemas:check failed: ${(error as Error).message}`)
     Deno.exit(1)

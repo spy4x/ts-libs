@@ -47,6 +47,10 @@ An open app PR blocked on a release or a security or data-loss fix can go sooner
 The daily batch adds no scheduled release. Follow [Releasing](AGENTS.md#releasing) for
 the version bump, cold checks and review in either case.
 
+A PR with an upgrade note adds its own file, such as `changelog.d/add-jobs-index.md` holding
+``- `JOBS_POSTGRES_SCHEMA` has a new index: run the export again.`` The bump folds every such file
+into the version's section of `CHANGELOG.md` and deletes it.
+
 After merge the recipe polls `deno task release:ready <merge-sha>`. Only a successful
 Woodpecker push on `main` or the first hourly run on that exact commit counts. All seven
 checks must pass. Later hourly runs skip the work. Missing or active runs return `pending`

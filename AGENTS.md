@@ -89,9 +89,10 @@ tests): a new member is optional, or it waits for 2.0 (#565).
    `deno task check:cold install:frozen check publish:dry`. The background lead cuts
    releases from `.ringmaster/release.json`: that bump, those checks, the tag `v{version}` and the
    JSR package list.
-   A change to any `*_POSTGRES_*` SQL export needs a line naming it under `### Upgrade` in the
-   `## Unreleased` section of `CHANGELOG.md`, saying what an app must run (#1432). `schemas:check`
-   and `release:bump` refuse the change without it.
+   Every upgrade note goes in its own file, `changelog.d/<slug>.md`, as a bullet list, never by
+   hand in `CHANGELOG.md`: only `release:bump` writes that file (#1935). A change to any
+   `*_POSTGRES_*` SQL export needs a note naming it in backticks, saying what an app must run
+   (#1432). `schemas:check` and `release:bump` refuse the change without it, and a malformed note.
 2. Tag the merged bump on `main` only after Woodpecker records a full pass on that commit.
    The recipe waits for it. The tag build verifies it again and runs its own checks before
    `publish` runs `deno publish` with the `JSR_TOKEN` secret. See

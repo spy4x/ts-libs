@@ -1,8 +1,16 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { workspaceDirs } from "./contract.ts"
+import { FAKE_ROOT, fakeFiles } from "./_fake-files.ts"
 import { snapshotText } from "./postgres-schemas.ts"
-import { isGreater, planBumps, planRelease, setVersion } from "./release-bump.ts"
+import {
+  isGreater,
+  planBumps,
+  planRelease,
+  readRelease,
+  setVersion,
+  writeRelease,
+} from "./release-bump.ts"
 
 const root = new URL("../../", import.meta.url)
 
@@ -151,5 +159,58 @@ describe("planRelease", () => {
     await expect(planRelease("1.131.0", configs, render, unchanged)).rejects.toThrow(
       "blank summary",
     )
+  })
+})
+
+describe("a release with note files", () => {
+  const current = new Map([["A_POSTGRES_SCHEMA", "two"]])
+  const render = () => Promise.resolve("llms\n")
+  const note = "- `A_POSTGRES_SCHEMA`: run `SELECT $1`.\n"
+  const repository = () =>
+    fakeFiles({
+      "deno.jsonc": `{ "workspace": ["./net"] }`,
+      "net/deno.json": CONFIG,
+      "infra/postgres-schemas.json": snapshotText(new Map([["A_POSTGRES_SCHEMA", "one"]])),
+      "CHANGELOG.md": "# Changelog\n\n## Unreleased\n\n## 1.130.0\n",
+      "changelog.d/b.md": "- second\n",
+      "changelog.d/a.md": note,
+    })
+
+  /** What `release:bump` does, over `repo`. */
+  async function bump(repo: ReturnType<typeof repository>, version: string): Promise<void> {
+    const release = await readRelease(FAKE_ROOT, version, render, current, repo.port)
+    await writeRelease(FAKE_ROOT, release, repo.port)
+  }
+
+  it("moves the notes into the version's section and deletes their files last", async () => {
+    const repo = repository()
+    await bump(repo, "1.131.0")
+    expect(repo.files.get("CHANGELOG.md")).toBe(
+      `# Changelog\n\n## Unreleased\n\n## 1.131.0\n\n### Upgrade\n\n${note}- second\n\n` +
+        `## 1.130.0\n`,
+    )
+    expect(repo.files.get("net/deno.json")).toBe(config("net", "1.131.0"))
+    expect(repo.log).toEqual([
+      "write net/deno.json",
+      "write llms.txt",
+      "write infra/postgres-schemas.json",
+      "write CHANGELOG.md",
+      "remove changelog.d/b.md",
+      "remove changelog.d/a.md",
+    ])
+  })
+
+  it("writes and deletes nothing when the version is refused", async () => {
+    const repo = repository()
+    await expect(bump(repo, "1.130.0")).rejects.toThrow("not greater")
+    expect(repo.log).toEqual([])
+  })
+
+  it("keeps every note file when a write fails", async () => {
+    const repo = repository()
+    repo.port.writeTextFile = () => Promise.reject(new Error("disk full"))
+    await expect(bump(repo, "1.131.0")).rejects.toThrow("disk full")
+    expect(repo.log).toEqual([])
+    expect(repo.files.get("changelog.d/a.md")).toBe(note)
   })
 })

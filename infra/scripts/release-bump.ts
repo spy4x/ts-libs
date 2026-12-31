@@ -2,10 +2,11 @@
  * Sets one new version in every workspace member's `deno.json` and regenerates `llms.txt` at that
  * version, the first step of a release (`AGENTS.md`, "Releasing"). The release PR is the only one
  * that rewrites `llms.txt`, `infra/postgres-schemas.json` (the SQL of every `*_POSTGRES_*` export
- * as released) and `CHANGELOG.md` (`## Unreleased` becomes the version). It writes nothing when a
- * config refuses the version, a changed schema export has no upgrade note under `## Unreleased`
- * (`postgres-schemas.ts`), or `llms.txt` cannot be built. The background lead runs it from
- * `.ringmaster/release.json`.
+ * as released) and `CHANGELOG.md` (the notes of `changelog.d/` are folded in, then
+ * `## Unreleased` becomes the version). The folded note files are deleted last. It writes and
+ * deletes nothing when a config refuses the version, a note file is malformed, a changed schema
+ * export has no upgrade note (`postgres-schemas.ts`), or `llms.txt` cannot be built. The
+ * background lead runs it from `.ringmaster/release.json`.
  *
  * ```bash
  * deno task release:bump 1.131.0
@@ -18,7 +19,8 @@ import { buildLlms } from "./llms.ts"
 import {
   assertNotes,
   discoverSchemas,
-  parseSnapshot,
+  type ReadFiles,
+  readSchemaState,
   releaseChangelog,
   snapshotText,
 } from "./postgres-schemas.ts"
@@ -154,6 +156,57 @@ export async function planRelease(
   }
 }
 
+/** The files a release bump reads, writes and deletes; `Deno` is one. */
+export interface ReleaseFiles extends ReadFiles {
+  writeTextFile(path: URL, text: string): Promise<void>
+  remove(path: URL): Promise<void>
+}
+
+/** A planned release and the note files it folded in. */
+export interface Release {
+  plan: ReleasePlan
+  fragments: Map<string, string>
+}
+
+/**
+ * Reads the repository at `root` and plans its release, see {@link planRelease}.
+ *
+ * @param current The current SQL of every schema export (`discoverSchemas`).
+ * @throws When `planRelease` or a note file refuses the release.
+ */
+export async function readRelease(
+  root: URL,
+  version: string,
+  render: (version: string) => Promise<string>,
+  current: Map<string, string>,
+  files: ReadFiles = Deno,
+): Promise<Release> {
+  const configs = new Map<string, string>()
+  for (const dir of workspaceDirs(await files.readTextFile(new URL("deno.jsonc", root)))) {
+    configs.set(dir, await files.readTextFile(new URL(`${dir}/deno.json`, root)))
+  }
+  const state = await readSchemaState(root, current, files)
+  const plan = await planRelease(version, configs, render, state)
+  return { plan, fragments: state.fragments }
+}
+
+/** Writes a release, then deletes its note files, so an interrupted run loses no note. */
+export async function writeRelease(
+  root: URL,
+  { plan, fragments }: Release,
+  files: ReleaseFiles = Deno,
+): Promise<void> {
+  for (const [dir, text] of plan.configs) {
+    await files.writeTextFile(new URL(`${dir}/deno.json`, root), text)
+  }
+  await files.writeTextFile(new URL("llms.txt", root), plan.llms)
+  await files.writeTextFile(new URL(SNAPSHOT, root), plan.snapshot)
+  await files.writeTextFile(new URL("CHANGELOG.md", root), plan.changelog)
+  for (const name of fragments.keys()) {
+    await files.remove(new URL(`changelog.d/${name}`, root))
+  }
+}
+
 if (import.meta.main) {
   if (Deno.args.length !== 1) {
     console.error("Usage: deno task release:bump <X.Y.Z>")
@@ -161,30 +214,16 @@ if (import.meta.main) {
   }
   const version = Deno.args[0]
   const root = new URL("../../", import.meta.url)
-  const dirs = workspaceDirs(await Deno.readTextFile(new URL("deno.jsonc", root)))
-  const configs = new Map<string, string>()
-  for (const dir of dirs) {
-    configs.set(dir, await Deno.readTextFile(new URL(`${dir}/deno.json`, root)))
-  }
-  let plan: ReleasePlan
+  let release: Release
   try {
-    plan = await planRelease(version, configs, buildLlms, {
-      current: await discoverSchemas(root),
-      snapshot: parseSnapshot(await Deno.readTextFile(new URL(SNAPSHOT, root))),
-      changelog: await Deno.readTextFile(new URL("CHANGELOG.md", root)),
-    })
+    release = await readRelease(root, version, buildLlms, await discoverSchemas(root))
   } catch (error) {
     console.error(`Version bump refused: ${(error as Error).message}`)
     Deno.exit(1)
   }
-  for (const [dir, text] of plan.configs) {
-    await Deno.writeTextFile(new URL(`${dir}/deno.json`, root), text)
-  }
-  await Deno.writeTextFile(new URL("llms.txt", root), plan.llms)
-  await Deno.writeTextFile(new URL(SNAPSHOT, root), plan.snapshot)
-  await Deno.writeTextFile(new URL("CHANGELOG.md", root), plan.changelog)
+  await writeRelease(root, release)
   console.log(
-    `Set ${version} in all ${plan.configs.size} packages and regenerated llms.txt, ` +
+    `Set ${version} in all ${release.plan.configs.size} packages and regenerated llms.txt, ` +
       `${SNAPSHOT} and CHANGELOG.md.`,
   )
 }
