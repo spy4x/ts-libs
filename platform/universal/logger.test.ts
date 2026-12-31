@@ -138,6 +138,119 @@ describe("createLogger", () => {
     expect(lines()[0].nested).toEqual({ list: [expected] })
   })
 
+  /** An Error whose `toJSON()` returns its extra fields, as a database driver's error does. */
+  class DetailedError extends Error {
+    detail = "SECRET"
+    toJSON(): unknown {
+      return { ...this, message: this.message }
+    }
+  }
+
+  const written = (error: Error) => ({ name: "Error", message: error.message, stack: error.stack })
+
+  it("ignores an Error's own toJSON() in a call field", () => {
+    const error = new DetailedError("insert failed")
+    const { log, raw, lines } = capture()
+    log.error("x", { error })
+    expect(lines()[0].error).toEqual(written(error))
+    expect(raw[0].line).not.toContain("SECRET")
+  })
+
+  it("ignores an Error's own toJSON() when it is the cause of an Error", () => {
+    const cause = new DetailedError("insert failed")
+    const error = new Error("save failed", { cause })
+    const { log, raw, lines } = capture()
+    log.error("x", { error })
+    expect(lines()[0].error).toEqual({ ...written(error), cause: written(cause) })
+    expect(raw[0].line).not.toContain("SECRET")
+  })
+
+  it("ignores an Error's own toJSON() nested in an object and in an array", () => {
+    const error = new DetailedError("insert failed")
+    const { log, raw, lines } = capture()
+    log.error("x", { nested: { error }, list: [error] })
+    expect(lines()[0].nested).toEqual({ error: written(error) })
+    expect(lines()[0].list).toEqual([written(error)])
+    expect(raw[0].line).not.toContain("SECRET")
+  })
+
+  it("ignores an Error's own toJSON() in a bound field and in a context field", () => {
+    const bound = new DetailedError("bound failed")
+    const fromContext = new DetailedError("context failed")
+    const { log, raw, lines } = capture({
+      fields: { bound },
+      context: () => ({ fromContext }),
+    })
+    log.error("x")
+    expect(lines()[0].bound).toEqual(written(bound))
+    expect(lines()[0].fromContext).toEqual(written(fromContext))
+    expect(raw[0].line).not.toContain("SECRET")
+  })
+
+  for (
+    const [kind, result] of [
+      ["a string", "SECRET"],
+      ["null", null],
+      ["undefined", undefined],
+      ["a BigInt", 1n],
+      ["another Error", new Error("SECRET")],
+    ] as const
+  ) {
+    it(`writes the four fields of an Error whose toJSON() returns ${kind}`, () => {
+      const error = new class extends Error {
+        toJSON(): unknown {
+          return result
+        }
+      }("insert failed")
+      const { log, lines } = capture()
+      log.error("x", { error })
+      expect(lines()[0].error).toEqual(written(error))
+    })
+  }
+
+  it("writes [Circular] for the cause of an Error with toJSON() that is its own cause", () => {
+    const error = new DetailedError("again")
+    error.cause = error
+    const { log, lines } = capture()
+    log.error("x", { error })
+    expect(lines()[0].error).toEqual({ ...written(error), cause: "[Circular]" })
+  })
+
+  it("writes what toJSON() returns for a value that is no Error", () => {
+    const returning = (result: unknown) => ({ hidden: 1, toJSON: () => result })
+    const { log, raw } = capture()
+    log.info("x", {
+      date: new Date(0),
+      url: new URL("https://example.com/a"),
+      object: returning({ shown: 2 }),
+      text: returning("shown"),
+      none: returning(undefined),
+      list: [returning(undefined)],
+    })
+    expect(raw[0].line).toBe(
+      `{"time":"${TIME}","level":"info","msg":"x","date":"1970-01-01T00:00:00.000Z",` +
+        `"url":"https://example.com/a","object":{"shown":2},"text":"shown","list":[null]}`,
+    )
+  })
+
+  it("writes the four fields of an Error that a non-Error's toJSON() returns", () => {
+    const error = new Error("wrapped")
+    const { log, lines } = capture()
+    log.info("x", { box: { toJSON: () => error } })
+    expect(lines()[0].box).toEqual(written(error))
+  })
+
+  it("writes only logError when an Error's toJSON() throws", () => {
+    const error = new class extends Error {
+      toJSON(): unknown {
+        throw new Error("no json")
+      }
+    }("insert failed")
+    const { log, lines } = capture()
+    log.error("x", { error })
+    expect(lines()).toEqual([{ time: TIME, level: "error", msg: "x", logError: "Error: no json" }])
+  })
+
   it("writes a BigInt as its decimal string", () => {
     const { log, lines } = capture()
     log.info("x", { amount: 12345678901234567890n })

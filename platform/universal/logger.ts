@@ -5,12 +5,13 @@
  * Every line is `{ time, level, msg, ...context, ...bound fields, ...call fields }`, where a later
  * source wins a shared key. `time`, `level` and `msg` always come first and keep their values: a
  * field with one of these names is renamed to `field.time`, `field.level` or `field.msg`. Field
- * values JSON cannot hold are made safe: an `Error` becomes `{ name, message, stack, cause }`, a
- * `BigInt` its decimal string, a cycle `"[Circular]"`, and an `undefined` field is left out. A call
- * never throws because of its fields or its context: a throwing `context()` adds no fields, a
- * bound field whose getter throws is left out (the others stay, and a `Proxy` whose keys cannot be
- * listed binds none), and a line that still cannot be serialised is written as
- * `{ time, level, msg, logError }`. A huge field is written whole; nothing is truncated.
+ * values JSON cannot hold are made safe: an `Error` becomes `{ name, message, stack, cause }` (its
+ * own `toJSON()` is ignored), a `BigInt` its decimal string, a cycle `"[Circular]"`, and an
+ * `undefined` field is left out. A call never throws because of its fields or its context: a
+ * throwing `context()` adds no fields, a bound field whose getter throws is left out (the others
+ * stay, and a `Proxy` whose keys cannot be listed binds none), and a line that still cannot be
+ * serialised is written as `{ time, level, msg, logError }`. A huge field is written whole;
+ * nothing is truncated.
  *
  * Web standards only, so it runs on Deno, Node, Bun and in a browser.
  *
@@ -151,8 +152,9 @@ function writeToConsole(line: string, level: LogLevel): void {
 }
 
 /**
- * A `JSON.stringify` replacer that turns an `Error` into `{ name, message, stack, cause }`, a
- * `BigInt` into its string and a reference back to an ancestor into `"[Circular]"`.
+ * A `JSON.stringify` replacer that turns an `Error` into `{ name, message, stack, cause }`
+ * (ignoring its own `toJSON()`), a `BigInt` into its string and a reference back to an ancestor
+ * into `"[Circular]"`.
  */
 function safeValues(): (this: unknown, key: string, value: unknown) => unknown {
   // The objects on the path from the root to the value being serialised: `holders` as written
@@ -160,7 +162,10 @@ function safeValues(): (this: unknown, key: string, value: unknown) => unknown {
   const holders: unknown[] = []
   const originals: unknown[] = []
   const seen = new Set<unknown>()
-  return function (this: unknown, _key: string, value: unknown): unknown {
+  return function (this: unknown, key: string, value: unknown): unknown {
+    // An Error's toJSON() has already replaced `value`: take the Error itself from its holder.
+    const original = (this as LogFields)[key]
+    if (original instanceof Error) value = original
     if (typeof value === "bigint") return value.toString()
     if (typeof value !== "object" || value === null) return value
     while (holders.length > 0 && holders.at(-1) !== this) {
