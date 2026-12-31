@@ -3155,6 +3155,8 @@ describe("parseEvent: disputes", () => {
     id: "du_1",
     charge: "ch_1",
     payment_intent: "pi_1",
+    amount: 1500,
+    currency: "eur",
     status: "needs_response",
     evidence_details: { due_by: 1800100000 },
   }
@@ -3180,6 +3182,7 @@ describe("parseEvent: disputes", () => {
     paymentIntentId: "pi_1",
     status: "needs_response",
     evidenceDueBy: new Date(1800100000000),
+    disputedAmount: { amount: 1500, currency: "EUR", decimals: 2 },
   }
 
   it("returns the same created dispute on each signed delivery", async () => {
@@ -3217,6 +3220,37 @@ describe("parseEvent: disputes", () => {
         ok: true,
         event: null,
         dispute: { ...expected, paymentIntentId: null, evidenceDueBy: null },
+      })
+    })
+  }
+
+  it("gives a disputed amount in yen no decimals", async () => {
+    const object = { ...dispute, amount: 500, currency: "jpy" }
+    expect(await parse({ ...event, data: { object } })).toEqual({
+      ok: true,
+      event: null,
+      dispute: { ...expected, disputedAmount: { amount: 500, currency: "JPY", decimals: 0 } },
+    })
+  })
+
+  const unreadableAmount = {
+    "no amount": { amount: undefined },
+    "a null amount": { amount: null },
+    "a fractional amount": { amount: 15.5 },
+    "a text amount": { amount: "1500" },
+    "a negative amount": { amount: -1 },
+    "an amount past the safe integers": { amount: 9007199254740992 },
+    "no currency": { currency: undefined },
+    "a null currency": { currency: null },
+    "a currency that is not three letters": { currency: "eu1" },
+    "a currency that is too long": { currency: "euro" },
+  }
+  for (const [name, fields] of Object.entries(unreadableAmount)) {
+    it(`still reports a dispute with ${name}, with a null disputed amount`, async () => {
+      expect(await parse({ ...event, data: { object: { ...dispute, ...fields } } })).toEqual({
+        ok: true,
+        event: null,
+        dispute: { ...expected, disputedAmount: null },
       })
     })
   }
@@ -3460,6 +3494,100 @@ describe("createCheckout with expiresAt", () => {
     })
     expect(!result.ok && result.error.code).toBe("invalid_request")
     expect(calls.length).toBe(0)
+  })
+})
+
+describe("readCharge", () => {
+  const chargeId = "ch_3MmlLrLkdIwHu7ix0snN0B15"
+  const read = async (edit?: (object: Record<string, unknown>) => void) => {
+    const { fetcher } = scripted([json(await cardCharge(edit))])
+    return await billing({ fetch: fetcher }).readCharge({ chargeId })
+  }
+  const charge = {
+    id: chargeId,
+    customerId: "cus_NffrFeUfNV2Hib",
+    createdAt: new Date(1_799_000_000_000),
+  }
+
+  it("reads the charge's customer and creation time with one plain GET", async () => {
+    const { calls, fetcher } = scripted([json(await cardCharge())])
+    const result = await billing({ fetch: fetcher }).readCharge({ chargeId })
+    expect(result).toEqual({ ok: true, value: charge })
+    expect(calls.map((call) => [call.init.method, call.url])).toEqual([
+      ["GET", `https://api.stripe.com/v1/charges/${chargeId}`],
+    ])
+    expect(calls[0].init.body).toBe(undefined)
+    expect(calls[0].init.headers).toEqual(READ_HEADERS)
+  })
+
+  it("reads the ID of an expanded customer", async () => {
+    const result = await read((object) => (object.customer = { id: "cus_2", object: "customer" }))
+    expect(result).toEqual({ ok: true, value: { ...charge, customerId: "cus_2" } })
+  })
+
+  it("answers a null customer for a charge that has none", async () => {
+    const result = await read((object) => (object.customer = null))
+    expect(result).toEqual({ ok: true, value: { ...charge, customerId: null } })
+  })
+
+  it("does not require the ch_ prefix", async () => {
+    const { calls, fetcher } = scripted([
+      json(await cardCharge((object) => (object.id = "py_1"))),
+    ])
+    const result = await billing({ fetch: fetcher }).readCharge({ chargeId: "py_1" })
+    expect(result).toEqual({ ok: true, value: { ...charge, id: "py_1" } })
+    expect(calls.map((call) => call.url)).toEqual(["https://api.stripe.com/v1/charges/py_1"])
+  })
+
+  const malformed: Record<string, (object: Record<string, unknown>) => void> = {
+    "no customer key": (object) => delete object.customer,
+    "an empty customer": (object) => (object.customer = ""),
+    "another charge's ID": (object) => (object.id = "ch_other"),
+    "no ID": (object) => delete object.id,
+    "no creation time": (object) => delete object.created,
+    "a null creation time": (object) => (object.created = null),
+    "a fractional creation time": (object) => (object.created = 1.5),
+    "a negative creation time": (object) => (object.created = -1),
+    "a creation time past the last date": (object) => (object.created = 8640000000001),
+  }
+  for (const [name, edit] of Object.entries(malformed)) {
+    it(`refuses an answer with ${name} as malformed`, async () => {
+      const result = await read(edit)
+      expect(!result.ok && result.error.code).toBe("malformed_response")
+    })
+  }
+
+  for (const id of ["", "pi_1", "ch_1/refunds", "ch_1?expand[]=customer", "ch-1", ".."]) {
+    it(`refuses the ID ${JSON.stringify(id)} without calling Stripe`, async () => {
+      const { calls, fetcher } = fakeFetch(() => json({}))
+      const result = await billing({ fetch: fetcher }).readCharge({ chargeId: id })
+      expect(!result.ok && result.error.code).toBe("invalid_request")
+      expect(calls.length).toBe(0)
+    })
+  }
+
+  for (const status of [404, 500]) {
+    it(`reports Stripe's ${status} as a provider error with its status`, async () => {
+      const { fetcher } = scripted([json({ error: { message: "refused" } }, status)])
+      expect(await billing({ fetch: fetcher }).readCharge({ chargeId })).toEqual({
+        ok: false,
+        error: { code: "provider_error", message: `Stripe answered ${status}: refused`, status },
+      })
+    })
+  }
+
+  it("reports a failed connection as a network error with no status", async () => {
+    const result = await billing({
+      fetch: (() => Promise.reject(new TypeError("connection refused"))) as typeof fetch,
+    }).readCharge({ chargeId })
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "request to Stripe failed: connection refused",
+        status: null,
+      },
+    })
   })
 })
 

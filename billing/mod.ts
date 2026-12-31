@@ -114,6 +114,9 @@
  *     in the same shape, across all their invoices. Stripe lists invoices only newest first, so it
  *     reads every page of 100 paid invoices and keeps the one paid earliest, then reads its
  *     charge. Past 20 pages it answers `provider_error` rather than a later payment.
+ *   - `readCharge({ chargeId })` answers a charge's `customerId` (`null` when it has none) and
+ *     `createdAt`. Use it to find the customer behind a dispute's `chargeId`. A payment intent ID
+ *     is `invalid_request`.
  *   - `creditBalance({ customerId, amount, currency, description?, idempotencyKey })` adds credit
  *     the customer's next invoices use before charging: a customer balance transaction of
  *     `-amount`. `amount` is a positive safe integer in the unit `PaidPayment.amount` uses; zero,
@@ -205,6 +208,7 @@
  *
  * `charge.dispute.created` and `charge.dispute.closed` return a {@link DisputeEvent} in
  * `dispute` with `event: null`. Check `dispute` before ignoring a null event to receive alerts.
+ * Its `disputedAmount` is `null` when Stripe sent no readable amount; the dispute still counts.
  *
  * A checkout session event is a purchase only when `createPurchaseCheckout` started it (its
  * metadata names the product) and it is paid or needed no payment (`payment_status` `paid` or
@@ -258,6 +262,8 @@ export type {
   BillingProvider,
   CancelAtPeriodEndRequest,
   CancelRequest,
+  Charge,
+  ChargeRequest,
   CheckoutRequest,
   CheckoutSession,
   CheckoutState,

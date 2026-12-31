@@ -295,6 +295,13 @@ export interface DisputeEvent {
   status: string
   /** The deadline to submit evidence, if given. */
   evidenceDueBy: Date | null
+  /**
+   * How much is disputed, which can differ from the charge's amount: an integer in units of
+   * 10^-`decimals` (see {@link Payment.decimals}) and an upper-case ISO 4217 code. `null` when the
+   * provider sent no readable amount. Optional so that an app's existing doubles of this type
+   * still compile; the Stripe adapter always sets it.
+   */
+  disputedAmount?: { amount: number; currency: string; decimals: number } | null
 }
 
 /** A verified webhook delivery, in provider-neutral terms. Narrow it on `type`. */
@@ -519,6 +526,22 @@ export interface PaidPayment {
   cardFingerprint?: string | null
 }
 
+/** What {@link BillingProvider.readCharge} needs. */
+export interface ChargeRequest {
+  /** The provider's charge ID, from {@link DisputeEvent.chargeId}. Not a payment intent's. */
+  chargeId: string
+}
+
+/** Whose charge it is and when it was made, from {@link BillingProvider.readCharge}. */
+export interface Charge {
+  /** The provider's charge ID, the one asked for. */
+  id: string
+  /** The provider's customer ID, or `null` when the charge has no customer. */
+  customerId: string | null
+  /** When the charge was made. */
+  createdAt: Date
+}
+
 /** What {@link BillingProvider.creditBalance} needs to give a customer account credit. */
 export interface CreditBalanceRequest {
   /** The provider's customer ID, from a {@link Subscription} or {@link Payment}. */
@@ -729,6 +752,11 @@ export interface BillingProvider {
   readFirstPayment?(
     request: FirstPaymentRequest,
   ): Promise<Result<PaidPayment | null, BillingError>>
+  /**
+   * Reads which customer a charge belongs to and when it was made. Use it to find the customer
+   * behind {@link DisputeEvent.chargeId}. Optional, like {@link readLastPayment}.
+   */
+  readCharge?(request: ChargeRequest): Promise<Result<Charge, BillingError>>
   /**
    * Adds credit to a customer's balance, which the customer's next invoices use before anything is
    * charged. Optional, like {@link readLastPayment}.

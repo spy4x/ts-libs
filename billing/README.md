@@ -202,6 +202,29 @@ refund overwrite a full one.
 A refund that later fails (the buyer's bank returns the money to Stripe) sends `refund.failed`,
 which this package does not handle.
 
+## Disputes
+
+Subscribe the webhook endpoint to `charge.dispute.created` and `charge.dispute.closed`. Both parse
+to `dispute` with `event: null`. `dispute.disputedAmount` can differ from the charge's amount, and
+is `null` when Stripe sent no readable amount.
+
+A dispute names its charge, not its customer. `readCharge` finds the customer:
+
+```ts
+import type { BillingProvider } from "@spy4x/billing"
+
+declare const billing: Required<BillingProvider>, rawBody: Uint8Array, headers: Headers
+declare function showDispute(customerId: string | null, disputeId: string): Promise<void>
+
+const parsed = await billing.parseEvent(rawBody, headers)
+if (parsed.ok && parsed.dispute) {
+  const charge = await billing.readCharge({ chargeId: parsed.dispute.chargeId })
+  if (charge.ok) await showDispute(charge.value.customerId, parsed.dispute.disputeId)
+  // Otherwise keep the dispute and read `charge.error.status`: 404 means Stripe has no such charge,
+  // while `null` (no answer), 429 or a 5xx may pass, so try again later.
+}
+```
+
 ## Managed Payments
 
 Pass `managedPayments: true` to `createStripeBilling` to sell through Stripe Managed Payments:
