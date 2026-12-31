@@ -10,8 +10,8 @@
 # (#78). Tags get their own entry because a tag build has no branch to match `main` against.
 #
 # Editing the title or body of a pull request is a `pull_request_metadata` event with reason
-# `edited` (Woodpecker does not say which field changed). It runs only the steps left on pull
-# requests (`jsr-exists`, `integration`, `integration-postgres-18`), and does not start GitHub's
+# `edited` (Woodpecker does not say which field changed). It runs the same Woodpecker checks as
+# a pull request (including the scan and integration decision), and does not start GitHub's
 # run (`.github/workflows/checks.yml`). The background lead uses a body edit to restart a
 # Woodpecker run whose webhook was lost (#1368). While the title starts with `[WIP]` (Woodpecker
 # sets `CI_COMMIT_MESSAGE` to the title on pull request events) an edit runs nothing, so a draft's
@@ -152,7 +152,7 @@ services:
           fi
           exec stalwart --config /etc/stalwart/config.json
 
-# On a pull request `check`, `runtimes` and `vips` run on GitHub instead
+# On a pull request GitHub runs `check` and, for full runs, `runtimes` and `vips`
 # (`.github/workflows/checks.yml`, which `infra/scripts/github-checks.test.ts` keeps in step), so
 # their `when` leaves them out here. `main` and tag builds still run them, before anything publishes.
 #
@@ -164,7 +164,8 @@ services:
 # when the whole stage before it has ended. So every step after `hourly` names what it
 # waits for, and a slow or failing step in the first stage would hold back or skip `check`
 # (#1238). A dependency on a step that `when` left out is a config error unless it is
-# `optional`, so on a pull request the integration steps start at once.
+# `optional`. On a pull request both integrations wait for `pr-scan` and exit before installing
+# dependencies when the changed paths qualify for quick checks.
 #
 # Every Deno step starts in a fresh container and downloads every dependency itself, and one
 # dropped connection fails it: tag build 2491 (v1.133.0) died in `integration-postgres-17` on
@@ -256,9 +257,23 @@ steps:
       - deno task install:retry
       - deno task jsr:exists
 
+  # Keep NUL-separated paths outside the checkout. A failed fetch, diff or scan blocks the PR.
+  pr-scan:
+    image: ghcr.io/gitleaks/gitleaks:v8.30.0@sha256:691af3c7c5a48b16f187ce3446d5f194838f91238f27270ed36eef6359a574d9
+    depends_on: []
+    when:
+      event: [pull_request, pull_request_metadata]
+    commands:
+      - git fetch --no-tags --depth=2147483647 origin main
+      - base=$$(git merge-base FETCH_HEAD HEAD)
+      - git diff --no-renames --name-only -z "$${base}" HEAD > /woodpecker/pr-paths
+      - gitleaks git --redact --log-opts="$${base}..HEAD" .
+
   integration:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
-    depends_on: [{ name: check, optional: true }]
+    depends_on: &integration_deps
+      - { name: check, optional: true }
+      - { name: pr-scan, optional: true }
     environment:
       TS_LIBS_IT_POSTGRES_URL: postgres://integration-test-only:integration-test-only@postgres:5432/integration-test-only
       TS_LIBS_IT_S3_ENDPOINT: http://minio:9000
@@ -274,6 +289,12 @@ steps:
       TS_LIBS_IT_STALWART_URL: http://stalwart:8080
     commands:
       - *skip_duplicate
+      - &skip_quick |
+          case "$CI_PIPELINE_EVENT" in
+            pull_request|pull_request_metadata)
+              mode=$$(deno run --no-config --allow-read infra/scripts/pr-mode.ts /woodpecker/pr-paths)
+              if [ "$${mode}" = quick ]; then exit 0; fi ;;
+          esac
       - deno task install:retry
       - deno task test:integration
 
@@ -281,7 +302,7 @@ steps:
   # test that talks to Postgres runs on both versions and no list of them has to be kept.
   integration-postgres-18:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
-    depends_on: [{ name: check, optional: true }]
+    depends_on: *integration_deps
     environment:
       TS_LIBS_IT_POSTGRES_URL: postgres://integration-test-only:integration-test-only@postgres-18:5432/integration-test-only
       TS_LIBS_IT_S3_ENDPOINT: http://minio:9000
@@ -297,6 +318,7 @@ steps:
       TS_LIBS_IT_STALWART_URL: http://stalwart:8080
     commands:
       - *skip_duplicate
+      - *skip_quick
       - deno task install:retry
       - deno task test:integration
 

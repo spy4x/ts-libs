@@ -107,6 +107,7 @@ function assertGithubWorkflow(workflow: Workflow, raw = source) {
 
   const version = woodpecker.steps.check.image.match(/^denoland\/deno:([\d.]+)@/)![1]
   expect(normalizeJob(jobs.check)).toEqual({
+    outputs: { mode: "${{ steps.scope.outputs.mode }}" },
     "runs-on": "ubuntu-latest",
     "timeout-minutes": expect.any(Number),
     steps: [
@@ -119,12 +120,27 @@ function assertGithubWorkflow(workflow: Workflow, raw = source) {
         uses: expect.stringMatching(/^denoland\/setup-deno@[0-9a-f]{40}$/),
         with: { "deno-version": `v${version}` },
       },
+      {
+        id: "scope",
+        env: {
+          BASE: "${{ github.event.pull_request.base.sha }}",
+          HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
+        },
+        run: [
+          'base=$(git merge-base "$BASE" "$HEAD_SHA")',
+          'git diff --no-renames --name-only -z "$base" "$HEAD_SHA" > "$RUNNER_TEMP/paths"',
+          'mode=$(deno run --no-config --allow-read infra/scripts/pr-mode.ts "$RUNNER_TEMP/paths")',
+          'echo "mode=$mode" >> "$GITHUB_OUTPUT"',
+        ].join("\n"),
+      },
       ...commands(woodpecker.steps.check).map((run) => ({ run })),
     ],
   })
 
   for (const name of ["runtimes", "vips"]) {
     expect(normalizeJob(jobs[name])).toEqual({
+      needs: ["check"],
+      if: "needs.check.outputs.mode == 'full'",
       "runs-on": "ubuntu-latest",
       "timeout-minutes": expect.any(Number),
       container: { image: woodpecker.steps[name].image },
@@ -146,16 +162,21 @@ function assertGithubWorkflow(workflow: Workflow, raw = source) {
     "timeout-minutes": expect.any(Number),
     steps: [
       {
-        env: Object.fromEntries(
-          MOVED.map((job) => [variable(job), `\${{ needs.${job}.result }}`]),
-        ),
-        run: expect.any(String),
+        env: {
+          MODE: "${{ needs.check.outputs.mode }}",
+          ...Object.fromEntries(
+            MOVED.map((job) => [variable(job), `\${{ needs.${job}.result }}`]),
+          ),
+        },
+        run: [
+          'case "$MODE:$CHECK:$RUNTIMES:$VIPS" in',
+          "  quick:success:skipped:skipped|full:success:success:success) exit 0 ;;",
+          "  *) exit 1 ;;",
+          "esac",
+        ].join("\n"),
       },
     ],
   })
-  expect(jobs.checks.steps[0].run?.trim().split("\n").at(-1)).toBe(
-    MOVED.map((job) => `[ "$${variable(job)}" = success ]`).join(" && "),
-  )
 }
 
 describe(".github/workflows/checks.yml", () => {
@@ -297,9 +318,48 @@ describe(".woodpecker.yml beside the GitHub workflow", () => {
     }
   })
 
-  it("still starts integration after check where check runs", () => {
+  it("requires a redacted scan and JSR on PRs and metadata edits", () => {
+    const steps = woodpecker.steps
+    expect(steps["pr-scan"], "Require pr-scan in .woodpecker.yml.").toEqual({
+      image: expect.stringMatching(/^ghcr\.io\/gitleaks\/gitleaks:v[\d.]+@sha256:[a-f0-9]{64}$/),
+      depends_on: [],
+      when: { event: ["pull_request", "pull_request_metadata"] },
+      commands: [
+        "git fetch --no-tags --depth=2147483647 origin main",
+        "base=$$(git merge-base FETCH_HEAD HEAD)",
+        'git diff --no-renames --name-only -z "$${base}" HEAD > /woodpecker/pr-paths',
+        'gitleaks git --redact --log-opts="$${base}..HEAD" .',
+      ],
+    })
+    expect(steps["jsr-exists"].commands).toEqual([
+      skipDuplicate,
+      "deno task install:retry",
+      "deno task jsr:exists",
+    ])
+    expect(steps["jsr-exists"]).not.toHaveProperty("failure")
+  })
+
+  it("runs both integrations after check or scan unless the PR is quick", () => {
     for (const name of ["integration", "integration-postgres-18"]) {
-      expect(woodpecker.steps[name].depends_on).toEqual([{ name: "check", optional: true }])
+      const step = woodpecker.steps[name]
+      expect(step).not.toHaveProperty("failure")
+      expect(step.depends_on).toEqual([
+        { name: "check", optional: true },
+        { name: "pr-scan", optional: true },
+      ])
+      expect(step.commands.map((cmd) => cmd.trim())).toEqual([
+        skipDuplicate,
+        [
+          'case "$CI_PIPELINE_EVENT" in',
+          "  pull_request|pull_request_metadata)",
+          "    mode=$$(deno run --no-config --allow-read infra/scripts/pr-mode.ts " +
+          "/woodpecker/pr-paths)",
+          '    if [ "$${mode}" = quick ]; then exit 0; fi ;;',
+          "esac",
+        ].join("\n"),
+        "deno task install:retry",
+        "deno task test:integration",
+      ])
     }
   })
 

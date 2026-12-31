@@ -20,6 +20,8 @@ concurrency:
 
 jobs:
   check:
+    outputs:
+      mode: ${{ steps.scope.outputs.mode }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -31,11 +33,22 @@ jobs:
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: v2.9.7
+      - id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          base=$(git merge-base "$BASE" "$HEAD_SHA")
+          git diff --no-renames --name-only -z "$base" "$HEAD_SHA" > "$RUNNER_TEMP/paths"
+          mode=$(deno run --no-config --allow-read infra/scripts/pr-mode.ts "$RUNNER_TEMP/paths")
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
       - run: deno --version
       - run: deno task check:cold install:frozen check publish:dry
 
   # The Woodpecker step's image and script, so Node, Deno and Bun are the same builds.
   runtimes:
+    needs: [check]
+    if: needs.check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
@@ -56,6 +69,8 @@ jobs:
       - run: deno task check:cold install:frozen test:runtimes
 
   vips:
+    needs: [check]
+    if: needs.check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container:
@@ -67,8 +82,7 @@ jobs:
       - run: deno task install:retry
       - run: deno task test:vips
 
-  # The one required check. It runs whatever happened before it: a skipped job would count as
-  # passed.
+  # Only a successful quick check may skip both optional jobs.
   checks:
     needs: [check, runtimes, vips]
     if: always()
@@ -76,9 +90,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - env:
+          MODE: ${{ needs.check.outputs.mode }}
           CHECK: ${{ needs.check.result }}
           RUNTIMES: ${{ needs.runtimes.result }}
           VIPS: ${{ needs.vips.result }}
         run: |
-          echo "check: $CHECK, runtimes: $RUNTIMES, vips: $VIPS"
-          [ "$CHECK" = success ] && [ "$RUNTIMES" = success ] && [ "$VIPS" = success ]
+          case "$MODE:$CHECK:$RUNTIMES:$VIPS" in
+            quick:success:skipped:skipped|full:success:success:success) exit 0 ;;
+            *) exit 1 ;;
+          esac
