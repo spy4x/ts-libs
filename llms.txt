@@ -1,9 +1,9 @@
-# ts-libs 1.174.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.175.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.174.0 after the package>, e.g. jsr:@spy4x/net@1.174.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.175.0 after the package>, e.g. jsr:@spy4x/net@1.175.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -2061,7 +2061,7 @@ HealthHandler	type	@spy4x/server/http/health	The handler createHealthHandler ret
 HealthReport	interface	@spy4x/server/http/health	The JSON body of the answer.
 HealthStatus	type	@spy4x/server/http/health	What the endpoint says about the service as a whole.
 createHealthHandler	function	@spy4x/server/http/health	Builds the handler of a health endpoint.
-@spy4x/server/http/range	module	@spy4x/server/http/range	The `Range` request header (RFC 9110, section 14), for a handler that answers part of a file with `206 Partial Content`, such as a video a browser seeks in.
+@spy4x/server/http/range	module	@spy4x/server/http/range	The `Range` request header (RFC 9110, section 14) and the stream that sends the requested bytes, for a handler that answers part of a file with `206 Partial Content`, such as a video a browser seeks in.
 ByteRange	interface	@spy4x/server/http/range	A byte range of a file, both ends included.
 parseRange	function	@spy4x/server/http/range	The one range a `Range` header asks of a file of `size` bytes:
 windowStream	function	@spy4x/server/http/range	Skip `skip` bytes of an unlocked body and stream up to `length` more.
