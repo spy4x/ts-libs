@@ -722,7 +722,10 @@ export type BillingErrorCode =
   | "invalid_request"
   /** The provider answered with an error status. */
   | "provider_error"
-  /** No answer: the connection failed or timed out. */
+  /**
+   * No whole answer: the connection failed or timed out, before the answer or midway through a 2xx
+   * one. A change may have been made.
+   */
   | "network_error"
   /** The provider answered 2xx with a body this package cannot read. */
   | "malformed_response"
@@ -733,7 +736,10 @@ export interface BillingError {
   code: BillingErrorCode
   /** What went wrong, for the log. */
   message: string
-  /** The provider's HTTP status, or `null` when there was no answer. */
+  /**
+   * The provider's HTTP status for a `provider_error` or an answer over the size limit, else
+   * `null`.
+   */
   status: number | null
 }
 

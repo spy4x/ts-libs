@@ -1,5 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { FakeTime } from "@std/testing/time"
 import {
   BillingEventType,
   BillingPeriod,
@@ -3827,5 +3828,125 @@ describe("readCheckout", () => {
       message: "Stripe answered 404: No such session",
       status: 404,
     })
+  })
+})
+
+describe("an answer that stops arriving", () => {
+  const chargeId = "ch_3MmlLrLkdIwHu7ix0snN0B15"
+  /** An answer whose first bytes arrive before its connection drops with `cause`. */
+  const dropped = (status = 200, cause: Error = new TypeError("connection reset")) => {
+    let started = false
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (started) return controller.error(cause)
+          started = true
+          controller.enqueue(new TextEncoder().encode(`{"id":"`))
+        },
+      }),
+      { status },
+    )
+  }
+  const networkError = (cause: string) => ({
+    ok: false,
+    error: {
+      code: "network_error",
+      message: `Stripe's answer stopped arriving: ${cause}`,
+      status: null,
+    },
+  })
+
+  it("is a network error for every kind of call, after exactly one request", async () => {
+    type Provider = ReturnType<typeof billing>
+    const subscriptionId = SUBSCRIPTION_ID
+    const customerId = "cus_Na6dX7aXxi11N4"
+    const idempotencyKey = "key_1"
+    const urls = {
+      successUrl: "https://app.example.com/ok",
+      cancelUrl: "https://app.example.com/no",
+    }
+    const calls: Record<string, (provider: Provider) => Promise<unknown>> = {
+      readCharge: (p) => p.readCharge({ chargeId }),
+      readSubscription: (p) => p.readSubscription({ subscriptionId }),
+      readCheckout: (p) => p.readCheckout({ checkoutId: "cs_test_1" }),
+      readLastPayment: (p) => p.readLastPayment({ subscriptionId }),
+      readFirstPayment: (p) => p.readFirstPayment({ customerId }),
+      createCheckout: (p) => p.createCheckout({ planId: "pro", ...urls }),
+      createPortalSession: (p) =>
+        p.createPortalSession({ customerId, returnUrl: "https://app.example.com/account" }),
+      updateQuantity: (p) => p.updateQuantity({ subscriptionId, quantity: 2 }),
+      creditBalance: (p) =>
+        p.creditBalance({ customerId, amount: 500, currency: "USD", idempotencyKey }),
+      refundPayment: (p) => p.refundPayment({ paymentId: chargeId, idempotencyKey }),
+      setTrialEnd: (p) =>
+        p.setTrialEnd({ subscriptionId, trialEnd: new Date(1_900_000_000_000), idempotencyKey }),
+      cancelNow: (p) => p.cancelNow({ subscriptionId, idempotencyKey }),
+      setCancelAtPeriodEnd: (p) =>
+        p.setCancelAtPeriodEnd({ subscriptionId, cancelAtPeriodEnd: true, idempotencyKey }),
+    }
+    for (const [name, call] of Object.entries(calls)) {
+      const { calls: requests, fetcher } = fakeFetch(() => dropped())
+      const result = await call(billing({ fetch: fetcher }))
+      expect({ name, result, requests: requests.length })
+        .toEqual({ name, result: networkError("connection reset"), requests: 1 })
+    }
+  })
+
+  it("is a network error when the request timeout aborts the body", async () => {
+    // The body never ends by itself: it errors only when the request's signal aborts.
+    let reason = new Error("never aborted")
+    const hanging = ((_input: string | URL | Request, init?: RequestInit) =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              const signal = init?.signal
+              if (!signal) return controller.error(new TypeError("no abort signal"))
+              signal.addEventListener("abort", () => {
+                reason = signal.reason
+                controller.error(reason)
+              }, { once: true })
+            },
+          }),
+        ),
+      )) as typeof fetch
+    const result = await billing({ requestTimeoutMs: 20, fetch: hanging }).readCharge({ chargeId })
+    expect(reason.name).toBe("TimeoutError")
+    expect(result).toEqual(networkError(reason.message))
+  })
+
+  it("is a network error when no byte arrives for five seconds", async () => {
+    using time = new FakeTime()
+    const { fetcher } = fakeFetch(() => new Response(new ReadableStream()))
+    const pending = billing({ fetch: fetcher }).readCharge({ chargeId })
+    await time.runMicrotasks()
+    await time.tickAsync(5_000)
+    expect(await pending).toEqual(networkError("Body read stalled for 5000ms"))
+  })
+
+  it("never shows the secret key when the connection's error quotes it", async () => {
+    const { fetcher } = fakeFetch(() => dropped(200, new TypeError(`reset for ${SECRET_KEY}`)))
+    const result = await billing({ fetch: fetcher }).readCharge({ chargeId })
+    expect(result).toEqual(networkError("reset for <REDACTED:STRIPE_KEY>"))
+  })
+
+  it("stays malformed when the whole body arrived but is not JSON", async () => {
+    for (const body of ["<html></html>", "", `{"id":"ch_`]) {
+      const { fetcher } = fakeFetch(() => new Response(body))
+      const result = await billing({ fetch: fetcher }).readCharge({ chargeId })
+      expect({ body, code: !result.ok && result.error.code })
+        .toEqual({ body, code: "malformed_response" })
+    }
+  })
+
+  it("keeps provider_error and the status when an error answer is cut off", async () => {
+    for (const status of [404, 429, 503]) {
+      const { fetcher } = fakeFetch(() => dropped(status))
+      const result = await billing({ fetch: fetcher }).readCharge({ chargeId })
+      expect(result).toEqual({
+        ok: false,
+        error: { code: "provider_error", message: `Stripe answered ${status}`, status },
+      })
+    }
   })
 })

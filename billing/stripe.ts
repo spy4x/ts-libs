@@ -774,8 +774,9 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
   })
 
   /**
-   * Sends one request to Stripe and returns its JSON body, or the failure: no answer, an error
-   * status (with Stripe's own message), or a 2xx body that is not JSON or exceeds `maxBytes`.
+   * Sends one request to Stripe and returns its JSON body, or the failure: no answer, a 2xx
+   * answer cut off midway, an error status (with Stripe's own message), or a 2xx body that is not
+   * JSON or exceeds `maxBytes`.
    */
   const send = async (
     method: "GET" | "POST" | "DELETE",
@@ -818,6 +819,15 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
           "malformed_response",
           `Stripe's answer exceeded ${maxBytes} bytes`,
           response.status,
+        )
+      }
+      // Only a body that arrived whole reaches the JSON parser; any other error cut it off.
+      if (response.ok && !(cause instanceof SyntaxError)) {
+        return failure(
+          "network_error",
+          `Stripe's answer stopped arriving: ${
+            cause instanceof Error ? cause.message : String(cause)
+          }`,
         )
       }
       body = undefined
