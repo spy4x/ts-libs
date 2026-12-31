@@ -377,11 +377,41 @@ export const fileMigrationReader: MigrationReader = {
 export const denoMigrationReader: MigrationReader = fileMigrationReader
 
 /**
+ * Order two migration file names, for `Array.prototype.sort`. Names fall into three eras, and an
+ * earlier era always comes first:
+ *
+ * 1. every other name, such as the counter form `YYYY_MM_DD_NNNN_<slug>`;
+ * 2. `t_YYYY_MM_DD_HHMMSS_<slug>`;
+ * 3. `YYYY_MM_DD_HHMMSS_<slug>`, a UTC timestamp.
+ *
+ * So a new timestamp file runs after the older-named ones a database has already applied, even
+ * when their dates run ahead of the calendar. Within an era names sort by UTF-16 code unit, as a
+ * bare `.sort()` does.
+ *
+ * @example
+ * ```ts
+ * import { compareMigrationFiles } from "@spy4x/server/db"
+ *
+ * const files = [
+ *   "2027_01_01_180000_new.sql",
+ *   "t_2026_12_31_134500_old.sql",
+ *   "2027_02_10_0030_legacy.sql",
+ * ]
+ * files.sort(compareMigrationFiles)
+ * // ["2027_02_10_0030_legacy.sql", "t_2026_12_31_134500_old.sql", "2027_01_01_180000_new.sql"]
+ * ```
+ */
+export function compareMigrationFiles(a: string, b: string): number {
+  const era = (name: string) =>
+    /^t_\d{4}_\d{2}_\d{2}_\d{6}_/.test(name) ? 1 : /^\d{4}_\d{2}_\d{2}_\d{6}_/.test(name) ? 2 : 0
+  return era(a) - era(b) || (a < b ? -1 : a > b ? 1 : 0)
+}
+
+/**
  * A file that is not a migration is skipped, not reported: `.gitkeep` is common.
  *
- * Sorted by file name, which is why the convention is a zero-padded date and
- * sequence prefix — the order migrations apply in is the order they sort in, not the
- * order `readDir` happens to return.
+ * Ordered by {@link compareMigrationFiles}, not by the order `readDir` happens to return.
+ * Name a new file `YYYY_MM_DD_HHMMSS_<slug>` in UTC.
  */
 export async function discoverMigrations(
   options: DiscoverMigrationsOptions,
@@ -389,7 +419,7 @@ export async function discoverMigrations(
   const extension = options.extension ?? ".sql"
   const reader = options.reader ?? fileMigrationReader
   const fileNames = await reader.list(options.folder)
-  return fileNames.filter((fileName) => extname(fileName) === extension).sort()
+  return fileNames.filter((fileName) => extname(fileName) === extension).sort(compareMigrationFiles)
 }
 
 /**
@@ -425,7 +455,7 @@ export interface RunMigrationsOptions extends DiscoverMigrationsOptions {
 }
 
 /**
- * Apply every pending migration under `options.folder`, in sorted file-name order.
+ * Apply every pending migration under `options.folder`, in {@link compareMigrationFiles} order.
  *
  * The whole run happens inside {@link MigrationDriver.withLock}: the history table, the
  * applied set and every apply. That is what makes two runners started together apply
@@ -539,7 +569,7 @@ async function applyPending(
  * Stop the run when the folder and the history disagree in a way that would damage data.
  *
  * Two refusals, both checked over the whole plan before anything is applied, and reported
- * in file-name order so the message names the first problem a reader would find.
+ * in the order the files would apply, so the message names the first problem a run would reach.
  *
  * An **edited** file is one whose history row records a different body. A **renamed** one
  * is a file the history has never seen whose body is exactly what a row with no file of
