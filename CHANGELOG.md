@@ -6,6 +6,14 @@ Upgrade notes per release: what an app must do when it moves to that version. A 
 
 ## Unreleased
 
+### Upgrade
+
+- `discoverMigrations` and `runMigrations` from `@spy4x/server/db` now order migration files by
+  naming era: other names, then `t_YYYY_MM_DD_HHMMSS_`, then `YYYY_MM_DD_HHMMSS_`. A folder that
+  uses only one naming style keeps its order. A folder that already mixes `YYYY_MM_DD_HHMMSS_` names
+  with others, or `t_` names with names that sort after `t_`, can run them in a new order on a fresh
+  database, so check it. Applied migrations are never rerun.
+
 ## 1.168.0
 
 ### Upgrade

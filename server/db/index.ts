@@ -66,6 +66,7 @@ export {
 export {
   type AppliedMigration,
   checksumOf,
+  compareMigrationFiles,
   discoverMigrations,
   type DiscoverMigrationsOptions,
   fileMigrationReader,

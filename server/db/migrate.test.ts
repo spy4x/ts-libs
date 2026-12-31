@@ -30,6 +30,7 @@ import { fromFileUrl } from "@std/path"
 import {
   type AppliedMigration,
   checksumOf,
+  compareMigrationFiles,
   denoMigrationReader,
   discoverMigrations,
   fileMigrationReader,
@@ -42,7 +43,10 @@ import {
   parseMigrationName,
   runMigrations,
 } from "./migrate.ts"
-import { fileMigrationReader as barrelFileMigrationReader } from "./index.ts"
+import {
+  compareMigrationFiles as barrelCompareMigrationFiles,
+  fileMigrationReader as barrelFileMigrationReader,
+} from "./index.ts"
 import { SqliteDb, SqliteMigrationDriver } from "./sqlite.ts"
 import { migrationRace } from "./testing/migration-race.ts"
 import { createNodeSqliteDriver } from "./testing/node-sqlite-driver.ts"
@@ -262,6 +266,125 @@ Deno.test("discoverMigrations filters by extension and sorts by name", async () 
     "0001_fixture.sql",
     "0002_fixture.no_transaction.sql",
   ])
+})
+
+/** A folder of empty migrations under the given file names. */
+function emptyMigrations(...fileNames: string[]): MigrationReader {
+  return memoryReader(Object.fromEntries(fileNames.map((name) => [name, `-- ${name}`])))
+}
+
+Deno.test("discoverMigrations orders counter, then t_, then UTC timestamp names", async () => {
+  const reader = emptyMigrations(
+    "2027_01_01_180001_next.sql",
+    "t_2026_12_31_134500_old_t.sql",
+    "2027_01_01_180000_new_utc.sql",
+    "2027_02_10_0030_legacy.sql",
+  )
+  assertEquals(await discoverMigrations({ folder: "/migrations", reader }), [
+    "2027_02_10_0030_legacy.sql",
+    "t_2026_12_31_134500_old_t.sql",
+    "2027_01_01_180000_new_utc.sql",
+    "2027_01_01_180001_next.sql",
+  ])
+})
+
+Deno.test("compareMigrationFiles keeps the plain-sort order of counter and t_ names", () => {
+  const counters = ["2026_01_02_0001_b.sql", "2026_01_01_0002_c.sql", "2026_01_01_0001_a.sql"]
+  assertEquals(counters.toSorted(compareMigrationFiles), [
+    "2026_01_01_0001_a.sql",
+    "2026_01_01_0002_c.sql",
+    "2026_01_02_0001_b.sql",
+  ])
+  const prefixed = ["t_2026_02_01_000000_b.sql", "t_2026_01_01_000000_a.sql"]
+  assertEquals(prefixed.toSorted(compareMigrationFiles), [
+    "t_2026_01_01_000000_a.sql",
+    "t_2026_02_01_000000_b.sql",
+  ])
+  assertEquals([...prefixed, ...counters].toSorted(compareMigrationFiles), [
+    "2026_01_01_0001_a.sql",
+    "2026_01_01_0002_c.sql",
+    "2026_01_02_0001_b.sql",
+    "t_2026_01_01_000000_a.sql",
+    "t_2026_02_01_000000_b.sql",
+  ])
+})
+
+Deno.test("compareMigrationFiles treats a near-miss timestamp name as the oldest era", () => {
+  const names = [
+    "2000_01_01_000000_utc.sql",
+    "t_2000_01_01_000000_prefixed.sql",
+    "t_2027_02_01_0030_t_counter.sql",
+    "2027_02_01_18000_five_digits.sql",
+    "2027_02_01_1800000_seven_digits.sql",
+    "2027_02_01_180000.sql",
+    "0001_x.sql",
+  ]
+  assertEquals(names.toSorted(compareMigrationFiles), [
+    "0001_x.sql",
+    "2027_02_01_180000.sql",
+    "2027_02_01_1800000_seven_digits.sql",
+    "2027_02_01_18000_five_digits.sql",
+    "t_2027_02_01_0030_t_counter.sql",
+    "t_2000_01_01_000000_prefixed.sql",
+    "2000_01_01_000000_utc.sql",
+  ])
+})
+
+Deno.test("compareMigrationFiles orders by code unit within an era, not by locale", () => {
+  const names = ["2027_01_01_180000_a.sql", "2027_01_01_180000_B.sql"]
+  assertEquals(names.toSorted(compareMigrationFiles), [
+    "2027_01_01_180000_B.sql",
+    "2027_01_01_180000_a.sql",
+  ])
+  assertEquals(compareMigrationFiles(names[0], names[0]), 0)
+})
+
+Deno.test("discoverMigrations orders no_transaction and custom extensions by era", async () => {
+  const reader = emptyMigrations(
+    "2027_01_01_180000_new.no_transaction.psql",
+    "t_2026_12_31_134500_old.psql",
+    "2027_02_10_0030_legacy.no_transaction.psql",
+    "2027_01_01_000000_other.sql",
+  )
+  assertEquals(
+    await discoverMigrations({ folder: "/migrations", reader, extension: ".psql" }),
+    [
+      "2027_02_10_0030_legacy.no_transaction.psql",
+      "t_2026_12_31_134500_old.psql",
+      "2027_01_01_180000_new.no_transaction.psql",
+    ],
+  )
+})
+
+Deno.test("runMigrations applies a new UTC timestamp file after the older-named ones", async () => {
+  const reader = emptyMigrations(
+    "2027_01_01_180000_new.sql",
+    "t_2026_12_31_134500_old_t.sql",
+    "2027_02_10_0030_legacy.sql",
+  )
+  const ordered = ["2027_02_10_0030_legacy", "t_2026_12_31_134500_old_t", "2027_01_01_180000_new"]
+  const runs = [
+    { history: ordered.slice(0, 2), pending: ["2027_01_01_180000_new"] },
+    { history: [], pending: ordered },
+  ]
+  for (const { history, pending } of runs) {
+    const planned: string[] = []
+    const report = await runMigrations(recordingDriver(history).driver, {
+      folder: "/migrations",
+      reader,
+      beforeApply: (plan) => {
+        planned.push(...plan.pending)
+        return Promise.resolve()
+      },
+    })
+    assertEquals(planned, pending)
+    assertEquals(report.applied, pending)
+    assertEquals(report.skipped, history)
+  }
+})
+
+Deno.test("@spy4x/server/db exports the same compareMigrationFiles as its /migrate subpath", () => {
+  assertStrictEquals(barrelCompareMigrationFiles, compareMigrationFiles)
 })
 
 Deno.test("denoMigrationReader, deprecated, is the same reader", () => {
