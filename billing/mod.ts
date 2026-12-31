@@ -187,9 +187,10 @@
  *   follows the webhook endpoint's version, so the endpoint must be on the same major release (any
  *   `….endive` version). The dashboard offers only the default or the latest version; for an older
  *   exact one, create the endpoint through Stripe's API with `api_version` set. A subscription,
- *   payment, checkout session or refund event on another major release, or with no version, parses
- *   to `unsupported_api_version`, naming both versions. Answer it with a non-2xx: Stripe then shows
- *   the endpoint as failing and retries the event for up to three days while it is fixed.
+ *   payment, checkout session, refund or dispute event on another major release, or with no
+ *   version, parses to `unsupported_api_version`, naming both versions. Answer it with a non-2xx:
+ *   Stripe then shows the endpoint as failing and retries the event for up to three days while it
+ *   is fixed.
  *
  * | Stripe event                               | `BillingEventType`     |
  * | ------------------------------------------ | ---------------------- |
