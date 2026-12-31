@@ -47,7 +47,7 @@ async function withDatabase(body: (bench: Workbench) => Promise<void>): Promise<
       },
     })
   } finally {
-    for (const schema of made) await sql`DROP SCHEMA ${sql(schema)} CASCADE`
+    for (const schema of made) await sql`DROP SCHEMA IF EXISTS ${sql(schema)} CASCADE`
     await sql.end()
   }
 }
@@ -657,7 +657,6 @@ lines" (id integer REFERENCES "Order ""x""");
         await bench.sql.unsafe(`DROP FOREIGN DATA WRAPPER IF EXISTS ${global} CASCADE`)
         await bench.sql.unsafe(`DROP ACCESS METHOD IF EXISTS ${global}`)
         await bench.sql.unsafe(`DROP TABLESPACE ${global}`)
-        for (const schema of schemas) await bench.sql`CREATE SCHEMA ${bench.sql(schema)}`
       }
     })
   })
