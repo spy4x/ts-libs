@@ -10,6 +10,7 @@ import { isCurrencyCode, parseMoney } from "@spy4x/platform/universal/money-core
 import { err, ok, type Result } from "@spy4x/platform/universal/result"
 import { parseIsoDate } from "@spy4x/time/date"
 import { addDays } from "@spy4x/time/tz"
+import { cutText } from "./cut-text.ts"
 
 const reply = type({
   found: "true",
@@ -114,8 +115,8 @@ export async function readEntry(
     date,
     account: unique(accounts, answer.account),
     category: unique(categories, answer.category),
-    payee: answer.payee?.trim().slice(0, 200).trimEnd() || null,
-    note: answer.note?.trim().slice(0, 500).trimEnd() || null,
+    payee: cutText(answer.payee?.trim() ?? "", 200).trimEnd() || null,
+    note: cutText(answer.note?.trim() ?? "", 500).trimEnd() || null,
   })
 }
 

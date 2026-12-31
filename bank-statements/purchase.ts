@@ -39,6 +39,7 @@ import { type Type, type } from "arktype"
 import { isCurrencyCode, parseMoney } from "@spy4x/platform/universal/money-core"
 import { err, ok, type Result } from "@spy4x/platform/universal/result"
 import { parseIsoDate } from "@spy4x/time/date"
+import { cutText } from "./cut-text.ts"
 
 /** How many characters of the page text the model sees by default. */
 export const PURCHASE_MAX_CHARS = 20_000
@@ -165,14 +166,15 @@ With no purchase on the page, reply {"found": false}.`
 /**
  * The user message for the model: `text` trimmed, clipped to `maxChars` and wrapped in
  * `<page>`…`</page>`. Any closing `</page>` tag inside the text gets a backslash (`<\/page>`), so
- * the page cannot end its own wrapper. The clip is one slice taken before any pattern runs.
+ * the page cannot end its own wrapper. The text is clipped before the tag pattern runs, and the
+ * clip never leaves half of an emoji.
  */
 export function purchasePage(text: string, maxChars: number = PURCHASE_MAX_CHARS): string {
   return `<page>\n${clip(text, maxChars).replace(/<(\s*)\/(?=\s*page)/gi, "<$1\\/")}\n</page>`
 }
 
 /** The text trimmed and clipped; trimming the start first costs only the leading whitespace. */
-const clip = (text: string, maxChars: number) => text.trimStart().slice(0, maxChars).trimEnd()
+const clip = (text: string, maxChars: number) => cutText(text.trimStart(), maxChars).trimEnd()
 
 /**
  * Read a purchase from the visible text of a page with one call of `options.propose`. Empty text
@@ -226,7 +228,7 @@ function amount(text: string, currency: string): number | null {
   return parsed.ok && parsed.value >= 0 ? parsed.value : null
 }
 
-const name = (text: string) => text.trim().slice(0, MAX_NAME).trimEnd()
+const name = (text: string) => cutText(text.trim(), MAX_NAME).trimEnd()
 
 /** The date when it is a `YYYY-MM-DD` day the calendar has, else null. */
 function realDate(date: string | null | undefined): string | null {
