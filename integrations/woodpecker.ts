@@ -5,7 +5,7 @@
  *   `GET /api/repos/<repoId>/pipelines` and answers the first page, newest first, each pipeline
  *   with its number, status, event, branch, commit and times.
  *
- * `token` is a Woodpecker personal token, sent as a Bearer token. `repoId` is the repository's
+ * Pass a personal `token` for Bearer auth or `null` for public access. `repoId` is the repository's
  * numeric id in Woodpecker (its settings page shows it), not its name. Every answer is checked
  * with arktype; a pipeline without a number, a status or its creation time fails the call.
  * Nothing throws, and the token never reaches an error.
@@ -30,6 +30,10 @@ export interface ReadWoodpeckerPipelinesOptions extends OpsConnection {
   token: string
   /** The repository's numeric id in Woodpecker. */
   repoId: number
+  /** Positive page size. Omit to use the server's default. */
+  perPage?: number
+  /** Set to false for a single attempt when the caller schedules retries. */
+  retry?: false
 }
 
 /** One pipeline run. */
@@ -69,7 +73,8 @@ const timeOf = (seconds: number | undefined): string | null =>
   seconds === undefined || seconds === 0 ? null : isoTime(seconds * 1000) ?? null
 
 /**
- * Lists a repository's recent pipelines, newest first. Never throws.
+ * Lists a repository's recent pipelines, newest first. Pass `token: null` for public access.
+ * Never throws.
  *
  * @example
  * ```ts
@@ -82,19 +87,29 @@ const timeOf = (seconds: number | undefined): string | null =>
  * ```
  */
 export const readWoodpeckerPipelines = async (
-  options: ReadWoodpeckerPipelinesOptions,
+  options:
+    | ReadWoodpeckerPipelinesOptions
+    | (Omit<ReadWoodpeckerPipelinesOptions, "token"> & { token: null }),
 ): Promise<OpsReadResult<WoodpeckerPipeline[]>> => {
   if (typeof options !== "object" || options === null) {
     return failure("invalid options: expected an options object")
   }
-  const { repoId } = options
+  const { repoId, token, perPage, retry } = options
   if (!Number.isSafeInteger(repoId) || repoId <= 0) {
     return failure("invalid options: repoId must be a positive integer")
+  }
+  if (perPage !== undefined && (!Number.isSafeInteger(perPage) || perPage <= 0)) {
+    return failure("invalid options: perPage must be a positive integer")
+  }
+  if (retry !== undefined && retry !== false) {
+    return failure("invalid options: retry must be false or omitted")
   }
   const read = await opsGet({
     service: "woodpecker",
     options,
-    auth: { token: options.token },
+    auth: token === null ? undefined : { token },
+    query: perPage === undefined ? undefined : { perPage: String(perPage) },
+    retry,
     path: `/api/repos/${repoId}/pipelines`,
     maxBytes: MAX_BYTES,
   })
