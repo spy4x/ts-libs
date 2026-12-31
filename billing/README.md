@@ -206,8 +206,10 @@ to Stripe. Subscribe the webhook endpoint to `refund.failed` too, or a buyer can
 the money nor the purchase. It parses to `refundFailure` with `event: null`.
 
 `refundFailure.amount` is the failed refund's own amount, not how much of the payment is still
-refunded. You don't need that total to tell whether a payment is refunded in full. It is only while
-its newest `PaymentRefunded` with `refunded: true` is later than its newest failure:
+refunded. You don't need that total to tell whether a payment is refunded in full, as long as Stripe
+lowers the charge's refunded total when a refund fails. Check the payment in the dashboard when a
+new refund follows a failed one. The payment is refunded in full only while its newest
+`PaymentRefunded` with `refunded: true` is later than its newest failure:
 
 ```ts
 import type { BillingProvider } from "@spy4x/billing"
