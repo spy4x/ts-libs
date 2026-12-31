@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/platform",
-  "version": "1.175.0",
+  "version": "1.176.0",
   "exports": {
     ".": "./universal.ts",
     "./api": "./api/mod.ts",
