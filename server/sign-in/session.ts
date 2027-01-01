@@ -97,9 +97,10 @@ export const MAX_IP_HINT_LENGTH = 45
 export const SESSION_TOUCH_INTERVAL_MS = 5 * 60_000
 
 /**
- * Persistence for sessions, implemented by the app. These are exactly the operations the manager
- * calls. Every conditional operation must be a single conditional write (for SQL, one `UPDATE …
- * WHERE status = active`), so a concurrent sign-out cannot be overwritten.
+ * Persistence for sessions, implemented by the app. These are the operations the manager calls,
+ * plus `deleteEnded`, which a cleanup job calls on the store itself. Every conditional operation
+ * must be a single conditional write (for SQL, one `UPDATE … WHERE status = active`), so a
+ * concurrent sign-out cannot be overwritten.
  */
 export interface SessionStore<S extends SessionRecord = SessionRecord> {
   /**

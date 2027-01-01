@@ -75,7 +75,7 @@ export interface ReadBytesOptions {
 
 /** Options of {@link FileSystemPort.openRead}: where to start streaming. */
 export interface OpenReadOptions {
-  /** Byte offset to start streaming from; default `0`. Must be a non-negative integer. */
+  /** Byte offset to start streaming from; default `0`. Must be a non-negative safe integer. */
   offset?: number
 }
 
@@ -198,7 +198,8 @@ export interface FileSystemPort {
   /**
    * Open a regular file for streaming from `options.offset` (default `0`). Returns `null` when
    * `path` is missing or not a regular file (for example a directory). Rejects with `RangeError`
-   * when `offset` is not a non-negative integer, and rethrows other errors such as `NotADirectory`.
+   * when `offset` is not a non-negative safe integer, and rethrows other errors such as
+   * `NotADirectory`.
    * Optional, as {@link FileSystemPort.readBytes} is.
    */
   openRead?(path: string, options?: OpenReadOptions): Promise<ReadableFileHandle | null>

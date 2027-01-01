@@ -830,7 +830,8 @@ export function createStripeBilling(options: StripeBillingOptions): Required<Bil
           response.status,
         )
       }
-      // Only a body that arrived whole reaches the JSON parser; any other error cut it off.
+      // Only a body that arrived whole reaches the JSON parser, so on a 2xx answer any error but a
+      // SyntaxError means it was cut off.
       if (response.ok && !(cause instanceof SyntaxError)) {
         return failure(
           "network_error",
