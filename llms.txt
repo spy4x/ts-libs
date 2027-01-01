@@ -1,9 +1,9 @@
-# ts-libs 1.179.1: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.180.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.179.1 after the package>, e.g. jsr:@spy4x/net@1.179.1/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.180.0 after the package>, e.g. jsr:@spy4x/net@1.180.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -70,10 +70,11 @@ readFireflyIiiBatches	function	@spy4x/bank-statements/app-exports	Read the trans
 readSpendeeBatches	function	@spy4x/bank-statements/app-exports	Read a replayable Spendee export in batches of 128 source rows.
 readToshlBatches	function	@spy4x/bank-statements/app-exports	Read a replayable Toshl export in batches of 128 source rows.
 readZenmoneyBatches	function	@spy4x/bank-statements/app-exports	Read a UTF-8 Zenmoney export in batches of at most 128 source rows (up to 256 entries).
-@spy4x/bank-statements/entry	module	@spy4x/bank-statements/entry	Read one typed income or expense into an editable draft with a language model.
+@spy4x/bank-statements/entry	module	@spy4x/bank-statements/entry	Read one typed or photographed income or expense into an editable draft with a language model.
 EntryDraft	interface	@spy4x/bank-statements/entry	A single transaction for review.
-EntryFailure	interface	@spy4x/bank-statements/entry	Why the typed line did not produce a draft.
+EntryFailure	interface	@spy4x/bank-statements/entry	Why no draft was produced.
 readEntry	function	@spy4x/bank-statements/entry	Read one line, refusing blank text or more than 2,000 UTF-16 units before asking the model.
+readReceipt	function	@spy4x/bank-statements/entry	Read one photographed receipt.
 @spy4x/bank-statements/infer	module	@spy4x/bank-statements/infer	A statement profile proposed by a language model, for a CSV file or PDF statement that no known profile reads.
 DEFAULT_SAMPLE_ROWS	constant	@spy4x/bank-statements/infer	How many lines a sample has by default.
 InferFailure	type	@spy4x/bank-statements/infer	Why no profile was found.
@@ -362,6 +363,11 @@ readBlueskyPostResults	function	@spy4x/integrations/bluesky	Reads a post's likes
 resolveBlueskyHandle	function	@spy4x/integrations/bluesky	Resolves a handle, such as `name.bsky.social`, to the account's DID.
 uploadBlueskyBlob	function	@spy4x/integrations/bluesky	Uploads an image for a link card.
 uploadBlueskyVideo	function	@spy4x/integrations/bluesky	Uploads an MP4 for postBlueskyVideo and waits until Bluesky has processed it.
+@spy4x/integrations/cited-answer	module	@spy4x/integrations/cited-answer	Answer a question from records the app already has with a language model, and name the records the answer rests on.
+CitedAnswer	interface	@spy4x/integrations/cited-answer	An answer and where it came from.
+CitedAnswerFailure	interface	@spy4x/integrations/cited-answer	Why a question got no answer.
+CitedRecord	interface	@spy4x/integrations/cited-answer	One record the answer may rest on.
+answerFromRecords	function	@spy4x/integrations/cited-answer	Answer `question` from `records` and `facts`.
 @spy4x/integrations/cloudflare	module	@spy4x/integrations/cloudflare	Cloudflare cache purge by URL.
 CloudflarePurgeOptions	interface	@spy4x/integrations/cloudflare	Options for purgeUrls.
 CloudflarePurgeResult	interface	@spy4x/integrations/cloudflare	Outcome of a purge: `output` describes what happened on success, `error` on failure.

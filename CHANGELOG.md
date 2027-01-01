@@ -6,6 +6,15 @@ writes it. A change to any `*_POSTGRES_*` export needs a note naming it (`deno t
 
 ## Unreleased
 
+## 1.180.0
+
+### Upgrade
+
+- `@spy4x/integrations/llm`: a `user` message takes `images` (JPEG, PNG or WebP, 10 MiB
+  together). A spend guard must count the new `SpendRequest.imageBytes`.
+- `@spy4x/bank-statements/entry`: `readReceipt` reads a receipt photo into the same draft as
+  `readEntry`.
+
 ## 1.179.0
 
 ### Upgrade
