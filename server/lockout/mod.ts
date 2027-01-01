@@ -85,12 +85,14 @@
  * ```ts
  * import type { Context } from "hono"
  * import { getCookie, setCookie } from "hono/cookie"
+ * import { normalizeEmail } from "@spy4x/server/auth"
  * import { createLockout } from "@spy4x/server/lockout"
  * import { createPostgresLockoutStore } from "@spy4x/server/lockout/postgres"
  * import type { Sql } from "@spy4x/server/db"
  *
  * declare const sql: Sql, env: { LOCKOUT_DEVICE_SECRET: string }
- * declare function passwordIsValid(name: string, password: string): Promise<boolean>
+ * declare function passwordIsValid(subject: string, password: string): Promise<boolean>
+ * declare function invalidCredentials(): Response
  * declare function tooManyAttempts(waitMs: number): Response
  *
  * const lockout = createLockout({
@@ -102,15 +104,17 @@
  * })
  *
  * export async function signIn(c: Context, name: string, password: string) {
+ *   const subject = normalizeEmail(name)
+ *   if (!subject) return invalidCredentials()
  *   const check = { device: getCookie(c, "known_device") }
- *   const waitMs = await lockout.begin(name, check)
+ *   const waitMs = await lockout.begin(subject, check)
  *   if (waitMs > 0) return tooManyAttempts(waitMs)
- *   if (await passwordIsValid(name, password)) {
- *     await lockout.refund(name, check)
- *     setCookie(c, "known_device", await lockout.rememberDevice(name), {
+ *   if (await passwordIsValid(subject, password)) {
+ *     await lockout.refund(subject, check)
+ *     setCookie(c, "known_device", await lockout.rememberDevice(subject), {
  *       httpOnly: true, secure: true, sameSite: "Lax", maxAge: 400 * 24 * 60 * 60,
  *     })
- *   } else await lockout.fail(name, check)
+ *   } else await lockout.fail(subject, check)
  * }
  * ```
  *
@@ -265,7 +269,13 @@ export interface LockoutState {
   lastFailureAt: number | null
 }
 
-/** The caller's key for whatever is being guessed: a user id, an e-mail address, a device. */
+/**
+ * The caller's key for whatever is being guessed: a user id, an e-mail address, a device.
+ * Callers must pass the normalised identity (the same normalisation used by the secret lookup, or
+ * configure {@link LockoutOptions.normalizeSubject}) and reject empty or overlong user input before
+ * {@link Lockout.begin}, which throws `TypeError` for empty strings, strings over 255 characters,
+ * or non-safe integers.
+ */
 export type LockoutSubject = string | number
 
 /**
@@ -291,6 +301,10 @@ export interface Lockout {
    * Starts a check for `subject`. Returns 0 when the check may run, and counts it as a failure
    * until {@link refund} runs. Returns the milliseconds left, without counting, while a lock runs.
    * A subject the store does not track has nothing to guess, so it gets 0.
+   * Pass the normalised identity (the same normalisation used by the secret lookup, or configure
+   * {@link LockoutOptions.normalizeSubject}) and reject empty or overlong user input before calling
+   * `begin`: it throws `TypeError` for empty strings, strings over 255 characters, or non-safe
+   * integers.
    */
   begin(subject: LockoutSubject, options?: LockoutCheckOptions): Promise<number>
   /**
@@ -305,8 +319,9 @@ export interface Lockout {
   /**
    * Makes a fresh device token for `subject`, for the app to set in a long-lived `HttpOnly`,
    * `Secure`, `SameSite=Lax` cookie after a correct secret. The token is signed for this subject
-   * only and never expires. {@link createLockout} always provides it, and it throws when the
-   * `devices` option is missing.
+   * only and never expires. Applies {@link LockoutOptions.normalizeSubject} and validates the
+   * resulting subject with the same bounds as {@link begin}. {@link createLockout} always provides
+   * it, and it throws when the `devices` option is missing.
    */
   rememberDevice?(subject: LockoutSubject): Promise<string>
 }
@@ -317,6 +332,13 @@ export interface LockoutOptions extends Partial<LockoutPolicy> {
   store: LockoutStore
   /** Defaults to the host clock. */
   clock?: Clock
+  /**
+   * Normalises each subject before validation, store access and device-token binding, so
+   * equivalent spellings share one counter and one token context. The returned value is still
+   * checked as a {@link LockoutSubject}: empty strings, strings over 255 characters, and non-safe
+   * integers throw `TypeError` before touching any store.
+   */
+  normalizeSubject?: (subject: LockoutSubject) => LockoutSubject
   /**
    * Counts a browser that passed the check before on its own counter, so a stranger's wrong
    * guesses on the subject do not keep its owner out. `secret` signs the device tokens
@@ -379,7 +401,7 @@ export function beginCheck(
  * for a `devices.secret` that is too short.
  */
 export function createLockout(options: LockoutOptions): Required<Lockout> {
-  const { store, clock = systemClock, devices, ...overrides } = options
+  const { store, clock = systemClock, devices, normalizeSubject, ...overrides } = options
   const policy = resolveLockoutPolicy(overrides)
   const tokens = devices && createSignedPayloadCodec({
     secret: devices.secret,
@@ -388,18 +410,24 @@ export function createLockout(options: LockoutOptions): Required<Lockout> {
     schema: type({ device: "string.uuid", "+": "reject" }),
   })
 
+  const resolveSubject = (subject: LockoutSubject): LockoutSubject => {
+    const resolved = normalizeSubject ? normalizeSubject(subject) : subject
+    checkSubject(resolved)
+    return resolved
+  }
+
   /** The counter a check is kept on: the device's when its token verifies, else the subject's. */
   const counter = async (
     subject: LockoutSubject,
     check: LockoutCheckOptions | undefined,
   ): Promise<[LockoutStore, LockoutSubject]> => {
-    checkSubject(subject)
+    const resolved = resolveSubject(subject)
     const token = check?.device
     if (devices && tokens && typeof token === "string") {
-      const verified = await tokens.verify(token, { context: String(subject) })
+      const verified = await tokens.verify(token, { context: String(resolved) })
       if (verified.ok) return [devices.store, verified.value.device]
     }
-    return [store, subject]
+    return [store, resolved]
   }
 
   return {
@@ -432,9 +460,9 @@ export function createLockout(options: LockoutOptions): Required<Lockout> {
       )
     },
     rememberDevice: async (subject) => {
-      checkSubject(subject)
+      const resolved = resolveSubject(subject)
       if (!tokens) throw new Error("rememberDevice needs the lockout's devices option")
-      return await tokens.sign({ device: uuidV7() }, { context: String(subject) })
+      return await tokens.sign({ device: uuidV7() }, { context: String(resolved) })
     },
   }
 }

@@ -294,3 +294,152 @@ describe("createLockout with devices", () => {
     await expect(plain.rememberDevice("ann")).rejects.toThrow("devices option")
   })
 })
+
+describe("createLockout with normalizeSubject", () => {
+  const SECRET = "test-device-secret-at-least-32-characters"
+  const normalize = (subject: string | number) =>
+    typeof subject === "string" ? subject.trim().toLowerCase() : subject
+
+  const setUp = (normalizeSubject = normalize) => {
+    const clock = { at: NOW, now: () => clock.at }
+    const store = new MemoryLockoutStore()
+    const deviceStore = new MemoryLockoutStore()
+    const lockout = createLockout({
+      store,
+      clock,
+      normalizeSubject,
+      devices: { secret: SECRET, store: deviceStore },
+    })
+    return { clock, store, deviceStore, lockout }
+  }
+
+  it("shares one counter across casing/whitespace in begin, fail and refund", async () => {
+    const clock = { at: NOW, now: () => clock.at }
+    const store = new MemoryLockoutStore()
+    const lockout = createLockout({
+      store,
+      clock,
+      freeFailures: 1,
+      firstLockMs: 1000,
+      normalizeSubject: normalize,
+    })
+
+    expect(await lockout.begin("Ann@Example.com")).toBe(0)
+    clock.at = NOW + 500
+    await lockout.fail("  ANN@example.com  ")
+    expect(store.get("ann@example.com")?.lastFailureAt).toBe(NOW + 500)
+    expect(await lockout.begin(" ann@EXAMPLE.com ")).toBe(0)
+    expect(await lockout.begin("ann@example.com")).toBe(1000)
+    expect(store.get("Ann@Example.com")).toBeUndefined()
+
+    await lockout.refund("  ANN@EXAMPLE.COM\t")
+    expect(store.get("ann@example.com")?.failures).toBe(1)
+    expect(await lockout.begin("ann@example.com")).toBe(0)
+  })
+
+  it("binds and verifies device tokens across normalised subject variants", async () => {
+    const { store, deviceStore, lockout } = setUp()
+    const annToken = await lockout.rememberDevice("Ann@Example.com")
+    for (const subject of ["ann@example.com", "bob@example.com"]) {
+      for (let guess = 0; guess <= freeFailures; guess++) {
+        expect(await lockout.begin(subject)).toBe(0)
+        await lockout.fail(subject)
+      }
+    }
+    let deviceUpdates = 0
+    const origDeviceUpdate = deviceStore.update.bind(deviceStore)
+    deviceStore.update = (subject, change) => {
+      deviceUpdates += 1
+      return origDeviceUpdate(subject, change)
+    }
+    expect(await lockout.begin("ann@example.com", { device: annToken })).toBe(0)
+    expect(await lockout.begin("  ann@EXAMPLE.com  ", { device: annToken })).toBe(0)
+    expect(deviceUpdates).toBe(2)
+    expect(store.get("  ann@EXAMPLE.com  ")).toBeUndefined()
+    expect(await lockout.begin("bob@example.com", { device: annToken })).toBe(firstLockMs)
+  })
+
+  it("accepts a padded string over 255 characters once normalisation bounds it", async () => {
+    const { store, lockout } = setUp()
+    const padded = `${" ".repeat(100)}${"A".repeat(200)}${" ".repeat(100)}`
+    const normalized = "a".repeat(200)
+    expect(await lockout.begin(padded)).toBe(0)
+    await lockout.fail(padded)
+    await lockout.refund(padded)
+    const token = await lockout.rememberDevice(padded)
+    expect(typeof token).toBe("string")
+    expect(store.get(normalized)?.failures).toBe(0)
+  })
+
+  it("rejects subjects normalising to invalid values without touching stores", async () => {
+    const invalid = new Map<string | number, string | number>([
+      ["empty", ""],
+      ["overlong", "x".repeat(256)],
+      ["nan", Number.NaN],
+      ["float", 1.5],
+      ["big", 2 ** 60],
+    ])
+    const { store, deviceStore, lockout } = setUp((subject) => invalid.get(subject) ?? subject)
+    const seedToken = await lockout.rememberDevice("seed")
+    let storeUpdates = 0
+    let deviceUpdates = 0
+    const origStoreUpdate = store.update.bind(store)
+    const origDeviceUpdate = deviceStore.update.bind(deviceStore)
+    store.update = (subject, change) => {
+      storeUpdates += 1
+      return origStoreUpdate(subject, change)
+    }
+    deviceStore.update = (subject, change) => {
+      deviceUpdates += 1
+      return origDeviceUpdate(subject, change)
+    }
+
+    for (const subject of invalid.keys()) {
+      await expect(lockout.begin(subject, { device: seedToken })).rejects.toThrow(TypeError)
+      await expect(lockout.fail(subject, { device: seedToken })).rejects.toThrow(TypeError)
+      await expect(lockout.refund(subject, { device: seedToken })).rejects.toThrow(TypeError)
+      await expect(lockout.rememberDevice(subject)).rejects.toThrow(TypeError)
+      expect(store.get(subject)).toBeUndefined()
+    }
+    expect(storeUpdates).toBe(0)
+    expect(deviceUpdates).toBe(0)
+  })
+
+  it("passes numeric subjects through when normalizeSubject preserves them", async () => {
+    const seen: Array<string | number> = []
+    const { store, lockout } = setUp((subject) => {
+      seen.push(subject)
+      return normalize(subject)
+    })
+    expect(await lockout.begin(42)).toBe(0)
+    await lockout.fail(42)
+    await lockout.refund(42)
+    const token = await lockout.rememberDevice(42)
+    expect(seen).toEqual([42, 42, 42, 42])
+    expect(store.get(42)?.failures).toBe(0)
+    for (let guess = 0; guess <= freeFailures; guess++) {
+      expect(await lockout.begin(42)).toBe(0)
+      await lockout.fail(42)
+    }
+    expect(await lockout.begin(42, { device: token })).toBe(0)
+  })
+
+  it("keeps distinct casings separate when normalizeSubject is omitted", async () => {
+    const store = new MemoryLockoutStore()
+    const deviceStore = new MemoryLockoutStore()
+    const lockout = createLockout({
+      store,
+      clock: { now: () => NOW },
+      freeFailures: 0,
+      firstLockMs: 1000,
+      devices: { secret: SECRET, store: deviceStore },
+    })
+    expect(await lockout.begin("Ann@Example.com")).toBe(0)
+    expect(await lockout.begin("Ann@Example.com")).toBe(1000)
+    expect(await lockout.begin("ann@example.com")).toBe(0)
+    const token = await lockout.rememberDevice("Ann@Example.com")
+    expect(await lockout.begin("ann@example.com")).toBe(1000)
+    expect(await lockout.begin("Ann@Example.com", { device: token })).toBe(0)
+    expect(await lockout.begin("ann@example.com", { device: token })).toBe(1000)
+  })
+})
