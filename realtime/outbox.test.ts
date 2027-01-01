@@ -1393,7 +1393,7 @@ describe("outbox conflicts found after a reconnect", () => {
 
 /** Two tabs over one store, each with its own outbox and its own idea of the connection. */
 function twoTabs(
-  settle: (send: Promise<void>) => Promise<Item>,
+  settle: (send: Promise<void>, command: OutboxCommand<Text>) => Promise<Item>,
   lock: () => OutboxLock = createPromiseLock,
 ) {
   const store: Store = createMemoryOutboxStore()
@@ -1410,14 +1410,133 @@ function twoTabs(
       newKey: () => `${prefix}-${++keys}`,
       now: () => "2026-10-03T00:00:00.000Z",
       classify,
-      async send() {
+      async send(command) {
         started()
-        return await settle(gate)
+        return await settle(gate, command)
       },
       fetchServer: () => Promise.resolve(item("n", 2, "Theirs")),
     })
   return { store, tab, finish: () => finish(), sendStarted }
 }
+
+describe("guarded outbox updates", () => {
+  const update = (title: string) =>
+    ({ kind: "update", entityId: "n", payload: text(title), version: 1 }) as const
+
+  it("lets only the first of two saves based on an empty queue write or send", async () => {
+    let sends = 0
+    const t = twoTabs(() => {
+      sends++
+      return Promise.resolve(item("n"))
+    })
+    let writes = 0
+    const put = t.store.putEntry
+    t.store.putEntry = (entry) => {
+      writes++
+      return put(entry)
+    }
+    const lock = createPromiseLock()
+    const first = t.tab(false, "a", lock)
+    const second = t.tab(true, "b", lock)
+    const seen: (Text | undefined)[] = []
+    const empty = (current?: OutboxEntry<Text, Item>) => {
+      seen.push(current?.payload)
+      return current === undefined
+    }
+    const results = await Promise.all([
+      first.submit(update("First"), empty),
+      second.submit(update("Second"), empty),
+    ])
+    expect(results).toEqual([{ kind: "queued" }, { kind: "dropped" }])
+    expect(seen).toEqual([undefined, text("First")])
+    expect([writes, sends]).toEqual([1, 0])
+    expect((await t.store.readOutbox()).map((e) => e.payload)).toEqual([text("First")])
+  })
+
+  it("keeps a conflict when this tab sends another tab's unseen draft during a save", async () => {
+    let server = item("n")
+    const t = twoTabs(async (gate, command) => {
+      await gate
+      if (command.baseVersion !== server.version) throw refused("VERSION_CONFLICT")
+      server = item("n", server.version + 1, command.payload.title)
+      return server
+    })
+    const lock = createPromiseLock()
+    const first = t.tab(false, "a", lock)
+    const second = t.tab(true, "b", lock)
+    await first.submit(update("Theirs"))
+    const flush = second.flush()
+    await t.sendStarted
+    const save = second.submit(update("Mine"), (entry) => entry === undefined)
+    t.finish()
+    await flush
+    expect(await save).toEqual({ kind: "conflict", reason: "version" })
+    expect(server).toEqual(item("n", 2, "Theirs"))
+    expect(second.entries()[0].payload).toEqual(text("Mine"))
+  })
+
+  it("detects a replacement under the same key in another tab", async () => {
+    const t = twoTabs(() => Promise.resolve(item("n")))
+    const lock = createPromiseLock()
+    const first = t.tab(false, "a", lock)
+    const second = t.tab(false, "b", lock)
+    await first.submit(update("Original"))
+    const [base] = await second.reload()
+    const unchanged = (entry?: OutboxEntry<Text, Item>) =>
+      entry?.key === base.key && entry.payload.title === base.payload.title
+    expect(await first.submit(update("First"), unchanged)).toEqual({ kind: "queued" })
+    expect(first.entries()[0].key).toBe(base.key)
+    expect(await second.submit(update("Second"), unchanged)).toEqual({ kind: "dropped" })
+    expect((await t.store.readOutbox())[0].payload).toEqual(text("First"))
+  })
+
+  it("checks each latest draft and sends only the last one on reconnect", async () => {
+    const { outbox, state, sent } = harness()
+    state.online = false
+    const seen: (string | undefined)[] = []
+    for (const title of ["First", "Next", "Last"]) {
+      await outbox.submit(update(title), (entry) => {
+        seen.push(entry?.payload.title)
+        return true
+      })
+    }
+    expect(seen).toEqual([undefined, "First", "Next"])
+    expect(outbox.entries()).toHaveLength(1)
+    state.online = true
+    await outbox.flush()
+    expect(sent.map((s) => s.command.payload)).toEqual([text("Last")])
+  })
+
+  it("checks only updates and sees the pending create or its absence after deletion", async () => {
+    const { outbox, offline } = harness()
+    offline()
+    const seen: (string | undefined)[] = []
+    const refuse = (entry?: OutboxEntry<Text, Item>) => {
+      seen.push(entry?.kind)
+      return false
+    }
+    await outbox.submit({ kind: "create", entityId: "other", payload: text("Other") })
+    await outbox.submit({ kind: "create", entityId: "n", payload: text("New") }, refuse)
+    await outbox.submit(update("Edit"), refuse)
+    await outbox.submit({ ...update("Delete"), kind: "delete" }, refuse)
+    await outbox.submit(update("Late"), refuse)
+    expect(seen).toEqual(["create", undefined])
+    expect(outbox.entries().map((e) => e.entityId)).toEqual(["other"])
+  })
+
+  it("preserves the draft when the guard throws", async () => {
+    const { outbox, store, state, sent } = harness()
+    state.online = false
+    await outbox.submit(update("Original"))
+    const before = await store.readOutbox()
+    state.online = true
+    await expect(outbox.submit(update("Edit"), () => {
+      throw new Error("comparison failed")
+    })).rejects.toThrow("comparison failed")
+    expect(await store.readOutbox()).toEqual(before)
+    expect(sent).toEqual([])
+  })
+})
 
 describe("outbox shared by two tabs", () => {
   it("keeps an edit made in one tab while another tab's send of the same entity is running", async () => {

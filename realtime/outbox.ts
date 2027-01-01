@@ -24,9 +24,11 @@
  *   refusal seen by `submit` drops only a write that holds nothing queued before it and did not
  *   wait on an earlier send of the same entity. Deleting an entity whose create the server refused
  *   drops the create, as `useTheirs` does, and sends nothing.
- * - **A second edit made during a send.** A `submit` that waits on this outbox's own in-flight
+ * - **A second edit made during a send.** An unguarded update or delete waiting on this outbox's
  *   send of the same entity moves its `baseVersion` forward when that send succeeds on the same
- *   base version (including chained edits and a `create` at `0` followed by an edit). If a write
+ *   base version (including chained edits and a `create` at `0` followed by an edit). A guarded
+ *   update keeps its submitted version if the queue is then empty, so the server can detect a
+ *   conflict with an edit the guard never saw, even one sent by this tab. If a write
  *   arrives while another tab holds the lock with the entity queued, or if the server moved again
  *   in between, a refusal is kept as a conflict instead of being dropped.
  * - **Cache failures do not wedge the queue.** Once `send` succeeds (or a delete answers
@@ -353,7 +355,8 @@ export type Outcome<S> =
   | { kind: "queued" }
   /**
    * It never reached the server: created and deleted before any attempt, deleted after the server
-   * refused the create, or taken back with `withdraw` while its submit was still waiting.
+   * refused the create, refused by the update guard, or taken back with `withdraw` while its
+   * submit was still waiting.
    */
   | { kind: "dropped" }
   /** The server refused it. Nothing is queued; `error` is what the send threw. */
@@ -543,8 +546,17 @@ export interface Outbox<P, S extends { version: number }> {
    * alone answers `failed` and queues nothing. A change merged into a write still queued from
    * earlier is never dropped with it: a refusal keeps the entry as a conflict and answers
    * `conflict`.
+   *
+   * For updates only, `guard` runs synchronously under the queue lock before merging. It sees
+   * this entity's stored entry or `undefined` if absent. Compare the draft itself, since a merged
+   * edit can keep its key. Only `true` allows the write. Otherwise nothing is queued or sent and
+   * the result is `dropped`. Record a mismatch inside the guard to distinguish it from withdrawal.
+   * A thrown error rejects the submit without changing the queue.
    */
-  submit(change: Change<P>): Promise<Outcome<S>>
+  submit(
+    change: Change<P>,
+    guard?: (current: Readonly<OutboxEntry<P, S>> | undefined) => boolean,
+  ): Promise<Outcome<S>>
   /**
    * Sends every waiting write in order, stopping at the first that cannot reach the server.
    * Call it after a change, after a reconnect and after every push that is news.
@@ -994,7 +1006,10 @@ export function createOutbox<P, S extends { version: number }>(
   }
 
   /** Records a change and sends it when the connection allows. */
-  async function submit(change: Change<P>): Promise<Outcome<S>> {
+  async function submit(
+    change: Change<P>,
+    guard?: (current: Readonly<Entry> | undefined) => boolean,
+  ): Promise<Outcome<S>> {
     const waiter: { outcome?: Outcome<S> } = {}
     const waitedForOwnSend = inFlight.has(change.entityId)
     if (waitedForOwnSend) {
@@ -1013,11 +1028,13 @@ export function createOutbox<P, S extends { version: number }>(
       entry = await stepped(async () => {
         const seenBeforeLock = await seenBeforeLockPromise
         const all = await store.readOutbox()
-        current = all
         const existing = all.find((e) => e.entityId === change.entityId)
+        if (change.kind === "update" && guard && guard(existing) !== true) return null
+        current = all
         const earlier = existing !== undefined
         let toQueue = change
-        if (!earlier && waitedForOwnSend && change.kind !== "create") {
+        const canAdvance = change.kind === "delete" || (change.kind === "update" && !guard)
+        if (!earlier && waitedForOwnSend && canAdvance) {
           const advanced = sentVersions.get(change.entityId)?.get(change.version)
           if (advanced !== undefined) toQueue = { ...change, version: advanced }
         }
