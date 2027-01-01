@@ -1393,7 +1393,7 @@ describe("outbox conflicts found after a reconnect", () => {
 
 /** Two tabs over one store, each with its own outbox and its own idea of the connection. */
 function twoTabs(
-  settle: (send: Promise<void>) => Promise<Item>,
+  settle: (send: Promise<void>, command: OutboxCommand<Text>) => Promise<Item>,
   lock: () => OutboxLock = createPromiseLock,
 ) {
   const store: Store = createMemoryOutboxStore()
@@ -1410,9 +1410,9 @@ function twoTabs(
       newKey: () => `${prefix}-${++keys}`,
       now: () => "2026-10-03T00:00:00.000Z",
       classify,
-      async send() {
+      async send(command) {
         started()
-        return await settle(gate)
+        return await settle(gate, command)
       },
       fetchServer: () => Promise.resolve(item("n", 2, "Theirs")),
     })
@@ -1451,6 +1451,28 @@ describe("guarded outbox updates", () => {
     expect(seen).toEqual([undefined, text("First")])
     expect([writes, sends]).toEqual([1, 0])
     expect((await t.store.readOutbox()).map((e) => e.payload)).toEqual([text("First")])
+  })
+
+  it("keeps a conflict when this tab sends another tab's unseen draft during a save", async () => {
+    let server = item("n")
+    const t = twoTabs(async (gate, command) => {
+      await gate
+      if (command.baseVersion !== server.version) throw refused("VERSION_CONFLICT")
+      server = item("n", server.version + 1, command.payload.title)
+      return server
+    })
+    const lock = createPromiseLock()
+    const first = t.tab(false, "a", lock)
+    const second = t.tab(true, "b", lock)
+    await first.submit(update("Theirs"))
+    const flush = second.flush()
+    await t.sendStarted
+    const save = second.submit(update("Mine"), (entry) => entry === undefined)
+    t.finish()
+    await flush
+    expect(await save).toEqual({ kind: "conflict", reason: "version" })
+    expect(server).toEqual(item("n", 2, "Theirs"))
+    expect(second.entries()[0].payload).toEqual(text("Mine"))
   })
 
   it("detects a replacement under the same key in another tab", async () => {

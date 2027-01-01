@@ -24,9 +24,11 @@
  *   refusal seen by `submit` drops only a write that holds nothing queued before it and did not
  *   wait on an earlier send of the same entity. Deleting an entity whose create the server refused
  *   drops the create, as `useTheirs` does, and sends nothing.
- * - **A second edit made during a send.** A `submit` that waits on this outbox's own in-flight
+ * - **A second edit made during a send.** An unguarded update or delete waiting on this outbox's
  *   send of the same entity moves its `baseVersion` forward when that send succeeds on the same
- *   base version (including chained edits and a `create` at `0` followed by an edit). If a write
+ *   base version (including chained edits and a `create` at `0` followed by an edit). A guarded
+ *   update keeps its submitted version if the queue is then empty, so the server can detect a
+ *   conflict with an edit the guard never saw, even one sent by this tab. If a write
  *   arrives while another tab holds the lock with the entity queued, or if the server moved again
  *   in between, a refusal is kept as a conflict instead of being dropped.
  * - **Cache failures do not wedge the queue.** Once `send` succeeds (or a delete answers
@@ -1031,7 +1033,8 @@ export function createOutbox<P, S extends { version: number }>(
         current = all
         const earlier = existing !== undefined
         let toQueue = change
-        if (!earlier && waitedForOwnSend && change.kind !== "create") {
+        const canAdvance = change.kind === "delete" || (change.kind === "update" && !guard)
+        if (!earlier && waitedForOwnSend && canAdvance) {
           const advanced = sentVersions.get(change.entityId)?.get(change.version)
           if (advanced !== undefined) toQueue = { ...change, version: advanced }
         }
