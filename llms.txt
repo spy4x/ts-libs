@@ -1,9 +1,9 @@
-# ts-libs 1.180.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.181.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.180.0 after the package>, e.g. jsr:@spy4x/net@1.180.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.181.0 after the package>, e.g. jsr:@spy4x/net@1.181.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -571,7 +571,7 @@ parseSlackEvent	function	@spy4x/integrations/slack	Reads an Events API delivery,
 parseSlackInteraction	function	@spy4x/integrations/slack	Reads a button press from the form Slack posts to the Interactivity Request URL: one `payload` field holding JSON.
 slackInstallUrl	function	@spy4x/integrations/slack	Builds the "Add to Slack" address that asks a workspace to install the app with `scopes`.
 verifySlackRequest	function	@spy4x/integrations/slack	Checks that a request came from Slack, and returns its body as text only then, so nothing unverified gets parsed.
-@spy4x/integrations/telegram	module	@spy4x/integrations/telegram	Telegram bots: the Bot API client, a router for commands and button presses, conversations kept in a store the caller passes in, a webhook handler and a long-polling loop.
+@spy4x/integrations/telegram	module	@spy4x/integrations/telegram	Telegram bots: the Bot API client, a router for commands, button presses, voice notes and photos, file downloads, conversations kept in a store the caller passes in, a webhook handler and a long-polling loop.
 TELEGRAM_API_BASE_URL	constant	@spy4x/integrations/telegram	Where the Bot API lives unless a config names a local Bot API server.
 TELEGRAM_RETRY_POLICY	constant	@spy4x/integrations/telegram	Default retry policy: 3 attempts, 1s doubling, at most 30s per wait (Telegram's `retry_after` on a 429 is honoured up to that), 60s for the whole call, +/-20% jitter.
 TelegramAnswerCallbackQuery	interface	@spy4x/integrations/telegram	Parameters of `answerCallbackQuery`, named as in the Bot API.
@@ -585,6 +585,7 @@ TelegramContext	interface	@spy4x/integrations/telegram	What a handler gets for o
 TelegramConversationControl	interface	@spy4x/integrations/telegram	Starts and ends a conversation from inside a handler.
 TelegramConversationData	type	@spy4x/integrations/telegram	A conversation's saved answers.
 TelegramConversationStore	type	@spy4x/integrations/telegram	Where conversation state lives: the get, set-with-expiry and delete of an `ICacheStorage`.
+TelegramDownloadOptions	interface	@spy4x/integrations/telegram	What TelegramClient.downloadFile accepts.
 TelegramEditMessageText	interface	@spy4x/integrations/telegram	Parameters of `editMessageText`, named as in the Bot API.
 TelegramErrorCode	type	@spy4x/integrations/telegram	Why a call failed.
 TelegramFailure	interface	@spy4x/integrations/telegram	The call failed; `message` is Telegram's `description` when it sent one.
@@ -592,6 +593,7 @@ TelegramHandler	type	@spy4x/integrations/telegram	Handles one update.
 TelegramInlineButton	interface	@spy4x/integrations/telegram	One inline keyboard button: it sends `callback_data` back to the bot, or opens `url`.
 TelegramInlineKeyboard	interface	@spy4x/integrations/telegram	Buttons under a message, as rows.
 TelegramMessage	interface	@spy4x/integrations/telegram	A message, with the fields a bot routes on.
+TelegramPhotoSize	interface	@spy4x/integrations/telegram	One size of a photo.
 TelegramPollingOptions	interface	@spy4x/integrations/telegram	Options of pollTelegramUpdates.
 TelegramResult	type	@spy4x/integrations/telegram	What a TelegramClient call resolves with.
 TelegramSendMessage	interface	@spy4x/integrations/telegram	Parameters of `sendMessage`, named as in the Bot API.
@@ -601,6 +603,7 @@ TelegramStepResult	type	@spy4x/integrations/telegram	What a step returns: the ne
 TelegramSuccess	interface	@spy4x/integrations/telegram	Telegram accepted the call.
 TelegramUpdate	interface	@spy4x/integrations/telegram	One update.
 TelegramUser	interface	@spy4x/integrations/telegram	A Telegram user or bot.
+TelegramVoice	interface	@spy4x/integrations/telegram	A voice note.
 TelegramWebhookOptions	interface	@spy4x/integrations/telegram	Options of createTelegramWebhookHandler.
 createTelegramWebhookHandler	function	@spy4x/integrations/telegram	Builds a webhook endpoint: `(request) => response`, for any server that speaks `Request`.
 parseTelegramUpdate	function	@spy4x/integrations/telegram	Checks an untrusted value against TelegramUpdate.
@@ -1904,6 +1907,7 @@ maskKey	function	@spy4x/server/crypto	Display hint for a key: MASK_LENGTH code p
 @spy4x/server/db	module	@spy4x/server/db	`@spy4x/server/db` — the Postgres and SQLite layers, plus the migration runner they share.
 DEFAULT_MIGRATION_LOCK_RETRY_MS	constant	@spy4x/server/db	How long a runner waits between attempts to take the lock, in milliseconds.
 DEFAULT_MIGRATION_LOCK_WAIT_MS	constant	@spy4x/server/db	How long a runner waits for another runner's lock before giving up, in milliseconds.
+DEFAULT_STATEMENT_LOCK_RETRY_MS	constant	@spy4x/server/db	Default wait between retries after a statement fails with SQLSTATE `55P03` (`lock_not_available`), in milliseconds.
 DbServiceBase	class	@spy4x/server/db	A base class for a Postgres service: holds the SQL client and runs nested transactions.
 ENV_NAME	constant	@spy4x/server/db	The environment variable that names the deployment.
 FindOneParams	interface	@spy4x/server/db	Arguments to RowMethods.findOne.
@@ -1912,6 +1916,7 @@ PROD_FLAG	constant	@spy4x/server/db	The argument that overrides the guard.
 PostgresIdentifierTransformError	class	@spy4x/server/db	Thrown when the client's own column-name transform would send a table or schema name to Postgres spelled differently than this driver — or purgeDatabase in `postgres-purge.ts` — was given it, before any statement runs.
 PostgresMigrationDriver	class	@spy4x/server/db	Applies migrations to Postgres, one transaction per migration.
 PostgresMigrationLockError	class	@spy4x/server/db	Thrown when a runner waited out its bound without taking the migration lock.
+PostgresMigrationLockTimeoutError	class	@spy4x/server/db	Thrown when a migration could not acquire a Postgres lock before `statementLockTimeoutMs` expired (SQLSTATE `55P03`) and any configured retries were exhausted.
 PostgresMigrationRunInProgressError	class	@spy4x/server/db	Thrown when a second run is started on a driver object that is already running one.
 PostgresScopeEndedError	class	@spy4x/server/db	Thrown when a transaction clone is used after its transaction has ended.
 PostgresUnexpectedRowError	class	@spy4x/server/db	Thrown when a result row this driver or purgeDatabase (in `postgres-purge.ts`) read back through expectRowShape is not what the query expects.
