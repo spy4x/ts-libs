@@ -116,6 +116,7 @@ function tagDefinition(
     }),
     toQuery: (entityId) => ({ name: `tag.get`, payload: { id: entityId } }),
     entityFrom: (answer) => (answer as { tag?: Tag }).tag,
+    matchesUpdate: (payload: TagPayload, server: Tag) => payload.name === server.name,
     classify,
     messages: { version: `Someone else changed this tag.` },
     itemId: (tag) => tag.id,
@@ -197,6 +198,26 @@ function setup(overrides: Partial<CollectionsOptions> = {}) {
 function refuseTagCreates(server: ReturnType<typeof fakeServer>) {
   server.state.refuse = (name) => name === `tag.create` ? refusal(REFUSED) : undefined
 }
+
+it("saves the latest edit after a lost reply and repeated offline merges", async () => {
+  const { server, tags, layer } = setup()
+  const edit = (name: string) =>
+    tags.outbox.submit({ kind: "update", entityId: "t", version: 1, payload: { name } })
+  server.state.lose = true
+  await edit("first")
+  server.state.tags.set("t", { id: "t", name: "first", version: 2 })
+  server.state.offline = true
+  for (let i = 1; i <= 20; i++) await edit(String(i))
+  server.state.offline = server.state.lose = false
+  server.state.refuse = (_, body) => body.version === 1 ? refusal(VERSION_CONFLICT) : undefined
+  await layer.flush()
+  expect(server.calls.map(({ payload, key }) => [payload.name, payload.version, key])).toEqual([
+    ["first", 1, "key-1"],
+    ["20", 1, "key-2"],
+    ["20", 2, "key-3"],
+  ])
+  expect(tags.outbox.entries()).toEqual([])
+})
 
 describe(`a collection's overlay of its queue on a list`, () => {
   it(`shows a queued create at the top of the list`, async () => {

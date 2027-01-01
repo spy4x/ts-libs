@@ -28,6 +28,7 @@ interface Text {
 }
 
 interface Item {
+  body?: string
   id: string
   version: number
   title: string
@@ -90,7 +91,7 @@ function fakeCache() {
 }
 
 /** An outbox over a memory store whose server is a function the test replaces. */
-function harness(ready?: () => Promise<boolean>) {
+function harness(ready?: () => Promise<boolean>, compare = false) {
   const store: Store = createMemoryOutboxStore()
   const cache = fakeCache()
   const sent: Sent[] = []
@@ -110,6 +111,10 @@ function harness(ready?: () => Promise<boolean>) {
     lock: createPromiseLock(),
     canSend: () => state.online,
     ready,
+    matchesUpdate: compare
+      ? (payload: Text, server: Item) =>
+        payload.title === server.title && payload.body === server.body
+      : undefined,
     newKey: () => `key-${++keys}`,
     now: () => "2026-10-03T00:00:00.000Z",
     cache: cache.port,
@@ -133,6 +138,94 @@ function harness(ready?: () => Promise<boolean>) {
   }
   return { store, cache, outbox, sent, state, offline }
 }
+
+describe("a merged edit after a lost reply", () => {
+  const update = { kind: "update", entityId: "n", version: 1, payload: text("first") } as const
+  const latest = { ...update, payload: text("latest") }
+  const saved = { ...item("n", 2, "first"), body: "" }
+
+  /** Lose the first reply and refuse subsequent writes based on version one. */
+  async function prepare(scenario = "") {
+    const test = harness(undefined, scenario !== "no comparison")
+    const { outbox, sent, state, offline } = test
+    offline()
+    state.online = scenario !== "offline"
+    const unsubscribe = outbox.subscribe((entries) => {
+      if (scenario === "cancelled" && entries[0]?.attempted) state.online = false
+    })
+    await outbox.submit(scenario === "create" ? { ...update, kind: "create" } : update)
+    unsubscribe()
+    if (scenario === "truncated") {
+      await outbox.submit(update)
+      state.online = false
+      for (let i = 0; i < 19; i++) await outbox.submit(update)
+    }
+    state.current = { ...saved }
+    if (scenario === "another field") state.current.body = "different"
+    if (scenario === "extra version") state.current.version++
+    if (scenario === "gone") state.current = null
+    state.fetchFails = scenario === "read failure"
+    state.online = true
+    sent.length = 0
+    state.server = ({ command }) => {
+      if (command.baseVersion === 1 || scenario === "second refusal") {
+        throw refused("VERSION_CONFLICT")
+      }
+      return item("n", command.baseVersion + 1, command.payload.title)
+    }
+    return test
+  }
+
+  const scenarios = [
+    "another field",
+    "extra version",
+    "no comparison",
+    "offline",
+    "cancelled",
+    "truncated",
+    "delete",
+    "create",
+    "gone",
+    "read failure",
+    "second refusal",
+  ]
+  for (const scenario of scenarios) {
+    it(`keeps the latest write queued for review or reconnect on ${scenario}`, async () => {
+      const { outbox, sent, state, store } = await prepare(scenario)
+      const change = scenario === "delete" ? { ...latest, kind: "delete" as const } : latest
+      const result = await outbox.submit(change)
+      const versions = sent.map(({ command }) => command.baseVersion)
+      expect(versions).toEqual(scenario === "second refusal" ? [1, 2] : [1])
+      expect(result.kind).toBe(state.fetchFails ? "queued" : "conflict")
+      const [entry] = await store.readOutbox()
+      expect(entry.payload).toEqual(latest.payload)
+      if (scenario === "second refusal") expect(entry.before).toBeUndefined()
+      if (scenario === "gone") expect(entry.conflict?.reason).toBe("gone")
+    })
+  }
+
+  it("settles the submit with the retried update", async () => {
+    const { outbox, sent, store } = await prepare()
+    const result = await outbox.submit(latest)
+    expect(sent.map(({ command }) => command.baseVersion)).toEqual([1, 2])
+    expect(result).toEqual({ kind: "sent", server: item("n", 3, "latest") })
+    expect(await store.readOutbox()).toEqual([])
+  })
+
+  it("advances a late edit waiting for the retry", async () => {
+    const { outbox, sent, state, store } = await prepare()
+    let late
+    state.onSend = () => {
+      state.onSend = undefined
+      late = outbox.submit({ ...latest, payload: text("later") })
+      return Promise.resolve()
+    }
+    await outbox.submit(latest)
+    await late
+    expect(sent.map(({ command }) => command.baseVersion)).toEqual([1, 2, 3])
+    expect(await store.readOutbox()).toEqual([])
+  })
+})
 
 describe("outbox while the connection is down", () => {
   it("keeps a create made offline in the queue", async () => {

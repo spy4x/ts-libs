@@ -174,6 +174,8 @@ export interface OutboxEntrySnapshot<P> {
   baseVersion: number
   /** Whether the entry was marked `attempted` before the edit was merged. */
   attempted: boolean
+  /** Original update sent without an answer, even if a dependency was later removed locally. */
+  unanswered?: { payload: P }
   /** Whether the entry was an update of the person's own create before the edit was merged. */
   ownCreate?: boolean
   /** The snapshot's own step back, so `withdraw` walks back one merged edit at a time. */
@@ -249,6 +251,8 @@ export interface OutboxEntry<P, S> {
   baseVersion: number
   /** Set before the last `canSend` check. Retries keep the key in case the server has the write. */
   attempted: boolean
+  /** Original update sent without an answer. Unlike `attempted`, excludes a cancelled send. */
+  unanswered?: { payload: P }
   /** `pending` while the write waits to be sent; `conflict` once the server refused it. */
   status: "pending" | "conflict"
   /**
@@ -385,6 +389,11 @@ export interface OutboxPorts<P, S extends { version: number }> {
    * entry a `rejected` conflict (`gone` for `not-found`), and the flush goes on.
    */
   fetchServer(entityId: string): Promise<S | null>
+  /**
+   * Opt in to retrying a merged update when the server is exactly one version ahead and
+   * matches an earlier update whose reply was lost. Compare every editable field.
+   */
+  matchesUpdate?(payload: P, server: S): boolean
   /** Reads a thrown error: retry later, or the server's refusal. */
   classify(error: unknown): SendFailure
   /** See {@link OutboxLock}. */
@@ -745,6 +754,7 @@ export function createOutbox<P, S extends { version: number }>(
       payload: existing.payload,
       baseVersion: existing.baseVersion,
       attempted: existing.attempted,
+      unanswered: existing.unanswered,
       ownCreate: existing.ownCreate,
       before: existing.before,
       truncated: existing.truncated,
@@ -753,6 +763,7 @@ export function createOutbox<P, S extends { version: number }>(
     // server answers it, and a refusal becomes a new conflict about what the person wrote last.
     const renewed = {
       key: existing.attempted ? newKey() : existing.key,
+      unanswered: undefined,
       attempted: false,
       status: "pending" as const,
       conflict: undefined,
@@ -844,7 +855,7 @@ export function createOutbox<P, S extends { version: number }>(
   }
 
   /** Sends one entry. Resolves `false` when the queue must stop here. */
-  async function sendOne(seq: number): Promise<boolean> {
+  async function sendOne(seq: number, priorBase?: number): Promise<boolean> {
     const entry = await find(seq)
     if (!entry) {
       if (current.some((existing) => existing.seq === seq)) {
@@ -869,7 +880,7 @@ export function createOutbox<P, S extends { version: number }>(
     const watched = interactive.get(seq)
     const wants = watched !== undefined
     // An edit merged in after the submit (another tab) also counts as more than the watched write.
-    const alone = watched === true && !entry.before
+    const alone = watched === true && !entry.before && priorBase === undefined
     inFlight.add(entry.entityId)
     try {
       // Saved before the send: a page closed mid-send must not repeat it under a new key.
@@ -889,7 +900,15 @@ export function createOutbox<P, S extends { version: number }>(
         }, sending.key) ?? undefined
       } catch (error) {
         const failure = classify(error, sending.key, sendErrors)
-        if (failure.kind === "unreachable") return false
+        if (failure.kind === "unreachable") {
+          if (
+            ports.matchesUpdate && sending.kind === "update" && !sending.ownCreate &&
+            !sending.unanswered && await unchanged(sending)
+          ) {
+            await save({ ...sending, unanswered: { payload: sending.payload } })
+          }
+          return false
+        }
         const goOn = await refuse(sending, error, failure, wants, alone)
         if (goOn) readErrors.delete(sending.key)
         return goOn
@@ -911,6 +930,7 @@ export function createOutbox<P, S extends { version: number }>(
         sentVersions.delete(sending.entityId)
       } else if (server && (waitingForSend.get(sending.entityId) ?? 0) > 0) {
         const map = sentVersions.get(sending.entityId) ?? new Map<number, number>()
+        if (priorBase !== undefined) map.set(priorBase, sending.baseVersion)
         for (const [from, to] of map) {
           if (to === sending.baseVersion) map.set(from, server.version)
         }
@@ -982,6 +1002,29 @@ export function createOutbox<P, S extends { version: number }>(
       }
       // The answer took a round trip: an edit made meanwhile has a new key and must stay queued.
       if (!await unchanged(entry)) return true
+      if (
+        failure.kind === "version" && entry.kind === "update" && !entry.ownCreate &&
+        server && server.version === entry.baseVersion + 1 && ports.matchesUpdate
+      ) {
+        for (let step = entry.before; step; step = step.before) {
+          if (
+            step.kind === "update" && !step.truncated && step.baseVersion === entry.baseVersion &&
+            step.unanswered && ports.matchesUpdate(step.unanswered.payload, server)
+          ) {
+            // Forget the old base and its undo chain before retrying, even across a restart.
+            await save({
+              ...entry,
+              baseVersion: server.version,
+              key: newKey(),
+              attempted: false,
+              unanswered: undefined,
+              before: undefined,
+              truncated: undefined,
+            })
+            return await sendOne(entry.seq!, entry.baseVersion)
+          }
+        }
+      }
     }
     await markConflict(
       entry,
@@ -1092,6 +1135,7 @@ export function createOutbox<P, S extends { version: number }>(
         ...(payload === undefined ? {} : { payload }),
         kind: entry.kind === "delete" ? "delete" : "update",
         baseVersion: server.version,
+        unanswered: undefined,
         key: newKey(),
         attempted: false,
         status: "pending",
