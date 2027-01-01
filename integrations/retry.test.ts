@@ -1,5 +1,6 @@
 import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
+import { runWithRetry as platformRunWithRetry } from "@spy4x/platform/universal/async"
 import type { Clock, RandomSource, Sleeper } from "./retry.ts"
 import {
   createExponentialBackoff,
@@ -253,6 +254,10 @@ describe("releaseResponseBody", () => {
 })
 
 describe("runWithRetry", () => {
+  it("re-exports the exact runWithRetry function from @spy4x/platform/universal/async", () => {
+    expect(runWithRetry).toBe(platformRunWithRetry)
+  })
+
   it("returns after the first non-failing attempt", async () => {
     const timer = recordingTimer()
     let calls = 0
