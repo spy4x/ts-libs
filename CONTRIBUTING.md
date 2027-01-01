@@ -54,9 +54,10 @@ into the version's section of `CHANGELOG.md` and deletes it.
 After merge the recipe polls `deno task release:ready <merge-sha>`. Only a Woodpecker run on
 `main` for that exact commit counts: the newest push run, or the first hourly run. One of them
 must succeed, and all seven checks in it must pass. Later hourly runs skip the work. Missing or
-active runs return `pending` for another tick. An active newest push run also does so when the
-hourly run failed. Once ready, the recipe pushes the tag. The tag build verifies the same pass
-and runs its own suite before publishing.
+active runs return `pending` for another tick, and so does an active newest push run beside a
+failed hourly run. A failed newest push run beside an active hourly run is an error. Once ready,
+the recipe pushes the tag. The tag build verifies the same pass and runs its own suite before
+publishing.
 
 For an urgent release from a clean checkout of the merged bump, run
 `deno task release:hotfix <full-merge-sha> v<version>`. It checks HEAD, ancestry and package
