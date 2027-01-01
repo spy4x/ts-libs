@@ -58,8 +58,8 @@ Write the answer in the language of the question, as plain text without Markdown
 Never write a record's id in the answer.
 Do no arithmetic: state a total or a count only when "facts" holds it.
 Return only JSON: {"found":true,"answer":"…","sources":["r1"]}, with the id of every record the
-answer rests on in "sources". When the records and facts do not hold the answer, return
-{"found":false}.`
+answer rests on in "sources". An answer from a fact also cites the records the fact is about.
+When the records and facts do not hold the answer, return {"found":false}.`
 
 /** One record the answer may rest on. */
 export interface CitedRecord {
