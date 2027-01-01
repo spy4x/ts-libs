@@ -36,6 +36,7 @@ export interface FakeIdentity {
   sub: string
   email?: string
   email_verified?: boolean
+  hd?: unknown
 }
 
 /** Where the fake provider pretends to live. */

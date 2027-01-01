@@ -71,6 +71,147 @@ describe("readGoogleProfile", () => {
     })
   })
 
+  it("vouches for a mixed-case googlemail.com address when email_verified is true", () => {
+    expect(readGoogleProfile({ sub: "1", email: "Ann@Googlemail.com", email_verified: true }))
+      .toEqual({
+        subject: "1",
+        email: "Ann@Googlemail.com",
+        emailVerified: true,
+      })
+  })
+
+  for (
+    const [label, body] of [
+      ["false", { sub: "1", email: "a@gmail.com", email_verified: false }],
+      ["missing", { sub: "1", email: "a@gmail.com" }],
+      ["the string true", { sub: "1", email: "a@gmail.com", email_verified: "true" }],
+    ] as const
+  ) {
+    it(`does not vouch for a gmail.com address when email_verified is ${label}`, () => {
+      expect(readGoogleProfile(body)).toEqual({
+        subject: "1",
+        email: "a@gmail.com",
+        emailVerified: false,
+      })
+    })
+  }
+
+  it("vouches for a Google Workspace primary domain when hd is present", () => {
+    expect(
+      readGoogleProfile({
+        sub: "1",
+        email: "ann@corp.example",
+        email_verified: true,
+        hd: "corp.example",
+      }),
+    ).toEqual({
+      subject: "1",
+      email: "ann@corp.example",
+      emailVerified: true,
+    })
+  })
+
+  it("vouches for a Google Workspace secondary domain when hd is present", () => {
+    expect(
+      readGoogleProfile({
+        sub: "1",
+        email: "ann@sub.corp.example",
+        email_verified: true,
+        hd: "corp.example",
+      }),
+    ).toEqual({
+      subject: "1",
+      email: "ann@sub.corp.example",
+      emailVerified: true,
+    })
+  })
+
+  for (
+    const [label, body] of [
+      ["false", { sub: "1", email: "ann@corp.example", email_verified: false, hd: "corp.example" }],
+      ["missing", { sub: "1", email: "ann@corp.example", hd: "corp.example" }],
+    ] as const
+  ) {
+    it(`does not vouch for a Workspace address when email_verified is ${label}`, () => {
+      expect(readGoogleProfile(body)).toEqual({
+        subject: "1",
+        email: "ann@corp.example",
+        emailVerified: false,
+      })
+    })
+  }
+
+  it("does not vouch for an external domain without hd while keeping email", () => {
+    expect(readGoogleProfile({ sub: "1", email: "ann@example.com", email_verified: true }))
+      .toEqual({
+        subject: "1",
+        email: "ann@example.com",
+        emailVerified: false,
+      })
+  })
+
+  for (const hd of ["", "   "]) {
+    it(`does not vouch for an external domain when hd is ${JSON.stringify(hd)}`, () => {
+      expect(
+        readGoogleProfile({ sub: "1", email: "ann@example.com", email_verified: true, hd }),
+      ).toEqual({
+        subject: "1",
+        email: "ann@example.com",
+        emailVerified: false,
+      })
+    })
+  }
+
+  for (
+    const [label, hd] of [["a number", 123], ["a boolean", true], ["an object", {}]] as const
+  ) {
+    it(`does not vouch when hd is ${label} and still reads the profile`, () => {
+      expect(
+        readGoogleProfile({ sub: "1", email: "ann@example.com", email_verified: true, hd }),
+      ).toEqual({
+        subject: "1",
+        email: "ann@example.com",
+        emailVerified: false,
+      })
+    })
+  }
+
+  for (
+    const email of [
+      "ann@notgmail.com",
+      "ann@gmail.com.evil.test",
+      "ann@notgooglemail.com",
+    ]
+  ) {
+    it(`does not vouch for look-alike domain ${email} without hd`, () => {
+      expect(readGoogleProfile({ sub: "1", email, email_verified: true })).toEqual({
+        subject: "1",
+        email,
+        emailVerified: false,
+      })
+    })
+  }
+
+  for (
+    const [label, email, hd] of [
+      ["missing local part", "@gmail.com", undefined],
+      ["not an address with hd", "not-an-email", "corp.example"],
+      ["overlong gmail address", `${"a".repeat(300)}@gmail.com`, undefined],
+      ["missing local part with hd", "@gmail.com", "corp.example"],
+    ] as const
+  ) {
+    it(`does not vouch for malformed or overlong email (${label})`, () => {
+      const body = hd === undefined
+        ? { sub: "1", email, email_verified: true }
+        : { sub: "1", email, email_verified: true, hd }
+      expect(readGoogleProfile(body)).toEqual({
+        subject: "1",
+        email,
+        emailVerified: false,
+      })
+    })
+  }
+
   it("treats email_verified: false as not vouched for", () => {
     expect(readGoogleProfile({ sub: "1", email: "a@x.com", email_verified: false })?.emailVerified)
       .toBe(false)
@@ -96,11 +237,20 @@ describe("readGoogleProfile", () => {
     })
   })
 
+  it("reports no address and nothing vouched for when email is missing even with hd", () => {
+    expect(readGoogleProfile({ sub: "1", email_verified: true, hd: "corp.example" })).toEqual({
+      subject: "1",
+      email: null,
+      emailVerified: false,
+    })
+  })
+
   it("reads name and picture as the display name and avatar URL", () => {
     const body = {
       sub: "1",
       email: "a@x.com",
       email_verified: true,
+      hd: "x.com",
       name: "Ann Example",
       picture: "https://lh3.googleusercontent.com/a/ann=s96-c",
       locale: "en",
@@ -211,5 +361,57 @@ describe("createOAuthSignIn with Google's config", () => {
     expect(victim.user.id).not.toBe(attacker.user.id)
     expect(await store.listKeys(attacker.user.id)).toEqual([])
     expect(await store.findUserIdByProvenEmail("vic@gmail.com")).toBe(victim.user.id)
+  })
+
+  it("does not link an external domain without hd to the owner of that proven email", async () => {
+    const { store, provider, oauth } = google()
+    const owner = await store.createUserWithKey(emailKey("password", "ann@example.com", NOW))
+    const result = await signInAs(oauth, provider, {
+      sub: "ext-sub",
+      email: "ann@example.com",
+      email_verified: true,
+    })
+    expect(result.outcome).toBe(OAuthOutcome.SignedUp)
+    expect(result.user.id).not.toBe(owner.user.id)
+    expect(result.key.email).toBeNull()
+    expect(result.key.provenAt).toBeNull()
+    expect(await store.listKeys(owner.user.id)).toEqual([owner.key])
+    expect(await store.findUserIdByProvenEmail("ann@example.com")).toBe(owner.user.id)
+  })
+
+  it("links a Workspace domain with hd to the owner of that proven email", async () => {
+    const { store, provider, oauth } = google()
+    const owner = await store.createUserWithKey(emailKey("password", "ann@corp.example", NOW))
+    const result = await signInAs(oauth, provider, {
+      sub: "ws-sub",
+      email: "ann@corp.example",
+      email_verified: true,
+      hd: "corp.example",
+    })
+    expect(result.outcome).toBe(OAuthOutcome.Linked)
+    expect(result.user.id).toBe(owner.user.id)
+    expect(result.key).toMatchObject({
+      userId: owner.user.id,
+      email: "ann@corp.example",
+      provenAt: NOW,
+    })
+  })
+
+  it("signs in an existing oauth:google sub link without hd", async () => {
+    const { provider, oauth } = google()
+    const first = await signInAs(oauth, provider, {
+      sub: "existing-sub",
+      email: "ann@example.com",
+      email_verified: true,
+      hd: "example.com",
+    })
+    const again = await signInAs(oauth, provider, {
+      sub: "existing-sub",
+      email: "ann@example.com",
+      email_verified: true,
+    })
+    expect(again.outcome).toBe(OAuthOutcome.SignedIn)
+    expect(again.user.id).toBe(first.user.id)
+    expect(again.key.id).toBe(first.key.id)
   })
 })

@@ -4,8 +4,9 @@
  * The endpoints are the ones Google's OpenID Connect discovery document
  * (`https://accounts.google.com/.well-known/openid-configuration`) names. The person is read from
  * the user-info endpoint: `sub` is Google's stable user id, and `email_verified` must be the boolean
- * `true` before the address counts as vouched for. `name` and `picture` (scope `profile`) become the
- * profile's display `name` and `avatarUrl`, cleaned as `OAuthProfile` describes.
+ * `true` for a valid `@gmail.com` / `@googlemail.com` address or with a non-empty `hd` claim before
+ * the address counts as vouched for. `name` and `picture` (scope `profile`) become the profile's
+ * display `name` and `avatarUrl`, cleaned as `OAuthProfile` describes.
  *
  * @module
  */
@@ -13,6 +14,7 @@
 import { type } from "arktype"
 import { validate } from "@spy4x/validation"
 
+import { normalizeEmail } from "./model.ts"
 import type { OAuthProfile, OAuthProviderConfig } from "./oauth.ts"
 import { cleanOAuthProfile } from "./oauth-profile.ts"
 
@@ -45,16 +47,31 @@ const googleUserInfo = type({
   "email?": "string",
   // Read as unknown: only the boolean `true` vouches, and any other value still signs the person in.
   "email_verified?": "unknown",
+  // Read as unknown: a non-string `hd` is ignored as absent, and the person still signs in.
+  "hd?": "unknown",
   // Read as unknown: a name or picture of another type is dropped, and the person still signs in.
   "name?": "unknown",
   "picture?": "unknown",
 })
 
+function isAuthoritativeGoogleEmail(
+  email: string | null,
+  emailVerified: unknown,
+  hd: unknown,
+): boolean {
+  if (email === null || emailVerified !== true) return false
+  const normalized = normalizeEmail(email)
+  if (normalized === null) return false
+  if (normalized.endsWith("@gmail.com") || normalized.endsWith("@googlemail.com")) return true
+  return typeof hd === "string" && hd.trim().length > 0
+}
+
 /**
- * Reads Google's user-info answer. `emailVerified` is true only for `email_verified: true` with an
- * `email` present; `name` and `picture` become `name` and `avatarUrl`, cleaned, and are left out
- * when they do not survive. Null when `sub` is missing or the body is not an object of the expected
- * shape.
+ * Reads Google's user-info answer. `emailVerified` is true only when `email_verified` is boolean
+ * `true`, `email` is a valid address, and either its domain is `@gmail.com` or `@googlemail.com` or
+ * `hd` is a non-empty string; `name` and `picture` become `name` and `avatarUrl`, cleaned, and are
+ * left out when they do not survive. Null when `sub` is missing or the body is not an object of the
+ * expected shape.
  */
 export function readGoogleProfile(body: unknown): OAuthProfile | null {
   const { error, data } = validate(googleUserInfo, body)
@@ -63,7 +80,7 @@ export function readGoogleProfile(body: unknown): OAuthProfile | null {
   return cleanOAuthProfile({
     subject: data.sub,
     email,
-    emailVerified: email !== null && data.email_verified === true,
+    emailVerified: isAuthoritativeGoogleEmail(email, data.email_verified, data.hd),
     name: data.name,
     avatarUrl: data.picture,
   })
