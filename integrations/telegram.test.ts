@@ -304,7 +304,12 @@ describe(`TelegramClient`, () => {
     const { client, calls } = fakeTelegram()
     for (const timeoutMs of [-1, NaN, Infinity, 2 ** 53]) {
       const result = await client.call(`getMe`, {}, { timeoutMs })
-      expect(result).toMatchObject({ ok: false, code: `invalid_response`, attempts: 0 })
+      expect(result).toEqual({
+        ok: false,
+        code: `invalid_response`,
+        message: `timeoutMs must be between 0 and ${2 ** 53 - 1}`,
+        attempts: 0,
+      })
     }
     expect(calls).toEqual([])
 
@@ -317,8 +322,81 @@ describe(`TelegramClient`, () => {
       requestTimeoutMs: NaN,
     })
     const result = await badClient.call(`getMe`)
-    expect(result).toMatchObject({ ok: false, code: `invalid_response`, attempts: 0 })
+    expect(result).toEqual({
+      ok: false,
+      code: `invalid_response`,
+      message: `requestTimeoutMs must be between 0 and ${2 ** 53 - 1}`,
+      attempts: 0,
+    })
+    const perCallResult = await badClient.call(`getMe`, {}, { timeoutMs: -1 })
+    expect(perCallResult).toEqual({
+      ok: false,
+      code: `invalid_response`,
+      message: `timeoutMs must be between 0 and ${2 ** 53 - 1}`,
+      attempts: 0,
+    })
     expect(badClientCalls).toBe(0)
+  })
+
+  it("accepts timeoutMs: 0 as the lower bound and sends the request", async () => {
+    const { client, calls } = fakeTelegram()
+    const result = await client.call("getMe", {}, { timeoutMs: 0, retry: false })
+    expect(calls.length).toBe(1)
+    expect(result.attempts).toBe(1)
+    expect(result.ok || result.code === "timeout").toBe(true)
+  })
+
+  it("returns invalid_response when params cannot be serialized and sends nothing", async () => {
+    const { client, calls } = fakeTelegram()
+    const circular: Record<string, unknown> = {}
+    circular.self = circular
+    const cases: [string, object][] = [
+      ["circular JSON params", circular],
+      ["Blob with circular nested object", { video: video(), extra: circular }],
+      ["BigInt in JSON params", { chat_id: 1n }],
+      [
+        "throwing toJSON containing token",
+        {
+          toJSON() {
+            throw new Error(`secret ${TOKEN}`)
+          },
+        },
+      ],
+    ]
+    for (const [name, params] of cases) {
+      const result = await client.call("sendMessage", params)
+      expect(result, name).toEqual({
+        ok: false,
+        code: "invalid_response",
+        message: "Telegram call parameters could not be serialized",
+        attempts: 0,
+      })
+    }
+    expect(calls).toEqual([])
+  })
+
+  it("ignores non-finite retry_after values and falls back to Retry-After or backoff", async () => {
+    const cases: [string, string, HeadersInit | undefined, number][] = [
+      ["1e309 without header", "1e309", undefined, 1_000],
+      ["1e309 with Retry-After header", "1e309", { "Retry-After": "3" }, 3_000],
+      ["1e306 overflowing * 1000 without header", "1e306", undefined, 1_000],
+    ]
+    for (const [name, rawRetryAfter, headers, expectedDelay] of cases) {
+      let first = true
+      const { client, delays } = fakeTelegram(() => {
+        if (!first) return Response.json({ ok: true, result: true })
+        first = false
+        const body = `{"ok":false,"error_code":429,"description":"Too Many Requests",` +
+          `"parameters":{"retry_after":${rawRetryAfter}}}`
+        return new Response(
+          body,
+          { status: 429, headers: { "content-type": "application/json", ...headers } },
+        )
+      })
+      const result = await client.call("getMe")
+      expect(result, name).toEqual({ ok: true, result: true, attempts: 2 })
+      expect(delays, name).toEqual([expectedDelay])
+    }
   })
 
   for (const statusCode of [429, 503]) {
@@ -339,6 +417,8 @@ describe(`TelegramClient`, () => {
     const [tokenId, tokenSecret] = TOKEN.split(`:`)
     const encodedUpper = `${tokenId}%3A${tokenSecret}`
     const encodedLower = `${tokenId}%3a${tokenSecret}`
+    const doubleEncodedUpper = `${tokenId}%253A${tokenSecret}`
+    const doubleEncodedLower = `${tokenId}%253a${tokenSecret}`
     const cases: { name: string; response: () => Response; expectedSubstring: string }[] = [
       {
         name: `JSON description with literal colon`,
@@ -350,10 +430,41 @@ describe(`TelegramClient`, () => {
         expectedSubstring: `bad url bot[redacted]/getMe`,
       },
       {
+        name: `JSON description with multiple tokens`,
+        response: () =>
+          Response.json(
+            {
+              ok: false,
+              error_code: 400,
+              description: `first bot${TOKEN}/a second bot${TOKEN}/b`,
+            },
+            { status: 400 },
+          ),
+        expectedSubstring: `first bot[redacted]/a second bot[redacted]/b`,
+      },
+      {
         name: `JSON description with %3A`,
         response: () =>
           Response.json(
             { ok: false, error_code: 400, description: `bad url bot${encodedUpper}/getMe` },
+            { status: 400 },
+          ),
+        expectedSubstring: `bad url bot[redacted]/getMe`,
+      },
+      {
+        name: `JSON description with %253A`,
+        response: () =>
+          Response.json(
+            { ok: false, error_code: 400, description: `bad url bot${doubleEncodedUpper}/getMe` },
+            { status: 400 },
+          ),
+        expectedSubstring: `bad url bot[redacted]/getMe`,
+      },
+      {
+        name: `JSON description with %253a`,
+        response: () =>
+          Response.json(
+            { ok: false, error_code: 400, description: `bad url bot${doubleEncodedLower}/getMe` },
             { status: 400 },
           ),
         expectedSubstring: `bad url bot[redacted]/getMe`,
@@ -370,18 +481,38 @@ describe(`TelegramClient`, () => {
           new Response(`not json`, { status: 400, statusText: `bad bot${encodedLower}/getMe` }),
         expectedSubstring: `400 bad bot[redacted]/getMe`,
       },
+      {
+        name: `non-JSON statusText with %253A`,
+        response: () =>
+          new Response(`not json`, {
+            status: 400,
+            statusText: `bad bot${doubleEncodedUpper}/getMe`,
+          }),
+        expectedSubstring: `400 bad bot[redacted]/getMe`,
+      },
+      {
+        name: `non-JSON statusText with %253a`,
+        response: () =>
+          new Response(`not json`, {
+            status: 400,
+            statusText: `bad bot${doubleEncodedLower}/getMe`,
+          }),
+        expectedSubstring: `400 bad bot[redacted]/getMe`,
+      },
     ]
     for (const c of cases) {
       const { client } = fakeTelegram(c.response)
       const result = await client.call(`getMe`)
-      expect(result.ok).toBe(false)
+      expect(result.ok, c.name).toBe(false)
       if (result.ok) continue
-      expect(result.message).toBe(c.expectedSubstring)
+      expect(result.message, c.name).toBe(c.expectedSubstring)
       const serialized = JSON.stringify(result)
-      expect(serialized).not.toContain(TOKEN)
-      expect(serialized).not.toContain(tokenSecret)
-      expect(serialized).not.toContain(encodedUpper)
-      expect(serialized).not.toContain(encodedLower)
+      expect(serialized, c.name).not.toContain(TOKEN)
+      expect(serialized, c.name).not.toContain(tokenSecret)
+      expect(serialized, c.name).not.toContain(encodedUpper)
+      expect(serialized, c.name).not.toContain(encodedLower)
+      expect(serialized, c.name).not.toContain(doubleEncodedUpper)
+      expect(serialized, c.name).not.toContain(doubleEncodedLower)
     }
   })
 })
@@ -874,5 +1005,28 @@ describe(`pollTelegramUpdates`, () => {
     expect(seen).toEqual([10, 11])
     expect(errors).toEqual([new Error(`handler failed`)])
     expect(calls.map((call) => call.params.offset)).toEqual([undefined, 12])
+  })
+
+  it("reports invalid_response and sends nothing when timeoutSec is NaN", async () => {
+    const controller = new AbortController()
+    const { client, calls } = fakeTelegram()
+    const errors: unknown[] = []
+    await pollTelegramUpdates({
+      client,
+      signal: controller.signal,
+      timeoutSec: NaN,
+      sleep: () => Promise.resolve(),
+      onUpdate: () => {},
+      onError: (error) => {
+        errors.push(error)
+        controller.abort()
+      },
+    })
+    expect(calls).toEqual([])
+    expect(errors.map(String)).toEqual([
+      `Error: Telegram getUpdates failed: invalid_response: timeoutMs must be between 0 and ${
+        2 ** 53 - 1
+      }`,
+    ])
   })
 })

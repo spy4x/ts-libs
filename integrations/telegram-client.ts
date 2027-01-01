@@ -399,7 +399,7 @@ export class TelegramClient {
       throw new TypeError(`Telegram apiBaseUrl is not a URL`)
     }
     const [tokenId, tokenSecret] = config.token.split(`:`)
-    this.#tokenPattern = new RegExp(`${tokenId}(?::|%3[Aa])${tokenSecret}`, `g`)
+    this.#tokenPattern = new RegExp(`${tokenId}(?::|%3[Aa]|%253[Aa])${tokenSecret}`, `g`)
     this.#baseUrl = `${apiBaseUrl}/bot${config.token}`
     this.#fileUrl = `${apiBaseUrl}/file/bot${config.token}`
     this.#transport = createPostTransport(TELEGRAM_RETRY_POLICY, options)
@@ -441,7 +441,17 @@ export class TelegramClient {
         attempts: 0,
       }
     }
-    const body = requestBody(params)
+    let body: string | FormData
+    try {
+      body = requestBody(params)
+    } catch {
+      return {
+        ok: false,
+        code: "invalid_response",
+        message: "Telegram call parameters could not be serialized",
+        attempts: 0,
+      }
+    }
     return await this.#withRetry(
       options,
       (timeoutMs) => this.#callOnce<T>(method, body, timeoutMs, options.signal),
@@ -525,10 +535,11 @@ export class TelegramClient {
     // `AbortSignal.timeout` throws on a timeout outside this range.
     const chosenTimeout = options.timeoutMs ?? transport.requestTimeoutMs
     if (!(chosenTimeout >= 0 && chosenTimeout < 2 ** 53)) {
+      const option = options.timeoutMs !== undefined ? "timeoutMs" : "requestTimeoutMs"
       return {
         ok: false,
         code: `invalid_response`,
-        message: `timeoutMs must be between 0 and ${2 ** 53 - 1}`,
+        message: `${option} must be between 0 and ${2 ** 53 - 1}`,
         attempts: 0,
       }
     }
@@ -817,7 +828,8 @@ async function readEnvelope<T>(response: Response): Promise<Attempt<T>> {
       : `${response.status} ${response.statusText}`.trim(),
     status: response.status,
     retryable,
-    retryAfterMs: typeof retryAfter === `number` && retryAfter >= 0
+    retryAfterMs: typeof retryAfter === `number` && Number.isFinite(retryAfter * 1000) &&
+        retryAfter >= 0
       ? retryAfter * 1000
       : parseRetryAfterMs(response.headers.get(`Retry-After`)),
   }

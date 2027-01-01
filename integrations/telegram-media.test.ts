@@ -400,6 +400,18 @@ describe("TelegramClient.downloadFile", () => {
     expect(requests).toEqual([])
   })
 
+  it("reports requestTimeoutMs when the client's requestTimeoutMs is invalid", async () => {
+    const { client, requests } = fakeFiles({}, { requestTimeoutMs: NaN })
+    const result = await client.downloadFile("voice-1", { maxBytes: 100 })
+    expect(result).toEqual({
+      ok: false,
+      code: "invalid_response",
+      message: `requestTimeoutMs must be between 0 and ${2 ** 53 - 1}`,
+      attempts: 0,
+    })
+    expect(requests).toEqual([])
+  })
+
   for (const [index, step] of (["getFile", "file"] as const).entries()) {
     it(`refuses a redirect on the ${step} request instead of following it`, async () => {
       const { client, requests, inits } = fakeFiles({ [step]: [redirect] })
@@ -424,6 +436,26 @@ describe("TelegramClient.downloadFile", () => {
       attempts: 1,
     })
     expect(requests.length).toBe(1)
+  })
+
+  it("redacts the token from a getFile error description", async () => {
+    const { client, requests } = fakeFiles({
+      getFile: [() =>
+        Response.json(
+          { ok: false, description: `bad url bot${TOKEN}/getFile` },
+          { status: 400 },
+        )],
+    })
+    const result = await client.downloadFile("voice-1", { maxBytes: 100 })
+    expect(result).toEqual({
+      ok: false,
+      code: "http_error",
+      message: "bad url bot[redacted]/getFile",
+      status: 400,
+      attempts: 1,
+    })
+    expect(requests.length).toBe(1)
+    expectNoLeak(result)
   })
 
   const answers: [string, unknown][] = [
@@ -507,6 +539,16 @@ describe("TelegramClient.downloadFile", () => {
       expect((await client.downloadFile("voice-1", { maxBytes: 100 })).ok).toBe(true)
       expect(delays).toEqual([3_000])
     }
+  })
+
+  it("waits Retry-After on a plain-text 503 on the file, then succeeds", async () => {
+    const { client, delays, requests } = fakeFiles({
+      file: [status(503, { "Retry-After": "3" }), () => new Response(BYTES)],
+    })
+    const result = await client.downloadFile("voice-1", { maxBytes: 100 })
+    expect(result).toMatchObject({ ok: true, attempts: 2 })
+    expect(requests.slice(1)).toEqual([FILE_URL, FILE_URL])
+    expect(delays).toEqual([3_000])
   })
 
   it("makes one attempt with retry: false", async () => {
