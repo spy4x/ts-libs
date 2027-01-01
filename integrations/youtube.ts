@@ -1,11 +1,11 @@
 /**
  * YouTube: sign the channel owner in once through Google, keep the access token fresh, read which
- * channel signed in, upload a video that survives a crash, read videos by id, and read video
- * analytics.
+ * channel signed in, upload a video that survives a crash, upload captions, set a video thumbnail,
+ * read videos by id, and read video analytics.
  *
  * The flow is Google's OAuth 2.0 for web server apps
- * (https://developers.google.com/identity/protocols/oauth2/web-server). Captions and thumbnails
- * are not here yet; the default scopes already cover them, so the owner signs in once.
+ * (https://developers.google.com/identity/protocols/oauth2/web-server). The default scopes already
+ * cover uploads, captions and thumbnails, so the owner signs in once.
  *
  * - **`youtubeAuthorizeUrl({ clientId, redirectUri, state, scopes? })`** builds Google's consent
  *   address with `access_type=offline` and `prompt=consent`, so Google sends a refresh token every
@@ -31,6 +31,15 @@
  *   and `"failed"` otherwise.
  * - **`readYoutubeVideos({ accessToken, ids, … })`** reads up to 50 videos: title, privacy,
  *   `publishAt`, and the upload, failure and rejection status. A missing id is left out.
+ * - **`uploadYoutubeCaptions({ accessToken, videoId, language, name, … })`** uploads a caption
+ *   track as `multipart/related`. Sent once, and again only after a `429`: retrying after a `5xx`
+ *   or lost answer could create a duplicate track. A failure carries `code`: `"unauthorized"` when
+ *   the access token needs a refresh, and `"failed"` otherwise.
+ * - **`setYoutubeThumbnail({ accessToken, videoId, body, mimeType, … })`** sets a video's custom
+ *   thumbnail image (`image/jpeg`, `image/png`, or `application/octet-stream`). It overwrites the
+ *   previous thumbnail, so a `429`, a `5xx`, a timeout and a dropped connection are retried. A
+ *   failure carries `code`: `"unauthorized"` when the access token needs a refresh, and `"failed"`
+ *   otherwise.
  * - **`readYoutubeVideoAnalytics({ accessToken, videoId, startDate, endDate, … })`** reads a
  *   video's views, estimated minutes watched, average view duration, subscribers gained and traffic
  *   sources for a date range. A failure carries `code`: `"unauthorized"` when the access token
@@ -132,6 +141,9 @@ const VIDEOS = "https://www.googleapis.com/youtube/v3/videos"
 const ANALYTICS_REPORTS = "https://youtubeanalytics.googleapis.com/v2/reports"
 const UPLOAD_ORIGIN = "https://www.googleapis.com"
 const UPLOAD_PATH = "/upload/youtube/v3/videos"
+const CAPTIONS_UPLOAD =
+  `${UPLOAD_ORIGIN}/upload/youtube/v3/captions?uploadType=multipart&part=snippet`
+const THUMBNAIL_UPLOAD = `${UPLOAD_ORIGIN}/upload/youtube/v3/thumbnails/set`
 
 /** Upload videos, manage captions and read the own channel, and read the channel's analytics. */
 export const YOUTUBE_DEFAULT_SCOPES: readonly string[] = [
@@ -148,6 +160,10 @@ const PART_UNIT = 256 * 1024
 const DEFAULT_PART_SIZE = 8 * 1024 * 1024
 const PART_TIMEOUT_MS = 5 * 60_000
 const MAX_FAILED_TRIES = 3
+const MAX_CAPTION_BYTES = 20 * 1024 * 1024
+const MAX_CAPTION_NAME_BYTES = 150
+const MIN_THUMBNAIL_BYTES = 4
+const MAX_THUMBNAIL_BYTES = 50 * 1024 * 1024
 /** The statuses after which an upload asks YouTube how much arrived and goes on. */
 const RESUMABLE = new Set([429, 500, 502, 503, 504])
 
@@ -319,6 +335,96 @@ export type YoutubeVideosResult =
   | { success: true; output: YoutubeVideo[]; error: "" }
   | { success: false; output: null; error: string }
 
+/** Options for {@link uploadYoutubeCaptions}. */
+export interface UploadYoutubeCaptionsOptions extends JsonClientOptions {
+  /** The owner's access token. Never logged. */
+  accessToken: string
+  /** The video id to attach the caption track to. */
+  videoId: string
+  /** BCP-47 language tag, such as `en` or `pt-BR`. */
+  language: string
+  /** Track name, up to 150 UTF-8 bytes; may be empty. */
+  name: string
+  /** Whether to upload the caption track as a draft. */
+  isDraft?: boolean
+  /** Caption file bytes, 1 byte to 20 MiB. */
+  body: Uint8Array
+  /** Caption MIME type, such as `text/vtt`, `text/xml` or `application/octet-stream`. */
+  mimeType: string
+}
+
+/** A caption track created on YouTube. Optional fields are present when YouTube returned them. */
+export interface YoutubeCaption {
+  /** The caption track id. */
+  id: string
+  /** The video id the caption track belongs to. */
+  videoId?: string
+  /** The track's BCP-47 language tag. */
+  language?: string
+  /** The track's name. */
+  name?: string
+  /** Whether the track is a draft. */
+  isDraft?: boolean
+}
+
+/**
+ * Why uploading captions failed: `"unauthorized"` when the access token must be refreshed before
+ * trying again; `"failed"` for anything else.
+ */
+export type YoutubeCaptionErrorCode = "unauthorized" | "failed"
+
+/** Outcome of {@link uploadYoutubeCaptions}. */
+export type YoutubeCaptionResult =
+  | { success: true; output: YoutubeCaption; error: "" }
+  | { success: false; output: null; error: string; code: YoutubeCaptionErrorCode }
+
+/** Options for {@link setYoutubeThumbnail}. */
+export interface SetYoutubeThumbnailOptions extends JsonClientOptions {
+  /** The owner's access token. Never logged. */
+  accessToken: string
+  /** The video id to set the thumbnail on. */
+  videoId: string
+  /** Image bytes, 4 bytes to 50 MiB. */
+  body: Uint8Array
+  /** Image MIME type: `image/jpeg`, `image/png` or `application/octet-stream`. */
+  mimeType: "image/jpeg" | "image/png" | "application/octet-stream"
+}
+
+/** One thumbnail image URL and its optional dimensions. */
+export interface YoutubeThumbnail {
+  /** `http` or `https` URL of the thumbnail image. */
+  url: string
+  /** Width in pixels, when YouTube returned it. */
+  width?: number
+  /** Height in pixels, when YouTube returned it. */
+  height?: number
+}
+
+/** The thumbnail sizes YouTube returned after setting a video's thumbnail. */
+export interface YoutubeThumbnails {
+  /** Smallest thumbnail size (120×90). */
+  default?: YoutubeThumbnail
+  /** Medium thumbnail size (320×180). */
+  medium?: YoutubeThumbnail
+  /** High thumbnail size (480×360). */
+  high?: YoutubeThumbnail
+  /** Standard thumbnail size (640×480). */
+  standard?: YoutubeThumbnail
+  /** Highest-resolution thumbnail size (1280×720). */
+  maxres?: YoutubeThumbnail
+}
+
+/**
+ * Why setting a thumbnail failed: `"unauthorized"` when the access token must be refreshed before
+ * trying again; `"failed"` for anything else.
+ */
+export type YoutubeThumbnailErrorCode = "unauthorized" | "failed"
+
+/** Outcome of {@link setYoutubeThumbnail}. */
+export type YoutubeThumbnailResult =
+  | { success: true; output: YoutubeThumbnails; error: "" }
+  | { success: false; output: null; error: string; code: YoutubeThumbnailErrorCode }
+
 /** Options for {@link readYoutubeVideoAnalytics}. */
 export interface ReadYoutubeVideoAnalyticsOptions extends JsonClientOptions {
   /** The owner's access token. Never logged. */
@@ -401,7 +507,12 @@ const ChannelList = type({
 // Google documents no length for a video id, so only its characters are checked.
 const VIDEO_ID = /^[A-Za-z0-9_-]{1,64}$/
 const MIME_TYPE = /^(?:video\/[a-z0-9!#$&^_.+*-]+|application\/octet-stream)$/i
+const LANGUAGE_TAG = /^[A-Za-z0-9-]{1,35}$/
+const CAPTION_MIME_TYPE = /^(?:text|application)\/[a-z0-9!#$&^_.+*-]+$/i
+const THUMBNAIL_MIME_TYPES = new Set(["image/jpeg", "image/png", "application/octet-stream"])
+const THUMBNAIL_SIZES = ["default", "medium", "high", "standard", "maxres"] as const
 const RECEIVED = /^(?:bytes=)?0-(\d+)$/
+const textEncoder = new TextEncoder()
 
 const VideoDetails = type({
   title: "string",
@@ -415,6 +526,8 @@ const VideoDetails = type({
 
 const VideoAnswer = type({ id: VIDEO_ID, "snippet?": "unknown", "status?": "unknown" })
 const VideoList = type({ "items?": VideoAnswer.array() })
+const CaptionAnswer = type({ id: "string > 0", "snippet?": "unknown" })
+const ThumbnailList = type({ "items?": type("unknown").array() })
 const AnalyticsReport = type({
   columnHeaders: type({ name: "string" }).array(),
   "rows?": type("unknown[]").array(),
@@ -1137,4 +1250,244 @@ export const readYoutubeVideoAnalytics = async (
     },
     error: "",
   }
+}
+
+const containsBytes = (haystack: Uint8Array, needle: Uint8Array): boolean => {
+  if (needle.length === 0 || needle.length > haystack.length) return false
+  const first = needle[0]
+  outer: for (let i = 0; i <= haystack.length - needle.length; i++) {
+    if (haystack[i] !== first) continue
+    for (let j = 1; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer
+    }
+    return true
+  }
+  return false
+}
+
+const randomBoundary = (avoid: readonly Uint8Array[]): string => {
+  const bytes = new Uint8Array(18)
+  while (true) {
+    crypto.getRandomValues(bytes)
+    let hex = ""
+    for (const byte of bytes) hex += byte.toString(16).padStart(2, "0")
+    const candidate = `----seed-${hex}`
+    const encoded = textEncoder.encode(candidate)
+    if (!avoid.some((part) => containsBytes(part, encoded))) return candidate
+  }
+}
+
+const buildMultipartRelated = (
+  metadataJson: string,
+  mimeType: string,
+  body: Uint8Array,
+): { boundary: string; payload: Uint8Array<ArrayBuffer> } => {
+  const metaBytes = textEncoder.encode(metadataJson)
+  const boundary = randomBoundary([metaBytes, body])
+  const head = textEncoder.encode(
+    `--${boundary}\r\n` +
+      `Content-Type: application/json; charset=UTF-8\r\n\r\n`,
+  )
+  const mid = textEncoder.encode(
+    `\r\n--${boundary}\r\n` +
+      `Content-Type: ${mimeType}\r\n\r\n`,
+  )
+  const tail = textEncoder.encode(`\r\n--${boundary}--\r\n`)
+  const buffer = new ArrayBuffer(
+    head.byteLength + metaBytes.byteLength + mid.byteLength + body.byteLength + tail.byteLength,
+  )
+  const payload = new Uint8Array(buffer)
+  let offset = 0
+  for (const chunk of [head, metaBytes, mid, body, tail]) {
+    payload.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return { boundary, payload }
+}
+
+const copyBytes = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const buffer = new ArrayBuffer(bytes.byteLength)
+  const copy = new Uint8Array(buffer)
+  copy.set(bytes)
+  return copy
+}
+
+const parseThumbnail = (value: unknown): YoutubeThumbnail | undefined => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (webUrl(record.url) === undefined) return undefined
+  const thumbnail: YoutubeThumbnail = { url: record.url as string }
+  if (record.width !== undefined) {
+    if (typeof record.width !== "number" || !Number.isInteger(record.width) || record.width < 0) {
+      return undefined
+    }
+    thumbnail.width = record.width
+  }
+  if (record.height !== undefined) {
+    if (
+      typeof record.height !== "number" || !Number.isInteger(record.height) || record.height < 0
+    ) {
+      return undefined
+    }
+    thumbnail.height = record.height
+  }
+  return thumbnail
+}
+
+const parseThumbnails = (body: unknown): YoutubeThumbnails | undefined => {
+  const parsed = ThumbnailList(body)
+  if (parsed instanceof type.errors || !parsed.items || parsed.items.length === 0) {
+    return undefined
+  }
+  const first = parsed.items[0]
+  if (typeof first !== "object" || first === null || Array.isArray(first)) return undefined
+  const record = first as Record<string, unknown>
+  const thumbnails: YoutubeThumbnails = {}
+  for (const key of THUMBNAIL_SIZES) {
+    if (record[key] === undefined) continue
+    const thumbnail = parseThumbnail(record[key])
+    if (thumbnail === undefined) return undefined
+    thumbnails[key] = thumbnail
+  }
+  return thumbnails
+}
+
+/**
+ * Uploads a caption track to a YouTube video as `multipart/related`. Never throws.
+ *
+ * Sent once, retried only on `429`: `captions.insert` can create duplicate tracks if retried after
+ * a `5xx` or lost answer. `code` is `"unauthorized"` on HTTP `401`.
+ */
+export const uploadYoutubeCaptions = async (
+  options: UploadYoutubeCaptionsOptions,
+): Promise<YoutubeCaptionResult> => {
+  const failed = (error: string, code: YoutubeCaptionErrorCode = "failed") => ({
+    ...failure(error),
+    code,
+  })
+  if (typeof options !== "object" || options === null) {
+    return failed("invalid options: expected an options object")
+  }
+  const { accessToken, videoId, language, name, isDraft, body, mimeType } = options
+  const problem = checkString(accessToken, "accessToken") ??
+    (typeof videoId === "string" && VIDEO_ID.test(videoId)
+      ? undefined
+      : "invalid options: videoId must be a video id") ??
+    (typeof language === "string" && LANGUAGE_TAG.test(language)
+      ? undefined
+      : "invalid options: language must be a BCP-47 language tag") ??
+    (typeof name === "string" && textEncoder.encode(name).byteLength <= MAX_CAPTION_NAME_BYTES
+      ? undefined
+      : "invalid options: name must be at most 150 UTF-8 bytes") ??
+    (isDraft === undefined || typeof isDraft === "boolean"
+      ? undefined
+      : "invalid options: isDraft must be a boolean") ??
+    (body instanceof Uint8Array && body.byteLength >= 1 && body.byteLength <= MAX_CAPTION_BYTES
+      ? undefined
+      : "invalid options: body must be a Uint8Array between 1 byte and 20 MiB") ??
+    (typeof mimeType === "string" && CAPTION_MIME_TYPE.test(mimeType)
+      ? undefined
+      : "invalid options: mimeType must be a text/* or application/* type")
+  if (problem !== undefined) return failed(problem)
+  const transport = createJsonTransport(options)
+  if (typeof transport === "string") return failed(transport)
+
+  const snippet = {
+    videoId,
+    language,
+    name,
+    ...(isDraft !== undefined ? { isDraft } : {}),
+  }
+  const { boundary, payload } = buildMultipartRelated(JSON.stringify({ snippet }), mimeType, body)
+  const outcome = await sendJson(transport, {
+    service: "youtube",
+    method: "POST",
+    url: CAPTIONS_UPLOAD,
+    headers: new Headers({
+      Authorization: `Bearer ${accessToken}`,
+      Accept: "application/json",
+      "Content-Type": `multipart/related; boundary=${boundary}`,
+    }),
+    body: payload,
+    maxBytes: MAX_BYTES,
+    idempotent: false,
+    readBody: true,
+    secrets: [accessToken],
+    detail: googleDetail,
+  })
+  if (!outcome.ok) {
+    return failed(outcome.message, outcome.status === 401 ? "unauthorized" : "failed")
+  }
+  const answer = CaptionAnswer(outcome.body)
+  if (answer instanceof type.errors) return failed("youtube caption answer is malformed")
+  const draft = (answer.snippet as Record<string, unknown> | null | undefined)?.isDraft
+  return {
+    success: true,
+    output: {
+      id: answer.id,
+      ...pickText(answer.snippet, "videoId"),
+      ...pickText(answer.snippet, "language"),
+      ...pickText(answer.snippet, "name"),
+      ...(typeof draft === "boolean" ? { isDraft: draft } : {}),
+    },
+    error: "",
+  }
+}
+
+/**
+ * Sets a custom thumbnail image on a YouTube video. Never throws.
+ *
+ * Overwrites any existing custom thumbnail, so `429`, `5xx`, a timeout and a dropped connection are
+ * retried. `code` is `"unauthorized"` on HTTP `401`.
+ */
+export const setYoutubeThumbnail = async (
+  options: SetYoutubeThumbnailOptions,
+): Promise<YoutubeThumbnailResult> => {
+  const failed = (error: string, code: YoutubeThumbnailErrorCode = "failed") => ({
+    ...failure(error),
+    code,
+  })
+  if (typeof options !== "object" || options === null) {
+    return failed("invalid options: expected an options object")
+  }
+  const { accessToken, videoId, body, mimeType } = options
+  const normalizedMime = typeof mimeType === "string" ? mimeType.toLowerCase() : ""
+  const problem = checkString(accessToken, "accessToken") ??
+    (typeof videoId === "string" && VIDEO_ID.test(videoId)
+      ? undefined
+      : "invalid options: videoId must be a video id") ??
+    (body instanceof Uint8Array && body.byteLength >= MIN_THUMBNAIL_BYTES &&
+        body.byteLength <= MAX_THUMBNAIL_BYTES
+      ? undefined
+      : "invalid options: body must be a Uint8Array between 4 bytes and 50 MiB") ??
+    (THUMBNAIL_MIME_TYPES.has(normalizedMime)
+      ? undefined
+      : "invalid options: mimeType must be image/jpeg, image/png or application/octet-stream")
+  if (problem !== undefined) return failed(problem)
+  const transport = createJsonTransport(options)
+  if (typeof transport === "string") return failed(transport)
+
+  const url = `${THUMBNAIL_UPLOAD}?uploadType=media&videoId=${encodeURIComponent(videoId)}`
+  const outcome = await sendJson(transport, {
+    service: "youtube",
+    method: "POST",
+    url,
+    headers: new Headers({
+      Authorization: `Bearer ${accessToken}`,
+      Accept: "application/json",
+      "Content-Type": normalizedMime,
+    }),
+    body: copyBytes(body),
+    maxBytes: MAX_BYTES,
+    idempotent: true,
+    readBody: true,
+    secrets: [accessToken],
+    detail: googleDetail,
+  })
+  if (!outcome.ok) {
+    return failed(outcome.message, outcome.status === 401 ? "unauthorized" : "failed")
+  }
+  const thumbnails = parseThumbnails(outcome.body)
+  if (thumbnails === undefined) return failed("youtube thumbnail answer is malformed")
+  return { success: true, output: thumbnails, error: "" }
 }

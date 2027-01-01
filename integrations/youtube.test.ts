@@ -7,7 +7,9 @@ import {
   refreshYoutubeAccessToken,
   resumeYoutubeUpload,
   type ResumeYoutubeUploadOptions,
+  setYoutubeThumbnail,
   startYoutubeUpload,
+  uploadYoutubeCaptions,
   YOUTUBE_DEFAULT_SCOPES,
   youtubeAuthorizeUrl,
 } from "./youtube.ts"
@@ -1366,5 +1368,446 @@ Deno.test("reads 30 traffic sources in exact returned order within the body cap"
       result.output.trafficSources,
       rows.map(([source, views]) => ({ source, views })),
     )
+  }
+})
+
+interface ByteCall {
+  url: string
+  method: string
+  headers: Headers
+  redirect: RequestRedirect | undefined
+  body: Uint8Array | undefined
+}
+
+const byteStub = (respond: (n: number) => Response | Promise<Response>) => {
+  const calls: ByteCall[] = []
+  const fetcher = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const raw = init?.body
+    calls.push({
+      url: String(input),
+      method: init?.method ?? "GET",
+      headers: new Headers(init?.headers),
+      redirect: init?.redirect,
+      body: raw instanceof Uint8Array ? new Uint8Array(raw) : undefined,
+    })
+    return Promise.resolve().then(() => respond(calls.length))
+  }) as typeof fetch
+  return { calls, fetcher }
+}
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+const VTT = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n-- Café résumé 🚀\n"
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+const indexOfBytes = (haystack: Uint8Array, needle: Uint8Array, from = 0): number => {
+  outer: for (let i = from; i <= haystack.length - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer
+    }
+    return i
+  }
+  return -1
+}
+
+const parseMultipartRelated = (contentType: string | null, body: Uint8Array) => {
+  assert(contentType !== null)
+  const match = /^multipart\/related;\s*boundary=([A-Za-z0-9-]+)$/.exec(contentType)
+  assert(match !== null, `unexpected Content-Type: ${contentType}`)
+  const boundary = match[1]
+  const delim = encoder.encode(`--${boundary}`)
+  const first = indexOfBytes(body, delim, 0)
+  const second = indexOfBytes(body, delim, first + delim.length)
+  const end = indexOfBytes(body, encoder.encode(`--${boundary}--`), second + delim.length)
+  assert(first === 0 && second > first && end > second)
+
+  const splitPart = (slice: Uint8Array) => {
+    const sep = encoder.encode("\r\n\r\n")
+    const headEnd = indexOfBytes(slice, sep, 0)
+    assert(headEnd > 0)
+    const header = decoder.decode(slice.subarray(2, headEnd))
+    // Strip trailing \r\n before the next boundary marker.
+    const data = slice.subarray(headEnd + sep.length, slice.length - 2)
+    return { header, data }
+  }
+
+  return {
+    boundary,
+    meta: splitPart(body.subarray(first + delim.length, second)),
+    media: splitPart(body.subarray(second + delim.length, end)),
+  }
+}
+
+const uploadCaptions = (
+  fetcher: typeof fetch,
+  overrides: Record<string, unknown> = {},
+  sleep = recorder().sleep,
+) =>
+  uploadYoutubeCaptions(
+    {
+      accessToken: ACCESS,
+      videoId: "dQw4w9WgXcQ",
+      language: "en",
+      name: "English",
+      isDraft: false,
+      body: encoder.encode(VTT),
+      mimeType: "text/vtt",
+      fetch: fetcher,
+      sleep,
+      ...overrides,
+    } as Parameters<typeof uploadYoutubeCaptions>[0],
+  )
+
+const setThumb = (
+  fetcher: typeof fetch,
+  overrides: Record<string, unknown> = {},
+  sleep = recorder().sleep,
+) =>
+  setYoutubeThumbnail(
+    {
+      accessToken: ACCESS,
+      videoId: "dQw4w9WgXcQ",
+      body: JPEG,
+      mimeType: "image/jpeg",
+      fetch: fetcher,
+      sleep,
+      ...overrides,
+    } as Parameters<typeof setYoutubeThumbnail>[0],
+  )
+
+Deno.test("uploads WebVTT captions as multipart/related with and without isDraft", async () => {
+  for (const isDraft of [false, undefined]) {
+    const { calls, fetcher } = byteStub(() =>
+      json({
+        id: "cap-123",
+        snippet: {
+          videoId: "dQw4w9WgXcQ",
+          language: "en",
+          name: "English",
+          isDraft: isDraft ?? false,
+        },
+      })
+    )
+    const result = await uploadCaptions(fetcher, { isDraft })
+    assertEquals(result.success, true)
+    if (result.success) {
+      assertEquals(result.output, {
+        id: "cap-123",
+        videoId: "dQw4w9WgXcQ",
+        language: "en",
+        name: "English",
+        isDraft: isDraft ?? false,
+      })
+    }
+    assertEquals(calls.length, 1)
+    const call = calls[0]
+    assertEquals(
+      call.url,
+      "https://www.googleapis.com/upload/youtube/v3/captions?uploadType=multipart&part=snippet",
+    )
+    assertEquals(call.method, "POST")
+    assertEquals(call.headers.get("Authorization"), `Bearer ${ACCESS}`)
+    assertEquals(call.redirect, "manual")
+    assert(call.body !== undefined)
+    const parts = parseMultipartRelated(call.headers.get("Content-Type"), call.body)
+    assertStringIncludes(parts.meta.header, "Content-Type: application/json; charset=UTF-8")
+    const expectedSnippet = isDraft === undefined
+      ? { videoId: "dQw4w9WgXcQ", language: "en", name: "English" }
+      : { videoId: "dQw4w9WgXcQ", language: "en", name: "English", isDraft }
+    assertEquals(JSON.parse(decoder.decode(parts.meta.data)), { snippet: expectedSnippet })
+    assertStringIncludes(parts.media.header, "Content-Type: text/vtt")
+    assertEquals(decoder.decode(parts.media.data), VTT)
+  }
+})
+
+Deno.test("uploadYoutubeCaptions allows empty name and omits missing snippet fields", async () => {
+  const { fetcher } = byteStub(() => json({ id: "cap-only-id" }))
+  const result = await uploadCaptions(fetcher, { name: "" })
+  assertEquals(result.success, true)
+  if (result.success) {
+    assertEquals(result.output, { id: "cap-only-id" })
+  }
+})
+
+Deno.test("uploadYoutubeCaptions returns unauthorized on HTTP 401 without retrying", async () => {
+  const { calls, fetcher } = byteStub(() => json({ error: { message: "expired" } }, 401))
+  const result = await uploadCaptions(fetcher)
+  assertEquals(result.success, false)
+  if (!result.success) {
+    assertEquals(result.code, "unauthorized")
+    assertStringIncludes(result.error, "HTTP 401")
+  }
+  assertEquals(calls.length, 1)
+})
+
+Deno.test("uploadYoutubeCaptions retries HTTP 429 once with Retry-After", async () => {
+  const { waits, sleep } = recorder()
+  const { calls, fetcher } = byteStub((n) =>
+    n === 1 ? json({}, 429, { "retry-after": "2" }) : json({ id: "cap-retry" })
+  )
+  const result = await uploadCaptions(fetcher, {}, sleep)
+  assertEquals(result.success, true)
+  if (result.success) assertEquals(result.output.id, "cap-retry")
+  assertEquals(calls.length, 2)
+  assertEquals(waits, [2_000])
+})
+
+Deno.test("uploadYoutubeCaptions does not retry 500, 503, timeout or network error", async () => {
+  const cases: ((n: number) => Response | Promise<Response>)[] = [
+    () => json({ error: { message: "boom" } }, 500),
+    () => json({ error: { message: "down" } }, 503),
+    () => Promise.reject(new DOMException("timed out", "TimeoutError")),
+    () => Promise.reject(new TypeError(`network ${ACCESS}`)),
+  ]
+  for (const respond of cases) {
+    const { waits, sleep } = recorder()
+    const { calls, fetcher } = byteStub(respond)
+    const result = await uploadCaptions(fetcher, {}, sleep)
+    assertEquals(result.success, false)
+    if (!result.success) assertEquals(result.code, "failed")
+    assertNoSecrets(result)
+    assertEquals(calls.length, 1)
+    assertEquals(waits.length, 0)
+  }
+})
+
+Deno.test("uploadYoutubeCaptions surfaces 400/403 detail and redacts accessToken", async () => {
+  const special = "s3cr3t/cap+tok=1~a"
+  for (const status of [400, 403]) {
+    const { calls, fetcher } = byteStub(() =>
+      json({ error: { message: `denied ${special} ${encodeURIComponent(special)}` } }, status)
+    )
+    const result = await uploadCaptions(fetcher, { accessToken: special })
+    assertEquals(result.success, false)
+    if (!result.success) {
+      assertEquals(result.code, "failed")
+      assertStringIncludes(
+        result.error,
+        `HTTP ${status}: denied <REDACTED:TOKEN> <REDACTED:TOKEN>`,
+      )
+      assert(!result.error.includes(special))
+    }
+    assertEquals(calls.length, 1)
+  }
+})
+
+Deno.test("uploadYoutubeCaptions refuses redirect without following", async () => {
+  const { calls, fetcher } = byteStub(() =>
+    new Response(null, { status: 302, headers: { Location: `https://evil.example/${ACCESS}` } })
+  )
+  const result = await uploadCaptions(fetcher)
+  assertEquals(result.success, false)
+  if (!result.success) {
+    assertEquals(result.code, "failed")
+    assertStringIncludes(result.error, "redirect (302)")
+    assert(!result.error.includes("evil.example"))
+  }
+  assertNoSecrets(result)
+  assertEquals(calls.length, 1)
+})
+
+Deno.test("uploadYoutubeCaptions fails on malformed JSON or missing id", async () => {
+  const cases = [
+    () => new Response("not-json", { status: 200 }),
+    () => json({}),
+    () => json({ id: "" }),
+  ]
+  for (const respond of cases) {
+    const { calls, fetcher } = byteStub(respond)
+    const result = await uploadCaptions(fetcher)
+    assertEquals(result.success, false)
+    if (!result.success) assertEquals(result.code, "failed")
+    assertEquals(calls.length, 1)
+  }
+})
+
+Deno.test("uploadYoutubeCaptions refuses invalid options before calling fetch", async () => {
+  const nullResult = await uploadYoutubeCaptions(
+    null as unknown as Parameters<typeof uploadYoutubeCaptions>[0],
+  )
+  assertEquals(nullResult.success, false)
+  if (!nullResult.success) assertEquals(nullResult.code, "failed")
+
+  const cases: Record<string, unknown>[] = [
+    { accessToken: "" },
+    { accessToken: `${ACCESS}\n` },
+    { videoId: "" },
+    { videoId: "bad id" },
+    { language: "" },
+    { language: "en_US" },
+    { language: "a".repeat(36) },
+    { name: "é".repeat(76) }, // 152 UTF-8 bytes
+    { name: 123 },
+    { isDraft: "false" },
+    { body: "WEBVTT" },
+    { body: new Uint8Array(0) },
+    { body: new Uint8Array(20 * 1024 * 1024 + 1) },
+    { mimeType: "" },
+    { mimeType: "text/vtt\r\nX-Evil: 1" },
+    { mimeType: "image/png" },
+    { requestTimeoutMs: 0 },
+  ]
+  for (const overrides of cases) {
+    const { calls, fetcher } = byteStub(() => json({ id: "cap-1" }))
+    const result = await uploadCaptions(fetcher, overrides)
+    assertEquals(result.success, false)
+    if (!result.success) assertEquals(result.code, "failed")
+    assertEquals(calls.length, 0)
+  }
+})
+
+const thumbResponse = (extra: Record<string, unknown> = {}) => ({
+  items: [{
+    default: { url: "https://i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg", width: 120, height: 90 },
+    medium: { url: "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg", width: 320, height: 180 },
+    high: { url: "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", width: 480, height: 360 },
+    standard: { url: "https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg", width: 640, height: 480 },
+    maxres: {
+      url: "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg",
+      width: 1280,
+      height: 720,
+    },
+    ...extra,
+  }],
+})
+
+Deno.test("setYoutubeThumbnail uploads JPEG/PNG bytes and parses thumbnail sizes", async () => {
+  for (const [mimeType, bytes] of [["image/jpeg", JPEG], ["image/png", PNG]] as const) {
+    const { calls, fetcher } = byteStub(() => json(thumbResponse()))
+    const result = await setThumb(fetcher, { mimeType, body: bytes })
+    assertEquals(result.success, true)
+    if (result.success) {
+      assertEquals(result.output, thumbResponse().items[0])
+    }
+    assertEquals(calls.length, 1)
+    const call = calls[0]
+    assertEquals(
+      call.url,
+      "https://www.googleapis.com/upload/youtube/v3/thumbnails/set" +
+        "?uploadType=media&videoId=dQw4w9WgXcQ",
+    )
+    assertEquals(call.method, "POST")
+    assertEquals(call.headers.get("Authorization"), `Bearer ${ACCESS}`)
+    assertEquals(call.headers.get("Content-Type"), mimeType)
+    assertEquals(call.redirect, "manual")
+    assertEquals(call.body, bytes)
+  }
+})
+
+Deno.test("setYoutubeThumbnail returns unauthorized on HTTP 401 without retrying", async () => {
+  const { calls, fetcher } = byteStub(() => json({ error: { message: "expired" } }, 401))
+  const result = await setThumb(fetcher)
+  assertEquals(result.success, false)
+  if (!result.success) {
+    assertEquals(result.code, "unauthorized")
+    assertStringIncludes(result.error, "HTTP 401")
+  }
+  assertEquals(calls.length, 1)
+})
+
+Deno.test("setYoutubeThumbnail retries 429, 500, 503, timeout and dropped connection", async () => {
+  const cases: ((n: number) => Response | Promise<Response>)[] = [
+    (n) => n === 1 ? json({}, 429, { "retry-after": "2" }) : json(thumbResponse()),
+    (n) => n === 1 ? json({}, 500) : json(thumbResponse()),
+    (n) => n === 1 ? json({}, 503) : json(thumbResponse()),
+    (n) =>
+      n === 1
+        ? Promise.reject(new DOMException("timed out", "TimeoutError"))
+        : json(thumbResponse()),
+    (n) => n === 1 ? Promise.reject(new TypeError(`dropped ${ACCESS}`)) : json(thumbResponse()),
+  ]
+  for (const respond of cases) {
+    const { waits, sleep } = recorder()
+    const { calls, fetcher } = byteStub(respond)
+    const result = await setThumb(fetcher, {}, sleep)
+    assertEquals(result.success, true)
+    assertEquals(calls.length, 2)
+    assertEquals(waits.length, 1)
+  }
+})
+
+Deno.test("setYoutubeThumbnail surfaces 400/403 detail and redacts accessToken", async () => {
+  const special = "s3cr3t/thumb+tok=1~a"
+  for (const status of [400, 403]) {
+    const { calls, fetcher } = byteStub(() =>
+      json({ error: { message: `denied ${special} ${encodeURIComponent(special)}` } }, status)
+    )
+    const result = await setThumb(fetcher, { accessToken: special })
+    assertEquals(result.success, false)
+    if (!result.success) {
+      assertEquals(result.code, "failed")
+      assertStringIncludes(
+        result.error,
+        `HTTP ${status}: denied <REDACTED:TOKEN> <REDACTED:TOKEN>`,
+      )
+      assert(!result.error.includes(special))
+    }
+    assertEquals(calls.length, 1)
+  }
+})
+
+Deno.test("setYoutubeThumbnail refuses redirect without following", async () => {
+  const { calls, fetcher } = byteStub(() =>
+    new Response(null, { status: 302, headers: { Location: `https://evil.example/${ACCESS}` } })
+  )
+  const result = await setThumb(fetcher)
+  assertEquals(result.success, false)
+  if (!result.success) {
+    assertEquals(result.code, "failed")
+    assertStringIncludes(result.error, "redirect (302)")
+    assert(!result.error.includes("evil.example"))
+  }
+  assertNoSecrets(result)
+  assertEquals(calls.length, 1)
+})
+
+Deno.test("setYoutubeThumbnail fails on malformed JSON, empty items or bad entry", async () => {
+  const cases = [
+    () => new Response("not-json", { status: 200 }),
+    () => json({}),
+    () => json({ items: [] }),
+    () => json({ items: ["bad"] }),
+    () => json({ items: [null] }),
+    () => json(thumbResponse({ default: { url: "javascript:alert(1)" } })),
+    () => json(thumbResponse({ medium: { url: "https://i.ytimg.com/a.jpg", width: -1 } })),
+    () => json(thumbResponse({ high: { url: "https://i.ytimg.com/a.jpg", height: 1.5 } })),
+    () => json(thumbResponse({ maxres: { url: "" } })),
+  ]
+  for (const respond of cases) {
+    const { calls, fetcher } = byteStub(respond)
+    const result = await setThumb(fetcher)
+    assertEquals(result.success, false)
+    if (!result.success) assertEquals(result.code, "failed")
+    assertEquals(calls.length, 1)
+  }
+})
+
+Deno.test("setYoutubeThumbnail refuses invalid options before calling fetch", async () => {
+  const nullResult = await setYoutubeThumbnail(
+    null as unknown as Parameters<typeof setYoutubeThumbnail>[0],
+  )
+  assertEquals(nullResult.success, false)
+  if (!nullResult.success) assertEquals(nullResult.code, "failed")
+
+  const cases: Record<string, unknown>[] = [
+    { accessToken: "" },
+    { accessToken: `${ACCESS}\n` },
+    { videoId: "" },
+    { videoId: "bad&id=1" },
+    { body: "bytes" },
+    { body: new Uint8Array(3) },
+    { body: new Uint8Array(50 * 1024 * 1024 + 1) },
+    { mimeType: "image/gif" },
+    { mimeType: "image/jpeg\r\nX-Evil: 1" },
+    { requestTimeoutMs: 0 },
+  ]
+  for (const overrides of cases) {
+    const { calls, fetcher } = byteStub(() => json(thumbResponse()))
+    const result = await setThumb(fetcher, overrides)
+    assertEquals(result.success, false)
+    if (!result.success) assertEquals(result.code, "failed")
+    assertEquals(calls.length, 0)
   }
 })
