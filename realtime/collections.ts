@@ -212,6 +212,8 @@ export interface CollectionDefinition<P, S extends { version: number }, Item = S
   entityFrom(answer: unknown): S | undefined
   /** Reads a failed call: retry later, or the server's refusal. See {@link classifyByCode}. */
   classify(error: unknown): SendFailure
+  /** Compare every editable field to recognize a prior update whose reply was lost. */
+  matchesUpdate?: OutboxPorts<P, S>["matchesUpdate"]
   /** The wording of a conflict. Business wording belongs here, not in the library. */
   messages?: { version?: string; gone?: string; rejected?: string }
   /** Keeps server state in sync. Removal receives the queued payload to identify the group. */
@@ -489,6 +491,7 @@ export function createCollections(options: CollectionsOptions): Collections {
       newKey: options.newKey,
       now: options.now,
       classify: definition.classify,
+      matchesUpdate: definition.matchesUpdate,
       messages: definition.messages,
       cache: definition.cache,
       async send(command, key) {
