@@ -7,6 +7,7 @@ import {
   cachedRead,
   createLocalReads,
   createReadCache,
+  createReadLifetime,
   isProxyAnswer,
   isRefusal,
   readCopy,
@@ -28,6 +29,91 @@ function handClock(start: number) {
 
 const lost = () => Promise.reject(new ConnectionLostError(`socket closed`))
 const answer = <T>(value: T) => () => Promise.resolve(value)
+
+describe("createReadLifetime", () => {
+  it("never accepts work started while closed", () => {
+    const views = createReadLifetime()
+    expect(views.isOpen).toBe(false)
+    const read = views.begin()
+    const page = views.snapshot()
+    expect(read()).toBe(false)
+    views.open()
+    expect(read()).toBe(false)
+    expect(page()).toBe(false)
+  })
+
+  it("counts a repeated close once while another view remains", () => {
+    const views = createReadLifetime()
+    const close = views.open()
+    const read = views.begin()
+    const closeOther = views.open()
+    close()
+    close()
+    expect(views.isOpen).toBe(true)
+    expect(read()).toBe(true)
+    closeOther()
+    expect(views.isOpen).toBe(false)
+  })
+
+  it("never revives a read after the last view closes", () => {
+    const views = createReadLifetime()
+    const close = views.open()
+    const read = views.begin()
+    close()
+    expect(read()).toBe(false)
+    views.open()
+    expect(read()).toBe(false)
+    expect(views.begin()()).toBe(true)
+  })
+
+  it("accepts only the newest read", () => {
+    const views = createReadLifetime()
+    views.open()
+    const first = views.begin()
+    const latest = views.begin()
+    expect(first()).toBe(false)
+    expect(latest()).toBe(true)
+  })
+
+  it("invalidates pending work without losing open views", () => {
+    const views = createReadLifetime()
+    const close = views.open()
+    views.open()
+    const read = views.begin()
+    views.invalidate()
+    expect(read()).toBe(false)
+    close()
+    expect(views.isOpen).toBe(true)
+    expect(views.begin()()).toBe(true)
+  })
+
+  for (const end of ["replacement", "invalidation", "last close"]) {
+    it(`shares the read with a follow-up until ${end}`, () => {
+      const views = createReadLifetime()
+      const close = views.open()
+      const read = views.begin()
+      const page = views.snapshot()
+      expect(read()).toBe(true)
+      expect(page()).toBe(true)
+      if (end === "replacement") views.begin()
+      else if (end === "invalidation") views.invalidate()
+      else close()
+      expect(page()).toBe(false)
+      expect(read()).toBe(false)
+    })
+  }
+
+  it("keeps separate stores independent", () => {
+    const views = createReadLifetime()
+    const other = createReadLifetime()
+    views.open()
+    const read = views.begin()
+    expect(other.isOpen).toBe(false)
+    other.open()
+    other.begin()
+    expect(read()).toBe(true)
+  })
+})
 
 describe("cachedRead", () => {
   it("returns the last answer and its time when the server is unreachable", async () => {
