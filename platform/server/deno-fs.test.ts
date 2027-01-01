@@ -74,6 +74,53 @@ describe("denoFileSystem.readBytes and readStream", () => {
   })
 })
 
+describe("denoFileSystem.realPath", () => {
+  it("resolves an existing file and directory", async () => {
+    const expectedFile = await Deno.realPath(THIS_FILE)
+    const expectedDir = await Deno.realPath(SERVER_DIR_PATH)
+    expect(await denoFileSystem.realPath!(THIS_FILE)).toBe(expectedFile)
+    expect(await denoFileSystem.realPath!(SERVER_DIR_PATH)).toBe(expectedDir)
+  })
+
+  it("rejects a missing path with NotFound", async () => {
+    const error = await denoFileSystem.realPath!(ABSENT).catch((thrown: unknown) => thrown)
+    expect((error as Error).name).toBe("NotFound")
+  })
+
+  it("rejects a path through a regular file with a non-NotFound error", async () => {
+    const error = await denoFileSystem.realPath!(`${THIS_FILE}/nested`).catch(
+      (thrown: unknown) => thrown,
+    )
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).name).not.toBe("NotFound")
+  })
+})
+
+describe("denoFileSystem.openRead", () => {
+  it("opens a regular file and streams all bytes with matching size", async () => {
+    const expected = await Deno.readFile(THIS_FILE)
+    const handle = await denoFileSystem.openRead!(THIS_FILE)
+    expect(handle).not.toBeNull()
+    expect(handle!.size).toBe(expected.byteLength)
+    expect(new Uint8Array(await new Response(handle!.body).arrayBuffer())).toEqual(expected)
+    handle!.close()
+    handle!.close()
+  })
+
+  it("returns null for an absent path or directory", async () => {
+    expect(await denoFileSystem.openRead!(ABSENT)).toBeNull()
+    expect(await denoFileSystem.openRead!(SERVER_DIR_PATH)).toBeNull()
+  })
+
+  it("rethrows a non-NotFound error for a path through a regular file", async () => {
+    const error = await denoFileSystem.openRead!(`${THIS_FILE}/nested`).catch(
+      (thrown: unknown) => thrown,
+    )
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).name).not.toBe("NotFound")
+  })
+})
+
 describe("denoFileSystem.writeStream", () => {
   it("cancels the source when the file cannot be opened", async () => {
     const cancelled: unknown[] = []

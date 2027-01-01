@@ -6,10 +6,16 @@
 
 import { join } from "@std/path"
 
-import { checkRange, readUpTo } from "./_read-range.ts"
+import { checkOffset, checkRange, readUpTo } from "./_read-range.ts"
 // `isFsError` itself lives in `runtime-fs.ts`, which imports this file.
 import { matchesFsError as isFsError } from "./_runtime-host.ts"
-import type { ByteReader, FileSystemPort, LockHandle, WalkEntry } from "./ports.ts"
+import type {
+  ByteReader,
+  FileSystemPort,
+  LockHandle,
+  ReadableFileHandle,
+  WalkEntry,
+} from "./ports.ts"
 
 /**
  * {@link FileSystemPort} backed by Deno's filesystem APIs.
@@ -205,6 +211,44 @@ export const denoFileSystem: FileSystemPort = {
     } finally {
       file.close()
     }
+  },
+
+  realPath(path) {
+    return Deno.realPath(path)
+  },
+
+  async openRead(path, options): Promise<ReadableFileHandle | null> {
+    const offset = checkOffset(options)
+    let file: Deno.FsFile
+    try {
+      file = await Deno.open(path, { read: true })
+    } catch (error) {
+      if (isFsError(error, "NotFound") || isFsError(error, "IsADirectory")) return null
+      throw error
+    }
+    let closed = false
+    const close = () => {
+      if (closed) return
+      closed = true
+      try {
+        file.close()
+      } catch {
+        // `file.readable` closes the descriptor when fully read or cancelled.
+      }
+    }
+    let info: Deno.FileInfo
+    try {
+      info = await file.stat()
+      if (!info.isFile) {
+        close()
+        return null
+      }
+      if (offset > 0) await file.seek(offset, Deno.SeekMode.Start)
+    } catch (error) {
+      close()
+      throw error
+    }
+    return { size: info.size, mtimeMs: info.mtime?.getTime() ?? null, body: file.readable, close }
   },
 
   async lock(path): Promise<LockHandle | null> {

@@ -1,7 +1,16 @@
 // The byte-range read every `FileSystemPort` implementation shares: one checks the range, the other
 // fills it from a file a chunk at a time. Not exported from the package.
 
-import type { ReadBytesOptions } from "./ports.ts"
+import type { OpenReadOptions, ReadBytesOptions } from "./ports.ts"
+
+/** `options.offset` (default `0`), or a `RangeError` when not a non-negative safe integer. */
+export function checkOffset(options: OpenReadOptions = {}): number {
+  const { offset = 0 } = options
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new RangeError(`openRead: offset must be a non-negative integer, got ${offset}`)
+  }
+  return offset
+}
 
 /** `options` with defaults filled in, or a throw on a negative or fractional value. */
 export function checkRange(

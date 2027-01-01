@@ -451,5 +451,94 @@ export function describeFileSystemContract(
         await fs.removeTree!(`${root}/job`)
       })
     })
+
+    it(
+      "realPath resolves an existing file and directory, and rejects a missing path with NotFound",
+      async () => {
+        await withFixture(open, async (fs, root) => {
+          await fs.mkdirp(`${root}/sub`)
+          await fs.writeText(`${root}/sub/a.txt`, "hi")
+          const fileReal = await fs.realPath!(`${root}/sub/a.txt`)
+          const dirReal = await fs.realPath!(`${root}/sub/`)
+          expect(fileReal.endsWith("/sub/a.txt")).toBe(true)
+          expect(dirReal.endsWith("/sub")).toBe(true)
+          await expectNotFound(fs.realPath!(`${root}/absent`))
+        })
+      },
+    )
+
+    it(
+      "openRead streams a regular file from offset 0 or a non-zero offset, including past 64 KiB",
+      async () => {
+        await withFixture(open, async (fs, root) => {
+          const path = `${root}/big.bin`
+          const data = new Uint8Array(100_000).map((_, index) => index % 251)
+          await fs.writeBytes!(path, data)
+
+          const full = await fs.openRead!(path)
+          expect(full).not.toBeNull()
+          expect(full!.size).toBe(data.byteLength)
+          expect(full!.mtimeMs === null || Number.isInteger(full!.mtimeMs)).toBe(true)
+          expect(new Uint8Array(await new Response(full!.body).arrayBuffer())).toEqual(data)
+          full!.close()
+          full!.close()
+
+          const partial = await fs.openRead!(path, { offset: 70_001 })
+          expect(partial).not.toBeNull()
+          expect(partial!.size).toBe(data.byteLength)
+          expect(new Uint8Array(await new Response(partial!.body).arrayBuffer())).toEqual(
+            data.slice(70_001),
+          )
+          partial!.close()
+        })
+      },
+    )
+
+    it("openRead yields empty body when offset is at or past EOF", async () => {
+      await withFixture(open, async (fs, root) => {
+        const path = `${root}/small.bin`
+        await fs.writeBytes!(path, new Uint8Array([1, 2, 3, 4]))
+
+        for (const offset of [4, 20]) {
+          const handle = await fs.openRead!(path, { offset })
+          expect(handle).not.toBeNull()
+          expect(handle!.size).toBe(4)
+          expect(new Uint8Array(await new Response(handle!.body).arrayBuffer())).toEqual(
+            new Uint8Array(),
+          )
+          handle!.close()
+        }
+      })
+    })
+
+    it("openRead rejects invalid offsets with RangeError", async () => {
+      await withFixture(open, async (fs, root) => {
+        const path = `${root}/a.bin`
+        await fs.writeBytes!(path, new Uint8Array([1, 2, 3]))
+        for (const offset of [-1, 1.5, NaN, Infinity]) {
+          await expect(fs.openRead!(path, { offset })).rejects.toThrow("non-negative integer")
+        }
+      })
+    })
+
+    it("openRead returns null for a missing path or directory", async () => {
+      await withFixture(open, async (fs, root) => {
+        await fs.mkdirp(`${root}/dir`)
+        expect(await fs.openRead!(`${root}/missing.bin`)).toBeNull()
+        expect(await fs.openRead!(`${root}/dir`)).toBeNull()
+      })
+    })
+
+    it("openRead handle close is idempotent after cancel and direct close", async () => {
+      await withFixture(open, async (fs, root) => {
+        const path = `${root}/cancel.bin`
+        await fs.writeBytes!(path, new Uint8Array(100_000).fill(7))
+        const handle = await fs.openRead!(path)
+        expect(handle).not.toBeNull()
+        await handle!.body.cancel()
+        handle!.close()
+        handle!.close()
+      })
+    })
   })
 }

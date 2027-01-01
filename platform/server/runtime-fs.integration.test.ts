@@ -63,3 +63,14 @@ Deno.test("nodeFileSystem mkdirp with a mode makes a new folder and an existing 
     await removeScratchFolder(root)
   }
 })
+
+// Reuse the repo's committed symlink fixture because `test:integration` grants only
+// `--allow-write=.volumes`, and `Deno.symlink()` requires unscoped read/write permissions.
+Deno.test("nodeFileSystem realPath resolves a symlink to its target canonical path", async () => {
+  const dir = decodeURIComponent(
+    new URL("../../server/env-age64/__fixtures__/symlink-discovery", import.meta.url).pathname,
+  )
+  expect(await nodeFileSystem.realPath!(`${dir}/.env`)).toBe(
+    await Deno.realPath(`${dir}/real-target.env`),
+  )
+})
