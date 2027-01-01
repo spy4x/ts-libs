@@ -13,6 +13,7 @@ import {
   createKvOAuthFlowStore,
   createMemoryOAuthFlowStore,
   createOAuthSignIn,
+  type OAuthConnectCallbackInput,
   type OAuthFailure,
   type OAuthFlowKv,
   type OAuthFlowStore,
@@ -78,7 +79,10 @@ interface Setup {
   user(email: string): Promise<AuthUser>
 }
 
-function setup(flows: (clock: TestClock) => OAuthFlowStore): Setup {
+function setup(
+  flows: (clock: TestClock) => OAuthFlowStore,
+  provider = createFakeProvider(),
+): Setup {
   const store = new WatchedStore()
   const sessions = new SessionManager<AuthSessionRecord>({
     store: createFakeStore<AuthSessionRecord>().store,
@@ -91,7 +95,6 @@ function setup(flows: (clock: TestClock) => OAuthFlowStore): Setup {
     sessionsCreated++
     return create(...args)
   }
-  const provider = createFakeProvider()
   const clock = fixedClock()
   const fixture = { store, sessions, close: () => Promise.resolve() }
   const oauth = createOAuthSignIn({ ...fakeOptions(fixture, provider), clock, flows: flows(clock) })
@@ -116,10 +119,16 @@ async function connectAs(
   { oauth, provider }: Setup,
   userId: number,
   identity: FakeIdentity,
+  withTransaction?: OAuthConnectCallbackInput["withTransaction"],
 ) {
   const started = await oauth.connectUrl(userId)
   const query = await provider.approve(started.url, identity)
-  return await oauth.handleConnectCallback({ query, browserState: started.state, userId })
+  return await oauth.handleConnectCallback({
+    query,
+    browserState: started.state,
+    userId,
+    withTransaction,
+  })
 }
 
 /** A provider identity whose vouched-for address is not the account's. */
@@ -132,6 +141,80 @@ const FLOW_STORES: [string, (clock: TestClock) => OAuthFlowStore][] = [
 
 for (const [label, flows] of FLOW_STORES) {
   describe(`createOAuthSignIn: connect, ${label}`, () => {
+    it("waits for both provider responses before the caller can link and roll back", async () => {
+      const events: string[] = []
+      const provider = createFakeProvider()
+      const send = provider.fetch
+      provider.fetch = async (request) => {
+        const response = await send(request)
+        events.push(new URL(request.url).pathname)
+        return response
+      }
+      const s = setup(flows, provider)
+      const ann = await s.user("ann@example.com")
+      const pending = connectAs(s, ann.id, WORK, async (connect) => {
+        events.push("transaction")
+        // Discard this private copy if the caller's own write fails.
+        const tx = new WatchedStore()
+        await tx.createUserWithKey(emailKey("password", "ann@example.com", NOW))
+        const result = await connect(tx)
+        expect(result.outcome).toBe(OAuthOutcome.Connected)
+        expect(await tx.findKey("oauth:fake", WORK.sub)).toEqual(result.key)
+        throw new Error("audit failed")
+      })
+      await expect(pending).rejects.toThrow("audit failed")
+      expect(events).toEqual(["/token", "/userinfo", "transaction"])
+      expect(await s.store.findKey("oauth:fake", WORK.sub)).toBeNull()
+    })
+
+    it("never starts a transaction for an invalid callback or failed provider", async () => {
+      const s = setup(flows)
+      const ann = await s.user("ann@example.com")
+      const started = await s.oauth.connectUrl(ann.id)
+      const query = await s.provider.approve(started.url, WORK)
+      const withTransaction = () => {
+        throw new Error("unexpected transaction")
+      }
+      const input = { query, browserState: started.state, userId: ann.id, withTransaction }
+      const callback = s.oauth.handleConnectCallback
+      expect(await failure(callback({ ...input, query: new URLSearchParams() }))).toBe(
+        "invalid-request",
+      )
+      expect(await failure(callback({ ...input, userId: ann.id + 1 }))).toBe("invalid-state")
+      expect(await failure(callback(input))).toBe("invalid-state")
+      s.provider.tokenFailure = "status"
+      const attempt = () => connectAs(s, ann.id, WORK, withTransaction)
+      expect(await failure(attempt())).toBe("token-exchange-failed")
+      s.provider.tokenFailure = null
+      s.provider.userInfoFailure = "status"
+      expect(await failure(attempt())).toBe("profile-failed")
+      s.provider.userInfoFailure = null
+      s.provider.userInfoBody = {}
+      expect(await failure(attempt())).toBe("invalid-profile")
+    })
+
+    it("checks the user and address and retries a competing link in the transaction", async () => {
+      const s = setup(flows)
+      const ann = await s.user("ann@example.com")
+      const bob = await s.user("bob@example.com")
+      const tx = new WatchedStore()
+      await tx.createUserWithKey(emailKey("password", "ann@example.com", NOW))
+      await tx.createUserWithKey(emailKey("password", WORK.email, NOW))
+      const attempt = (id: number) => connectAs(s, id, WORK, (connect) => connect(tx))
+      tx.deleted.add(ann.id)
+      expect(await failure(attempt(ann.id))).toBe("user-deleted")
+      tx.deleted.clear()
+      const add = tx.addKey.bind(tx)
+      tx.addKey = async (id, key) => {
+        expect(key.email).toBeNull()
+        await add(id, key)
+        return await add(id, key)
+      }
+      expect((await attempt(ann.id)).outcome).toBe(OAuthOutcome.AlreadyConnected)
+      expect(await failure(attempt(bob.id))).toBe("identity-taken")
+      expect(await s.store.findKey("oauth:fake", WORK.sub)).toBeNull()
+    })
+
     it("adds the identity to the signed-in user when its address is not the account's", async () => {
       const s = setup(flows)
       const ann = await s.user("ann@example.com")

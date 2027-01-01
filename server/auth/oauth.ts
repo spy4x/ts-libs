@@ -275,6 +275,7 @@ import {
 } from "./oauth-flows.ts"
 import { cleanOAuthProfile } from "./oauth-profile.ts"
 import type { ProviderDeps, SignInResult } from "./provider.ts"
+import type { AuthStore } from "./store.ts"
 
 export { MAX_OAUTH_AVATAR_URL_LENGTH, MAX_OAUTH_NAME_LENGTH } from "./oauth-profile.ts"
 export {
@@ -481,6 +482,15 @@ export interface OAuthConnectCallbackInput {
    * user the flow was started for; any other is refused as `invalid-state`.
    */
   userId: number
+  /**
+   * Runs after the flow, user id and provider profile have been verified. Open a transaction,
+   * recheck the session if needed, await `connect(transactionStore)` once, write any audit row
+   * and return the result. Throw to roll back both writes. The flow stays consumed.
+   * Without this hook the key is linked directly through the configured store.
+   */
+  withTransaction?(
+    connect: (store: AuthStore) => Promise<OAuthConnectResult>,
+  ): Promise<OAuthConnectResult>
 }
 
 /**
@@ -828,8 +838,8 @@ export function createOAuthSignIn(
     return profile
   }
 
-  async function liveUser(userId: number): Promise<AuthUser> {
-    const user = await store.findUser(userId)
+  async function liveUser(userId: number, source = store): Promise<AuthUser> {
+    const user = await source.findUser(userId)
     if (!user || user.deletedAt !== null) throw new OAuthSignInError("user-deleted")
     return user
   }
@@ -910,8 +920,13 @@ export function createOAuthSignIn(
     if (state === null || state === "") throw new OAuthSignInError("invalid-request")
     const flow = await takeFlow(state, input.browserState, true)
     // The flow is bound to the user who started it: another user's session cannot complete it.
-    if (flow.connect !== input.userId) throw new OAuthSignInError("invalid-state")
-    return await connectKey(flow.connect, await redeem(input.query, flow))
+    const userId = flow.connect
+    if (userId !== input.userId) throw new OAuthSignInError("invalid-state")
+    const profile = await redeem(input.query, flow)
+    if (input.withTransaction) {
+      return await input.withTransaction((tx) => connectKey(tx, userId, profile))
+    }
+    return await connectKey(store, userId, profile)
   }
 
   /**
@@ -922,11 +937,15 @@ export function createOAuthSignIn(
    * 3. Otherwise → the key is added to this user. It carries the address, proven, only when the
    *    provider vouches for it and no other user owns it proven; otherwise it carries none.
    */
-  async function connectKey(userId: number, profile: OAuthProfile): Promise<OAuthConnectResult> {
+  async function connectKey(
+    store: AuthStore,
+    userId: number,
+    profile: OAuthProfile,
+  ): Promise<OAuthConnectResult> {
     const vouched = profile.emailVerified === true ? normalizeEmail(profile.email) : null
     for (let attempt = 1;; attempt++) {
       try {
-        const user = await liveUser(userId)
+        const user = await liveUser(userId, store)
         const existing = await store.findKey(method, profile.subject)
         if (existing) {
           if (existing.userId !== user.id) throw new OAuthSignInError("identity-taken")
