@@ -30,10 +30,10 @@ import {
   fsErrorOver,
   matchesFsError,
 } from "./_runtime-host.ts"
-import { checkRange, readUpTo } from "./_read-range.ts"
+import { checkOffset, checkRange, readUpTo } from "./_read-range.ts"
 import { type ChunkWriter, writeChunks } from "./_write-chunks.ts"
 import { denoFileSystem } from "./deno-fs.ts"
-import type { FileSystemPort, WalkEntry } from "./ports.ts"
+import type { FileSystemPort, ReadableFileHandle, WalkEntry } from "./ports.ts"
 
 /** A `node:fs/promises` file handle, as far as this file uses it. */
 interface NodeFileHandle extends ChunkWriter {
@@ -43,6 +43,7 @@ interface NodeFileHandle extends ChunkWriter {
     length: number,
     position: number | null,
   ): Promise<{ bytesRead: number }>
+  stat(): Promise<{ isFile(): boolean; size: number; mtimeMs: number }>
   sync(): Promise<void>
   close(): Promise<void>
 }
@@ -52,6 +53,7 @@ interface NodeFs {
   stat(path: string): Promise<
     { size: number; mtimeMs: number; isFile(): boolean; isDirectory(): boolean }
   >
+  realpath(path: string): Promise<string>
   readFile(path: string, encoding: "utf8"): Promise<string>
   readFile(path: string): Promise<Uint8Array>
   writeFile(path: string, data: string | Uint8Array, options: { mode?: number }): Promise<void>
@@ -276,6 +278,62 @@ export const nodeFileSystem: FileSystemPort = {
     } finally {
       await file.close()
     }
+  },
+
+  async realPath(path) {
+    return await (await nodeFs()).realpath(path)
+  },
+
+  async openRead(path, options): Promise<ReadableFileHandle | null> {
+    const offset = checkOffset(options)
+    const fs = await nodeFs()
+    let file: NodeFileHandle
+    try {
+      file = await fs.open(path, "r")
+    } catch (error) {
+      if (isFsError(error, "NotFound") || isFsError(error, "IsADirectory")) return null
+      throw error
+    }
+    let closed = false
+    const close = () => {
+      if (closed) return
+      closed = true
+      file.close().catch(() => {})
+    }
+    let info: { isFile(): boolean; size: number; mtimeMs: number }
+    try {
+      info = await file.stat()
+    } catch (error) {
+      close()
+      throw error
+    }
+    if (!info.isFile()) {
+      close()
+      return null
+    }
+    let position = offset
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const buffer = new Uint8Array(64 * 1024)
+          const { bytesRead } = await file.read(buffer, 0, buffer.byteLength, position)
+          if (bytesRead === 0) {
+            close()
+            controller.close()
+            return
+          }
+          position += bytesRead
+          controller.enqueue(buffer.subarray(0, bytesRead))
+        } catch (error) {
+          close()
+          controller.error(error)
+        }
+      },
+      cancel() {
+        close()
+      },
+    })
+    return { size: info.size, mtimeMs: Math.trunc(info.mtimeMs), body, close }
   },
 }
 

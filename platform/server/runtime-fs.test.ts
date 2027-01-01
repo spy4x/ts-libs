@@ -15,6 +15,20 @@ describe("fileSystemOver", () => {
     const node = fileSystemOver(() => ({ process: {} }), both)
     expect(await deno.readText("/a.txt")).toBe("deno")
     expect(await node.readText("/a.txt")).toBe("node")
+    expect(await deno.realPath!("/a.txt")).toBe("/a.txt")
+    expect(await node.realPath!("/a.txt")).toBe("/a.txt")
+    const denoHandle = await deno.openRead!("/a.txt")
+    expect(new TextDecoder().decode(await new Response(denoHandle!.body).arrayBuffer())).toBe(
+      "deno",
+    )
+    denoHandle!.close()
+    const nodeHandle = await node.openRead!("/a.txt")
+    expect(new TextDecoder().decode(await new Response(nodeHandle!.body).arrayBuffer())).toBe(
+      "node",
+    )
+    nodeHandle!.close()
+    expect(both.deno.calls.map((call) => call.op)).toEqual(["readText", "realPath", "openRead"])
+    expect(both.node.calls.map((call) => call.op)).toEqual(["readText", "realPath", "openRead"])
   })
 
   it("hands every method, the optional ones too, to the chosen port", async () => {
@@ -27,6 +41,13 @@ describe("fileSystemOver", () => {
     expect(await fs.readBytes!(`${dir}/b.bin`, { offset: 1 })).toEqual(new Uint8Array([2]))
     expect(await fs.stat!(`${dir}/b.bin`)).toMatchObject({ isFile: true, size: 2 })
     await fs.sync!(`${dir}/b.bin`)
+    const real = await fs.realPath!(`${dir}/b.bin`)
+    expect(real).toBe(`${dir}/b.bin`)
+    const handle = await fs.openRead!(`${dir}/b.bin`, { offset: 1 })
+    expect(new Uint8Array(await new Response(handle!.body).arrayBuffer())).toEqual(
+      new Uint8Array([2]),
+    )
+    handle!.close()
     await fs.removeTree!("/job")
     expect(both.node.calls.map((call) => call.op)).toEqual([
       "mkdirp",
@@ -35,6 +56,8 @@ describe("fileSystemOver", () => {
       "readBytes",
       "stat",
       "sync",
+      "realPath",
+      "openRead",
       "removeTree",
     ])
     expect(both.deno.calls).toEqual([])
@@ -53,6 +76,12 @@ describe("fileSystemOver", () => {
     expect(() => fileSystemOver(() => ({}), ports()).exists("/a.txt")).toThrow(
       "unsupported runtime",
     )
+    expect(() => fileSystemOver(() => ({}), ports()).realPath!("/a.txt")).toThrow(
+      "unsupported runtime",
+    )
+    expect(() => fileSystemOver(() => ({}), ports()).openRead!("/a.txt")).toThrow(
+      "unsupported runtime",
+    )
   })
 })
 
@@ -67,6 +96,24 @@ describe("nodeFileSystem", () => {
   it("refuses to lock, since Node and Bun have no file lock", async () => {
     await expect(nodeFileSystem.lock("/tmp/never.lock")).rejects.toThrow("no file lock")
   })
+
+  it(
+    "openRead handle close is idempotent after EOF, cancel and repeated direct close",
+    async () => {
+      const path = decodeURIComponent(new URL(import.meta.url).pathname)
+      const afterEof = await nodeFileSystem.openRead!(path)
+      expect(afterEof).not.toBeNull()
+      await new Response(afterEof!.body).arrayBuffer()
+      afterEof!.close()
+      afterEof!.close()
+
+      const afterCancel = await nodeFileSystem.openRead!(path)
+      expect(afterCancel).not.toBeNull()
+      await afterCancel!.body.cancel()
+      afterCancel!.close()
+      afterCancel!.close()
+    },
+  )
 })
 
 describe("fsErrorOver", () => {

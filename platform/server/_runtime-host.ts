@@ -340,6 +340,8 @@ export function fileSystemOver(
     removeTree: (path) => pick().removeTree!(path),
     stat: (path) => pick().stat!(path),
     sync: (path) => pick().sync!(path),
+    realPath: (path) => pick().realPath!(path),
+    openRead: (path, options) => pick().openRead!(path, options),
   }
 }
 

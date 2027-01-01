@@ -8,7 +8,7 @@
  * @module
  */
 
-import { checkRange } from "./_read-range.ts"
+import { checkOffset, checkRange } from "./_read-range.ts"
 import { fsError } from "./runtime-fs.ts"
 import type { FileSystemPort, LockHandle, WalkEntry } from "./ports.ts"
 
@@ -389,6 +389,35 @@ export function memoryFileSystem(initial: Record<string, string> = {}): MemoryFi
         isFile: true,
         size: content.byteLength,
         mtimeMs,
+      })
+    },
+
+    realPath(path) {
+      calls.push({ op: "realPath", path })
+      const normalized = path.replace(/(.)\/+$/, "$1")
+      if (files.has(normalized) || dirs.has(normalized) || normalized === "/") {
+        return Promise.resolve(normalized)
+      }
+      return Promise.reject(fsError("NotFound", `no such file or directory: ${path}`))
+    },
+
+    openRead(path, options) {
+      calls.push({ op: "openRead", path })
+      let offset: number
+      try {
+        offset = checkOffset(options)
+      } catch (error) {
+        return Promise.reject(error)
+      }
+      if (dirs.has(path)) return Promise.resolve(null)
+      const content = bytesOf(path)
+      if (content === undefined) return Promise.resolve(null)
+      const slice = content.slice(offset)
+      return Promise.resolve({
+        size: content.byteLength,
+        mtimeMs: mtimes.get(path) ?? 0,
+        body: ReadableStream.from(slice.byteLength > 0 ? [slice] : []),
+        close: () => {},
       })
     },
   }

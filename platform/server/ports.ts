@@ -13,9 +13,9 @@
  *
  * `FileSystemPort` also has four optional methods for binary files: `readBytes` and `writeBytes` for
  * a whole file or a byte range, `readStream` and `writeStream` for one too large to hold in memory;
- * two for scratch folders: `makeTempDir` and `removeTree`; and `stat`. They are optional so a port
- * written before them still compiles; `denoFileSystem`, `nodeFileSystem` and the in-memory fake have
- * all seven.
+ * two for scratch folders: `makeTempDir` and `removeTree`; plus `stat`, `sync`, `realPath` and
+ * `openRead`. They are optional so a port written before them still compiles; `denoFileSystem`,
+ * `nodeFileSystem` and the in-memory fake have all ten.
  *
  * `writeText` and `atomicWriteJson` take an optional `mode` (such as `0o600`): the permission bits a
  * file is created with, for one that holds keys. An existing file keeps its bits. `mkdirp` takes one
@@ -71,6 +71,24 @@ export interface ReadBytesOptions {
   offset?: number
   /** The most bytes to read; default all of them up to the end of the file. */
   length?: number
+}
+
+/** Options of {@link FileSystemPort.openRead}: where to start streaming. */
+export interface OpenReadOptions {
+  /** Byte offset to start streaming from; default `0`. Must be a non-negative integer. */
+  offset?: number
+}
+
+/** A regular file opened by {@link FileSystemPort.openRead} for streaming from an offset. */
+export interface ReadableFileHandle {
+  /** Size of the whole file in bytes, regardless of any `offset`. */
+  readonly size: number
+  /** Last modification time in whole milliseconds since the epoch, or `null` when unavailable. */
+  readonly mtimeMs: number | null
+  /** File bytes from `offset` to the end, streamed without buffering the whole file. */
+  readonly body: ReadableStream<Uint8Array>
+  /** Releases the underlying handle. Safe to call more than once or after the stream ends. */
+  close(): void
 }
 
 /** Options of {@link FileSystemPort.mkdirp}. */
@@ -172,6 +190,18 @@ export interface FileSystemPort {
    * without changing its attributes. Optional, as {@link FileSystemPort.readBytes} is.
    */
   sync?(path: string): Promise<void>
+  /**
+   * Resolve symlinks in `path` and return the canonical path. Rejects with a cross-runtime
+   * `NotFound` error when `path` is missing. Optional, as {@link FileSystemPort.readBytes} is.
+   */
+  realPath?(path: string): Promise<string>
+  /**
+   * Open a regular file for streaming from `options.offset` (default `0`). Returns `null` when
+   * `path` is missing or not a regular file (for example a directory). Rejects with `RangeError`
+   * when `offset` is not a non-negative integer, and rethrows other errors such as `NotADirectory`.
+   * Optional, as {@link FileSystemPort.readBytes} is.
+   */
+  openRead?(path: string, options?: OpenReadOptions): Promise<ReadableFileHandle | null>
 }
 
 /** A held file lock. Releasing twice is a no-op. */
