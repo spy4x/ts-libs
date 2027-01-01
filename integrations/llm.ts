@@ -60,6 +60,15 @@
  * so JSON mode on Gemini is untested. No preset names a default model: names change every few
  * months, so the app sets one.
  *
+ * **Images.** A `user` message takes `images`: `image/jpeg`, `image/png` or `image/webp` Blobs,
+ * sent as base64 data URLs after the text, at most 10 MiB of image bytes across all messages.
+ * Anything else is `invalid-request` before the guard is asked or anything is sent. Choose a model
+ * that reads images: one that cannot fails as any refused request does. A guard must count
+ * `imageBytes`, which `promptCharacters` leaves out. An image's token cost follows the model and
+ * the picture's pixels, not its bytes: one 40 KB JPEG cost 14,217 prompt tokens on `gpt-4o-mini`
+ * and about 300 on `gpt-5.4-mini`. So reserve a flat amount for a call with images, taken from the
+ * model's own price page.
+ *
  * - **One request, never a retry.** A request that timed out may already be billed; only the caller
  *   decides to send it again. `timeoutMs` (default 120 s) covers the request and the reply.
  * - **The reply is checked.** Content that is blank (DeepSeek can send spaces with
@@ -76,24 +85,29 @@
  *   model.
  * - **Spend guard.** `SpendGuard { reserve(request), record(usage), release?() }` is a port the app
  *   implements, and one guard object serves one request. `reserve({ model, maxTokens,
- *   promptCharacters })` runs before anything is sent; `false` is `over-budget`, a throw
- *   `guard-failed`, and either way no request leaves the host. `record` receives every reply's
- *   `{ promptTokens, completionTokens, cacheHitTokens, cacheMissTokens }`, a reply that then fails
- *   the schema included, because it was billed. `release` runs instead when the server answered an
- *   error status or a redirect, which nobody bills. Over `@spy4x/server/quota`, counting tokens:
+ *   promptCharacters, imageBytes })` runs before anything is sent; `false` is `over-budget`, a
+ *   throw `guard-failed`, and either way no request leaves the host. `record` receives every
+ *   reply's `{ promptTokens, completionTokens, cacheHitTokens, cacheMissTokens }`, a reply that
+ *   then fails the schema included, because it was billed. `release` runs instead when the server
+ *   answered an error status or a redirect, which nobody bills. Over `@spy4x/server/quota`,
+ *   counting tokens:
  *
  * ```ts
  * import { QuotaDecision, type QuotaMeter, type QuotaPrincipal } from "@spy4x/server/quota"
  * import { type ChatClient, chatJson, type SpendGuard } from "@spy4x/integrations/llm"
  * import { type } from "arktype"
  *
+ * // The most one call with images costs your model in prompt tokens: read its price page.
+ * declare const IMAGE_TOKENS: number
+ *
  * // Makes a fresh guard per request, so concurrent calls never share a reservation.
  * const tokenGuard = (meter: QuotaMeter, principal: QuotaPrincipal): SpendGuard => {
  *   let reserved = 0
  *   let reservedAt: number | undefined
  *   return {
- *     async reserve({ maxTokens, promptCharacters }) {
+ *     async reserve({ maxTokens, promptCharacters, imageBytes }) {
  *       reserved = maxTokens + Math.ceil(promptCharacters / 2) // a generous token estimate
+ *       if (imageBytes !== undefined) reserved += IMAGE_TOKENS // not free, whatever the text says
  *       const state = await meter.reserve(principal, reserved)
  *       reservedAt = state.reservedAt
  *       return state.decision === QuotaDecision.Allowed
@@ -132,6 +146,7 @@
  */
 
 import { type Type, type } from "arktype"
+import { encodeBase64 } from "@std/encoding"
 import { BodyReadTimeoutError, readBoundedJson } from "@spy4x/net/bounded-body"
 import { modelApiKey, modelEndpoint, modelTimeout } from "./_model-client.ts"
 import { isRedirect } from "./_redirect.ts"
@@ -217,6 +232,11 @@ export interface ChatMessage {
   role: "system" | "user" | "assistant"
   /** The message's text. */
   content: string
+  /**
+   * Images sent after the text, in this order, on `user` messages only: `image/jpeg`, `image/png`
+   * or `image/webp`, at most 10 MiB across all messages together. The model must read images.
+   */
+  images?: readonly Blob[]
 }
 
 /** What a {@link SpendGuard} is asked to allow before a request is sent. */
@@ -227,6 +247,11 @@ export interface SpendRequest {
   maxTokens: number
   /** The length of every message's text together, for estimating the prompt's tokens. */
   promptCharacters: number
+  /**
+   * The raw bytes of every message's images together, absent without images. `promptCharacters`
+   * does not count them.
+   */
+  imageBytes?: number
 }
 
 /** Token counts of one reply, as the provider billed them. */
@@ -370,10 +395,54 @@ const ChatRequestShape = type({
   messages: type({
     role: "'system' | 'user' | 'assistant'",
     content: "string",
+    "images?": "unknown",
   }).array().atLeastLength(1),
   maxTokens: "number.integer > 0",
   "temperature?": "0 <= number <= 2",
 })
+
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"]
+
+/** The most image bytes one request may carry, across all messages. */
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+const imageType = (image: Blob): string => image.type.split(";")[0].trim().toLowerCase()
+
+/** The bytes of all images, or why they may not be sent. Reads no blob's content. */
+const measureImages = (
+  messages: readonly { role: string; images?: unknown }[],
+): number | string => {
+  let bytes = 0
+  for (const { role, images } of messages) {
+    if (images === undefined) continue
+    if (!Array.isArray(images)) return "images must be a list of Blobs"
+    if (images.length > 0 && role !== "user") return "only a user message may carry images"
+    for (const image of images) {
+      if (!(image instanceof Blob)) return "images must be a list of Blobs"
+      if (image.size === 0) return "an image is empty"
+      if (!IMAGE_TYPES.includes(imageType(image))) return "an image is not JPEG, PNG or WebP"
+      bytes += image.size
+    }
+  }
+  return bytes > MAX_IMAGE_BYTES ? "the images are over 10 MiB together" : bytes
+}
+
+const toImagePart = async (image: Blob) => ({
+  type: "image_url",
+  image_url: {
+    url: `data:${imageType(image)};base64,${encodeBase64(await image.arrayBuffer())}`,
+  },
+})
+
+/** A message as the API takes it: one with images becomes a list of parts. */
+const toWireMessage = async (message: { content: string; images?: unknown }) => {
+  if (message.images === undefined) return message
+  const { images, ...rest } = message
+  const parts = await Promise.all((images as Blob[]).map(toImagePart))
+  return parts.length === 0
+    ? rest
+    : { ...rest, content: [{ type: "text", text: rest.content }, ...parts] }
+}
 
 const tokenCount = type("number.integer >= 0")
 
@@ -473,6 +542,16 @@ export const chatJson = async <S extends Type>(
     return fail("invalid-request", "schema must be an arktype type")
   }
 
+  const imageBytes = measureImages(shape.messages)
+  if (typeof imageBytes === "string") return fail("invalid-request", imageBytes)
+  // Encoded before the guard is asked, so an unreadable blob reserves nothing.
+  let messages: unknown[]
+  try {
+    messages = await Promise.all(shape.messages.map(toWireMessage))
+  } catch {
+    return fail("invalid-request", "an image could not be read")
+  }
+
   const { guard } = request
   if (guard !== undefined) {
     let allowed: boolean
@@ -481,6 +560,7 @@ export const chatJson = async <S extends Type>(
         model: config.model,
         maxTokens: shape.maxTokens,
         promptCharacters: shape.messages.reduce((sum, message) => sum + message.content.length, 0),
+        ...(imageBytes === 0 ? {} : { imageBytes }),
       })
     } catch {
       // The guard's error can carry its store's address or a principal; report none of it.
@@ -508,7 +588,7 @@ export const chatJson = async <S extends Type>(
       headers,
       body: JSON.stringify({
         model: config.model,
-        messages: shape.messages,
+        messages,
         [config.maxTokensField]: shape.maxTokens,
         ...(shape.temperature === undefined ? {} : { temperature: shape.temperature }),
         response_format: { type: "json_object" },

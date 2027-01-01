@@ -582,3 +582,151 @@ describe("createChatClient", () => {
     )
   })
 })
+
+describe("chatJson with images", () => {
+  const CAP = 10 * 1024 * 1024
+  const ok = () => completion(`{"date":"2026-11-01","amount":450}`)
+  const jpeg = (bytes: BlobPart = "abc", mime = "image/jpeg") => new Blob([bytes], { type: mime })
+  const imagePart = (url: string) => ({ type: "image_url", image_url: { url } })
+  const withImages = (images: unknown, role = "user") => ({
+    messages: [{ role, content: PROMPT, images }] as ChatJsonRequest<typeof Row>["messages"],
+  })
+  const send = async (overrides: Partial<ChatJsonRequest<typeof Row>>, respond = ok) => {
+    const { calls, fetcher } = stub(respond)
+    const recording = recordingGuard(true)
+    const result = await chatJson(
+      deepseek(fetcher),
+      request({ guard: recording.guard, ...overrides }),
+    )
+    return { result, calls, ...recording }
+  }
+
+  it("sends a message with one image as a text part and a data URL part", async () => {
+    const { calls } = await send(withImages([jpeg()]))
+    assertEquals(
+      calls[0].init.body,
+      JSON.stringify({
+        model: "deepseek-flash",
+        messages: [{
+          role: "user",
+          content: [
+            { type: "text", text: PROMPT },
+            imagePart("data:image/jpeg;base64,YWJj"),
+          ],
+        }],
+        max_tokens: 200,
+        response_format: { type: "json_object" },
+      }),
+    )
+  })
+
+  it("keeps two images in order, with the temperature", async () => {
+    const { calls } = await send({
+      ...withImages([jpeg("abc", "image/png"), jpeg("def", "image/webp")]),
+      temperature: 0,
+    })
+    assertEquals(calls[0].body.temperature, 0)
+    assertEquals((calls[0].body.messages as { content: unknown[] }[])[0].content.slice(1), [
+      imagePart("data:image/png;base64,YWJj"),
+      imagePart("data:image/webp;base64,ZGVm"),
+    ])
+  })
+
+  it("sends the same body without images, with an empty list and with undefined", async () => {
+    const today = JSON.stringify({
+      model: "deepseek-flash",
+      messages: [{ role: "user", content: PROMPT }],
+      max_tokens: 200,
+      response_format: { type: "json_object" },
+    })
+    for (const overrides of [{}, withImages([]), withImages(undefined)]) {
+      const { calls, reserved } = await send(overrides)
+      assertEquals(calls[0].init.body, today)
+      assertEquals(reserved, [
+        { model: "deepseek-flash", maxTokens: 200, promptCharacters: PROMPT.length },
+      ])
+    }
+  })
+
+  it("names the data URL after the checked type, not the blob's own text", async () => {
+    const blob = jpeg()
+    Object.defineProperty(blob, "type", { value: " IMAGE/JPEG ; name=secret" })
+    const { calls } = await send(withImages([blob]))
+    const [message] = calls[0].body.messages as { content: unknown[] }[]
+    assertEquals(message.content[1], imagePart("data:image/jpeg;base64,YWJj"))
+  })
+
+  it("tells the guard the image bytes of all messages", async () => {
+    const { reserved } = await send({
+      messages: [
+        { role: "user", content: "json", images: [jpeg("ab"), jpeg("cde")] },
+        { role: "user", content: "more", images: [jpeg("f")] },
+      ],
+    })
+    assertEquals(reserved, [
+      { model: "deepseek-flash", maxTokens: 200, promptCharacters: 8, imageBytes: 6 },
+    ])
+  })
+
+  it("accepts images of exactly 10 MiB", async () => {
+    const { result, reserved } = await send(withImages([jpeg(new Uint8Array(CAP))]))
+    assertEquals(result.success, true)
+    assertEquals(reserved[0].imageBytes, CAP)
+  })
+
+  const unreadable = jpeg()
+  Object.defineProperty(unreadable, "arrayBuffer", {
+    value: () => Promise.reject(new Error("secret path")),
+  })
+  const refusals: Record<string, Partial<ChatJsonRequest<typeof Row>>> = {
+    "an empty image": withImages([jpeg("")]),
+    "a GIF": withImages([jpeg("abc", "image/gif")]),
+    "an image without a type": withImages([jpeg("abc", "")]),
+    "a value that is not a Blob": withImages(["data:image/jpeg;base64,YWJj"]),
+    "images that are not a list": withImages(jpeg()),
+    "one byte over 10 MiB": withImages([jpeg(new Uint8Array(CAP + 1))]),
+    "over 10 MiB across two messages": {
+      messages: [
+        { role: "user", content: "json", images: [jpeg(new Uint8Array(CAP))] },
+        { role: "user", content: "more", images: [jpeg("a")] },
+      ],
+    },
+    "an image on a system message": withImages([jpeg()], "system"),
+    "an image on an assistant message": withImages([jpeg()], "assistant"),
+    "an image that cannot be read": withImages([unreadable]),
+  }
+
+  for (const [label, overrides] of Object.entries(refusals)) {
+    it(`refuses ${label} before the guard is asked or anything is sent`, async () => {
+      const { result, calls, reserved } = await send(overrides)
+      assertEquals(result.error?.code, "invalid-request")
+      assertEquals({ sent: calls.length, reserved }, { sent: 0, reserved: [] })
+      const text = JSON.stringify(result)
+      assertEquals(
+        ["YWJj", "image/gif", "secret", PROMPT].filter((part) => text.includes(part)),
+        [],
+      )
+    })
+  }
+
+  it("sends nothing when the guard refuses a request with an image", async () => {
+    const { calls, fetcher } = stub(ok)
+    const { guard } = recordingGuard(false)
+    const result = await chatJson(deepseek(fetcher), request({ guard, ...withImages([jpeg()]) }))
+    assertEquals(result.error?.code, "over-budget")
+    assertEquals(calls.length, 0)
+  })
+
+  it("reports a model's 400 for an image without quoting it, and releases", async () => {
+    const { result, releases } = await send(
+      withImages([jpeg()]),
+      () => Response.json({ error: { message: "bad image YWJj" } }, { status: 400 }),
+    )
+    assertEquals(result.error, {
+      code: "invalid-request",
+      message: "the server answered HTTP 400",
+      status: 400,
+    })
+    assertEquals(releases(), 1)
+  })
+})
