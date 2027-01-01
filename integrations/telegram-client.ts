@@ -380,6 +380,7 @@ type Attempt<T> =
 export class TelegramClient {
   readonly #baseUrl: string
   readonly #fileUrl: string
+  readonly #tokenPattern: RegExp
   readonly #transport: PostTransport
   /** The caller's `sleep`, kept apart so a retry wait can still end early on an abort. */
   readonly #injectedSleep: Sleeper | undefined
@@ -397,6 +398,8 @@ export class TelegramClient {
     if (!URL.canParse(apiBaseUrl)) {
       throw new TypeError(`Telegram apiBaseUrl is not a URL`)
     }
+    const [tokenId, tokenSecret] = config.token.split(`:`)
+    this.#tokenPattern = new RegExp(`${tokenId}(?::|%3[Aa])${tokenSecret}`, `g`)
     this.#baseUrl = `${apiBaseUrl}/bot${config.token}`
     this.#fileUrl = `${apiBaseUrl}/file/bot${config.token}`
     this.#transport = createPostTransport(TELEGRAM_RETRY_POLICY, options)
@@ -479,13 +482,12 @@ export class TelegramClient {
     fileId: string,
     options: TelegramDownloadOptions,
   ): Promise<TelegramResult<Blob>> {
-    const { maxBytes, timeoutMs = 0, signal } = options
-    // `AbortSignal.timeout` throws on a timeout outside this range.
-    if (!(maxBytes > 0 && maxBytes < Infinity && timeoutMs >= 0 && timeoutMs < 2 ** 53)) {
+    const { maxBytes, signal } = options
+    if (!(maxBytes > 0 && maxBytes < Infinity)) {
       return {
         ok: false,
         code: `invalid_response`,
-        message: `maxBytes must be a positive finite number, and timeoutMs 0 or more`,
+        message: `maxBytes must be a positive finite number`,
         attempts: 0,
       }
     }
@@ -520,6 +522,16 @@ export class TelegramClient {
     attempt: (timeoutMs: number) => Promise<Attempt<T>>,
   ): Promise<TelegramResult<T>> {
     const transport = this.#transport
+    // `AbortSignal.timeout` throws on a timeout outside this range.
+    const chosenTimeout = options.timeoutMs ?? transport.requestTimeoutMs
+    if (!(chosenTimeout >= 0 && chosenTimeout < 2 ** 53)) {
+      return {
+        ok: false,
+        code: `invalid_response`,
+        message: `timeoutMs must be between 0 and ${2 ** 53 - 1}`,
+        attempts: 0,
+      }
+    }
     const policy = options.retry === false
       ? { ...transport.policy, maxAttempts: 1 }
       : transport.policy
@@ -545,7 +557,13 @@ export class TelegramClient {
       return { ...run.result, attempts: run.attempts }
     }
     const { code, message, status, unsent } = run.result
-    return { ok: false, code, message, status, attempts: run.attempts - (unsent ? 1 : 0) }
+    return {
+      ok: false,
+      code,
+      message: message.replace(this.#tokenPattern, `[redacted]`),
+      status,
+      attempts: run.attempts - (unsent ? 1 : 0),
+    }
   }
 
   /** The bot itself; a cheap way to check the token works. */
@@ -740,9 +758,14 @@ async function readFile(
 ): Promise<Attempt<Blob>> {
   if (!response.ok) {
     const message = `Telegram answered ${response.status} to the file download`
-    // `readEnvelope` reads no wait from an answer that is not JSON, which a file server may send.
-    const retryAfterMs = parseRetryAfterMs(response.headers.get(`Retry-After`))
-    return Object.assign({ retryAfterMs }, await readEnvelope<Blob>(response), { message })
+    if (!isTransientStatus(response.status)) {
+      await releaseResponseBody(response).catch(() => undefined)
+      return { ok: false, code: `http_error`, message, status: response.status, retryable: false }
+    }
+    const envelope = await readEnvelope<Blob>(response)
+    return envelope.ok
+      ? { ok: false, code: `http_error`, message, status: response.status, retryable: true }
+      : { ...envelope, message }
   }
   try {
     // No stall limit: the request's own timeout covers the body too.
@@ -773,6 +796,7 @@ async function readEnvelope<T>(response: Response): Promise<Attempt<T>> {
       message: `${response.status} ${response.statusText}`.trim(),
       status: response.status,
       retryable,
+      retryAfterMs: parseRetryAfterMs(response.headers.get(`Retry-After`)),
     }
   }
   const envelope = (typeof payload === `object` && payload !== null ? payload : {}) as {
