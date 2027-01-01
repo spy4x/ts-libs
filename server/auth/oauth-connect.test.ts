@@ -141,6 +141,17 @@ const FLOW_STORES: [string, (clock: TestClock) => OAuthFlowStore][] = [
 
 for (const [label, flows] of FLOW_STORES) {
   describe(`createOAuthSignIn: connect, ${label}`, () => {
+    it("returns Connected and saves the first link only in the transaction store", async () => {
+      const s = setup(flows)
+      const ann = await s.user("ann@example.com")
+      const tx = new WatchedStore()
+      await tx.createUserWithKey(emailKey("password", "ann@example.com", NOW))
+      const result = await connectAs(s, ann.id, WORK, (connect) => connect(tx))
+      expect(result.outcome).toBe(OAuthOutcome.Connected)
+      expect(await tx.findKey("oauth:fake", WORK.sub)).toEqual(result.key)
+      expect(await s.store.findKey("oauth:fake", WORK.sub)).toBeNull()
+    })
+
     it("waits for both provider responses before the caller can link and roll back", async () => {
       const events: string[] = []
       const provider = createFakeProvider()
