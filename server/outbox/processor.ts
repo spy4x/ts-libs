@@ -109,6 +109,17 @@ export interface OutboxRepository {
    */
   giveUp?(id: string, errorCode: string, repeat?: OutboxNextRun): Promise<boolean>
   /**
+   * Extends the active claim's lease while the event is still being published, keeping
+   * `available_at - claimed_at = leaseSeconds` and guarding on `attemptCount` and unprocessed
+   * state (`processed_at IS NULL`).
+   *
+   * Resolves to `true` when the lease was renewed, and to `false` when the claim was lost to
+   * another worker or the row was already closed.
+   *
+   * Optional, so a repository written before this method existed still works without renewal.
+   */
+  renewLease?(id: string, attemptCount: number, leaseSeconds: number): Promise<boolean>
+  /**
    * Returns up to `limit` unprocessed events that used up `maxAttempts` and whose last claim ran
    * out at least one more lease length ago, with the error code stored on each: nobody reported
    * an outcome for their last attempt. Read-only; the processor gives each one up, and that is
@@ -215,6 +226,15 @@ export interface OutboxProcessorOptions {
    * claim returns within the lease minus `slowestPublishMs`.
    */
   leaseSeconds?: number
+  /**
+   * How often to call `OutboxRepository.renewLease` while a single publish is still running, in
+   * milliseconds. Defaults to half the lease (`(leaseSeconds * 1000) / 2`).
+   *
+   * Ignored when the repository omits `renewLease` or `leaseSeconds <= 0` (when unset). Must be a
+   * finite number above 0 and, when given, below `leaseSeconds * 1000`; anything else throws a
+   * `RangeError` at construction.
+   */
+  leaseRenewIntervalMs?: number
   /**
    * The slowest single publish the caller expects, in milliseconds. Optional; without
    * it the drain's behaviour is unchanged.
@@ -401,6 +421,7 @@ export class OutboxProcessor {
   readonly #baseRetryDelayMs: number
   readonly #maxRetryDelayMs: number
   readonly #leaseSeconds: number
+  readonly #leaseRenewIntervalMs: number
   readonly #now: () => number
   readonly #repeatEveryMs: ReadonlyMap<string, number>
   readonly #repeatCron: ReadonlyMap<string, CronSchedule>
@@ -423,6 +444,23 @@ export class OutboxProcessor {
     this.#baseRetryDelayMs = options.baseRetryDelayMs ?? DEFAULTS.baseRetryDelayMs
     this.#maxRetryDelayMs = options.maxRetryDelayMs ?? DEFAULTS.maxRetryDelayMs
     this.#leaseSeconds = options.leaseSeconds ?? DEFAULTS.leaseSeconds
+    if (options.leaseRenewIntervalMs !== undefined) {
+      const renewMs = options.leaseRenewIntervalMs
+      if (!Number.isFinite(renewMs) || renewMs <= 0) {
+        throw new RangeError(
+          `leaseRenewIntervalMs must be a finite number above 0, got ${renewMs}`,
+        )
+      }
+      if (renewMs >= this.#leaseSeconds * 1000) {
+        throw new RangeError(
+          `leaseRenewIntervalMs (${renewMs}) must be below the lease of ` +
+            `${this.#leaseSeconds * 1000} ms`,
+        )
+      }
+      this.#leaseRenewIntervalMs = renewMs
+    } else {
+      this.#leaseRenewIntervalMs = (this.#leaseSeconds * 1000) / 2
+    }
     this.#now = options.now ?? Date.now
     // A Map, so a kind named like an `Object.prototype` member (`constructor`) finds nothing.
     this.#repeatEveryMs = new Map(Object.entries(options.repeatEveryMs ?? {}))
@@ -507,7 +545,12 @@ export class OutboxProcessor {
         // Worked out before the publish, so a row whose next run cannot be written is refused
         // undelivered instead of being delivered again on every retry.
         const repeat = this.#nextRun(event)
-        await this.publisher.publish(event)
+        const stopRenewal = this.#startLeaseRenewal(event)
+        try {
+          await this.publisher.publish(event)
+        } finally {
+          await stopRenewal()
+        }
         stage = "markProcessed"
         if (repeat === undefined) await this.repository.markProcessed(event.id)
         else await this.repository.markProcessed(event.id, repeat)
@@ -596,6 +639,55 @@ export class OutboxProcessor {
     }
     return {
       at: nextCronRun(cron, new Date(version === null ? now : Math.max(now, Number(version)))),
+    }
+  }
+
+  /**
+   * Starts a recursive `setTimeout` loop that renews `event`'s lease while its publish runs,
+   * returning a function that stops the loop and waits for any in-flight renewal to settle.
+   *
+   * Uses recursive `setTimeout` rather than `setInterval` so a slow renewal never overlaps the
+   * next tick. Stops automatically when `renewLease` returns `false`, and logs and swallows
+   * renewal errors so a transient failure never fails the in-flight publish.
+   */
+  #startLeaseRenewal(event: OutboxEvent): () => Promise<void> {
+    if (this.#leaseSeconds <= 0 || typeof this.repository.renewLease !== "function") {
+      return () => Promise.resolve()
+    }
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let inFlight: Promise<void> | null = null
+    const schedule = () => {
+      if (stopped) return
+      timer = setTimeout(() => {
+        timer = undefined
+        if (stopped) return
+        const tick = (async () => {
+          try {
+            const renewed = await this.repository.renewLease!(
+              event.id,
+              event.attemptCount,
+              this.#leaseSeconds,
+            )
+            if (!renewed) stopped = true
+          } catch (thrown) {
+            console.error("outbox: renewLease threw", thrown)
+          } finally {
+            inFlight = null
+            if (!stopped) schedule()
+          }
+        })()
+        inFlight = tick
+      }, this.#leaseRenewIntervalMs)
+    }
+    schedule()
+    return async () => {
+      stopped = true
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      if (inFlight !== null) await inFlight
     }
   }
 

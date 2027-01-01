@@ -334,6 +334,25 @@ export class PostgresOutboxRepository implements OutboxRepository {
   }
 
   /**
+   * Extends the active claim's lease by updating both `claimed_at` and `available_at` in one
+   * statement, preserving `available_at - claimed_at = leaseSeconds` (used by `findLost` and
+   * running-state checks). Guards on `attempt_count` and `processed_at IS NULL` so a worker that
+   * lost its claim or whose row was closed cannot overwrite another worker's lease.
+   */
+  async renewLease(id: string, attemptCount: number, leaseSeconds: number): Promise<boolean> {
+    const updated = await this.sql`
+      UPDATE outbox_events
+      SET claimed_at = now(),
+          available_at = now() + (${leaseSeconds}::double precision * INTERVAL '1 second')
+      WHERE id = ${id}
+        AND attempt_count = ${attemptCount}
+        AND processed_at IS NULL
+      RETURNING 1
+    `
+    return updated.length > 0
+  }
+
+  /**
    * Undoes the claim on events the processor never tried. `attempt_count` goes back
    * down by one and `available_at` goes back to the claim time, so the event keeps its
    * place in the queue and is claimable at once.
