@@ -31,6 +31,7 @@ import {
   PostgresIdentifierTransformError,
   PostgresMigrationDriver,
   PostgresMigrationLockError,
+  PostgresMigrationLockTimeoutError,
   PostgresUnexpectedRowError,
 } from "./postgres-migrate.ts"
 import { ENV_NAME, purgeDatabase } from "./postgres-purge.ts"
@@ -958,6 +959,192 @@ describe("PostgresMigrationDriver.withLock session setting cleanup", () => {
     } finally {
       await sql`DROP TABLE IF EXISTS ${sql(table)}`
       await sql.end()
+    }
+  })
+
+  it("retries a blocked ALTER TABLE after lock_timeout until the blocker releases", async () => {
+    await withRun(async ({ sql, table, subject, observer }) => {
+      await sql`CREATE TABLE ${sql(subject)} (id integer PRIMARY KEY)`
+      let releaseBlocker: () => void = () => {}
+      const blockerHeld = new Promise<void>((resolve) => {
+        releaseBlocker = resolve
+      })
+      let blockerReady: () => void = () => {}
+      const started = new Promise<void>((resolve) => {
+        blockerReady = resolve
+      })
+      const blocker = observer.begin(async (tx) => {
+        await tx`LOCK TABLE ${tx(subject)} IN ACCESS SHARE MODE`
+        blockerReady()
+        await blockerHeld
+      })
+      await started
+
+      let retryCount = 0
+      const driver = new PostgresMigrationDriver({
+        sql,
+        table,
+        statementLockTimeoutMs: 50,
+        statementLockRetries: 3,
+        statementLockRetryMs: 10,
+        delay: async () => {
+          retryCount += 1
+          releaseBlocker()
+          await blocker
+        },
+      })
+      try {
+        const report = await runMigrations(driver, {
+          folder: "/migrations",
+          reader: memoryReader({
+            "0001_alter.sql": `ALTER TABLE ${subject} ADD COLUMN note text`,
+          }),
+        })
+        assertEquals(report.applied, ["0001_alter"])
+        assertStrictEquals(retryCount, 1)
+        const history = await driver.appliedMigrations()
+        assertEquals(history.map((row) => row.name), ["0001_alter"])
+      } finally {
+        releaseBlocker()
+        await blocker
+      }
+    })
+  })
+
+  it("fails with lock timeout error when a lock is held past all retries", async () => {
+    await withRun(async ({ sql, table, subject, observer }) => {
+      await sql`CREATE TABLE ${sql(subject)} (id integer PRIMARY KEY)`
+      let releaseBlocker: () => void = () => {}
+      const blockerHeld = new Promise<void>((resolve) => {
+        releaseBlocker = resolve
+      })
+      let blockerReady: () => void = () => {}
+      const started = new Promise<void>((resolve) => {
+        blockerReady = resolve
+      })
+      const blocker = observer.begin(async (tx) => {
+        await tx`LOCK TABLE ${tx(subject)} IN ACCESS SHARE MODE`
+        blockerReady()
+        await blockerHeld
+      })
+      await started
+
+      const driver = new PostgresMigrationDriver({
+        sql,
+        table,
+        statementLockTimeoutMs: 50,
+        statementLockRetries: 1,
+        statementLockRetryMs: 10,
+        delay: () => Promise.resolve(),
+      })
+      try {
+        const error = await assertRejects(
+          () =>
+            runMigrations(driver, {
+              folder: "/migrations",
+              reader: memoryReader({
+                "0001_alter.sql": `ALTER TABLE ${subject} ADD COLUMN note text`,
+              }),
+            }),
+          PostgresMigrationLockTimeoutError,
+          "0001_alter",
+        )
+        assertStrictEquals(error.migration, "0001_alter")
+        assertStrictEquals(error.lockTimeoutMs, 50)
+        assertStrictEquals(error.attempts, 2)
+        assertStrictEquals((error.cause as { code?: unknown } | undefined)?.code, "55P03")
+        const history = await driver.appliedMigrations()
+        assertEquals(history, [])
+      } finally {
+        releaseBlocker()
+        await blocker
+      }
+    })
+  })
+
+  it("lets a slow active migration run longer than statementLockTimeoutMs", async () => {
+    await withRun(async ({ sql, table, subject }) => {
+      await sql`CREATE TABLE ${sql(subject)} (id integer PRIMARY KEY)`
+      const driver = new PostgresMigrationDriver({
+        sql,
+        table,
+        statementLockTimeoutMs: 50,
+        statementLockRetries: 0,
+      })
+      const report = await runMigrations(driver, {
+        folder: "/migrations",
+        reader: memoryReader({
+          "0001_slow.sql": `SELECT pg_sleep(0.25); INSERT INTO ${subject} (id) VALUES (1)`,
+        }),
+      })
+      assertEquals(report.applied, ["0001_slow"])
+      const rows = await sql<{ id: number }[]>`SELECT id FROM ${sql(subject)}`
+      assertEquals([...rows], [{ id: 1 }])
+    })
+  })
+
+  it("fails a blocked no_transaction migration on attempt 1 and restores timeout", async () => {
+    const settings = postgresSettings()
+    await requireReachable(settings.address)
+    const table = uniqueIdentifier("it_mig_notx_lock")
+    const subject = uniqueIdentifier("it_subject_notx")
+    const sql = createSql({ connection: settings.connection, max: 1, applicationName: table })
+    const observer = createSql({
+      connection: settings.connection,
+      max: 1,
+      applicationName: `${table}_observer`,
+    })
+    let releaseBlocker: () => void = () => {}
+    const blockerHeld = new Promise<void>((resolve) => {
+      releaseBlocker = resolve
+    })
+    let blockerReady: () => void = () => {}
+    const started = new Promise<void>((resolve) => {
+      blockerReady = resolve
+    })
+    try {
+      await sql`CREATE TABLE ${sql(subject)} (id integer PRIMARY KEY)`
+      await sql`SELECT pg_catalog.set_config('lock_timeout', '5s', false)`
+      const blocker = observer.begin(async (tx) => {
+        await tx`LOCK TABLE ${tx(subject)} IN ACCESS SHARE MODE`
+        blockerReady()
+        await blockerHeld
+      })
+      await started
+
+      const driver = new PostgresMigrationDriver({
+        sql,
+        table,
+        statementLockTimeoutMs: 50,
+        statementLockRetries: 3,
+        statementLockRetryMs: 10,
+      })
+      try {
+        const error = await assertRejects(
+          () =>
+            driver.applyWithoutTransaction({
+              name: "0001_notx",
+              fileName: "0001_notx.no_transaction.sql",
+              sqlText: `ALTER TABLE ${subject} ADD COLUMN note text`,
+              checksum: "abc",
+              withoutTransaction: true,
+            }),
+          PostgresMigrationLockTimeoutError,
+          "0001_notx",
+        )
+        assertStrictEquals(error.attempts, 1)
+        assertStrictEquals((error.cause as { code?: unknown } | undefined)?.code, "55P03")
+        const [row] = await sql`SHOW lock_timeout`.values()
+        assertEquals(row, ["5s"])
+      } finally {
+        releaseBlocker()
+        await blocker
+      }
+    } finally {
+      await sql`DROP TABLE IF EXISTS ${sql(subject)}`
+      await sql`DROP TABLE IF EXISTS ${sql(table)}`
+      await sql.end()
+      await observer.end()
     }
   })
 })

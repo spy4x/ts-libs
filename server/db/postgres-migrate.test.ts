@@ -16,9 +16,11 @@ import { assertEquals, assertRejects, assertStrictEquals, assertThrows } from "@
 import type { Migration } from "./migrate.ts"
 import {
   DEFAULT_MIGRATIONS_TABLE,
+  DEFAULT_STATEMENT_LOCK_RETRY_MS,
   PostgresIdentifierTransformError,
   PostgresMigrationDriver,
   PostgresMigrationLockError,
+  PostgresMigrationLockTimeoutError,
   PostgresMigrationRunInProgressError,
   PostgresUnexpectedRowError,
 } from "./postgres-migrate.ts"
@@ -543,6 +545,301 @@ Deno.test("a failing transactional migration rolls back and never records", asyn
 
 Deno.test("DEFAULT_MIGRATIONS_TABLE is the template's own table name", () => {
   assertStrictEquals(DEFAULT_MIGRATIONS_TABLE, "migrations")
+})
+
+Deno.test("DEFAULT_STATEMENT_LOCK_RETRY_MS is one second", () => {
+  assertStrictEquals(DEFAULT_STATEMENT_LOCK_RETRY_MS, 1_000)
+})
+
+function lockNotAvailableError(): Error & { code: string } {
+  return Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" })
+}
+
+Deno.test("the constructor rejects invalid statementLockTimeoutMs values", () => {
+  const fake = createFakeSql()
+  for (const value of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assertThrows(
+      () => new PostgresMigrationDriver({ sql: fake.sql, statementLockTimeoutMs: value }),
+      RangeError,
+      "statementLockTimeoutMs",
+    )
+  }
+})
+
+Deno.test("the constructor rejects invalid retries and retry delay values", () => {
+  const fake = createFakeSql()
+  for (const value of [-1, 1.5, Number.NaN]) {
+    assertThrows(
+      () => new PostgresMigrationDriver({ sql: fake.sql, statementLockRetries: value }),
+      RangeError,
+      "statementLockRetries",
+    )
+  }
+  for (const value of [0, -5, Number.POSITIVE_INFINITY]) {
+    assertThrows(
+      () => new PostgresMigrationDriver({ sql: fake.sql, statementLockRetryMs: value }),
+      RangeError,
+      "statementLockRetryMs",
+    )
+  }
+})
+
+Deno.test("applyInTransaction sets transaction-local lock_timeout when unpinned", async () => {
+  const fake = createFakeSql()
+  await new PostgresMigrationDriver({ sql: fake.sql, statementLockTimeoutMs: 250 })
+    .applyInTransaction(migration())
+
+  assertEquals(fake.topLevel, ["BEGIN", "COMMIT"])
+  assertEquals(fake.inner, [
+    "SELECT pg_catalog.set_config('lock_timeout', $1, true)",
+    "CREATE TABLE users (id SERIAL PRIMARY KEY)",
+    `INSERT INTO "migrations" (name, checksum) VALUES ($1, $2)`,
+  ])
+  assertStrictEquals(fake.boundValues[0], "250ms")
+})
+
+Deno.test("applyInTransaction sets transaction-local lock_timeout when pinned", async () => {
+  const fake = createFakeSql()
+  const driver = new PostgresMigrationDriver({ sql: fake.sql, statementLockTimeoutMs: 250 })
+
+  await driver.withLock(() => driver.applyInTransaction(migration()))
+
+  assertEquals(fake.inner, [])
+  assertEquals(fake.topLevel, [])
+  assertEquals(fake.reserved, [
+    RESOLVED_SCHEMA_PROBE,
+    "SHOW search_path",
+    "SELECT pg_try_advisory_lock($1) AS locked",
+    "BEGIN",
+    "SELECT pg_catalog.set_config('lock_timeout', $1, true)",
+    "CREATE TABLE users (id SERIAL PRIMARY KEY)",
+    `INSERT INTO "migrations" (name, checksum) VALUES ($1, $2)`,
+    "COMMIT",
+    ...SESSION_CLEANUP,
+  ])
+  assertStrictEquals(fake.boundValues.includes("250ms"), true)
+})
+
+Deno.test("applyInTransaction retries on 55P03 after delay and succeeds", async () => {
+  const waits: number[] = []
+  const fake = createFakeSql({
+    failOn: "ALTER TABLE users",
+    failWithError: lockNotAvailableError(),
+    failTimes: 2,
+  })
+  const driver = new PostgresMigrationDriver({
+    sql: fake.sql,
+    statementLockTimeoutMs: 50,
+    statementLockRetries: 2,
+    statementLockRetryMs: 120,
+    delay: (ms) => {
+      waits.push(ms)
+      return Promise.resolve()
+    },
+  })
+
+  await driver.applyInTransaction(
+    migration({ name: "0002_alter", sqlText: "ALTER TABLE users ADD COLUMN bio TEXT" }),
+  )
+
+  assertEquals(waits, [120, 120])
+  assertEquals(fake.topLevel, ["BEGIN", "ROLLBACK", "BEGIN", "ROLLBACK", "BEGIN", "COMMIT"])
+})
+
+Deno.test("applyInTransaction throws PostgresMigrationLockTimeoutError after retries", async () => {
+  const cause = lockNotAvailableError()
+  for (const retries of [0, 2]) {
+    const waits: number[] = []
+    const fake = createFakeSql({
+      failOn: "ALTER TABLE users",
+      failWithError: cause,
+    })
+    const driver = new PostgresMigrationDriver({
+      sql: fake.sql,
+      statementLockTimeoutMs: 75,
+      statementLockRetries: retries,
+      statementLockRetryMs: 40,
+      delay: (ms) => {
+        waits.push(ms)
+        return Promise.resolve()
+      },
+    })
+
+    const error = await assertRejects(
+      () =>
+        driver.applyInTransaction(
+          migration({ name: "0002_alter", sqlText: "ALTER TABLE users ADD COLUMN bio TEXT" }),
+        ),
+      PostgresMigrationLockTimeoutError,
+      "0002_alter",
+    )
+
+    assertStrictEquals(error.migration, "0002_alter")
+    assertStrictEquals(error.lockTimeoutMs, 75)
+    assertStrictEquals(error.attempts, retries + 1)
+    assertStrictEquals(error.cause, cause)
+    assertStrictEquals(error.message.includes("pg_locks"), true)
+    assertStrictEquals(error.message.includes("pg_stat_activity"), true)
+    assertEquals(waits, Array.from({ length: retries }, () => 40))
+  }
+})
+
+Deno.test("applyInTransaction does not retry non-55P03 errors", async () => {
+  const waits: number[] = []
+  const cause = Object.assign(new Error("syntax error"), { code: "42601" })
+  const fake = createFakeSql({
+    failOn: "ALTER TABLE users",
+    failWithError: cause,
+  })
+  const driver = new PostgresMigrationDriver({
+    sql: fake.sql,
+    statementLockTimeoutMs: 50,
+    statementLockRetries: 3,
+    statementLockRetryMs: 10,
+    delay: (ms) => {
+      waits.push(ms)
+      return Promise.resolve()
+    },
+  })
+
+  const thrown = await assertRejects(
+    () =>
+      driver.applyInTransaction(
+        migration({ name: "0002_bad", sqlText: "ALTER TABLE users BAD" }),
+      ),
+    Error,
+    "syntax error",
+  )
+
+  assertStrictEquals(thrown, cause)
+  assertEquals(waits, [])
+  assertEquals(fake.topLevel, ["BEGIN", "ROLLBACK"])
+})
+
+Deno.test("applyWithoutTransaction sets and restores lock_timeout pinned and not", async () => {
+  const noTxMigration = migration({
+    fileName: "0002_index.no_transaction.sql",
+    name: "0002_index",
+    sqlText: "CREATE INDEX CONCURRENTLY idx_users ON users (id)",
+    withoutTransaction: true,
+  })
+
+  const unpinned = createFakeSql({ lockTimeout: "5s" })
+  await new PostgresMigrationDriver({ sql: unpinned.sql, statementLockTimeoutMs: 100 })
+    .applyWithoutTransaction(noTxMigration)
+
+  assertEquals(unpinned.connections(), { reserves: 1, releases: 1 })
+  assertEquals(unpinned.topLevel, [])
+  assertEquals(unpinned.reserved, [
+    "SHOW lock_timeout",
+    "SELECT pg_catalog.set_config('lock_timeout', $1, false)",
+    "CREATE INDEX CONCURRENTLY idx_users ON users (id)",
+    `INSERT INTO "migrations" (name, checksum) VALUES ($1, $2)`,
+    "SELECT pg_catalog.set_config('lock_timeout', $1, false)",
+  ])
+  assertEquals(unpinned.boundValues, ["100ms", "0002_index", noTxMigration.checksum, "5s"])
+
+  const pinned = createFakeSql({ lockTimeout: "2s" })
+  const driver = new PostgresMigrationDriver({ sql: pinned.sql, statementLockTimeoutMs: 100 })
+  await driver.withLock(() => driver.applyWithoutTransaction(noTxMigration))
+
+  assertEquals(pinned.connections(), { reserves: 1, releases: 1 })
+  assertEquals(pinned.topLevel, [])
+  assertEquals(pinned.reserved, [
+    RESOLVED_SCHEMA_PROBE,
+    "SHOW search_path",
+    "SELECT pg_try_advisory_lock($1) AS locked",
+    "SHOW lock_timeout",
+    "SELECT pg_catalog.set_config('lock_timeout', $1, false)",
+    "CREATE INDEX CONCURRENTLY idx_users ON users (id)",
+    `INSERT INTO "migrations" (name, checksum) VALUES ($1, $2)`,
+    "SELECT pg_catalog.set_config('lock_timeout', $1, false)",
+    ...SESSION_CLEANUP,
+  ])
+  assertStrictEquals(pinned.boundValues.includes("100ms"), true)
+  assertStrictEquals(pinned.boundValues.includes("2s"), true)
+})
+
+Deno.test("applyWithoutTransaction restores lock_timeout and fails on 55P03", async () => {
+  const waits: number[] = []
+  const cause = lockNotAvailableError()
+  const fake = createFakeSql({
+    lockTimeout: "3s",
+    failOn: "CREATE INDEX CONCURRENTLY",
+    failWithError: cause,
+  })
+  const driver = new PostgresMigrationDriver({
+    sql: fake.sql,
+    statementLockTimeoutMs: 80,
+    statementLockRetries: 4,
+    statementLockRetryMs: 10,
+    delay: (ms) => {
+      waits.push(ms)
+      return Promise.resolve()
+    },
+  })
+
+  const error = await assertRejects(
+    () =>
+      driver.applyWithoutTransaction(
+        migration({
+          fileName: "0002_index.no_transaction.sql",
+          name: "0002_index",
+          sqlText: "CREATE INDEX CONCURRENTLY idx_users ON users (id)",
+          withoutTransaction: true,
+        }),
+      ),
+    PostgresMigrationLockTimeoutError,
+    "0002_index",
+  )
+
+  assertStrictEquals(error.migration, "0002_index")
+  assertStrictEquals(error.lockTimeoutMs, 80)
+  assertStrictEquals(error.attempts, 1)
+  assertStrictEquals(error.cause, cause)
+  assertEquals(waits, [])
+  assertEquals(fake.connections(), { reserves: 1, releases: 1 })
+  assertEquals(fake.reserved, [
+    "SHOW lock_timeout",
+    "SELECT pg_catalog.set_config('lock_timeout', $1, false)",
+    "CREATE INDEX CONCURRENTLY idx_users ON users (id)",
+    "SELECT pg_catalog.set_config('lock_timeout', $1, false)",
+  ])
+  assertEquals(fake.boundValues, ["80ms", "3s"])
+})
+
+Deno.test("applyWithoutTransaction restores lock_timeout on non-55P03 errors", async () => {
+  const cause = Object.assign(new Error("duplicate index"), { code: "42P07" })
+  const fake = createFakeSql({
+    lockTimeout: "4s",
+    failOn: "CREATE INDEX CONCURRENTLY",
+    failWithError: cause,
+  })
+  const driver = new PostgresMigrationDriver({ sql: fake.sql, statementLockTimeoutMs: 80 })
+
+  const thrown = await assertRejects(
+    () =>
+      driver.applyWithoutTransaction(
+        migration({
+          fileName: "0002_index.no_transaction.sql",
+          name: "0002_index",
+          sqlText: "CREATE INDEX CONCURRENTLY idx_users ON users (id)",
+          withoutTransaction: true,
+        }),
+      ),
+    Error,
+    "duplicate index",
+  )
+
+  assertStrictEquals(thrown, cause)
+  assertEquals(fake.connections(), { reserves: 1, releases: 1 })
+  assertEquals(fake.reserved, [
+    "SHOW lock_timeout",
+    "SELECT pg_catalog.set_config('lock_timeout', $1, false)",
+    "CREATE INDEX CONCURRENTLY idx_users ON users (id)",
+    "SELECT pg_catalog.set_config('lock_timeout', $1, false)",
+  ])
+  assertEquals(fake.boundValues, ["80ms", "4s"])
 })
 
 /** A `test` environment: one of the values the guard admits without the flag. */
