@@ -39,6 +39,7 @@ export const STORE_METHODS = [
   "clearPendingSecondFactors",
   "completeSecondFactor",
   "create",
+  "deleteEnded",
   "deleteForUser",
   "deleteOthers",
   "expire",
@@ -135,6 +136,19 @@ export function createFakeStore<S extends SessionRecord = SessionRecord>(): Fake
         }
       }
       return Promise.resolve()
+    },
+    deleteEnded(lastUsedBefore: Date): Promise<number> {
+      calls.push("deleteEnded")
+      let deleted = 0
+      for (const [id, detail] of [...details]) {
+        const status = rows.get(id)?.status
+        if (status !== SessionStatus.SignedOut && status !== SessionStatus.Expired) continue
+        if (detail.lastUsedAt.getTime() >= lastUsedBefore.getTime()) continue
+        rows.delete(id)
+        details.delete(id)
+        deleted += 1
+      }
+      return Promise.resolve(deleted)
     },
     listForUser(userId: number, now: Date): Promise<SessionListEntry[]> {
       calls.push("listForUser")

@@ -141,6 +141,17 @@ export interface SessionStore<S extends SessionRecord = SessionRecord> {
   /** Sets every `Active` session whose `expiresAt` is at or before `now` to `Expired`. */
   expire(now: Date): Promise<void>
   /**
+   * Deletes every user's sessions whose status is `SignedOut` or `Expired` and that were last used
+   * strictly before `lastUsedBefore`, as one statement. Never an `Active` one, even past its
+   * `expiresAt`: {@link SessionStore.expire} marks those first.
+   *
+   * Optional, so a store written before it existed still type-checks. No {@link SessionManager}
+   * method calls it: a cleanup job calls the store itself.
+   *
+   * @returns How many sessions were deleted.
+   */
+  deleteEnded?(lastUsedBefore: Date): Promise<number>
+  /**
    * The sessions of this user that are live at `now` (status `Active` and `expiresAt` after `now`),
    * last used first, then highest id first. Never another user's. A session created without a
    * device has an empty `deviceName` and a `null` `ipHint`.

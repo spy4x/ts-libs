@@ -460,8 +460,8 @@ class PostgresAuthStore implements AuthStore {
  * its return type says so, so a caller can clear pending second factors through the store it built
  * on its own transaction handle.
  *
- * `listForUser`, `touch`, and `create` with a device read or write `device_name`, `ip_hint` and
- * `last_used_at`; a database created before those columns existed needs
+ * `listForUser`, `touch`, `deleteEnded`, and `create` with a device read or write `device_name`,
+ * `ip_hint` or `last_used_at`; a database created before those columns existed needs
  * {@link AUTH_POSTGRES_SESSION_DEVICES_UPGRADE} first. Every other method, and `create` without a
  * device, names none of them and works on the earlier table as it did. Every statement of
  * `listForUser`, `deleteForUser`, `deleteOthers` and `touch` names the user.
@@ -552,6 +552,15 @@ export function createPostgresSessionStore(
         UPDATE auth_sessions SET status = ${SessionStatus.Expired}
         WHERE status = ${SessionStatus.Active} AND expires_at <= ${now}
       `
+    },
+    async deleteEnded(lastUsedBefore: Date): Promise<number> {
+      checkDate(lastUsedBefore, "lastUsedBefore")
+      const { count } = await sql`
+        DELETE FROM auth_sessions
+        WHERE status IN (${SessionStatus.SignedOut}, ${SessionStatus.Expired})
+          AND last_used_at < ${lastUsedBefore}
+      `
+      return count
     },
     async listForUser(userId: number, now: Date): Promise<SessionListEntry[]> {
       checkDate(now, "now")
