@@ -144,8 +144,8 @@
  * It adds what is missing and keeps what is there, so it is safe on a table that already has some or
  * all of the columns, and safe to run twice. A session that existed before shows as last used when it
  * was created, with an empty device name. Until it has run, creating a session without a device,
- * validating and signing out work as before; `listForUser`, `touch` and creating a session with a
- * device need the columns.
+ * validating and signing out work as before; `listForUser`, `touch`, `deleteEnded` and creating a
+ * session with a device need the columns.
  *
  * ## What it does not do
  *

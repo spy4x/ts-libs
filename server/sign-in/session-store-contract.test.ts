@@ -466,6 +466,55 @@ export function describeSessionStoreContract<S extends SessionRecord>(
       }))
   })
 
+  describe(`${label}: deleteEnded`, () => {
+    it("deletes every user's ended sessions last used before the cutoff, and counts", () =>
+      withStore(async ({ store, addUser }, create) => {
+        const justBefore = { ...deviceAt(0), at: new Date(after(5).getTime() - 1) }
+        const signedOut = await create(await addUser(), {
+          device: justBefore,
+          status: SessionStatus.SignedOut,
+        })
+        const expired = await create(await addUser(), {
+          device: deviceAt(0),
+          status: SessionStatus.Expired,
+        })
+        expect(await store.deleteEnded!(after(5))).toBe(2)
+        expect(await store.findById(signedOut.id)).toBeNull()
+        expect(await store.findById(expired.id)).toBeNull()
+      }))
+
+    it("leaves an active session, even one past its expiry", () =>
+      withStore(async ({ store, addUser }, create) => {
+        const user = await addUser()
+        const live = await create(user, { device: deviceAt(0), expiresAt: after(60) })
+        const pastExpiry = await create(user, { device: deviceAt(0), expiresAt: after(5) })
+        expect(await store.deleteEnded!(after(30))).toBe(0)
+        expect(await store.findById(live.id)).toEqual(live)
+        expect(await store.findById(pastExpiry.id)).toEqual(pastExpiry)
+      }))
+
+    it("leaves an ended session last used at the cutoff or after it", () =>
+      withStore(async ({ store, addUser }, create) => {
+        const user = await addUser()
+        const atCutoff = await create(user, {
+          device: deviceAt(5),
+          status: SessionStatus.SignedOut,
+        })
+        const later = await create(user, { device: deviceAt(6), status: SessionStatus.Expired })
+        expect(await store.deleteEnded!(after(5))).toBe(0)
+        expect(await store.findById(atCutoff.id)).toEqual(atCutoff)
+        expect(await store.findById(later.id)).toEqual(later)
+      }))
+
+    it("answers 0 on an empty store and on a repeat call", () =>
+      withStore(async ({ store, addUser }, create) => {
+        expect(await store.deleteEnded!(after(5))).toBe(0)
+        await create(await addUser(), { device: deviceAt(0), status: SessionStatus.SignedOut })
+        expect(await store.deleteEnded!(after(5))).toBe(1)
+        expect(await store.deleteEnded!(after(5))).toBe(0)
+      }))
+  })
+
   describe(`${label}: touch`, () => {
     /** The last-used time of the user's only listed session. */
     async function lastUsed(store: SessionStore<S>, userId: number, now: Date): Promise<number> {

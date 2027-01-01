@@ -385,6 +385,17 @@ describe("createPostgresSessionStore driven by SessionManager", () => {
       }).then(() => null, (caught: unknown) => caught)
       expect((error as { code?: string } | null)?.code).toBe("23503")
     }))
+
+  it("rejects an invalid date as the cutoff for deleting ended sessions", () =>
+    withDatabase(async ({ sql }) => {
+      const { store } = await setup(sql)
+      const error = await store.deleteEnded(new Date(Number.NaN)).then(
+        () => null,
+        (caught: unknown) => caught,
+      )
+      expect(error).toBeInstanceOf(TypeError)
+      expect((error as Error).message).toContain("invalid lastUsedBefore")
+    }))
 })
 
 describe("AUTH_POSTGRES_SESSION_DEVICES_UPGRADE", () => {

@@ -46,7 +46,10 @@
  * ## What it does
  *
  * **Sessions live in the app's database.** The app implements `SessionStore`: seven operations, and
- * five optional ones: `clearPendingSecondFactors`, and the four behind the list of signed-in devices. `SessionRecord` holds only what the session logic
+ * six optional ones: `clearPendingSecondFactors`, `deleteEnded`, and the four behind the list of
+ * signed-in devices. `deleteEnded` deletes the signed-out and expired sessions last used before a
+ * cutoff; no `SessionManager` method calls it, so a cleanup job calls the store itself.
+ * `SessionRecord` holds only what the session logic
  * reads (id, user id, token hash, status, second-factor state, expiry); an app's own columns ride along
  * through the type parameter. The store's writes (`extend`, `completeSecondFactor`,
  * `clearPendingSecondFactors`, the sign-outs, `expire`) must only touch a session whose status is
