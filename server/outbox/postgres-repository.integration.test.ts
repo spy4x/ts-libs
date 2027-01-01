@@ -1752,3 +1752,171 @@ describe("kind filters against a real server", () => {
     })
   })
 })
+
+describe("lease renewal against a real server", () => {
+  it(
+    "advances claimed_at and available_at keeping their difference equal to leaseSeconds",
+    async () => {
+      await withOutboxSchema(async (sql) => {
+        await insertRow(sql, ROW_A, "video.encode", ROW_A)
+        const repository = new PostgresOutboxRepository(sql)
+        const [claimed] = await repository.claimBatch(1, 5, 10)
+        assertEquals(claimed.id, ROW_A)
+        assertEquals(claimed.attemptCount, 1)
+
+        const [before] = await sql<{ claimedAt: Date; availableAt: Date }[]>`
+        SELECT claimed_at AS "claimedAt", available_at AS "availableAt"
+        FROM outbox_events
+        WHERE id = ${ROW_A}
+      `
+        await sql`SELECT pg_sleep(0.05)`
+
+        assertEquals(await repository.renewLease(ROW_A, 1, 10), true)
+
+        const [after] = await sql<{ claimedAt: Date; availableAt: Date; leaseSecs: number }[]>`
+        SELECT
+          claimed_at AS "claimedAt",
+          available_at AS "availableAt",
+          extract(epoch FROM (available_at - claimed_at))::double precision AS "leaseSecs"
+        FROM outbox_events
+        WHERE id = ${ROW_A}
+      `
+        assert(after.claimedAt.getTime() > before.claimedAt.getTime())
+        assert(after.availableAt.getTime() > before.availableAt.getTime())
+        assertEquals(after.leaseSecs, 10)
+      })
+    },
+  )
+
+  it(
+    "returns false and leaves row untouched for wrong attemptCount, processed row, or unknown id",
+    async () => {
+      await withOutboxSchema(async (sql) => {
+        await insertRow(sql, ROW_A, "video.encode", ROW_A)
+        const repository = new PostgresOutboxRepository(sql)
+        await repository.claimBatch(1, 5, 10)
+
+        const [before] = await sql<{ claimedAt: Date; availableAt: Date }[]>`
+        SELECT claimed_at AS "claimedAt", available_at AS "availableAt"
+        FROM outbox_events
+        WHERE id = ${ROW_A}
+      `
+
+        // Wrong attemptCount
+        assertEquals(await repository.renewLease(ROW_A, 2, 10), false)
+        // Unknown id
+        assertEquals(
+          await repository.renewLease("99999999-9999-4999-8999-999999999999", 1, 10),
+          false,
+        )
+        const [afterBad] = await sql<{ claimedAt: Date; availableAt: Date }[]>`
+        SELECT claimed_at AS "claimedAt", available_at AS "availableAt"
+        FROM outbox_events
+        WHERE id = ${ROW_A}
+      `
+        assertEquals(afterBad.claimedAt.getTime(), before.claimedAt.getTime())
+        assertEquals(afterBad.availableAt.getTime(), before.availableAt.getTime())
+
+        // Already processed
+        await repository.markProcessed(ROW_A)
+        assertEquals(await repository.renewLease(ROW_A, 1, 10), false)
+        const [afterProcessed] = await sql<{
+          claimedAt: Date
+          availableAt: Date
+          processedAt: Date | null
+        }[]>`
+        SELECT
+          claimed_at AS "claimedAt",
+          available_at AS "availableAt",
+          processed_at AS "processedAt"
+        FROM outbox_events
+        WHERE id = ${ROW_A}
+      `
+        assert(afterProcessed.processedAt !== null)
+        assertEquals(afterProcessed.claimedAt.getTime(), before.claimedAt.getTime())
+        assertEquals(afterProcessed.availableAt.getTime(), before.availableAt.getTime())
+      })
+    },
+  )
+
+  it(
+    "keeps a long-running job claimed past leaseSeconds so a second processor claims nothing",
+    async () => {
+      await withOutboxSchema(async (sql, schema) => {
+        await insertRow(sql, ROW_A, "video.encode", ROW_A)
+        const secondSql = await openSecondClient(schema)
+        try {
+          const repoA = new PostgresOutboxRepository(sql)
+          const repoB = new PostgresOutboxRepository(secondSql)
+          let publishedCount = 0
+          let releasePublish!: () => void
+          const publishStarted = new Promise<void>((resolve) => {
+            releasePublish = resolve
+          })
+          let resolvePublish!: () => void
+          const publishGate = new Promise<void>((resolve) => {
+            resolvePublish = resolve
+          })
+
+          const processorA = new OutboxProcessor(
+            repoA,
+            {
+              async publish() {
+                publishedCount++
+                releasePublish()
+                await publishGate
+              },
+            },
+            { leaseSeconds: 0.4, leaseRenewIntervalMs: 120 },
+          )
+          const processorB = new OutboxProcessor(
+            repoB,
+            {
+              publish() {
+                publishedCount++
+                return Promise.resolve()
+              },
+            },
+            { leaseSeconds: 0.4 },
+          )
+
+          const drainingA = processorA.drainOnce()
+          await publishStarted
+          // Wait well past one 0.4s lease so renewal must keep the row claimed.
+          await new Promise((resolve) => setTimeout(resolve, 650))
+
+          const resultB = await processorB.drainOnce()
+          assertEquals(resultB, { claimed: 0, published: 0, failed: 0 })
+
+          const [mid] = await secondSql<{ leaseSecs: number; isStillFuture: boolean }[]>`
+          SELECT
+            extract(epoch FROM (available_at - claimed_at))::double precision AS "leaseSecs",
+            available_at > now() AS "isStillFuture"
+          FROM outbox_events
+          WHERE id = ${ROW_A}
+        `
+          assertEquals(mid.isStillFuture, true)
+          assert(
+            Math.abs(mid.leaseSecs - 0.4) < 0.001,
+            `expected lease ~0.4s, got ${mid.leaseSecs}`,
+          )
+
+          resolvePublish()
+          const resultA = await drainingA
+          assertEquals(resultA, { claimed: 1, published: 1, failed: 0 })
+          assertEquals(publishedCount, 1)
+
+          const [done] = await sql<{ attemptCount: number; processedAt: Date | null }[]>`
+          SELECT attempt_count AS "attemptCount", processed_at AS "processedAt"
+          FROM outbox_events
+          WHERE id = ${ROW_A}
+        `
+          assertEquals(done.attemptCount, 1)
+          assert(done.processedAt !== null)
+        } finally {
+          await secondSql.end()
+        }
+      })
+    },
+  )
+})

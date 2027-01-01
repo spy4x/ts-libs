@@ -149,7 +149,11 @@
  * `FOR UPDATE SKIP LOCKED` only holds for the claiming statement; what actually keeps a claimed row
  * invisible is pushing `available_at` forward by the lease. A worker that dies mid-publish releases its
  * rows once the lease elapses rather than stranding them, but if the first worker's publish was still
- * in flight when the lease ran out, a second worker can deliver the same event. A publisher that cannot
+ * in flight when the lease ran out, a second worker can deliver the same event. When the repository
+ * implements `renewLease` (as `PostgresOutboxRepository` does), the processor renews the active
+ * event's lease on a recursive timer while its publisher runs, defaulting to half the lease
+ * (`leaseRenewIntervalMs`), keeping `available_at - claimed_at = leaseSeconds` and stopping before
+ * `markProcessed`, `scheduleRetry` or `giveUp` runs. A publisher that cannot
  * tolerate a duplicate needs its own idempotency key; nothing on the SQL side removes this trade. The
  * drain narrows the window: it stops a batch before an event it predicts would outlast the lease, using
  * the slowest publish seen so far. Passing `slowestPublishMs` (the slowest publish you expect) sets a

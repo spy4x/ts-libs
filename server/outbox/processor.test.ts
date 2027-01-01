@@ -1254,3 +1254,375 @@ describe("OutboxProcessor repeatCron", () => {
     ).toThrow(RangeError)
   })
 })
+
+describe("OutboxProcessor lease renewal", () => {
+  function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms))
+  }
+
+  function waitAtMost(promise: Promise<void>, ms: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    return Promise.race([
+      promise.finally(() => {
+        if (timer !== undefined) clearTimeout(timer)
+      }),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms)
+      }),
+    ])
+  }
+
+  function deferred<T = void>() {
+    let resolve!: (value: T | PromiseLike<T>) => void
+    let reject!: (reason?: unknown) => void
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    return { promise, resolve, reject }
+  }
+
+  function renewRepo(
+    batches: OutboxEvent[][],
+    onRenew: (id: string, attemptCount: number, leaseSeconds: number) => Promise<boolean>,
+    hooks: {
+      onScheduleRetry?: () => void
+      onGiveUp?: () => Promise<boolean>
+      onRelease?: (events: OutboxEvent[]) => void
+    } = {},
+  ): OutboxRepository & {
+    processed: string[]
+    released: OutboxEvent[]
+    retries: string[]
+    givenUp: string[]
+  } {
+    const queue = [...batches]
+    const processed: string[] = []
+    const released: OutboxEvent[] = []
+    const retries: string[] = []
+    const givenUp: string[] = []
+    return {
+      processed,
+      released,
+      retries,
+      givenUp,
+      claimBatch() {
+        return Promise.resolve(queue.shift() ?? [])
+      },
+      markProcessed(id) {
+        processed.push(id)
+        return Promise.resolve()
+      },
+      scheduleRetry(id) {
+        retries.push(id)
+        hooks.onScheduleRetry?.()
+        return Promise.resolve()
+      },
+      release(events) {
+        released.push(...events)
+        hooks.onRelease?.(events)
+        return Promise.resolve()
+      },
+      giveUp(id) {
+        givenUp.push(id)
+        return hooks.onGiveUp ? hooks.onGiveUp() : Promise.resolve(true)
+      },
+      renewLease(id, attemptCount, leaseSeconds) {
+        return onRenew(id, attemptCount, leaseSeconds)
+      },
+    }
+  }
+
+  it("renews the lease while a long publish runs and stops after it resolves", async () => {
+    const calls: { id: string; attemptCount: number; leaseSeconds: number }[] = []
+    const enoughRenewals = deferred()
+    const finishPublish = deferred()
+    const row = event({ id: "slow-1", attemptCount: 2 })
+    const repo = renewRepo([[row]], (id, attemptCount, leaseSeconds) => {
+      calls.push({ id, attemptCount, leaseSeconds })
+      if (calls.length >= 2) enoughRenewals.resolve()
+      return Promise.resolve(true)
+    })
+    const processor = new OutboxProcessor(
+      repo,
+      {
+        async publish() {
+          await waitAtMost(enoughRenewals.promise, 300)
+          await finishPublish.promise
+        },
+      },
+      { leaseSeconds: 0.2, leaseRenewIntervalMs: 20 },
+    )
+
+    const draining = processor.drainOnce()
+    await waitAtMost(enoughRenewals.promise, 300)
+    finishPublish.resolve()
+    const result = await draining
+
+    expect(result).toEqual({ claimed: 1, published: 1, failed: 0 })
+    expect(calls.length).toBeGreaterThanOrEqual(2)
+    expect(calls[0]).toEqual({ id: "slow-1", attemptCount: 2, leaseSeconds: 0.2 })
+    const countAfterDone = calls.length
+    await sleep(60)
+    expect(calls.length).toBe(countAfterDone)
+  })
+
+  it("leaves behaviour unchanged when the repository omits renewLease", async () => {
+    const row = event({ id: "no-renew" })
+    const repo = new FakeRepository([[row]])
+    const processor = new OutboxProcessor(
+      repo,
+      { publish: () => sleep(35) },
+      { leaseSeconds: 0.1, leaseRenewIntervalMs: 15 },
+    )
+
+    expect(await processor.drainOnce()).toEqual({ claimed: 1, published: 1, failed: 0 })
+    expect(repo.processed).toEqual(["no-renew"])
+  })
+
+  it(
+    "stops renewing immediately when renewLease returns false while publish finishes",
+    async () => {
+      let calls = 0
+      const firstRenew = deferred()
+      const repo = renewRepo([[event({ id: "lost-claim" })]], () => {
+        calls++
+        firstRenew.resolve()
+        return Promise.resolve(false)
+      })
+      const processor = new OutboxProcessor(
+        repo,
+        {
+          async publish() {
+            await waitAtMost(firstRenew.promise, 300)
+            await sleep(60)
+          },
+        },
+        { leaseSeconds: 0.2, leaseRenewIntervalMs: 15 },
+      )
+
+      expect(await processor.drainOnce()).toEqual({ claimed: 1, published: 1, failed: 0 })
+      expect(calls).toBe(1)
+      expect(repo.processed).toEqual(["lost-claim"])
+    },
+  )
+
+  it(
+    "logs and swallows renewLease errors without failing publish and retries on later ticks",
+    async () => {
+      const logged: unknown[][] = []
+      const originalError = console.error
+      console.error = (...args: unknown[]) => {
+        logged.push(args)
+      }
+      try {
+        let calls = 0
+        const secondRenew = deferred()
+        const boom = new Error("transient db error")
+        const repo = renewRepo([[event({ id: "flaky-renew" })]], () => {
+          calls++
+          if (calls === 1) return Promise.reject(boom)
+          secondRenew.resolve()
+          return Promise.resolve(true)
+        })
+        const processor = new OutboxProcessor(
+          repo,
+          { publish: () => waitAtMost(secondRenew.promise, 300) },
+          { leaseSeconds: 0.2, leaseRenewIntervalMs: 15 },
+        )
+
+        expect(await processor.drainOnce()).toEqual({ claimed: 1, published: 1, failed: 0 })
+        expect(calls).toBeGreaterThanOrEqual(2)
+        expect(repo.processed).toEqual(["flaky-renew"])
+        expect(logged).toEqual([["outbox: renewLease threw", boom]])
+      } finally {
+        console.error = originalError
+      }
+    },
+  )
+
+  it(
+    "stops renewal and awaits an in-flight renewLease before scheduleRetry when publish throws",
+    async () => {
+      const steps: string[] = []
+      const renewStarted = deferred()
+      const releaseRenew = deferred()
+      let calls = 0
+      const repo = renewRepo(
+        [[event({ id: "fail-retry" })]],
+        async () => {
+          calls++
+          steps.push("renew:start")
+          renewStarted.resolve()
+          await releaseRenew.promise
+          steps.push("renew:end")
+          return true
+        },
+        { onScheduleRetry: () => steps.push("scheduleRetry") },
+      )
+      const processor = new OutboxProcessor(
+        repo,
+        {
+          async publish() {
+            await waitAtMost(renewStarted.promise, 300)
+            throw new Error("publish boom")
+          },
+        },
+        { leaseSeconds: 0.2, leaseRenewIntervalMs: 15 },
+      )
+
+      const draining = processor.drainOnce()
+      await waitAtMost(renewStarted.promise, 300)
+      await sleep(20)
+      expect(steps).toEqual(["renew:start"])
+      releaseRenew.resolve()
+      const result = await draining
+
+      expect(result).toEqual({ claimed: 1, published: 0, failed: 1 })
+      expect(steps).toEqual(["renew:start", "renew:end", "scheduleRetry"])
+      expect(calls).toBe(1)
+      await sleep(50)
+      expect(calls).toBe(1)
+    },
+  )
+
+  it(
+    "stops renewal and awaits an in-flight renewLease before giveUp on the last attempt",
+    async () => {
+      const steps: string[] = []
+      const renewStarted = deferred()
+      const releaseRenew = deferred()
+      const repo = renewRepo(
+        [[event({ id: "fail-giveup", attemptCount: 3 })]],
+        async () => {
+          steps.push("renew:start")
+          renewStarted.resolve()
+          await releaseRenew.promise
+          steps.push("renew:end")
+          return true
+        },
+        {
+          onGiveUp: () => {
+            steps.push("giveUp")
+            return Promise.resolve(true)
+          },
+        },
+      )
+      const processor = new OutboxProcessor(
+        repo,
+        {
+          async publish() {
+            await waitAtMost(renewStarted.promise, 300)
+            throw new Error("fatal")
+          },
+        },
+        {
+          maxAttempts: 3,
+          leaseSeconds: 0.2,
+          leaseRenewIntervalMs: 15,
+          onAttemptFailed: () => {},
+        },
+      )
+
+      const draining = processor.drainOnce()
+      await waitAtMost(renewStarted.promise, 300)
+      await sleep(20)
+      expect(steps).toEqual(["renew:start"])
+      releaseRenew.resolve()
+      const result = await draining
+
+      expect(result).toEqual({ claimed: 1, published: 0, failed: 1 })
+      expect(steps).toEqual(["renew:start", "renew:end", "giveUp"])
+    },
+  )
+
+  it(
+    "keeps renewing when run(signal) aborts mid-publish, then stops and releases untried events",
+    async () => {
+      let calls = 0
+      const twoRenews = deferred()
+      const controller = new AbortController()
+      const e1 = event({ id: "first" })
+      const e2 = event({ id: "second" })
+      const published: string[] = []
+      const repo = renewRepo([[e1, e2]], () => {
+        calls++
+        if (calls >= 2) twoRenews.resolve()
+        return Promise.resolve(true)
+      })
+      const processor = new OutboxProcessor(
+        repo,
+        {
+          async publish(row) {
+            published.push(row.id)
+            controller.abort()
+            await waitAtMost(twoRenews.promise, 300)
+          },
+        },
+        { leaseSeconds: 0.2, leaseRenewIntervalMs: 15 },
+      )
+
+      await processor.run(controller.signal, 5)
+
+      expect(calls).toBeGreaterThanOrEqual(2)
+      expect(published).toEqual(["first"])
+      expect(repo.processed).toEqual(["first"])
+      expect(repo.released.map((e) => e.id)).toEqual(["second"])
+      const countAfterAbort = calls
+      await sleep(50)
+      expect(calls).toBe(countAfterAbort)
+    },
+  )
+
+  it(
+    "rejects invalid leaseRenewIntervalMs with RangeError and skips renewal when leaseSeconds <= 0",
+    async () => {
+      const repo = renewRepo([], () => Promise.resolve(true))
+      const ok = { publish: () => Promise.resolve() }
+      for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 60_000, 60_001]) {
+        expect(() => new OutboxProcessor(repo, ok, { leaseSeconds: 60, leaseRenewIntervalMs: bad }))
+          .toThrow(RangeError)
+      }
+
+      for (const leaseSeconds of [0, -5]) {
+        let calls = 0
+        const zeroRepo = renewRepo([[event({ id: "zero" })]], () => {
+          calls++
+          return Promise.resolve(true)
+        })
+        const processor = new OutboxProcessor(
+          zeroRepo,
+          { publish: () => sleep(20) },
+          { leaseSeconds },
+        )
+        expect(await processor.drainOnce()).toEqual({ claimed: 1, published: 1, failed: 0 })
+        expect(calls).toBe(0)
+      }
+    },
+  )
+
+  it("never overlaps slow renewLease calls", async () => {
+    let active = 0
+    let maxActive = 0
+    let calls = 0
+    const twoDone = deferred()
+    const repo = renewRepo([[event({ id: "slow-renew" })]], async () => {
+      calls++
+      active++
+      maxActive = Math.max(maxActive, active)
+      await sleep(40)
+      active--
+      if (calls >= 2) twoDone.resolve()
+      return true
+    })
+    const processor = new OutboxProcessor(
+      repo,
+      { publish: () => waitAtMost(twoDone.promise, 300) },
+      { leaseSeconds: 0.3, leaseRenewIntervalMs: 15 },
+    )
+
+    expect(await processor.drainOnce()).toEqual({ claimed: 1, published: 1, failed: 0 })
+    expect(calls).toBeGreaterThanOrEqual(2)
+    expect(maxActive).toBe(1)
+  })
+})
