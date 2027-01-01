@@ -46,6 +46,12 @@ export const DEFAULT_MIGRATION_LOCK_WAIT_MS = 60_000
 export const DEFAULT_MIGRATION_LOCK_RETRY_MS = 250
 
 /**
+ * Default wait between retries after a statement fails with SQLSTATE `55P03`
+ * (`lock_not_available`), in milliseconds.
+ */
+export const DEFAULT_STATEMENT_LOCK_RETRY_MS = 1_000
+
+/**
  * A delay, so a test of the bound does not have to sleep through it.
  *
  * The same shape as `SqliteDelay` in `sqlite.ts` minus the cancellation, which this one
@@ -84,6 +90,47 @@ export class PostgresMigrationLockError extends Error {
     this.name = "PostgresMigrationLockError"
     this.lockWaitMs = lockWaitMs
   }
+}
+
+/**
+ * Thrown when a migration could not acquire a Postgres lock before `statementLockTimeoutMs`
+ * expired (SQLSTATE `55P03`) and any configured retries were exhausted.
+ *
+ * For transactional migrations, Postgres rolled back the attempt and no history row was
+ * written. For `.no_transaction` migrations, the driver does not retry because partial
+ * non-transactional SQL can leave behind invalid objects; inspect what ran before retrying.
+ *
+ * What to do: inspect `pg_locks` and `pg_stat_activity` for the session blocking the DDL
+ * lock (for example a `pg_dump` or long-running transaction), let it finish or stop it,
+ * and run migrations again.
+ */
+export class PostgresMigrationLockTimeoutError extends Error {
+  /** The migration name that timed out waiting for a lock. */
+  readonly migration: string
+  /** The configured per-attempt `lock_timeout`, in milliseconds. */
+  readonly lockTimeoutMs: number
+  /** How many attempts were made before giving up. */
+  readonly attempts: number
+
+  /** An error naming the migration, timeout bound, attempt count, and underlying cause. */
+  constructor(migration: string, lockTimeoutMs: number, attempts: number, cause: unknown) {
+    super(
+      `migration ${JSON.stringify(migration)} could not acquire a Postgres lock within ` +
+        `${lockTimeoutMs}ms after ${attempts} attempt(s); inspect pg_locks and ` +
+        `pg_stat_activity to find the blocking session, then run migrations again`,
+      { cause },
+    )
+    this.name = "PostgresMigrationLockTimeoutError"
+    this.migration = migration
+    this.lockTimeoutMs = lockTimeoutMs
+    this.attempts = attempts
+  }
+}
+
+/** Whether `error` is Postgres SQLSTATE `55P03` (`lock_not_available`). */
+function isLockNotAvailable(error: unknown): boolean {
+  return typeof error === "object" && error !== null &&
+    (error as { code?: unknown }).code === "55P03"
 }
 
 /**
@@ -245,6 +292,28 @@ export interface PostgresMigrationDriverOptions {
    * startup or qualify both the history table and the objects in migration SQL.
    */
   schema?: string
+  /**
+   * Per-attempt Postgres `lock_timeout`, in milliseconds.
+   *
+   * Omitted leaves `lock_timeout` untouched, preserving the driver's existing behaviour and
+   * SQL. When set, transactional migrations set `lock_timeout` locally inside each attempt's
+   * transaction, and `.no_transaction` migrations set it at session level and restore the
+   * previous value afterwards.
+   */
+  statementLockTimeoutMs?: number
+  /**
+   * Number of retries after SQLSTATE `55P03` (`lock_not_available`) in transactional
+   * migrations. Defaults to `0`.
+   *
+   * `.no_transaction` migrations are never retried because re-running partial
+   * non-transactional SQL can leave invalid objects behind.
+   */
+  statementLockRetries?: number
+  /**
+   * Milliseconds to wait between retries after SQLSTATE `55P03`. Defaults to
+   * {@link DEFAULT_STATEMENT_LOCK_RETRY_MS}. Uses {@link delay}.
+   */
+  statementLockRetryMs?: number
 }
 
 /**
@@ -339,17 +408,46 @@ export class PostgresMigrationDriver implements MigrationDriver {
   private readonly schema: string | undefined
   private readonly lockWaitMs: number
   private readonly lockRetryMs: number
+  private readonly statementLockTimeoutMs: number | undefined
+  private readonly statementLockRetries: number
+  private readonly statementLockRetryMs: number
   private readonly delay: MigrationDelay
   /** `"migrations"` or `"public.migrations"`, as the driver's identifier helper takes it. */
   private readonly tableRef: string
 
   /** A driver on `options.sql`, keeping its history in `options.table`. */
   constructor(options: PostgresMigrationDriverOptions) {
+    if (
+      options.statementLockTimeoutMs !== undefined &&
+      (!Number.isFinite(options.statementLockTimeoutMs) || options.statementLockTimeoutMs <= 0)
+    ) {
+      throw new RangeError(
+        `statementLockTimeoutMs must be a finite number greater than 0, got ` +
+          `${String(options.statementLockTimeoutMs)}`,
+      )
+    }
+    const statementLockRetries = options.statementLockRetries ?? 0
+    if (!Number.isInteger(statementLockRetries) || statementLockRetries < 0) {
+      throw new RangeError(
+        `statementLockRetries must be an integer greater than or equal to 0, got ` +
+          `${String(statementLockRetries)}`,
+      )
+    }
+    const statementLockRetryMs = options.statementLockRetryMs ?? DEFAULT_STATEMENT_LOCK_RETRY_MS
+    if (!Number.isFinite(statementLockRetryMs) || statementLockRetryMs <= 0) {
+      throw new RangeError(
+        `statementLockRetryMs must be a finite number greater than 0, got ` +
+          `${String(statementLockRetryMs)}`,
+      )
+    }
     this.sql = options.sql
     this.table = options.table ?? DEFAULT_MIGRATIONS_TABLE
     this.schema = options.schema
     this.lockWaitMs = options.lockWaitMs ?? DEFAULT_MIGRATION_LOCK_WAIT_MS
     this.lockRetryMs = Math.max(1, options.lockRetryMs ?? DEFAULT_MIGRATION_LOCK_RETRY_MS)
+    this.statementLockTimeoutMs = options.statementLockTimeoutMs
+    this.statementLockRetries = statementLockRetries
+    this.statementLockRetryMs = statementLockRetryMs
     this.delay = options.delay ?? defaultDelay
     // Before any SQL runs: see PostgresIdentifierTransformError for why a name the
     // client's own transform would rewrite cannot be used as given.
@@ -628,8 +726,41 @@ export class PostgresMigrationDriver implements MigrationDriver {
    * the thing a pooled client cannot promise.
    */
   async applyInTransaction(migration: Migration): Promise<void> {
+    if (this.statementLockTimeoutMs === undefined) {
+      await this.applyInTransactionOnce(migration)
+      return
+    }
+    const lockTimeoutMs = this.statementLockTimeoutMs
+    const timeoutValue = `${lockTimeoutMs}ms`
+    for (let attempt = 1;; attempt += 1) {
+      try {
+        await this.applyInTransactionOnce(migration, timeoutValue)
+        return
+      } catch (error) {
+        if (!isLockNotAvailable(error)) throw error
+        if (attempt > this.statementLockRetries) {
+          throw new PostgresMigrationLockTimeoutError(
+            migration.name,
+            lockTimeoutMs,
+            attempt,
+            error,
+          )
+        }
+        await this.delay(this.statementLockRetryMs)
+      }
+    }
+  }
+
+  /** One transactional migration attempt, optionally setting transaction-local `lock_timeout`. */
+  private async applyInTransactionOnce(
+    migration: Migration,
+    timeoutValue?: string,
+  ): Promise<void> {
     if (!this.pinned) {
       await this.sql.begin(async (transaction) => {
+        if (timeoutValue !== undefined) {
+          await transaction`SELECT pg_catalog.set_config('lock_timeout', ${timeoutValue}, true)`
+        }
         await transaction.unsafe(migration.sqlText)
         await transaction`
           INSERT INTO ${transaction(this.tableRef)} (name, checksum)
@@ -641,6 +772,9 @@ export class PostgresMigrationDriver implements MigrationDriver {
     const sql = this.sql
     await sql.unsafe("BEGIN")
     try {
+      if (timeoutValue !== undefined) {
+        await sql`SELECT pg_catalog.set_config('lock_timeout', ${timeoutValue}, true)`
+      }
       await sql.unsafe(migration.sqlText)
       await sql`
         INSERT INTO ${sql(this.tableRef)} (name, checksum)
@@ -659,11 +793,41 @@ export class PostgresMigrationDriver implements MigrationDriver {
   }
 
   async applyWithoutTransaction(migration: Migration): Promise<void> {
-    await this.sql.unsafe(migration.sqlText)
-    await this.sql`
-      INSERT INTO ${this.sql(this.tableRef)} (name, checksum)
-      VALUES (${migration.name}, ${migration.checksum})
-    `
+    if (this.statementLockTimeoutMs === undefined) {
+      await this.sql.unsafe(migration.sqlText)
+      await this.sql`
+        INSERT INTO ${this.sql(this.tableRef)} (name, checksum)
+        VALUES (${migration.name}, ${migration.checksum})
+      `
+      return
+    }
+    const lockTimeoutMs = this.statementLockTimeoutMs
+    const reserved = this.pinned ? undefined : await this.sql.reserve()
+    const sql = (reserved ?? this.sql) as Sql
+    try {
+      const rows = await sql`SHOW lock_timeout`.values()
+      const [previous] = expectRowShape("SHOW lock_timeout", rows[0], 1)
+      if (typeof previous !== "string") {
+        throw new PostgresUnexpectedRowError("SHOW lock_timeout", "a string", previous)
+      }
+      await sql`SELECT pg_catalog.set_config('lock_timeout', ${`${lockTimeoutMs}ms`}, false)`
+      try {
+        await sql.unsafe(migration.sqlText)
+        await sql`
+          INSERT INTO ${sql(this.tableRef)} (name, checksum)
+          VALUES (${migration.name}, ${migration.checksum})
+        `
+      } catch (error) {
+        if (isLockNotAvailable(error)) {
+          throw new PostgresMigrationLockTimeoutError(migration.name, lockTimeoutMs, 1, error)
+        }
+        throw error
+      } finally {
+        await sql`SELECT pg_catalog.set_config('lock_timeout', ${previous}, false)`
+      }
+    } finally {
+      reserved?.release()
+    }
   }
 }
 

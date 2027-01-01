@@ -12,10 +12,16 @@ export interface FakeSqlOptions {
   answers?: unknown[][]
   /** Statement text that should reject when executed through `unsafe`. */
   failOn?: string
+  /** Error to reject with when `failOn` matches. Defaults to a generic `Error`. */
+  failWithError?: unknown
+  /** How many times `failOn` rejects before succeeding. Defaults to `Infinity`. */
+  failTimes?: number
   /** What the server answers for the resolved-schema probe. Defaults to `public`. */
   currentSchema?: string
   /** The value a client transform returns for SHOW search_path. */
   searchPath?: unknown
+  /** What the server answers for `SHOW lock_timeout`. Defaults to `"0"`. */
+  lockTimeout?: unknown
   /**
    * How many times `pg_try_advisory_lock` answers `false` before it answers `true`.
    *
@@ -62,6 +68,7 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
   let releases = 0
   let lockAttempts = 0
   let lockHeldElsewhere = false
+  let unsafeFailures = 0
 
   const render = (strings: TemplateStringsArray, values: unknown[]): string => {
     let text = strings[0]
@@ -122,6 +129,12 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
       if (query.startsWith("SELECT pg_catalog.set_config('search_path'")) {
         return withValues(Promise.resolve([]))
       }
+      if (query === "SHOW lock_timeout") {
+        return withValues(Promise.resolve([{ lock_timeout: options.lockTimeout ?? "0" }]))
+      }
+      if (query.startsWith("SELECT pg_catalog.set_config('lock_timeout'")) {
+        return withValues(Promise.resolve([]))
+      }
       return withValues(Promise.resolve(answers.shift() ?? []))
     }
     return Object.assign(
@@ -130,9 +143,15 @@ export function createFakeSql(options: FakeSqlOptions = {}) {
         unsafe: (text: string) => {
           const query = text.trim().replace(/\s+/g, " ")
           record(query, handle)
-          return options.failOn !== undefined && query.includes(options.failOn)
-            ? Promise.reject(new Error(`fake sql rejects: ${query}`))
-            : Promise.resolve([])
+          if (options.failOn !== undefined && query.includes(options.failOn)) {
+            unsafeFailures += 1
+            if (unsafeFailures <= (options.failTimes ?? Infinity)) {
+              return Promise.reject(
+                options.failWithError ?? new Error(`fake sql rejects: ${query}`),
+              )
+            }
+          }
+          return Promise.resolve([])
         },
       },
     )

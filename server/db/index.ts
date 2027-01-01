@@ -111,11 +111,13 @@ export {
 export {
   DEFAULT_MIGRATION_LOCK_RETRY_MS,
   DEFAULT_MIGRATION_LOCK_WAIT_MS,
+  DEFAULT_STATEMENT_LOCK_RETRY_MS,
   type MigrationDelay,
   PostgresIdentifierTransformError,
   PostgresMigrationDriver,
   type PostgresMigrationDriverOptions,
   PostgresMigrationLockError,
+  PostgresMigrationLockTimeoutError,
   PostgresMigrationRunInProgressError,
   PostgresUnexpectedRowError,
 } from "./postgres-migrate.ts"
