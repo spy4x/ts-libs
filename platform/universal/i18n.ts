@@ -246,6 +246,44 @@ export function createTranslator<Key extends string = string>(
   }
 }
 
+/**
+ * Memoize a translator factory per language.
+ *
+ * Keeps up to 32 languages keyed by the exact string passed in; before inserting past that limit,
+ * drops the oldest entry. If `build` throws, nothing is cached so a later call retries it.
+ *
+ * @example
+ * ```ts
+ * const en = { "notes.empty": "No notes yet" }
+ * const ru = { "notes.empty": "Заметок пока нет" }
+ * const translations: Record<string, typeof en> = { en, ru }
+ * const getTranslator = createTranslatorCache((language: string) =>
+ *   createTranslator<keyof typeof en>({
+ *     language,
+ *     catalogs: [{ source: en, translation: translations[language] }],
+ *   })
+ * )
+ * getTranslator("ru") === getTranslator("ru") // true
+ * ```
+ */
+export function createTranslatorCache<
+  Lang extends string = string,
+  Key extends string = string,
+>(
+  build: (language: Lang) => Translator<Key>,
+): (language: Lang) => Translator<Key> {
+  const cache = new Map<Lang, Translator<Key>>()
+  return (language) => {
+    let translator = cache.get(language)
+    if (translator === undefined) {
+      translator = build(language)
+      if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value!)
+      cache.set(language, translator)
+    }
+    return translator
+  }
+}
+
 /** True for a message with text in every form: an empty one falls back to English instead. */
 function hasText(message: unknown): message is Message {
   if (!isMessage(message)) return false

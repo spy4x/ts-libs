@@ -6,6 +6,7 @@ import {
   automaticLocale,
   type CatalogPair,
   createTranslator,
+  createTranslatorCache,
   negotiateLanguage,
   parseAcceptLanguage,
   pseudoLocalize,
@@ -555,5 +556,124 @@ describe("automaticLocale", () => {
   it("uses the caller's fallback when nothing matches", () => {
     expect(automaticLocale("en", ["ru-RU", "en"], "en-GB")).toBe("en-GB")
     expect(automaticLocale("en", ["en-US"], "en-GB")).toBe("en-US")
+  })
+})
+
+describe("createTranslatorCache", () => {
+  it("builds once and returns the translator on first call for a language", () => {
+    const calls: string[] = []
+    const get = createTranslatorCache((language: string) => {
+      calls.push(language)
+      return translator(language)
+    })
+    const enTranslator = get("en")
+    expect(calls).toEqual(["en"])
+    expect(enTranslator.language).toBe("en")
+    expect(enTranslator.t("notes.empty")).toBe("No notes yet")
+  })
+
+  it("returns the exact same instance on repeat calls without rebuilding", () => {
+    let builds = 0
+    const get = createTranslatorCache((language: string) => {
+      builds++
+      return translator(language)
+    })
+    const first = get("en")
+    const second = get("en")
+    expect(second).toBe(first)
+    expect(builds).toBe(1)
+  })
+
+  it("caches multiple languages independently", () => {
+    const calls: string[] = []
+    const translations: Record<string, CatalogPair["translation"]> = { en, ru, ar }
+    const get = createTranslatorCache((language: string) => {
+      calls.push(language)
+      return translator(language, translations[language])
+    })
+    const tEn = get("en")
+    const tRu = get("ru")
+    const tAr = get("ar")
+    expect(get("en")).toBe(tEn)
+    expect(get("ru")).toBe(tRu)
+    expect(get("ar")).toBe(tAr)
+    expect(calls).toEqual(["en", "ru", "ar"])
+    expect(tRu.t("notes.empty")).toBe("Заметок пока нет")
+    expect(tAr.dir).toBe("rtl")
+  })
+
+  it("caches caller-defined fallback under the requested key", () => {
+    const calls: string[] = []
+    const get = createTranslatorCache((language: string) => {
+      calls.push(language)
+      return translator(language === "ru" ? "ru" : "en", language === "ru" ? ru : en)
+    })
+    const first = get("xx")
+    const second = get("xx")
+    expect(first.language).toBe("en")
+    expect(second).toBe(first)
+    expect(calls).toEqual(["xx"])
+  })
+
+  it("propagates errors from build without caching them and retries next call", () => {
+    let attempts = 0
+    const get = createTranslatorCache((language: string) => {
+      attempts++
+      if (attempts === 1) throw new Error("catalog load failed")
+      return translator(language)
+    })
+    expect(() => get("en")).toThrow("catalog load failed")
+    const recovered = get("en")
+    expect(recovered.language).toBe("en")
+    expect(get("en")).toBe(recovered)
+    expect(attempts).toBe(2)
+  })
+
+  it("drops the oldest entry past 32 distinct keys so the cache stays bounded", () => {
+    const built: string[] = []
+    const get = createTranslatorCache((language: string) => {
+      built.push(language)
+      return translator("en")
+    })
+    const first = get("lang-0")
+    for (let i = 1; i < 32; i++) get(`lang-${i}`)
+    expect(get("lang-0")).toBe(first)
+    expect(built.length).toBe(32)
+
+    // Inserting a 33rd key evicts the oldest ("lang-0").
+    get("lang-32")
+    expect(get("lang-0")).not.toBe(first)
+    expect(built.length).toBe(34)
+
+    // Flood with 1,000 untrusted distinct keys; the last 32 stay cached.
+    const seen = new Map<string, Translator<keyof typeof en>>()
+    for (let i = 0; i < 1000; i++) {
+      const key = `untrusted-${i}`
+      seen.set(key, get(key))
+    }
+    const buildsAfterFlood = built.length
+    for (let i = 968; i < 1000; i++) {
+      const key = `untrusted-${i}`
+      expect(get(key)).toBe(seen.get(key))
+    }
+    expect(built.length).toBe(buildsAfterFlood)
+    expect(get("untrusted-0")).not.toBe(seen.get("untrusted-0"))
+  })
+
+  it("keys empty and differently cased tags strictly without throwing", () => {
+    const calls: string[] = []
+    const get = createTranslatorCache((language: string) => {
+      calls.push(language)
+      return translator(language)
+    })
+    const empty = get("")
+    const lower = get("en-us")
+    const upper = get("en-US")
+    expect(empty).not.toBe(lower)
+    expect(lower).not.toBe(upper)
+    expect(get("")).toBe(empty)
+    expect(get("en-us")).toBe(lower)
+    expect(get("en-US")).toBe(upper)
+    expect(calls).toEqual(["", "en-us", "en-US"])
   })
 })
