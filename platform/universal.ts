@@ -6,6 +6,13 @@
  * Browser-only and server-only code lives behind `./browser` and `./server` so an SSR bundle
  * cannot reach it by accident.
  *
+ * ## Root barrel vs subpath-only modules
+ *
+ * The existing core `universal/*` modules re-exported below stay at `@spy4x/platform` for
+ * backwards compatibility. Newer or domain-specific `universal/*` modules (such as `color`,
+ * `csv`, `i18n`, `logger`, `markdown`, `money`, and `xml`) are subpath-only
+ * (`@spy4x/platform/universal/<name>`) so callers pull in only what they need.
+ *
  * Schemas here are arktype types, but `validate` and the validation error envelope belong to
  * `@spy4x/validation`, a dependency of this package. {@link ValidationError} and friends below are
  * re-exports, not second implementations.
