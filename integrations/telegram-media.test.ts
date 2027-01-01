@@ -391,7 +391,7 @@ describe("TelegramClient.downloadFile", () => {
     for (
       const options of [
         ...[0, -1, NaN, Infinity].map((maxBytes) => ({ maxBytes })),
-        ...[-1, NaN, Infinity].map((timeoutMs) => ({ maxBytes: 1, timeoutMs })),
+        ...[-1, NaN, Infinity, 2 ** 53].map((timeoutMs) => ({ maxBytes: 1, timeoutMs })),
       ]
     ) {
       const result = await client.downloadFile("voice-1", options)
@@ -489,11 +489,15 @@ describe("TelegramClient.downloadFile", () => {
   it("counts getFile's retries and the file's against one limit", async () => {
     const { client, requests } = fakeFiles({
       getFile: [status(500), described({ file_path: PATH })],
-      file: [status(500), status(500)],
+      file: [
+        () => new Response("busy", { status: 500, statusText: `err ${FILE_URL}` }),
+        () => new Response("busy", { status: 500, statusText: `err ${FILE_URL}` }),
+      ],
     })
     const result = await client.downloadFile("voice-1", { maxBytes: 100 })
     expect(result).toMatchObject({ ok: false, code: "http_error", status: 500, attempts: 3 })
     expect(requests.length).toBe(4)
+    expectNoLeak(result)
   })
 
   it("waits what a 429 on the file asks for, in its Retry-After header or its JSON", async () => {
@@ -506,10 +510,13 @@ describe("TelegramClient.downloadFile", () => {
   })
 
   it("makes one attempt with retry: false", async () => {
-    const { client, requests } = fakeFiles({ file: [status(500)] })
+    const { client, requests } = fakeFiles({
+      file: [() => new Response("busy", { status: 500, statusText: `err ${FILE_URL}` })],
+    })
     const result = await client.downloadFile("voice-1", { maxBytes: 100, retry: false })
     expect(result).toMatchObject({ ok: false, code: "http_error", status: 500, attempts: 1 })
     expect(requests.length).toBe(2)
+    expectNoLeak(result)
   })
 
   for (
@@ -607,5 +614,63 @@ describe("TelegramClient.downloadFile", () => {
       expect(result).toMatchObject({ ok: false, code: "network_error", attempts: 1 })
       expectNoLeak(result)
     }
+  })
+
+  it("resolves with timeout when getFile exceeds the whole attempt timeout", async () => {
+    let now = 0
+    const { client } = fakeFiles({
+      getFile: [() => {
+        now += 15_000
+        return Response.json({ ok: true, result: { file_path: PATH } })
+      }],
+      file: [untilAborted],
+    }, { clock: () => now, requestTimeoutMs: 10_000 })
+    const result = await client.downloadFile("voice-1", { maxBytes: 100, retry: false })
+    expect(result).toMatchObject({ ok: false, code: "timeout", attempts: 1 })
+    expectNoLeak(result)
+  })
+
+  it("counts the first attempt when aborted during retry wait before a second fetch", async () => {
+    const controller = new AbortController()
+    const { client, requests } = fakeFiles({
+      file: [status(500), () => new Response(BYTES)],
+    }, {
+      onDelay: () => controller.abort(),
+    })
+    const result = await client.downloadFile("voice-1", {
+      maxBytes: 100,
+      signal: controller.signal,
+    })
+    expect(result).toMatchObject({ ok: false, code: "aborted", attempts: 1 })
+    expect(requests.length).toBe(2)
+    expectNoLeak(result)
+  })
+
+  it("returns a 404 whose body stalls without reading it or retrying", async () => {
+    let cancelled = false
+    const { client, requests } = fakeFiles({
+      file: [(init) => {
+        const body = new ReadableStream<Uint8Array>({
+          start(stream) {
+            untilAborted(init).catch((reason) => stream.error(reason))
+          },
+          cancel() {
+            cancelled = true
+          },
+        })
+        return new Response(body, { status: 404 })
+      }],
+    })
+    const result = await client.downloadFile("voice-1", { maxBytes: 100, timeoutMs: 30 })
+    expect(result).toEqual({
+      ok: false,
+      code: "http_error",
+      message: "Telegram answered 404 to the file download",
+      status: 404,
+      attempts: 1,
+    })
+    expect(requests.length).toBe(2)
+    expect(cancelled).toBe(true)
+    expectNoLeak(result)
   })
 })

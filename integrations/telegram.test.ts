@@ -299,6 +299,91 @@ describe(`TelegramClient`, () => {
       /malformed; expected <digits>:<letters>$/,
     )
   })
+
+  it(`answers a bad timeoutMs or requestTimeoutMs with a failure and sends nothing`, async () => {
+    const { client, calls } = fakeTelegram()
+    for (const timeoutMs of [-1, NaN, Infinity, 2 ** 53]) {
+      const result = await client.call(`getMe`, {}, { timeoutMs })
+      expect(result).toMatchObject({ ok: false, code: `invalid_response`, attempts: 0 })
+    }
+    expect(calls).toEqual([])
+
+    let badClientCalls = 0
+    const badClient = new TelegramClient({ token: TOKEN }, {
+      fetcher: () => {
+        badClientCalls++
+        return Promise.resolve(Response.json({ ok: true, result: true }))
+      },
+      requestTimeoutMs: NaN,
+    })
+    const result = await badClient.call(`getMe`)
+    expect(result).toMatchObject({ ok: false, code: `invalid_response`, attempts: 0 })
+    expect(badClientCalls).toBe(0)
+  })
+
+  for (const statusCode of [429, 503]) {
+    it(`waits Retry-After on a plain-text ${statusCode} response, then succeeds`, async () => {
+      let first = true
+      const { client, delays } = fakeTelegram(() => {
+        if (!first) return Response.json({ ok: true, result: true })
+        first = false
+        return new Response(`busy`, { status: statusCode, headers: { "Retry-After": `3` } })
+      })
+      const result = await client.call(`getMe`)
+      expect(result).toEqual({ ok: true, result: true, attempts: 2 })
+      expect(delays).toEqual([3_000])
+    })
+  }
+
+  it(`redacts the bot token from JSON description and non-JSON statusText`, async () => {
+    const [tokenId, tokenSecret] = TOKEN.split(`:`)
+    const encodedUpper = `${tokenId}%3A${tokenSecret}`
+    const encodedLower = `${tokenId}%3a${tokenSecret}`
+    const cases: { name: string; response: () => Response; expectedSubstring: string }[] = [
+      {
+        name: `JSON description with literal colon`,
+        response: () =>
+          Response.json(
+            { ok: false, error_code: 400, description: `bad url bot${TOKEN}/getMe` },
+            { status: 400 },
+          ),
+        expectedSubstring: `bad url bot[redacted]/getMe`,
+      },
+      {
+        name: `JSON description with %3A`,
+        response: () =>
+          Response.json(
+            { ok: false, error_code: 400, description: `bad url bot${encodedUpper}/getMe` },
+            { status: 400 },
+          ),
+        expectedSubstring: `bad url bot[redacted]/getMe`,
+      },
+      {
+        name: `non-JSON statusText with literal colon`,
+        response: () =>
+          new Response(`not json`, { status: 400, statusText: `bad bot${TOKEN}/getMe` }),
+        expectedSubstring: `400 bad bot[redacted]/getMe`,
+      },
+      {
+        name: `non-JSON statusText with %3a`,
+        response: () =>
+          new Response(`not json`, { status: 400, statusText: `bad bot${encodedLower}/getMe` }),
+        expectedSubstring: `400 bad bot[redacted]/getMe`,
+      },
+    ]
+    for (const c of cases) {
+      const { client } = fakeTelegram(c.response)
+      const result = await client.call(`getMe`)
+      expect(result.ok).toBe(false)
+      if (result.ok) continue
+      expect(result.message).toBe(c.expectedSubstring)
+      const serialized = JSON.stringify(result)
+      expect(serialized).not.toContain(TOKEN)
+      expect(serialized).not.toContain(tokenSecret)
+      expect(serialized).not.toContain(encodedUpper)
+      expect(serialized).not.toContain(encodedLower)
+    }
+  })
 })
 
 /**

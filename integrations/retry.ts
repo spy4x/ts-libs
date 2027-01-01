@@ -82,10 +82,9 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
  * True when `cause` is the `TimeoutError` an `AbortSignal.timeout()` firing
  * produces.
  *
- * Safe to use as "this attempt timed out": no client in this package accepts
- * a caller-supplied `AbortSignal`, so the only abort a client's own `fetch`
- * can ever reject with is its own timeout firing, never an unrelated
- * cancellation.
+ * A client that accepts a caller-supplied `AbortSignal` must check that caller
+ * signal first before calling this helper, so a caller abort is not mistaken
+ * for the client's own timeout firing.
  */
 export const isRequestTimeout = (cause: unknown): boolean =>
   cause instanceof Error && cause.name === "TimeoutError"
