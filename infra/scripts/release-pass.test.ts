@@ -52,6 +52,87 @@ Deno.test("only the lowest hourly number counts across pages", async () => {
   await expect(releasePass(commit, history([], ticks, full))).rejects.toThrow("failure")
 })
 
+const newer = { ...push, number: 43 }
+const newerDetail = { ...newer, workflows }
+
+Deno.test("a green restart replaces a stopped push run in either row order", async () => {
+  for (const status of ["canceled", "failure", "error", "killed"]) {
+    for (const rows of [[{ ...push, status }, newer], [newer, { ...push, status }]]) {
+      expect(await releasePass(commit, history(rows, [], newerDetail))).toBe("ready")
+    }
+  }
+})
+
+Deno.test("a newer stopped push run blocks an older green one", async () => {
+  for (const status of ["failure", "error", "killed", "canceled"]) {
+    const api = history([{ ...newer, status }, push])
+    await expect(releasePass(commit, api, true)).rejects.toThrow(`#43: ${status}`)
+  }
+})
+
+Deno.test("a newer active push run waits over an older finished one", async () => {
+  for (const older of ["success", "failure"]) {
+    for (const status of ["pending", "running"]) {
+      const api = history([{ ...newer, status }, { ...push, status: older }])
+      expect(await releasePass(commit, api, true)).toBe("pending")
+      await expect(releasePass(commit, api)).rejects.toThrow("pending")
+    }
+  }
+})
+
+Deno.test("an active restarted push run waits over a failed hourly run", async () => {
+  for (const status of ["pending", "running"]) {
+    const rows = [{ ...newer, status }, { ...push, status: "canceled" }]
+    const api = history(rows, [{ ...hourly, number: 40, status: "failure" }])
+    expect(await releasePass(commit, api, true)).toBe("pending")
+    await expect(releasePass(commit, api)).rejects.toThrow("pending")
+  }
+})
+
+Deno.test("a green restarted push run outweighs a failed hourly run", async () => {
+  const ticks = [{ ...hourly, number: 40, status: "failure" }]
+  const api = history([newer, { ...push, status: "canceled" }], ticks, newerDetail)
+  expect(await releasePass(commit, api)).toBe("ready")
+})
+
+Deno.test("a green hourly run outweighs a failed newest push run", async () => {
+  const rows = [{ ...newer, status: "failure" }, push]
+  const full = { ...hourly, number: 40, workflows }
+  expect(await releasePass(commit, history(rows, [{ ...hourly, number: 40 }], full))).toBe("ready")
+})
+
+Deno.test("a failed push run stops the recipe while an hourly run is active", async () => {
+  const api = history([{ ...push, status: "failure" }], [{ ...hourly, status: "running" }])
+  await expect(releasePass(commit, api, true)).rejects.toThrow("#42: failure")
+})
+
+Deno.test("a partial newest push run never falls back to an older full one", async () => {
+  for (const step of children) {
+    const skipped = { ...step, state: "skipped" }
+    for (
+      const partial of [
+        children.filter((c) => c !== step),
+        children.map((c) => c === step ? skipped : c),
+      ]
+    ) {
+      const detail = { ...newer, workflows: [{ state: "success", children: partial }] }
+      await expect(releasePass(commit, history([newer, push], [], detail))).rejects.toThrow(
+        `#43 missing successful ${step.name}`,
+      )
+    }
+  }
+})
+
+Deno.test("the newest push run is found on a later history page", async () => {
+  const other = { ...push, commit: "b".repeat(40) }
+  const rows = [
+    ...Array.from({ length: 50 }, (_, i) => ({ ...other, number: 93 - i })),
+    { ...push, status: "canceled" },
+    newer,
+  ]
+  expect(await releasePass(commit, history(rows, [], newerDetail))).toBe("ready")
+})
+
 Deno.test("missing, unrelated and active runs wait only in the release recipe", async () => {
   for (
     const rows of [[], [{ ...push, status: "pending" }], [{ ...push, status: "running" }], [
