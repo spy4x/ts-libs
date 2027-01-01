@@ -230,9 +230,9 @@ export interface OutboxProcessorOptions {
    * How often to call `OutboxRepository.renewLease` while a single publish is still running, in
    * milliseconds. Defaults to half the lease (`(leaseSeconds * 1000) / 2`).
    *
-   * Ignored when the repository omits `renewLease` or `leaseSeconds <= 0` (when unset). Must be a
-   * finite number above 0 and, when given, below `leaseSeconds * 1000`; anything else throws a
-   * `RangeError` at construction.
+   * Nothing is renewed when the repository omits `renewLease` or `leaseSeconds <= 0`. A given
+   * value is checked even then: it must be a finite number above 0 and below `leaseSeconds * 1000`,
+   * and anything else throws a `RangeError` at construction.
    */
   leaseRenewIntervalMs?: number
   /**

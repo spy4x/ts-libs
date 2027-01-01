@@ -341,7 +341,10 @@ export interface UploadYoutubeCaptionsOptions extends JsonClientOptions {
   accessToken: string
   /** The video id to attach the caption track to. */
   videoId: string
-  /** BCP-47 language tag, such as `en` or `pt-BR`. */
+  /**
+   * BCP-47 language tag, such as `en` or `pt-BR`. Only its characters and length are checked here:
+   * 1 to 35 ASCII letters, digits or hyphens.
+   */
   language: string
   /** Track name, up to 150 UTF-8 bytes; may be empty. */
   name: string

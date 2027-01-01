@@ -39,8 +39,9 @@
  *   `answerCallbackQuery`, `setWebhook`, `deleteWebhook` and `setMyCommands`, with parameters named
  *   as in the Bot API; `call(method, params)` reaches any other method. A result is
  *   `{ ok: true, result, attempts }` or `{ ok: false, code, message, status?, attempts }`, where
- *   `message` is Telegram's `description`. Redirects are refused, answers are read under a 5 MiB
- *   cap, and the token never appears in a result.
+ *   `message` is Telegram's `description` when it sent one; a failed file download gives only its
+ *   status. Redirects are refused, Bot API answers are read under a 5 MiB cap, and the token never
+ *   appears in a result.
  * - **Retries.** 3 attempts, 1s doubling up to 30s, 60s in all; a 429's `retry_after` is honoured up to 30s.
  *   Telegram has no idempotency key, so a retry after a timeout can send a message twice: pass
  *   `retry: { maxAttempts: 1 }` where that is worse than losing it.

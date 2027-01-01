@@ -303,7 +303,7 @@ export interface PostgresMigrationDriverOptions {
   statementLockTimeoutMs?: number
   /**
    * Number of retries after SQLSTATE `55P03` (`lock_not_available`) in transactional
-   * migrations. Defaults to `0`.
+   * migrations. Defaults to `0`. Applies only when `statementLockTimeoutMs` is set.
    *
    * `.no_transaction` migrations are never retried because re-running partial
    * non-transactional SQL can leave invalid objects behind.

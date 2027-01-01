@@ -101,7 +101,10 @@ export interface TelegramSuccess<T> {
   attempts: number
 }
 
-/** The call failed; `message` is Telegram's `description` when it sent one. */
+/**
+ * The call failed; `message` is Telegram's `description` when it sent one. A failed file download
+ * gives only its status.
+ */
 export interface TelegramFailure {
   /** Always `false`. */
   ok: false
@@ -476,8 +479,9 @@ export class TelegramClient {
    *
    * - **Size.** `too_large` when the size `getFile` declares is over `maxBytes`, and nothing is
    *   downloaded; also when more than `maxBytes` arrive, because the declared size is optional. It
-   *   is not retried. The file is held in memory, for a moment about twice. Telegram itself lets a
-   *   bot download up to 20 MB and refuses a larger file as `http_error`.
+   *   is not retried. The file is held in memory; while it is read and copied, that takes up to
+   *   about twice `maxBytes`. Telegram itself lets a bot download up to 20 MB and refuses a larger
+   *   file as `http_error`.
    * - **Attempts.** One attempt is both requests, within one `timeoutMs`. A retry keeps the path
    *   `getFile` gave and repeats only the download. One retry policy covers both requests, so no
    *   attempt starts after its total budget.
