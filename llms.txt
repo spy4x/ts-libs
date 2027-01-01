@@ -1,9 +1,9 @@
-# ts-libs 1.184.0: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.185.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.184.0 after the package>, e.g. jsr:@spy4x/net@1.184.0/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.185.0 after the package>, e.g. jsr:@spy4x/net@1.185.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
@@ -315,7 +315,7 @@ SmtpSendInfo	interface	@spy4x/email/smtp	The slice of a nodemailer send result t
 SmtpTransport	interface	@spy4x/email/smtp	The slice of a nodemailer transport this adapter calls.
 SmtpTransportFactory	interface	@spy4x/email/smtp	Builds a transport from a connection configuration.
 createSmtpSender	function	@spy4x/email/smtp	Create a sender for one SMTP configuration.
-@spy4x/integrations	module	@spy4x/integrations	`@spy4x/integrations` — outbound integration clients, a retry runner for their calls (`runWithRetry`) and inbound webhook verification.
+@spy4x/integrations	module	@spy4x/integrations	`@spy4x/integrations` — outbound integration clients, retry policy helpers (the loop itself is `runWithRetry` from `@spy4x/platform/universal/async`) and inbound webhook verification.
 BackoffFn	type	@spy4x/integrations	Computes a delay.
 Clock	type	@spy4x/integrations	Deprecated: The same type as `NowFn` from `@spy4x/platform/universal/time`, which is now the home for this shape. Millisecond time source.
 DEFAULT_REQUEST_TIMEOUT_MS	constant	@spy4x/integrations	Bounds a single outgoing request, used by every client in this package unless a caller overrides it.
@@ -332,7 +332,7 @@ isRequestTimeout	function	@spy4x/integrations	True when `cause` is the `TimeoutE
 isTransientStatus	function	@spy4x/integrations	Statuses worth another attempt: rate limiting and upstream faults.
 parseRetryAfterMs	function	@spy4x/integrations	Parses a `Retry-After` header.
 releaseResponseBody	function	@spy4x/integrations	Releases a response's body without reading it.
-runWithRetry	function	@spy4x/integrations	Runs `attempt` under `policy`.
+runWithRetry	constant	@spy4x/integrations	Deprecated: Use `runWithRetry` from `@spy4x/platform/universal/async`. Runs `attempt` under `policy`.
 settle	function	@spy4x/integrations	Consumes whatever a `Sleeper` returned.
 @spy4x/integrations/bluesky	module	@spy4x/integrations/bluesky	Bluesky (AT Protocol): sign in with an app password, post a link with its card or a video, find that post again, and read back how it did.
 BLUESKY_DEFAULT_SERVICE	constant	@spy4x/integrations/bluesky	Where an account signs in when no `service` is given.
@@ -685,9 +685,10 @@ verifyWebhookRequest	function	@spy4x/integrations/webhooks	Verifies one inbound 
 @spy4x/integrations/woodpecker	module	@spy4x/integrations/woodpecker	Woodpecker CI: list a repository's recent pipelines.
 WoodpeckerPipeline	interface	@spy4x/integrations/woodpecker	One pipeline run.
 readWoodpeckerPipelines	function	@spy4x/integrations/woodpecker	Lists a repository's recent pipelines, newest first.
-@spy4x/integrations/youtube	module	@spy4x/integrations/youtube	YouTube: sign the channel owner in once through Google, keep the access token fresh, read which channel signed in, upload a video that survives a crash, and read videos by id.
+@spy4x/integrations/youtube	module	@spy4x/integrations/youtube	YouTube: sign the channel owner in once through Google, keep the access token fresh, read which channel signed in, upload a video that survives a crash, read videos by id, and read video analytics.
 YOUTUBE_DEFAULT_SCOPES	constant	@spy4x/integrations/youtube	Upload videos, manage captions and read the own channel, and read the channel's analytics.
 YoutubeAccessToken	interface	@spy4x/integrations/youtube	A fresh access token.
+YoutubeAnalyticsErrorCode	type	@spy4x/integrations/youtube	Why reading video analytics failed: `"unauthorized"` when the access token must be refreshed before trying again; `"failed"` for anything else.
 YoutubeChannel	interface	@spy4x/integrations/youtube	The signed-in owner's channel.
 YoutubeChannelResult	type	@spy4x/integrations/youtube	Outcome of readYoutubeChannel.
 YoutubeClientOptions	interface	@spy4x/integrations/youtube	The OAuth client the token calls send.
@@ -695,14 +696,18 @@ YoutubeRefreshErrorCode	type	@spy4x/integrations/youtube	Why a refresh failed: `
 YoutubeRefreshResult	type	@spy4x/integrations/youtube	Outcome of refreshYoutubeAccessToken.
 YoutubeTokens	interface	@spy4x/integrations/youtube	The owner's tokens after signing in.
 YoutubeTokensResult	type	@spy4x/integrations/youtube	Outcome of exchangeYoutubeCode.
+YoutubeTrafficSource	interface	@spy4x/integrations/youtube	Views attributed to one YouTube traffic source.
 YoutubeUploadErrorCode	type	@spy4x/integrations/youtube	Why an upload stopped: `"expired"` when the session is gone, so a new one must be started; `"unauthorized"` when the access token must be refreshed, after which the same call continues; `"failed"` for anything else.
 YoutubeUploadResult	type	@spy4x/integrations/youtube	Outcome of resumeYoutubeUpload.
 YoutubeUploadStartResult	type	@spy4x/integrations/youtube	Outcome of startYoutubeUpload.
 YoutubeVideo	interface	@spy4x/integrations/youtube	A video on YouTube.
+YoutubeVideoAnalytics	interface	@spy4x/integrations/youtube	Analytics totals and traffic sources for one YouTube video over a date range.
+YoutubeVideoAnalyticsResult	type	@spy4x/integrations/youtube	Outcome of readYoutubeVideoAnalytics.
 YoutubeVideoDetails	interface	@spy4x/integrations/youtube	What a new video says about itself.
 YoutubeVideosResult	type	@spy4x/integrations/youtube	Outcome of readYoutubeVideos.
 exchangeYoutubeCode	function	@spy4x/integrations/youtube	Trades the callback's `code` for the owner's tokens.
 readYoutubeChannel	function	@spy4x/integrations/youtube	Reads the signed-in owner's channel.
+readYoutubeVideoAnalytics	function	@spy4x/integrations/youtube	Reads a video's analytics totals and traffic sources for a calendar-date range.
 readYoutubeVideos	function	@spy4x/integrations/youtube	Reads up to 50 videos by id.
 refreshYoutubeAccessToken	function	@spy4x/integrations/youtube	Trades the refresh token for a new access token.
 resumeYoutubeUpload	function	@spy4x/integrations/youtube	Sends a file to an upload session, from the byte YouTube asks for, and answers the video.
@@ -1060,7 +1065,9 @@ FileStat	interface	@spy4x/platform/server/ports	What FileSystemPort.stat reports
 FileSystemPort	interface	@spy4x/platform/server/ports	Storage primitives a server helper needs.
 LockHandle	interface	@spy4x/platform/server/ports	A held file lock.
 MkdirOptions	interface	@spy4x/platform/server/ports	Options of FileSystemPort.mkdirp.
+OpenReadOptions	interface	@spy4x/platform/server/ports	Options of FileSystemPort.openRead: where to start streaming.
 ReadBytesOptions	interface	@spy4x/platform/server/ports	Options of FileSystemPort.readBytes: which bytes to read.
+ReadableFileHandle	interface	@spy4x/platform/server/ports	A regular file opened by FileSystemPort.openRead for streaming from an offset.
 WalkEntry	interface	@spy4x/platform/server/ports	A single directory entry, as returned by a directory listing.
 WriteTextOptions	interface	@spy4x/platform/server/ports	Options of FileSystemPort.writeText, `writeBytes` and `writeStream`.
 systemClockPort	constant	@spy4x/platform/server/ports	Deprecated: Use `systemClock` from `@spy4x/platform/universal/time`. The host clock.
@@ -1128,7 +1135,7 @@ SignedPayloadError	class	@spy4x/platform/signed-payload	Thrown by SignedPayloadC
 SignedPayloadErrorCode	enum	@spy4x/platform/signed-payload	Why a token was refused.
 VerifyOptions	interface	@spy4x/platform/signed-payload	Per-token settings for SignedPayloadCodec.verify.
 createSignedPayloadCodec	function	@spy4x/platform/signed-payload	Creates a codec for one purpose, version and schema.
-@spy4x/platform/tokens	module	@spy4x/platform/tokens	Token primitives: monotonic ULIDs, opaque tokens, constant-time compare.
+@spy4x/platform/tokens	module	@spy4x/platform/tokens	Token primitives: opaque tokens, random base64url tokens, SHA-256 digests, HKDF secret derivation, and constant-time compare.
 DEFAULT_TOKEN_BYTES	constant	@spy4x/platform/tokens	Default raw-token width: 128 bits, which base64url renders as 22 characters.
 MIN_SECRET_LENGTH	constant	@spy4x/platform/tokens	Smallest accepted secret length, in characters, measured on the trimmed value.
 TokenError	class	@spy4x/platform/tokens	Typed error for token primitives.

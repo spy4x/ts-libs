@@ -1,6 +1,6 @@
 {
   "name": "@spy4x/net",
-  "version": "1.184.0",
+  "version": "1.185.0",
   "exports": {
     ".": "./+main.ts",
     "./url-shape": "./url-shape.ts",
