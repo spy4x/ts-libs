@@ -8,7 +8,8 @@
  *
  * A call goes as JSON, or as a `multipart/form-data` upload when a parameter is a `Blob` or a
  * `File`, which lets a bot send a file of up to 50 MB instead of a URL Telegram fetches only up to
- * 20 MB; {@link TelegramClient.call} has an example.
+ * 20 MB; {@link TelegramClient.call} has an example. {@link TelegramClient.downloadFile} fetches a
+ * file a person sent the bot.
  *
  * It does not reuse `_post.ts` because Telegram differs where that helper is fixed: every answer,
  * an error included, is a JSON envelope whose `description` is the only useful error text, and
@@ -30,7 +31,7 @@ import {
   runWithRetry,
   type Sleeper,
 } from "./retry.ts"
-import { readBoundedJson } from "@spy4x/net/bounded-body"
+import { PayloadTooLargeError, readBoundedBody, readBoundedJson } from "@spy4x/net/bounded-body"
 
 /** Where the Bot API lives unless a config names a local Bot API server. */
 export const TELEGRAM_API_BASE_URL = `https://api.telegram.org`
@@ -72,7 +73,15 @@ export interface TelegramCallOptions {
   retry?: boolean
 }
 
-/** Why a call failed. */
+/** What {@link TelegramClient.downloadFile} accepts. */
+export interface TelegramDownloadOptions extends TelegramCallOptions {
+  /** Largest file accepted, in bytes. A positive finite number. */
+  maxBytes: number
+  /** MIME type of the returned `Blob`, which has none when this is left out. */
+  type?: string
+}
+
+/** Why a call failed. Only {@link TelegramClient.downloadFile} fails with `too_large`. */
 export type TelegramErrorCode =
   | "http_error"
   | "network_error"
@@ -80,6 +89,7 @@ export type TelegramErrorCode =
   | "redirected"
   | "invalid_response"
   | "aborted"
+  | "too_large"
 
 /** Telegram accepted the call. */
 export interface TelegramSuccess<T> {
@@ -99,7 +109,7 @@ export interface TelegramFailure {
   code: TelegramErrorCode
   /** What went wrong, for a log. */
   message: string
-  /** HTTP status, when Telegram answered. */
+  /** HTTP status of the answer that failed the call, when there was one. */
   status?: number
   /** Attempts it took, including the first. */
   attempts: number
@@ -136,6 +146,34 @@ export interface TelegramChat {
   username?: string
 }
 
+/** A voice note. `duration` and `mime_type` are the sender's word, so neither is a limit. */
+export interface TelegramVoice {
+  /** The id to pass to {@link TelegramClient.downloadFile}. */
+  file_id: string
+  /** The same for every bot and over time, but useless for a download. */
+  file_unique_id: string
+  /** Length in seconds. */
+  duration: number
+  /** MIME type, such as `audio/ogg`. */
+  mime_type?: string
+  /** Size in bytes. */
+  file_size?: number
+}
+
+/** One size of a photo. */
+export interface TelegramPhotoSize {
+  /** The id to pass to {@link TelegramClient.downloadFile}. */
+  file_id: string
+  /** The same for every bot and over time, but useless for a download. */
+  file_unique_id: string
+  /** Width in pixels. */
+  width: number
+  /** Height in pixels. */
+  height: number
+  /** Size in bytes. */
+  file_size?: number
+}
+
 /** A message, with the fields a bot routes on. */
 export interface TelegramMessage {
   /** The message's id within its chat. */
@@ -148,6 +186,14 @@ export interface TelegramMessage {
   from?: TelegramUser
   /** The message's text, when it has some. */
   text?: string
+  /** The voice note, when the message is one. */
+  voice?: TelegramVoice
+  /** The photo in every size Telegram offers, when the message is one. */
+  photo?: TelegramPhotoSize[]
+  /** The text under a photo or another file. */
+  caption?: string
+  /** Shared by the messages of one album, which arrives as one message per photo. */
+  media_group_id?: string
 }
 
 /** A press on an inline keyboard button. */
@@ -261,12 +307,29 @@ const user = type({
   "username?": `string`,
   "language_code?": `string`,
 })
+const photoSize = type({
+  file_id: `string`,
+  file_unique_id: `string`,
+  width: `number.integer`,
+  height: `number.integer`,
+  "file_size?": `number.integer`,
+})
 const message = type({
   message_id: `number.integer`,
   date: `number.integer`,
   chat: { id: `number.integer`, type: `string`, "title?": `string`, "username?": `string` },
   "from?": user,
   "text?": `string`,
+  "voice?": {
+    file_id: `string`,
+    file_unique_id: `string`,
+    duration: `number.integer`,
+    "mime_type?": `string`,
+    "file_size?": `number.integer`,
+  },
+  "photo?": photoSize.array(),
+  "caption?": `string`,
+  "media_group_id?": `string`,
 })
 const updateSchema: Type<TelegramUpdate> = type({
   update_id: `number.integer`,
@@ -284,6 +347,9 @@ export function parseTelegramUpdate(value: unknown): TelegramUpdate | null {
   const result = updateSchema(value)
   return result instanceof type.errors ? null : result
 }
+
+/** What `getFile` answers; both fields are optional in the Bot API. */
+const fileAnswer = type({ "file_size?": `number.integer >= 0`, "file_path?": `string` })
 
 const TOKEN_SHAPE = /^\d+:[A-Za-z0-9_-]+$/
 const METHOD_SHAPE = /^[A-Za-z]+$/
@@ -313,6 +379,7 @@ type Attempt<T> =
  */
 export class TelegramClient {
   readonly #baseUrl: string
+  readonly #fileUrl: string
   readonly #transport: PostTransport
   /** The caller's `sleep`, kept apart so a retry wait can still end early on an abort. */
   readonly #injectedSleep: Sleeper | undefined
@@ -331,6 +398,7 @@ export class TelegramClient {
       throw new TypeError(`Telegram apiBaseUrl is not a URL`)
     }
     this.#baseUrl = `${apiBaseUrl}/bot${config.token}`
+    this.#fileUrl = `${apiBaseUrl}/file/bot${config.token}`
     this.#transport = createPostTransport(TELEGRAM_RETRY_POLICY, options)
     this.#injectedSleep = options.sleep
   }
@@ -370,11 +438,91 @@ export class TelegramClient {
         attempts: 0,
       }
     }
+    const body = requestBody(params)
+    return await this.#withRetry(
+      options,
+      (timeoutMs) => this.#callOnce<T>(method, body, timeoutMs, options.signal),
+    )
+  }
+
+  /**
+   * Downloads a file a person sent the bot, such as a voice note or one size of a photo: `getFile`
+   * for its path, then the file itself. Like {@link TelegramClient.call}, it never rejects.
+   *
+   * ```ts
+   * declare const telegram: TelegramClient
+   * declare const voice: TelegramVoice // `ctx.update.message.voice`
+   *
+   * const file = await telegram.downloadFile(voice.file_id, {
+   *   maxBytes: 5_000_000,
+   *   type: `audio/ogg`,
+   *   timeoutMs: 30_000, // the default attempt timeout is short for a large file
+   * })
+   * if (file.ok) file.result // a Blob
+   * ```
+   *
+   * - **Size.** `too_large` when the size `getFile` declares is over `maxBytes`, and nothing is
+   *   downloaded; also when more than `maxBytes` arrive, because the declared size is optional. It
+   *   is not retried. The file is held in memory, for a moment about twice. Telegram itself lets a
+   *   bot download up to 20 MB and refuses a larger file as `http_error`.
+   * - **Attempts.** One attempt is both requests, within one `timeoutMs`. A retry keeps the path
+   *   `getFile` gave and repeats only the download. One retry policy covers both requests, so no
+   *   attempt starts after its total budget.
+   * - **Errors.** A bad `maxBytes` or `timeoutMs` is `invalid_response` with 0 attempts, and
+   *   nothing is sent. A `getFile` answer without a path that is safe to add to the address is
+   *   `invalid_response` too, and nothing is downloaded. The file's address holds the token, so a
+   *   failed download gives its status and never the server's words.
+   * - **Local mode.** A Bot API server started with `--local` answers with a path on its own disk,
+   *   which is refused: that mode is not supported.
+   */
+  async downloadFile(
+    fileId: string,
+    options: TelegramDownloadOptions,
+  ): Promise<TelegramResult<Blob>> {
+    const { maxBytes, timeoutMs = 0, signal } = options
+    // `AbortSignal.timeout` throws on a timeout outside this range.
+    if (!(maxBytes > 0 && maxBytes < Infinity && timeoutMs >= 0 && timeoutMs < 2 ** 53)) {
+      return {
+        ok: false,
+        code: `invalid_response`,
+        message: `maxBytes must be a positive finite number, and timeoutMs 0 or more`,
+        attempts: 0,
+      }
+    }
+    const clock = this.#transport.clock
+    const body = requestBody({ file_id: fileId })
+    let path: string | undefined
+    return await this.#withRetry<Blob>(options, async (attemptMs) => {
+      const startedAt = clock()
+      const asks = path === undefined
+      if (path === undefined) {
+        const answer = await this.#callOnce<unknown>(`getFile`, body, attemptMs, signal)
+        if (!answer.ok) return answer
+        const file = readFilePath(answer.result, maxBytes)
+        if (typeof file !== `string`) return file
+        path = file
+      }
+      const download = await this.#once(
+        `${this.#fileUrl}/${path}`,
+        {},
+        Math.max(attemptMs - (clock() - startedAt), 0),
+        signal,
+        (response) => readFile(response, maxBytes, options.type),
+      )
+      // An abort before the download still leaves an attempt that sent `getFile`.
+      return asks && !download.ok ? { ...download, unsent: undefined } : download
+    })
+  }
+
+  /** Runs `attempt` under the retry policy, handing it the time one attempt may take. */
+  async #withRetry<T>(
+    options: TelegramCallOptions,
+    attempt: (timeoutMs: number) => Promise<Attempt<T>>,
+  ): Promise<TelegramResult<T>> {
     const transport = this.#transport
     const policy = options.retry === false
       ? { ...transport.policy, maxAttempts: 1 }
       : transport.policy
-    const body = requestBody(params)
     const signal = options.signal
     const run = await runWithRetry<Attempt<T>>({
       policy,
@@ -385,7 +533,7 @@ export class TelegramClient {
       attempt: async (_attempt, remainingBudgetMs) => {
         const timeoutMs = options.timeoutMs ??
           Math.max(Math.min(transport.requestTimeoutMs, remainingBudgetMs), 0)
-        const value = await this.#once<T>(method, body, timeoutMs, options.signal)
+        const value = await attempt(timeoutMs)
         return {
           failed: !value.ok && value.retryable,
           retryAfterMs: value.ok ? undefined : value.retryAfterMs,
@@ -442,23 +590,37 @@ export class TelegramClient {
     return this.call(`setMyCommands`, params)
   }
 
-  /** One HTTP attempt. Never throws. */
-  async #once<T>(
+  /** One request to a Bot API method. */
+  #callOnce<T>(
     method: string,
     body: string | FormData,
     timeoutMs: number,
     callerSignal: AbortSignal | undefined,
+  ): Promise<Attempt<T>> {
+    const init: RequestInit = {
+      method: `POST`,
+      // A form gets its multipart content type, with the boundary, from `fetch` itself.
+      headers: typeof body === `string` ? { "content-type": `application/json` } : undefined,
+      body,
+    }
+    return this.#once(`${this.#baseUrl}/${method}`, init, timeoutMs, callerSignal, readEnvelope<T>)
+  }
+
+  /** One HTTP request, whose answer `read` turns into a result. */
+  async #once<T>(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number,
+    callerSignal: AbortSignal | undefined,
+    read: (response: Response) => Promise<Attempt<T>>,
   ): Promise<Attempt<T>> {
     if (callerSignal?.aborted) {
       return { ok: false, code: `aborted`, message: `call aborted`, retryable: false, unsent: true }
     }
     const timeout = AbortSignal.timeout(timeoutMs)
     try {
-      const response = await this.#transport.fetcher(`${this.#baseUrl}/${method}`, {
-        method: `POST`,
-        // A form gets its multipart content type, with the boundary, from `fetch` itself.
-        headers: typeof body === `string` ? { "content-type": `application/json` } : undefined,
-        body,
+      const response = await this.#transport.fetcher(url, {
+        ...init,
         // A redirect would carry the token in the path to wherever `Location` points.
         redirect: `manual`,
         signal: callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout,
@@ -473,7 +635,7 @@ export class TelegramClient {
           retryable: false,
         }
       }
-      return await readEnvelope<T>(response)
+      return await read(response)
     } catch (cause) {
       if (callerSignal?.aborted) {
         return { ok: false, code: `aborted`, message: `call aborted`, retryable: false }
@@ -539,6 +701,58 @@ function requestBody(params: object): string | FormData {
     else form.append(key, String(value))
   }
   return form
+}
+
+const tooLarge = (maxBytes: number): Attempt<never> => ({
+  ok: false,
+  code: `too_large`,
+  message: `the file is over ${maxBytes} bytes`,
+  retryable: false,
+})
+
+/**
+ * The path in a `getFile` answer, or why it cannot be downloaded. The path goes into an address
+ * that holds the token, so anything that could lead that address elsewhere is refused: an empty,
+ * `.` or `..` segment (so an absolute path too), and a character a URL gives a meaning to or drops.
+ */
+function readFilePath(value: unknown, maxBytes: number): string | Attempt<never> {
+  const file = fileAnswer(value)
+  if (!(file instanceof type.errors)) {
+    if (file.file_size !== undefined && file.file_size > maxBytes) return tooLarge(maxBytes)
+    const path = file.file_path ?? ``
+    const safe = !/[\\:?#%\s\p{Cc}]/u.test(path) &&
+      path.split(`/`).every((segment) => ![``, `.`, `..`].includes(segment))
+    if (safe) return path
+  }
+  return {
+    ok: false,
+    code: `invalid_response`,
+    message: `Telegram's getFile answer has no usable file path`,
+    retryable: false,
+  }
+}
+
+/** Reads a file under `maxBytes`. The server's words can hold the address, so none are kept. */
+async function readFile(
+  response: Response,
+  maxBytes: number,
+  mimeType: string | undefined,
+): Promise<Attempt<Blob>> {
+  if (!response.ok) {
+    const message = `Telegram answered ${response.status} to the file download`
+    // `readEnvelope` reads no wait from an answer that is not JSON, which a file server may send.
+    const retryAfterMs = parseRetryAfterMs(response.headers.get(`Retry-After`))
+    return Object.assign({ retryAfterMs }, await readEnvelope<Blob>(response), { message })
+  }
+  try {
+    // No stall limit: the request's own timeout covers the body too.
+    const bytes = await readBoundedBody(response, { maxBytes, timeoutMs: 0 })
+    const result = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mimeType })
+    return { ok: true, result, attempts: 0 }
+  } catch (cause) {
+    if (cause instanceof PayloadTooLargeError) return tooLarge(maxBytes)
+    throw cause
+  }
 }
 
 /** Reads Telegram's `{ ok, result }` or `{ ok, error_code, description, parameters }` envelope. */
