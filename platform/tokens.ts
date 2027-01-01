@@ -1,10 +1,12 @@
 /**
- * Token primitives: monotonic ULIDs, opaque tokens, constant-time compare.
+ * Token primitives: opaque tokens, random base64url tokens, SHA-256 digests, HKDF secret
+ * derivation, and constant-time compare.
  *
  * `newOpaqueToken` refuses a missing or unusable secret, so a token is never hashed against an
  * empty or `"undefined"` secret. `verifyOpaqueToken` compares through `constantTimeEquals`, never
- * `!==`, because a byte-by-byte compare is a timing oracle. ULIDs come from `@std/ulid`'s
- * `monotonicUlid`.
+ * `!==`, because a byte-by-byte compare is a timing oracle. `monotonicUlid` (from `@std/ulid`)
+ * stays exported until 2.0, but is deprecated in favor of `uuidV7` from
+ * `@spy4x/platform/universal/uuid`.
  *
  * @module
  */
