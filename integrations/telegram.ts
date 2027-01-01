@@ -1,6 +1,7 @@
 /**
- * Telegram bots: the Bot API client, a router for commands and button presses, conversations
- * kept in a store the caller passes in, a webhook handler and a long-polling loop.
+ * Telegram bots: the Bot API client, a router for commands, button presses, voice notes and photos,
+ * file downloads, conversations kept in a store the caller passes in, a webhook handler and a
+ * long-polling loop.
  *
  * ```ts
  * declare const token: string, secretToken: string, signal: AbortSignal
@@ -18,6 +19,11 @@
  *   .conversation(`rename`, {
  *     name: (ctx) => ({ step: `confirm`, data: { name: ctx.text } }),
  *     confirm: (ctx, data) => ({ done: true }),
+ *   })
+ *   .voice(async (ctx) => {
+ *     const { file_id } = ctx.update.message!.voice!
+ *     const file = await client.downloadFile(file_id, { maxBytes: 5_000_000, type: `audio/ogg` })
+ *     await ctx.reply(file.ok ? `Got ${file.result.size} bytes` : `I could not read that`)
  *   })
  *
  * // Production: a webhook. Development: long polling until the signal aborts.
@@ -38,6 +44,9 @@
  * - **Retries.** 3 attempts, 1s doubling up to 30s, 60s in all; a 429's `retry_after` is honoured up to 30s.
  *   Telegram has no idempotency key, so a retry after a timeout can send a message twice: pass
  *   `retry: { maxAttempts: 1 }` where that is worse than losing it.
+ * - **Files.** `downloadFile(fileId, { maxBytes, type })` returns a `Blob`, or `too_large` for a
+ *   file over `maxBytes`. Telegram lets a bot download up to 20 MB. A Bot API server in local mode
+ *   (`--local`) is not supported: it answers with a path on its own disk, which is refused.
  * - **Webhook.** 405 for anything but `POST`; 401 when `X-Telegram-Bot-Api-Secret-Token` is missing
  *   or wrong, compared in constant time before the body is read; 413 over 1 MiB; 400 for a body
  *   arktype does not accept as an update. A handler that throws goes to `onError` and the answer is
@@ -47,7 +56,8 @@
  *   With `username` set, `/start@other_bot` reaches no handler, not even a conversation or the
  *   `text` handler. A button press the handler did not answer is answered after it, also when the
  *   handler threw, so its spinner stops; a press the bot cannot route to a chat (inline mode) gets
- *   an empty answer.
+ *   an empty answer. A new voice note or photo goes only to the `voice` or `photo` handler, in a
+ *   conversation or not, and leaves the conversation's step as it is. A caption is never a command.
  * - **Conversations.** State is `{ name, step, data }` as JSON in the store passed in, one per person
  *   per chat, expiring after `ttlSec` (900 by default), so a restart or a second instance continues
  *   where the person left off. A step returns the next step, `{ done: true }`, or nothing to stay. A
@@ -75,18 +85,21 @@ export type {
   TelegramChat,
   TelegramClientConfig,
   TelegramClientOptions,
+  TelegramDownloadOptions,
   TelegramEditMessageText,
   TelegramErrorCode,
   TelegramFailure,
   TelegramInlineButton,
   TelegramInlineKeyboard,
   TelegramMessage,
+  TelegramPhotoSize,
   TelegramResult,
   TelegramSendMessage,
   TelegramSetWebhook,
   TelegramSuccess,
   TelegramUpdate,
   TelegramUser,
+  TelegramVoice,
 } from "./telegram-client.ts"
 
 export { createTelegramWebhookHandler, pollTelegramUpdates, TelegramBot } from "./telegram-bot.ts"

@@ -1,6 +1,6 @@
 /**
- * Running a Telegram bot: a router from commands, button presses and text to handlers,
- * step-by-step conversations whose state lives in a store the caller passes in, a webhook
+ * Running a Telegram bot: a router from commands, button presses, text, voice notes and photos to
+ * handlers, step-by-step conversations whose state lives in a store the caller passes in, a webhook
  * handler on web-standard `Request`/`Response`, and a long-polling loop for development.
  *
  * The webhook secret is compared in constant time and
@@ -34,7 +34,10 @@ export interface TelegramContext {
   chatId: number
   /** Who sent the message or pressed the button; absent for an anonymous group admin. */
   from: TelegramUser | undefined
-  /** The message's text, or `undefined` for a button press. */
+  /**
+   * The message's text, or `undefined` for a button press, a voice note or a photo. A photo's
+   * caption is `update.message.caption`, and is never read as a command.
+   */
   text: string | undefined
   /** The button's `callback_data`, or `undefined` for a message. */
   data: string | undefined
@@ -125,7 +128,8 @@ type SavedState = typeof savedState.infer
  * Order for one update: a registered command; then a callback route; then a running
  * conversation, which takes any other text or button press; then the text handler. A registered
  * command always wins, so `/cancel` can end a conversation. With `username` set, a command
- * addressed to another bot (`/start@other_bot`) reaches no handler at all.
+ * addressed to another bot (`/start@other_bot`) reaches no handler at all. A voice note or a photo
+ * goes only to its own handler, in a conversation or not.
  *
  * ```ts
  * import type {
@@ -152,6 +156,8 @@ export class TelegramBot {
   readonly #callbacks = new Map<string, TelegramHandler>()
   readonly #flows = new Map<string, Record<string, TelegramStepHandler>>()
   #text: TelegramHandler | undefined
+  #voice: TelegramHandler | undefined
+  #photo: TelegramHandler | undefined
   /** The last queued update of each person in each chat, by state key. */
   readonly #queues = new Map<string, Promise<void>>()
 
@@ -177,6 +183,25 @@ export class TelegramBot {
   /** Handles any text message no command or conversation took. */
   text(handler: TelegramHandler): this {
     this.#text = handler
+    return this
+  }
+
+  /**
+   * Handles a new voice note, `ctx.update.message.voice`. It runs during a conversation too and
+   * leaves the step as it is; end the conversation with `ctx.conversation.end()`.
+   */
+  voice(handler: TelegramHandler): this {
+    this.#voice = handler
+    return this
+  }
+
+  /**
+   * Handles a new photo, `ctx.update.message.photo`: at least one size, so pick by `width`. An
+   * album arrives as one message per photo, with one `media_group_id`. During a conversation it
+   * behaves as {@link TelegramBot.voice} does.
+   */
+  photo(handler: TelegramHandler): this {
+    this.#photo = handler
     return this
   }
 
@@ -277,7 +302,11 @@ export class TelegramBot {
       }
     }
     if (inConversation && (query || ctx.text !== undefined)) return `conversation`
-    if (!query && ctx.text !== undefined) return this.#text
+    if (query) return undefined
+    if (ctx.text !== undefined) return this.#text
+    // Not a conversation's answer: a step reads `ctx.text`, which these messages do not have.
+    if (ctx.update.message?.voice) return this.#voice
+    if (ctx.update.message?.photo?.length) return this.#photo
     return undefined
   }
 
