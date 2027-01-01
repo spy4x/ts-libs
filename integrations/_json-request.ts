@@ -15,6 +15,7 @@
 import { readBoundedJson, readBoundedText } from "@spy4x/net/bounded-body"
 import { createPostTransport, type PostTransport } from "./_post.ts"
 import { isRedirect } from "./_redirect.ts"
+import { runWithRetry } from "@spy4x/platform/universal/async"
 import {
   type Clock,
   describeTransportError,
@@ -22,7 +23,6 @@ import {
   parseRetryAfterMs,
   releaseResponseBody,
   type RetryPolicy,
-  runWithRetry,
   type Sleeper,
 } from "./retry.ts"
 

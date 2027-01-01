@@ -12,6 +12,7 @@
 import {
   backoffDelay,
   type RandomSource as PlatformRandomSource,
+  runWithRetry as platformRunWithRetry,
 } from "@spy4x/platform/universal/async"
 import type { NowFn } from "@spy4x/platform/universal/time"
 
@@ -312,43 +313,7 @@ export interface RetryRunOptions<R> {
 /**
  * Runs `attempt` under `policy`.
  *
- * Stops on the first non-failed attempt, when attempts are exhausted, or when
- * the next delay cannot fit in `totalBudgetMs` measured from the injected
- * clock. If `sleep` throws or rejects, the last failure is returned. `onDelay`
- * sees every requested delay, but `waitedMs` counts only completed waits.
- *
- * `maxAttempts <= 0` is treated as **one** attempt, not zero: a policy that
- * performs no attempt at all would have no result to report, and the two
- * copies of this module previously disagreed about that.
+ * @deprecated Use `runWithRetry` from `@spy4x/platform/universal/async`. Removed in 2.0 (#1215).
  */
-export const runWithRetry = async <R>(options: RetryRunOptions<R>): Promise<RetryRunResult<R>> => {
-  const { policy, attempt, sleep, clock, backoff } = options
-  const totalAttempts = Math.max(policy.maxAttempts, 1)
-  const startedAt = clock()
-  let attempts = 0
-  let waitedMs = 0
-  let lastValue: R | undefined
-
-  for (let index = 1; index <= totalAttempts; index++) {
-    attempts = index
-    const remainingBudgetMs = Math.max(policy.totalBudgetMs - (clock() - startedAt), 0)
-    const outcome = await attempt(index, remainingBudgetMs)
-    lastValue = outcome.value
-    if (!outcome.failed || index === totalAttempts) {
-      break
-    }
-    const delayMs = backoff(index, outcome.retryAfterMs)
-    if (clock() - startedAt + delayMs > policy.totalBudgetMs) {
-      break
-    }
-    policy.onDelay?.(delayMs, index)
-    try {
-      await settle(sleep(delayMs))
-    } catch {
-      break
-    }
-    waitedMs += delayMs
-  }
-
-  return { attempts, waitedMs, result: lastValue as R }
-}
+export const runWithRetry: <R>(options: RetryRunOptions<R>) => Promise<RetryRunResult<R>> =
+  platformRunWithRetry

@@ -18,10 +18,9 @@ import {
   parseRetryAfterMs,
   releaseResponseBody,
   type RetryPolicy,
-  runWithRetry,
   type Sleeper,
 } from "./retry.ts"
-import type { RandomSource } from "@spy4x/platform/universal/async"
+import { type RandomSource, runWithRetry } from "@spy4x/platform/universal/async"
 import type { NowFn } from "@spy4x/platform/universal/time"
 import { isRedirect } from "./_redirect.ts"
 

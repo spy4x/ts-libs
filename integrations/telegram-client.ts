@@ -21,6 +21,7 @@
 import { type Type, type } from "arktype"
 import { createPostTransport, type PostClientOptions, type PostTransport } from "./_post.ts"
 import { isRedirect } from "./_redirect.ts"
+import { runWithRetry } from "@spy4x/platform/universal/async"
 import {
   describeTransportError,
   isRequestTimeout,
@@ -28,7 +29,6 @@ import {
   parseRetryAfterMs,
   releaseResponseBody,
   type RetryPolicy,
-  runWithRetry,
   type Sleeper,
 } from "./retry.ts"
 import { PayloadTooLargeError, readBoundedBody, readBoundedJson } from "@spy4x/net/bounded-body"

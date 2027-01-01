@@ -1,7 +1,8 @@
 /**
- * `@spy4x/integrations` — outbound integration clients, a retry runner for their calls
- * (`runWithRetry`) and inbound webhook verification. Every client is a thin `fetch` wrapper with
- * an injectable transport, so nothing here needs network access to be tested.
+ * `@spy4x/integrations` — outbound integration clients, retry policy helpers (the loop itself is
+ * `runWithRetry` from `@spy4x/platform/universal/async`) and inbound webhook verification. Every
+ * client is a thin `fetch` wrapper with an injectable transport, so nothing here needs network
+ * access to be tested.
  *
  * End-of-day prices of listed securities come from Twelve Data through `createTwelveDataPrices`.
  *
@@ -46,8 +47,9 @@
  *
  * ## Retry policy
  *
- * The retry mechanism is `retry.ts`, shared by `ntfy.ts`, `healthchecks.ts` and `webhooks.ts`'s
- * callers, and it is the only copy in the repository.
+ * The retry helpers live in `retry.ts`, shared by the clients here; the loop itself is
+ * `runWithRetry` from `@spy4x/platform/universal/async` (re-exported here as deprecated until
+ * 2.0).
  *
  * Transient statuses are `429` and `5xx`; every other `4xx` is permanent. `Retry-After` in the
  * delay-seconds form wins over the computed backoff, then the same per-wait ceiling applies, so a
