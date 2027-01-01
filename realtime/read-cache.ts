@@ -371,6 +371,60 @@ export function isRefusal(error: unknown): boolean {
     (error.code === "unauthorized" || error.code === "forbidden" || error.code === "not_found")
 }
 
+/** Tracks which pending results a store with one or more views can still use. */
+export interface ReadLifetime {
+  /** Whether at least one view is open. */
+  readonly isOpen: boolean
+  /** Register a view. Its cleanup counts once, and the last close invalidates all reads. */
+  open(): () => void
+  /** Replace the current read and return a predicate for its results. */
+  begin(): () => boolean
+  /** Take a predicate for the same generation, for example to load another page. */
+  snapshot(): () => boolean
+  /** Discard pending results without closing any views. */
+  invalidate(): void
+}
+
+/**
+ * Share one read lifetime across the views of a store. Check the predicate returned by
+ * `begin` before applying a saved copy, a response or an error. A predicate taken while
+ * closed stays false even after a view opens.
+ */
+export function createReadLifetime(): ReadLifetime {
+  let count = 0
+  let generation = Symbol()
+
+  function invalidate() {
+    generation = Symbol()
+  }
+
+  function snapshot() {
+    const current = generation
+    return count ? () => current === generation : () => false
+  }
+
+  return {
+    get isOpen() {
+      return count > 0
+    },
+    open() {
+      count++
+      let closed = false
+      return () => {
+        if (closed) return
+        closed = true
+        if (--count === 0) invalidate()
+      }
+    },
+    begin() {
+      invalidate()
+      return snapshot()
+    },
+    snapshot,
+    invalidate,
+  }
+}
+
 /**
  * The read copies of the offline-readable lists, as a store uses them. A store reads its list
  * `through` a key: the answer replaces the device's copy, and when the server is unreachable the
