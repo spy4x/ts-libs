@@ -1,10 +1,11 @@
 /**
  * YouTube: sign the channel owner in once through Google, keep the access token fresh, read which
- * channel signed in, upload a video that survives a crash, and read videos by id.
+ * channel signed in, upload a video that survives a crash, read videos by id, and read video
+ * analytics.
  *
  * The flow is Google's OAuth 2.0 for web server apps
- * (https://developers.google.com/identity/protocols/oauth2/web-server). Captions, thumbnails and
- * analytics are not here yet; the default scopes already cover them, so the owner signs in once.
+ * (https://developers.google.com/identity/protocols/oauth2/web-server). Captions and thumbnails
+ * are not here yet; the default scopes already cover them, so the owner signs in once.
  *
  * - **`youtubeAuthorizeUrl({ clientId, redirectUri, state, scopes? })`** builds Google's consent
  *   address with `access_type=offline` and `prompt=consent`, so Google sends a refresh token every
@@ -30,6 +31,10 @@
  *   and `"failed"` otherwise.
  * - **`readYoutubeVideos({ accessToken, ids, … })`** reads up to 50 videos: title, privacy,
  *   `publishAt`, and the upload, failure and rejection status. A missing id is left out.
+ * - **`readYoutubeVideoAnalytics({ accessToken, videoId, startDate, endDate, … })`** reads a
+ *   video's views, estimated minutes watched, average view duration, subscribers gained and traffic
+ *   sources for a date range. A failure carries `code`: `"unauthorized"` when the access token
+ *   needs a refresh, and `"failed"` otherwise.
  * - **"Testing" apps.** Google gives an app whose consent screen is external and still in
  *   "Testing" a refresh token that expires in 7 days; publish the app to keep it longer. A token
  *   unused for six months, or whose access the owner removed, also ends in `invalid_grant`.
@@ -96,6 +101,7 @@
 import { type } from "arktype"
 import { readBoundedJson } from "@spy4x/net/bounded-body"
 import { dateSchema } from "@spy4x/platform/model"
+import { isCalendarDate } from "./_json-get.ts"
 import {
   createJsonTransport,
   describeHttpFailure,
@@ -123,6 +129,7 @@ const AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
 const TOKEN = "https://oauth2.googleapis.com/token"
 const CHANNELS = "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true"
 const VIDEOS = "https://www.googleapis.com/youtube/v3/videos"
+const ANALYTICS_REPORTS = "https://youtubeanalytics.googleapis.com/v2/reports"
 const UPLOAD_ORIGIN = "https://www.googleapis.com"
 const UPLOAD_PATH = "/upload/youtube/v3/videos"
 
@@ -312,6 +319,51 @@ export type YoutubeVideosResult =
   | { success: true; output: YoutubeVideo[]; error: "" }
   | { success: false; output: null; error: string }
 
+/** Options for {@link readYoutubeVideoAnalytics}. */
+export interface ReadYoutubeVideoAnalyticsOptions extends JsonClientOptions {
+  /** The owner's access token. Never logged. */
+  accessToken: string
+  /** The video id to read analytics for. */
+  videoId: string
+  /** First day included, as a real `YYYY-MM-DD` calendar date, on or before `endDate`. */
+  startDate: string
+  /** Last day included, as a real `YYYY-MM-DD` calendar date, on or after `startDate`. */
+  endDate: string
+}
+
+/** Views attributed to one YouTube traffic source. */
+export interface YoutubeTrafficSource {
+  /** YouTube's `insightTrafficSourceType` value, such as `YT_SEARCH`. */
+  source: string
+  /** Views from this traffic source in the requested date range. */
+  views: number
+}
+
+/** Analytics totals and traffic sources for one YouTube video over a date range. */
+export interface YoutubeVideoAnalytics {
+  /** Total views in the requested date range. */
+  views: number
+  /** Estimated minutes watched in the requested date range. */
+  estimatedMinutesWatched: number
+  /** Average view duration in seconds in the requested date range. */
+  averageViewDurationSeconds: number
+  /** Subscribers gained in the requested date range. */
+  subscribersGained: number
+  /** Views grouped by traffic source, in the order YouTube returned (`sort=-views`). */
+  trafficSources: YoutubeTrafficSource[]
+}
+
+/**
+ * Why reading video analytics failed: `"unauthorized"` when the access token must be refreshed
+ * before trying again; `"failed"` for anything else.
+ */
+export type YoutubeAnalyticsErrorCode = "unauthorized" | "failed"
+
+/** Outcome of {@link readYoutubeVideoAnalytics}. */
+export type YoutubeVideoAnalyticsResult =
+  | { success: true; output: YoutubeVideoAnalytics; error: "" }
+  | { success: false; output: null; error: string; code: YoutubeAnalyticsErrorCode }
+
 /**
  * Why a refresh failed: `"invalid_grant"` when Google no longer accepts the refresh token, so the
  * owner must sign in again; `"failed"` for anything else, which a later attempt may get past.
@@ -363,6 +415,16 @@ const VideoDetails = type({
 
 const VideoAnswer = type({ id: VIDEO_ID, "snippet?": "unknown", "status?": "unknown" })
 const VideoList = type({ "items?": VideoAnswer.array() })
+const AnalyticsReport = type({
+  columnHeaders: type({ name: "string" }).array(),
+  "rows?": type("unknown[]").array(),
+})
+
+const isNonNegativeNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0
+
+const columnIndex = (headers: readonly { name: string }[], name: string): number =>
+  headers.findIndex((header) => header.name === name)
 
 /** `{ [key]: part[key] }` when that is a string, else nothing: a video needs only its id. */
 const pickText = <Key extends string>(part: unknown, key: Key): { [K in Key]?: string } => {
@@ -931,4 +993,148 @@ export const readYoutubeVideos = async (
   return list instanceof type.errors
     ? failure("youtube video answer is malformed")
     : { success: true, output: (list.items ?? []).map(toVideo), error: "" }
+}
+
+const fetchAnalyticsReport = async (
+  transport: PostTransport,
+  accessToken: string,
+  params: Record<string, string>,
+): Promise<typeof AnalyticsReport.infer | { error: string; code: YoutubeAnalyticsErrorCode }> => {
+  const outcome = await sendJson(transport, {
+    service: "youtube",
+    method: "GET",
+    url: `${ANALYTICS_REPORTS}?${new URLSearchParams(params).toString()}`,
+    headers: new Headers({
+      Authorization: `Bearer ${accessToken}`,
+      Accept: "application/json",
+    }),
+    maxBytes: MAX_BYTES,
+    idempotent: true,
+    readBody: true,
+    secrets: [accessToken],
+    detail: googleDetail,
+  })
+  if (!outcome.ok) {
+    return {
+      error: outcome.message,
+      code: outcome.status === 401 ? "unauthorized" : "failed",
+    }
+  }
+  const report = AnalyticsReport(outcome.body)
+  return report instanceof type.errors
+    ? { error: "youtube analytics answer is malformed", code: "failed" }
+    : report
+}
+
+/**
+ * Reads a video's analytics totals and traffic sources for a calendar-date range. Never throws.
+ *
+ * Runs the totals query first and skips the traffic-source query when no rows come back. Retried
+ * on `429`, `5xx`, a timeout and a dropped connection; `code` is `"unauthorized"` on HTTP `401`.
+ */
+export const readYoutubeVideoAnalytics = async (
+  options: ReadYoutubeVideoAnalyticsOptions,
+): Promise<YoutubeVideoAnalyticsResult> => {
+  const failed = (error: string, code: YoutubeAnalyticsErrorCode = "failed") => ({
+    ...failure(error),
+    code,
+  })
+  if (typeof options !== "object" || options === null) {
+    return failed("invalid options: expected an options object")
+  }
+  const { accessToken, videoId, startDate, endDate } = options
+  const problem = checkString(accessToken, "accessToken") ??
+    (typeof videoId === "string" && VIDEO_ID.test(videoId)
+      ? undefined
+      : "invalid options: videoId must be a video id") ??
+    (isCalendarDate(startDate)
+      ? undefined
+      : "invalid options: startDate must be a YYYY-MM-DD calendar date") ??
+    (isCalendarDate(endDate)
+      ? undefined
+      : "invalid options: endDate must be a YYYY-MM-DD calendar date") ??
+    (startDate > endDate ? "invalid options: startDate must be on or before endDate" : undefined)
+  if (problem !== undefined) return failed(problem)
+  const transport = createJsonTransport(options)
+  if (typeof transport === "string") return failed(transport)
+
+  const baseParams = {
+    ids: "channel==MINE",
+    startDate,
+    endDate,
+    filters: `video==${videoId}`,
+  }
+  const totals = await fetchAnalyticsReport(transport, accessToken, {
+    ...baseParams,
+    metrics: "views,estimatedMinutesWatched,averageViewDuration,subscribersGained",
+  })
+  if ("error" in totals) return failed(totals.error, totals.code)
+  if (!totals.rows || totals.rows.length === 0) {
+    return {
+      success: true,
+      output: {
+        views: 0,
+        estimatedMinutesWatched: 0,
+        averageViewDurationSeconds: 0,
+        subscribersGained: 0,
+        trafficSources: [],
+      },
+      error: "",
+    }
+  }
+  const viewsIdx = columnIndex(totals.columnHeaders, "views")
+  const minutesIdx = columnIndex(totals.columnHeaders, "estimatedMinutesWatched")
+  const durationIdx = columnIndex(totals.columnHeaders, "averageViewDuration")
+  const subscribersIdx = columnIndex(totals.columnHeaders, "subscribersGained")
+  if (viewsIdx < 0 || minutesIdx < 0 || durationIdx < 0 || subscribersIdx < 0) {
+    return failed("youtube analytics answer is malformed")
+  }
+  const row = totals.rows[0]
+  const views = row[viewsIdx]
+  const estimatedMinutesWatched = row[minutesIdx]
+  const averageViewDurationSeconds = row[durationIdx]
+  const subscribersGained = row[subscribersIdx]
+  if (
+    !isNonNegativeNumber(views) ||
+    !isNonNegativeNumber(estimatedMinutesWatched) ||
+    !isNonNegativeNumber(averageViewDurationSeconds) ||
+    !isNonNegativeNumber(subscribersGained)
+  ) {
+    return failed("youtube analytics answer is malformed")
+  }
+
+  const sources = await fetchAnalyticsReport(transport, accessToken, {
+    ...baseParams,
+    metrics: "views",
+    dimensions: "insightTrafficSourceType",
+    sort: "-views",
+  })
+  if ("error" in sources) return failed(sources.error, sources.code)
+  const trafficSources: YoutubeTrafficSource[] = []
+  if (sources.rows && sources.rows.length > 0) {
+    const sourceIdx = columnIndex(sources.columnHeaders, "insightTrafficSourceType")
+    const sourceViewsIdx = columnIndex(sources.columnHeaders, "views")
+    if (sourceIdx < 0 || sourceViewsIdx < 0) {
+      return failed("youtube analytics answer is malformed")
+    }
+    for (const sourceRow of sources.rows) {
+      const source = sourceRow[sourceIdx]
+      const sourceViews = sourceRow[sourceViewsIdx]
+      if (typeof source !== "string" || source === "" || !isNonNegativeNumber(sourceViews)) {
+        return failed("youtube analytics answer is malformed")
+      }
+      trafficSources.push({ source, views: sourceViews })
+    }
+  }
+  return {
+    success: true,
+    output: {
+      views,
+      estimatedMinutesWatched,
+      averageViewDurationSeconds,
+      subscribersGained,
+      trafficSources,
+    },
+    error: "",
+  }
 }

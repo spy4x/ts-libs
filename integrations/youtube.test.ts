@@ -2,6 +2,7 @@ import { assert, assertEquals, assertStringIncludes, assertThrows } from "@std/a
 import {
   exchangeYoutubeCode,
   readYoutubeChannel,
+  readYoutubeVideoAnalytics,
   readYoutubeVideos,
   refreshYoutubeAccessToken,
   resumeYoutubeUpload,
@@ -979,9 +980,391 @@ Deno.test("fails a video read on a malformed answer or an error, without the tok
 
 Deno.test("fails instead of throwing when the options are null", async () => {
   const none = null as never
-  for (const call of [startYoutubeUpload, resumeYoutubeUpload, readYoutubeVideos]) {
+  for (
+    const call of [
+      startYoutubeUpload,
+      resumeYoutubeUpload,
+      readYoutubeVideos,
+      readYoutubeVideoAnalytics,
+    ]
+  ) {
     const result = await call(none)
     assertEquals(result.success, false)
     assertStringIncludes(result.error, "expected an options object")
+  }
+})
+
+const analyticsTotals = (
+  views: unknown = 123,
+  minutes: unknown = 45.6,
+  duration: unknown = 22.3,
+  subscribers: unknown = 4,
+) => ({
+  columnHeaders: [
+    { name: "views" },
+    { name: "estimatedMinutesWatched" },
+    { name: "averageViewDuration" },
+    { name: "subscribersGained" },
+  ],
+  rows: [[views, minutes, duration, subscribers]],
+})
+
+const analyticsSources = (rows: unknown[][] = [["YT_SEARCH", 80], ["EXT_URL", 43]]) => ({
+  columnHeaders: [{ name: "insightTrafficSourceType" }, { name: "views" }],
+  rows,
+})
+
+const readAnalytics = (
+  fetcher: typeof fetch,
+  overrides: Record<string, unknown> = {},
+  sleep = recorder().sleep,
+) =>
+  readYoutubeVideoAnalytics({
+    accessToken: ACCESS,
+    videoId: VIDEO.id,
+    startDate: "2026-12-01",
+    endDate: "2026-12-15",
+    fetch: fetcher,
+    sleep,
+    ...overrides,
+  })
+
+Deno.test("reads video analytics totals and traffic sources with expected requests", async () => {
+  const { calls, fetcher } = stub((n) =>
+    n === 1 ? json(analyticsTotals(123, 45.6, 22.3, 4)) : json(analyticsSources())
+  )
+  const result = await readAnalytics(fetcher)
+  assertEquals(result, {
+    success: true,
+    output: {
+      views: 123,
+      estimatedMinutesWatched: 45.6,
+      averageViewDurationSeconds: 22.3,
+      subscribersGained: 4,
+      trafficSources: [
+        { source: "YT_SEARCH", views: 80 },
+        { source: "EXT_URL", views: 43 },
+      ],
+    },
+    error: "",
+  })
+  assertEquals(calls.length, 2)
+  const first = new URL(calls[0].url)
+  assertEquals(first.origin + first.pathname, "https://youtubeanalytics.googleapis.com/v2/reports")
+  assertEquals(Object.fromEntries(first.searchParams), {
+    ids: "channel==MINE",
+    startDate: "2026-12-01",
+    endDate: "2026-12-15",
+    metrics: "views,estimatedMinutesWatched,averageViewDuration,subscribersGained",
+    filters: `video==${VIDEO.id}`,
+  })
+  const second = new URL(calls[1].url)
+  assertEquals(
+    second.origin + second.pathname,
+    "https://youtubeanalytics.googleapis.com/v2/reports",
+  )
+  assertEquals(Object.fromEntries(second.searchParams), {
+    ids: "channel==MINE",
+    startDate: "2026-12-01",
+    endDate: "2026-12-15",
+    metrics: "views",
+    dimensions: "insightTrafficSourceType",
+    filters: `video==${VIDEO.id}`,
+    sort: "-views",
+  })
+  for (const call of calls) {
+    assertEquals(call.method, "GET")
+    assertEquals(call.redirect, "manual")
+    assertEquals(call.headers.get("authorization"), `Bearer ${ACCESS}`)
+    assertEquals(call.headers.get("accept"), "application/json")
+  }
+})
+
+Deno.test("reads analytics columns by header name when headers are reordered", async () => {
+  const { fetcher } = stub((n) =>
+    n === 1
+      ? json({
+        columnHeaders: [
+          { name: "subscribersGained" },
+          { name: "averageViewDuration" },
+          { name: "views" },
+          { name: "estimatedMinutesWatched" },
+        ],
+        rows: [[7, 31.5, 250, 131.25]],
+      })
+      : json({
+        columnHeaders: [{ name: "views" }, { name: "insightTrafficSourceType" }],
+        rows: [[180, "YT_SEARCH"], [70, "SUBSCRIBER"]],
+      })
+  )
+  const result = await readAnalytics(fetcher)
+  assertEquals(result, {
+    success: true,
+    output: {
+      views: 250,
+      estimatedMinutesWatched: 131.25,
+      averageViewDurationSeconds: 31.5,
+      subscribersGained: 7,
+      trafficSources: [
+        { source: "YT_SEARCH", views: 180 },
+        { source: "SUBSCRIBER", views: 70 },
+      ],
+    },
+    error: "",
+  })
+})
+
+Deno.test("returns zeros and skips traffic-source query when totals rows are empty", async () => {
+  const { calls, fetcher } = stub(() => json({ columnHeaders: [], rows: [] }))
+  const result = await readAnalytics(fetcher)
+  assertEquals(result, {
+    success: true,
+    output: {
+      views: 0,
+      estimatedMinutesWatched: 0,
+      averageViewDurationSeconds: 0,
+      subscribersGained: 0,
+      trafficSources: [],
+    },
+    error: "",
+  })
+  assertEquals(calls.length, 1)
+})
+
+Deno.test("returns zeros and skips traffic-source query when totals omit rows", async () => {
+  const { calls, fetcher } = stub(() => json({ columnHeaders: [] }))
+  const result = await readAnalytics(fetcher)
+  assertEquals(result, {
+    success: true,
+    output: {
+      views: 0,
+      estimatedMinutesWatched: 0,
+      averageViewDurationSeconds: 0,
+      subscribersGained: 0,
+      trafficSources: [],
+    },
+    error: "",
+  })
+  assertEquals(calls.length, 1)
+})
+
+Deno.test("returns totals with empty trafficSources when second query has no rows", async () => {
+  for (const secondBody of [{ columnHeaders: [], rows: [] }, { columnHeaders: [] }]) {
+    const { calls, fetcher } = stub((n) => n === 1 ? json(analyticsTotals()) : json(secondBody))
+    const result = await readAnalytics(fetcher)
+    assertEquals(result, {
+      success: true,
+      output: {
+        views: 123,
+        estimatedMinutesWatched: 45.6,
+        averageViewDurationSeconds: 22.3,
+        subscribersGained: 4,
+        trafficSources: [],
+      },
+      error: "",
+    })
+    assertEquals(calls.length, 2)
+  }
+})
+
+Deno.test("returns unauthorized without retrying on HTTP 401 for totals query", async () => {
+  const { waits, sleep } = recorder()
+  const { calls, fetcher } = stub(() =>
+    json({ error: { message: `Invalid token ${ACCESS}` } }, 401)
+  )
+  const result = await readAnalytics(fetcher, {}, sleep)
+  assertEquals(result.success, false)
+  if (!result.success) {
+    assertEquals(result.code, "unauthorized")
+    assertStringIncludes(result.error, "HTTP 401: Invalid token <REDACTED:TOKEN>")
+  }
+  assertNoSecrets(result)
+  assertEquals(calls.length, 1)
+  assertEquals(waits, [])
+})
+
+Deno.test("returns unauthorized without retrying on 401 for traffic-source query", async () => {
+  const { waits, sleep } = recorder()
+  const { calls, fetcher } = stub((n) =>
+    n === 1 ? json(analyticsTotals()) : json({ error: { message: `Expired ${ACCESS}` } }, 401)
+  )
+  const result = await readAnalytics(fetcher, {}, sleep)
+  assertEquals(result.success, false)
+  if (!result.success) {
+    assertEquals(result.code, "unauthorized")
+    assertStringIncludes(result.error, "HTTP 401: Expired <REDACTED:TOKEN>")
+  }
+  assertNoSecrets(result)
+  assertEquals(calls.length, 2)
+  assertEquals(waits, [])
+})
+
+Deno.test("surfaces Google errors on 403/400 and redacts encoded access tokens", async () => {
+  const special = "s3cr3t/tok+en=1~a"
+  const forms = [
+    special,
+    encodeURIComponent(special),
+    new URLSearchParams({ s: special }).toString().slice(2),
+  ]
+  for (const status of [400, 403]) {
+    for (const queryIndex of [1, 2]) {
+      const { calls, fetcher } = stub((n) =>
+        n < queryIndex
+          ? json(analyticsTotals())
+          : json({ error: { message: `denied ${forms.join(" ")}` } }, status)
+      )
+      const result = await readAnalytics(fetcher, { accessToken: special })
+      assertEquals(result.success, false)
+      if (!result.success) {
+        assertEquals(result.code, "failed")
+        assertStringIncludes(
+          result.error,
+          `HTTP ${status}: denied <REDACTED:TOKEN> <REDACTED:TOKEN> <REDACTED:TOKEN>`,
+        )
+        for (const form of forms) assert(!result.error.includes(form))
+      }
+      assertEquals(calls.length, queryIndex)
+    }
+  }
+})
+
+Deno.test("retries 429, 5xx and transport errors on both queries", async () => {
+  const firstRun = recorder()
+  const totalsRetry = stub((n) => {
+    if (n === 1) return json({}, 429, { "retry-after": "2" })
+    if (n === 2) return json({}, 503, { "retry-after": "3600" })
+    if (n === 3) return json(analyticsTotals())
+    return json(analyticsSources())
+  })
+  assertEquals((await readAnalytics(totalsRetry.fetcher, {}, firstRun.sleep)).success, true)
+  assertEquals(totalsRetry.calls.length, 4)
+  assertEquals(firstRun.waits, [2_000, 30_000])
+
+  const secondRun = recorder()
+  const sourcesRetry = stub((n) => {
+    if (n === 1) return json(analyticsTotals())
+    if (n === 2) return Promise.reject(new TypeError(`boom ${ACCESS}`))
+    return json(analyticsSources())
+  })
+  assertEquals((await readAnalytics(sourcesRetry.fetcher, {}, secondRun.sleep)).success, true)
+  assertEquals(sourcesRetry.calls.length, 3)
+  assertEquals(secondRun.waits.length, 1)
+
+  for (const queryIndex of [1, 2]) {
+    const exhaustedRun = recorder()
+    const exhausted = stub((n) => n < queryIndex ? json(analyticsTotals()) : json({}, 502))
+    const result = await readAnalytics(exhausted.fetcher, {}, exhaustedRun.sleep)
+    assertEquals(result.success, false)
+    if (!result.success) assertEquals(result.code, "failed")
+    assertEquals(exhausted.calls.length, queryIndex + 2)
+    assertEquals(exhaustedRun.waits.length, 2)
+  }
+})
+
+Deno.test("refuses 302 and 308 redirects without following or leaking Location", async () => {
+  for (const status of [302, 308]) {
+    const { calls, fetcher } = stub(() =>
+      new Response(null, { status, headers: { Location: `https://evil.example/${ACCESS}` } })
+    )
+    const result = await readAnalytics(fetcher)
+    assertEquals(result.success, false)
+    if (!result.success) {
+      assertEquals(result.code, "failed")
+      assertStringIncludes(result.error, `redirect (${status})`)
+      assert(!result.error.includes("evil.example"))
+    }
+    assertNoSecrets(result)
+    assertEquals(calls.length, 1)
+  }
+})
+
+Deno.test("fails on oversized, non-JSON or malformed analytics answers", async () => {
+  const oversized = () =>
+    new Response(JSON.stringify({ pad: "x".repeat(65 * 1024) }), { status: 200 })
+  const badTotals = [
+    oversized,
+    () => new Response("<html>oops</html>", { status: 200 }),
+    () => new Response('{"columnHeaders":[{"name":"views"}],"rows":[[NaN]]}', { status: 200 }),
+    () => json({ rows: [[1, 2, 3, 4]] }),
+    () => json({ columnHeaders: [{ name: "views" }], rows: [[1]] }),
+    () => json(analyticsTotals("123")),
+    () => json(analyticsTotals(-1)),
+    () => json(analyticsTotals(1, "NaN")),
+    () => json(analyticsTotals(1, 2, null)),
+  ]
+  for (const respond of badTotals) {
+    const { calls, fetcher } = stub(respond)
+    const result = await readAnalytics(fetcher)
+    assertEquals(result.success, false)
+    if (!result.success) assertEquals(result.code, "failed")
+    assertEquals(calls.length, 1)
+  }
+
+  const badSources = [
+    oversized,
+    () => new Response("not-json", { status: 200 }),
+    () => json({ rows: [["YT_SEARCH", 1]] }),
+    () => json({ columnHeaders: [{ name: "views" }], rows: [[1]] }),
+    () => json(analyticsSources([["", 5]])),
+    () => json(analyticsSources([["YT_SEARCH", -1]])),
+    () => json(analyticsSources([["YT_SEARCH", "5"]])),
+    () => json(analyticsSources([[12, 5]])),
+  ]
+  for (const respond of badSources) {
+    const { calls, fetcher } = stub((n) => n === 1 ? json(analyticsTotals()) : respond())
+    const result = await readAnalytics(fetcher)
+    assertEquals(result.success, false)
+    if (!result.success) assertEquals(result.code, "failed")
+    assertEquals(calls.length, 2)
+  }
+})
+
+Deno.test("refuses invalid analytics options before any request", async () => {
+  const cases: Record<string, unknown>[] = [
+    { accessToken: "" },
+    { accessToken: `${ACCESS}\n` },
+    { videoId: "" },
+    { videoId: "a&mine=true" },
+    { videoId: "a;b" },
+    { videoId: "a==b" },
+    { videoId: "a".repeat(65) },
+    { startDate: "2026-12-1" },
+    { startDate: "2026-02-30" },
+    { startDate: "2025-02-29" },
+    { endDate: "2026-02-30" },
+    { endDate: "2025-02-29" },
+    { startDate: "2026-12-16", endDate: "2026-12-15" },
+    { requestTimeoutMs: 0 },
+  ]
+  for (const overrides of cases) {
+    const { calls, fetcher } = stub(() => json(analyticsTotals()))
+    const result = await readAnalytics(fetcher, overrides)
+    assertEquals(result.success, false)
+    if (!result.success) assertEquals(result.code, "failed")
+    assertEquals(calls.length, 0)
+  }
+})
+
+Deno.test("accepts same-day range and leap day dates", async () => {
+  const { calls, fetcher } = stub((n) =>
+    n === 1 ? json(analyticsTotals(5, 1.5, 18, 0)) : json(analyticsSources([["SUBSCRIBER", 5]]))
+  )
+  const result = await readAnalytics(fetcher, { startDate: "2024-02-29", endDate: "2024-02-29" })
+  assertEquals(result.success, true)
+  const first = new URL(calls[0].url)
+  assertEquals(first.searchParams.get("startDate"), "2024-02-29")
+  assertEquals(first.searchParams.get("endDate"), "2024-02-29")
+})
+
+Deno.test("reads 30 traffic sources in exact returned order within the body cap", async () => {
+  const rows = Array.from({ length: 30 }, (_, i) => [`SOURCE_${i}`, 1000 - i * 10])
+  const { fetcher } = stub((n) => n === 1 ? json(analyticsTotals()) : json(analyticsSources(rows)))
+  const result = await readAnalytics(fetcher)
+  assertEquals(result.success, true)
+  if (result.success) {
+    assertEquals(
+      result.output.trafficSources,
+      rows.map(([source, views]) => ({ source, views })),
+    )
   }
 })
