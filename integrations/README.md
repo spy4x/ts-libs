@@ -44,6 +44,8 @@ Each module's usage is in its module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/integrations/llm`](llm.ts): A JSON chat client for any OpenAI-compatible model API.
 - [`@spy4x/integrations/transcribe`](transcribe.ts): A speech-to-text client for
   any OpenAI-compatible provider.
+- [`@spy4x/integrations/cited-answer`](cited-answer.ts): Answer a question from the records an app
+  passes, through a language model, and return the ids of the records it rests on.
 - [`@spy4x/integrations/exchange-rates`](exchange-rates.ts): Daily exchange rates from Frankfurter, exchangerate-api.com and CoinGecko behind one interface, `ExchangeRateSource`, and `withFallback`, which asks the next source only for the quotes the sources before it lacked.
   On the free plan, use `createExchangeRateApiRates({ apiKey }).latest("USD", ["EUR"])`.
   Each rate carries the UTC date of the provider's last update, which may be earlier than today.
