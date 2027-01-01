@@ -43,6 +43,9 @@ Usage is in the module doc, shown by `deno doc` and on JSR.
 - [`@spy4x/bank-statements/entry`](entry.ts): `readEntry` asks a model for one typed income or
   expense. Send `instructions` as the system message and `data` as the user message. The draft
   uses the supplied reference day and default currency and keeps only unique, exact name matches.
+  `readReceipt` makes the same draft from a receipt photo (JPEG, PNG or WebP, at most 10 MiB),
+  with an optional caption as a hint. Send `image` with the user message, to a model that reads
+  images.
 - [`@spy4x/bank-statements/purchase`](purchase.ts): `readPurchase`, which asks a language model
   for a draft expense (merchant, total, currency, date, items) from the text of an order, receipt
   or billing page, with `purchaseInstructions` and `purchasePage`. The model is a port here too.
