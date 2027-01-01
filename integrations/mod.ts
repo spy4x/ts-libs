@@ -393,6 +393,14 @@ export type {
   SpendRequest,
 } from "./llm.ts"
 
+export { answerFromRecords } from "./cited-answer.ts"
+export type {
+  AnswerFromRecordsOptions,
+  CitedAnswer,
+  CitedAnswerFailure,
+  CitedRecord,
+} from "./cited-answer.ts"
+
 export { NotificationSeverity, NtfyClient, ntfyConfigFromEnv, NtfyPriority } from "./ntfy.ts"
 export type {
   NtfyClientConfig,
