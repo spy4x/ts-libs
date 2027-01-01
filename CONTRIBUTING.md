@@ -51,17 +51,23 @@ A PR with an upgrade note adds its own file, such as `changelog.d/add-jobs-index
 ``- `JOBS_POSTGRES_SCHEMA` has a new index: run the export again.`` The bump folds every such file
 into the version's section of `CHANGELOG.md` and deletes it.
 
-After merge the recipe polls `deno task release:ready <merge-sha>`. Only a successful
-Woodpecker push on `main` or the first hourly run on that exact commit counts. All seven
-checks must pass. Later hourly runs skip the work. Missing or active runs return `pending`
-for another tick. Once ready, the recipe pushes the tag. The tag build verifies the same
-pass and runs its own suite before publishing.
+After merge the recipe polls `deno task release:ready <merge-sha>`. Only a Woodpecker run on
+`main` for that exact commit counts: the newest push run, or the first hourly run. One of them
+must succeed, and all seven checks in it must pass. Later hourly runs skip the work. Missing or
+active runs return `pending` for another tick, and so does an active newest push run beside a
+failed hourly run. A failed newest push run beside an active hourly run is an error. Once ready,
+the recipe pushes the tag. The tag build verifies the same pass and runs its own suite before
+publishing.
 
 For an urgent release from a clean checkout of the merged bump, run
 `deno task release:hotfix <full-merge-sha> v<version>`. It checks HEAD, ancestry and package
 versions, requires the same pass immediately and pushes only the checked SHA.
 
-On failure inspect the main run, retry a transient failure and rerun the gate. If the API is
+On failure inspect the main run. If it was cancelled or failed for a passing reason, restart
+it in Woodpecker on the same commit and rerun the gate. The background lead stops a release for
+good once the check exits with an error. A restart helps its recipe only if the restarted run
+exists before the next tick. After that, when the restarted run is green, run
+`deno task release:hotfix <full-merge-sha> v<version>` to tag the same bump. If the API is
 unavailable, wait for recovery. If code failed, fix or revert it through review and release
 the corrected commit with a new bump. Retry a stalled publish on its original tag.
 Never move a tag. To roll back a published version, pin consumers to the previous version

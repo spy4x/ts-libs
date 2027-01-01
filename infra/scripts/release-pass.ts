@@ -41,6 +41,7 @@ export async function releasePass(commit: string, fetchImpl: typeof fetch, wait 
   }
 
   let failure: string | undefined
+  let activePush = false
   for (const event of ["push", "cron"]) {
     const matches = (row: typeof pipeline.infer) =>
       row.branch === "main" && row.ref === "refs/heads/main" && row.commit === commit &&
@@ -48,13 +49,19 @@ export async function releasePass(commit: string, fetchImpl: typeof fetch, wait 
     let run: typeof pipeline.infer | undefined
     for (let page = 1;; page++) {
       const rows = history.assert(await read(`?event=${event}&branch=main&perPage=50&page=${page}`))
-      // hourly.ts skips every duplicate, including one that starts before the first run.
+      // Push: the newest run decides, as a restart gets a higher number. Hourly: the lowest
+      // decides, as hourly.ts makes every duplicate skip its work yet report success.
       for (const row of rows) {
-        if (matches(row) && (!run || row.number < run.number)) run = row
+        const wins = !run || (event === "push" ? row.number > run.number : row.number < run.number)
+        if (matches(row) && wins) run = row
       }
       if ((event === "push" && run) || rows.length < 50) break
     }
-    if (!run || ["pending", "running"].includes(run.status)) continue
+    if (!run) continue
+    if (["pending", "running"].includes(run.status)) {
+      activePush ||= event === "push"
+      continue
+    }
     if (run.status !== "success") {
       failure = `Woodpecker #${run.number}: ${run.status}`
       continue
@@ -72,7 +79,8 @@ export async function releasePass(commit: string, fetchImpl: typeof fetch, wait 
     }
     return "ready"
   }
-  if (failure) throw new Error(failure)
+  // A push run still going can pass yet, and the background lead never retries an error.
+  if (failure && !activePush) throw new Error(failure)
   if (wait) return "pending"
   throw new Error(`Full pass pending for ${commit}`)
 }
