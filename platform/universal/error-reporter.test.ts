@@ -699,6 +699,194 @@ describe("scrubText", () => {
     expect(scrubText(`{"password":"x","user":"bob"}`)).toBe(`{"password":<REDACTED>,"user":"bob"}`)
   })
 
+  it("masks a plain JSON secret with spaces and keeps sibling fields", () => {
+    expect(scrubText(`{"password":"example value","user":"bob"}`)).toBe(
+      `{"password":<REDACTED>,"user":"bob"}`,
+    )
+  })
+
+  it("masks once-, twice- and thrice-escaped JSON secrets and keeps sibling fields", () => {
+    const once = JSON.stringify({
+      body: JSON.stringify({ password: "example value", user: "bob" }),
+    })
+    expect(scrubText(once)).toBe(String.raw`{"body":"{\"password\":<REDACTED>,\"user\":\"bob\"}"}`)
+
+    const twice = JSON.stringify({ outer: once })
+    expect(scrubText(twice)).toBe(
+      String.raw`{"outer":"{\"body\":\"{\\\"password\\\":<REDACTED>,\\\"user\\\":\\\"bob\\\"}\"}"}`,
+    )
+
+    const thrice = JSON.stringify({ top: twice })
+    expect(scrubText(thrice)).toContain(String.raw`\\\\\\\"password\\\\\\\":<REDACTED>`)
+    expect(scrubText(thrice)).toContain(String.raw`\\\\\\\"user\\\\\\\":\\\\\\\"bob\\\\\\\"`)
+    expect(scrubText(thrice)).not.toContain("example value")
+  })
+
+  it("masks once- and twice-escaped single-quoted secrets and keeps sibling fields", () => {
+    expect(scrubText(String.raw`{\'password\':\'example value\',\'user\':\'bob\'}`)).toBe(
+      String.raw`{\'password\':<REDACTED>,\'user\':\'bob\'}`,
+    )
+    expect(
+      scrubText(String.raw`{\\\'password\\\':\\\'example value\\\',\\\'user\\\':\\\'bob\\\'}`),
+    ).toBe(String.raw`{\\\'password\\\':<REDACTED>,\\\'user\\\':\\\'bob\\\'}`)
+  })
+
+  it("masks escaped quotes and trailing backslashes inside nested JSON secret values", () => {
+    const onceQuote = JSON.stringify({
+      body: JSON.stringify({ password: `a"b`, user: "bob" }),
+    })
+    expect(scrubText(onceQuote)).toBe(
+      String.raw`{"body":"{\"password\":<REDACTED>,\"user\":\"bob\"}"}`,
+    )
+
+    const twiceQuote = JSON.stringify({ outer: onceQuote })
+    expect(scrubText(twiceQuote)).toBe(
+      String.raw`{"outer":"{\"body\":\"{\\\"password\\\":<REDACTED>,\\\"user\\\":\\\"bob\\\"}\"}"}`,
+    )
+
+    const onceTrailingSlash = JSON.stringify({
+      body: JSON.stringify({ password: `a\\`, user: "bob" }),
+    })
+    expect(scrubText(onceTrailingSlash)).toBe(
+      String.raw`{"body":"{\"password\":<REDACTED>,\"user\":\"bob\"}"}`,
+    )
+  })
+
+  it("masks twice-escaped JSON secret values containing shorter backslash escapes", () => {
+    expect(
+      scrubText(
+        String.raw`{\"body\":\"{\\\"password\\\":\\\"a\\nb\\\",\\\"user\\\":\\\"bob\\\"}\"}`,
+      ),
+    ).toBe(String.raw`{\"body\":\"{\\\"password\\\":<REDACTED>,\\\"user\\\":\\\"bob\\\"}\"}`)
+    expect(
+      scrubText(
+        String.raw`{\"body\":\"{\\\"password\\\":\\\"a\nb\\\",\\\"user\\\":\\\"bob\\\"}\"}`,
+      ),
+    ).toBe(String.raw`{\"body\":\"{\\\"password\\\":<REDACTED>,\\\"user\\\":\\\"bob\\\"}\"}`)
+  })
+
+  it("masks an unclosed escaped-quoted secret to the end of its line", () => {
+    expect(scrubText(String.raw`\"password\":\"example value`)).toBe(
+      String.raw`\"password\":<REDACTED>`,
+    )
+    expect(scrubText(String.raw`\\\"password\\\":\\\"example value`)).toBe(
+      String.raw`\\\"password\\\":<REDACTED>`,
+    )
+    expect(scrubText(String.raw`\"password\":\"example value` + "\nnext=kept")).toBe(
+      String.raw`\"password\":<REDACTED>` + "\nnext=kept",
+    )
+  })
+
+  it("masks quoted and nested JSON authorization values and keeps sibling fields", () => {
+    expect(scrubText(`{"authorization":"Basic abc123","user":"bob"}`)).toBe(
+      `{"authorization":<REDACTED>,"user":"bob"}`,
+    )
+
+    const once = JSON.stringify({
+      body: JSON.stringify({ authorization: "Basic abc123", user: "bob" }),
+    })
+    expect(scrubText(once)).toBe(
+      String.raw`{"body":"{\"authorization\":<REDACTED>,\"user\":\"bob\"}"}`,
+    )
+
+    const twice = JSON.stringify({ outer: once })
+    expect(scrubText(twice)).toBe(
+      String.raw`{"outer":"{\"body\":\"{\\\"authorization\\\":<REDACTED>,` +
+        String.raw`\\\"user\\\":\\\"bob\\\"}\"}"}`,
+    )
+  })
+
+  for (
+    const [header, value] of [
+      ["proxy-authorization", "Basic abc123"],
+      ["cookie", "a=1; b=2"],
+      ["set-cookie", "sid=abc; Path=/"],
+    ]
+  ) {
+    it(`masks once- and twice-escaped JSON ${header} values and keeps sibling fields`, () => {
+      const once = JSON.stringify({
+        body: JSON.stringify({ [header]: value, user: "bob" }),
+      })
+      expect(scrubText(once)).toBe(
+        `{"body":"{\\"${header}\\":<REDACTED>,\\"user\\":\\"bob\\"}"}`,
+      )
+
+      const twice = JSON.stringify({ outer: once })
+      expect(scrubText(twice)).toBe(
+        `{"outer":"{\\"body\\":\\"{\\\\\\"${header}\\\\\\":<REDACTED>,` +
+          `\\\\\\"user\\\\\\":\\\\\\"bob\\\\\\"}\\"}"}`,
+      )
+    })
+  }
+
+  it("masks escaped and quoted headers with unquoted values to the end of the line", () => {
+    for (
+      const [header, value] of [
+        ["authorization", "Basic abc123"],
+        ["proxy-authorization", "Basic abc123"],
+        ["cookie", "a=1; b=2"],
+        ["set-cookie", "sid=abc; Path=/"],
+      ]
+    ) {
+      expect(scrubText(`\\"${header}\\": ${value}`)).toBe(`\\"${header}\\": <REDACTED>`)
+    }
+    expect(scrubText(`"authorization": Basic abc123`)).toBe(`"authorization": <REDACTED>`)
+    expect(scrubText(`Authorization: "Basic abc" extra`)).toBe(`Authorization: <REDACTED>`)
+  })
+
+  it("masks quoted and escaped-quoted headers separated by a newline from a quoted secret", () => {
+    for (
+      const [header, value] of [
+        ["authorization", "Basic abc123"],
+        ["proxy-authorization", "Basic abc123"],
+        ["cookie", "a=1; b=2"],
+        ["set-cookie", "sid=abc; Path=/"],
+      ]
+    ) {
+      for (const sep of ["\n", "\r\n"]) {
+        expect(scrubText(`"${header}":${sep}"${value}"`)).toBe(`"${header}":${sep}<REDACTED>`)
+        expect(scrubText(`\\"${header}\\":${sep}\\"${value}\\"`)).toBe(
+          `\\"${header}\\":${sep}<REDACTED>`,
+        )
+      }
+    }
+    expect(scrubText(String.raw`\"authorization\":` + `\n"next"`)).toBe(
+      String.raw`\"authorization\":` + `\n<REDACTED>`,
+    )
+  })
+
+  it("masks adversarial backslash and escaped-header inputs in linear time", async () => {
+    const shapes: [string, (size: number) => string][] = [
+      ["backslashes", (size) => "\\".repeat(size)],
+      ["escaped quotes", (size) => String.raw`\"`.repeat(size / 2)],
+      ["twice-escaped quotes", (size) => String.raw`\\\"`.repeat(Math.floor(size / 4))],
+      ["password with backslashes", (size) => String.raw`password=\"` + "\\".repeat(size - 10)],
+      [
+        "password with 2x escaped backslashes",
+        (size) => String.raw`password=\\\"` + "\\".repeat(size - 12),
+      ],
+      [
+        "password with inner escaped quotes",
+        (size) => String.raw`password=\"` + String.raw`\\\"`.repeat(Math.floor((size - 10) / 4)),
+      ],
+      [
+        "escaped authorization keys",
+        (size) => String.raw`\"authorization\":`.repeat(Math.floor(size / 17)),
+      ],
+      [
+        "escaped authorization with backslashes",
+        (size) => String.raw`\"authorization\":` + "\\".repeat(size - 17),
+      ],
+    ]
+    for (const [label, build] of shapes) {
+      await assertLinearGrowth((size) => scrubText(build(size)), {
+        small: 390,
+        large: 3_900,
+        label,
+      })
+    }
+  })
+
   it("shows nothing of an unsure address that follows the name of a secret", () => {
     expect(scrubText("token: postgres://app:12/a,REST@db/app")).toBe("token: <REDACTED>")
     expect(scrubText("auth_url: postgres://app:12/a&REST@db/app")).toBe("auth_url: <REDACTED>")
@@ -1654,6 +1842,12 @@ describe("scrubCommand", () => {
 
   it("matches a secret flag only at the start of a word", () => {
     expect(scrubCommand("echo x-secret-y > k")).toBe("echo x-secret-y > k")
+  })
+
+  it("masks secrets inside nested JSON in a command", () => {
+    expect(scrubCommand(String.raw`curl -d '{"body":"{\"password\":\"example value\"}"}'`)).toBe(
+      String.raw`curl -d '{"body":"{\"password\":<REDACTED>}"}'`,
+    )
   })
 
   it("masks repeated flags, names and nested URLs in linear time", async () => {
