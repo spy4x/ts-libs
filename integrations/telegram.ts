@@ -103,7 +103,12 @@ export type {
   TelegramVoice,
 } from "./telegram-client.ts"
 
-export { createTelegramWebhookHandler, pollTelegramUpdates, TelegramBot } from "./telegram-bot.ts"
+export {
+  claimTelegramUpdateId,
+  createTelegramWebhookHandler,
+  pollTelegramUpdates,
+  TelegramBot,
+} from "./telegram-bot.ts"
 export type {
   TelegramBotOptions,
   TelegramContext,
@@ -114,5 +119,8 @@ export type {
   TelegramPollingOptions,
   TelegramStepHandler,
   TelegramStepResult,
+  TelegramUpdateIdClaim,
+  TelegramUpdateIdOptions,
+  TelegramUpdateStore,
   TelegramWebhookOptions,
 } from "./telegram-bot.ts"

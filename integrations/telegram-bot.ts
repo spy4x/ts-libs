@@ -438,7 +438,8 @@ const SECRET_SHAPE = /^[A-Za-z0-9_-]{1,256}$/
  * Telegram waits a limited time for that answer, a limit its documentation does not state. When
  * the wait runs out, Telegram counts the delivery as failed and sends the same update again, so a
  * slow handler acts twice. Slow work (a network call, an AI answer, a file upload) goes into a
- * queue that `onUpdate` fills and returns from, keyed by `update_id` so a repeat is dropped.
+ * queue that `onUpdate` fills and returns from, keyed by `update_id` so a repeat is dropped; see
+ * {@link claimTelegramUpdateId} for claiming a stable id per `update_id`.
  *
  * @throws {TypeError} When `secretToken` is not a valid Telegram secret.
  */
@@ -472,6 +473,81 @@ export function createTelegramWebhookHandler(
     }
     return new Response(null, { status: 200 })
   }
+}
+
+/** Where claimed Telegram update IDs live: `get` and atomic `setIfAbsent` with expiry. */
+export interface TelegramUpdateStore {
+  /** Returns the stored id for `key`, or `null` when absent or expired. */
+  get(key: string): Promise<string | null>
+  /** Stores `value` for `ttlSec` seconds only when `key` is absent; returns whether it won. */
+  setIfAbsent(key: string, value: string, ttlSec: number): Promise<boolean>
+}
+
+/** Options for {@link claimTelegramUpdateId}. */
+export interface TelegramUpdateIdOptions {
+  /** Prefix of every store key. Defaults to `"telegram:update:"`. */
+  keyPrefix?: string
+  /** Seconds the claim stays in the store. Defaults to `86400` (24 hours). */
+  ttlSec?: number
+}
+
+/** Result of {@link claimTelegramUpdateId}. */
+export interface TelegramUpdateIdClaim {
+  /** The winning id stored for the update (either the caller's or the earlier one). */
+  id: string
+  /** `true` when this call stored `id`; `false` when an earlier delivery already claimed it. */
+  claimed: boolean
+}
+
+const DEFAULT_UPDATE_KEY_PREFIX = "telegram:update:"
+const DEFAULT_UPDATE_TTL_SEC = 86_400
+
+/**
+ * Atomically claims a downstream id for a Telegram `update_id` so retried webhook deliveries reuse
+ * the same id instead of creating duplicate entries.
+ *
+ * If the key expires between `setIfAbsent` returning `false` and `get` returning `null`, it
+ * retries once. If the key disappears again after the retry, it throws rather than inventing a
+ * second id.
+ *
+ * @throws {RangeError} When `updateId` is not a non-negative safe integer, `id` is empty, or
+ *   `ttlSec` is not a positive safe integer.
+ * @throws {Error} When the key disappears on both attempts after expiring mid-claim.
+ */
+export async function claimTelegramUpdateId(
+  store: TelegramUpdateStore,
+  updateId: number,
+  id: string,
+  options?: TelegramUpdateIdOptions,
+): Promise<TelegramUpdateIdClaim> {
+  if (!Number.isSafeInteger(updateId) || updateId < 0) {
+    throw new RangeError(`Telegram updateId must be a non-negative safe integer, got ${updateId}`)
+  }
+  if (typeof id !== "string" || id.length === 0) {
+    throw new RangeError("Telegram update claim id must be a non-empty string")
+  }
+  const ttlSec = options?.ttlSec ?? DEFAULT_UPDATE_TTL_SEC
+  if (!Number.isSafeInteger(ttlSec) || ttlSec <= 0) {
+    throw new RangeError(`Telegram update ttlSec must be a positive safe integer, got ${ttlSec}`)
+  }
+  const keyPrefix = options?.keyPrefix ?? DEFAULT_UPDATE_KEY_PREFIX
+  const key = `${keyPrefix}${updateId}`
+
+  if (await store.setIfAbsent(key, id, ttlSec)) {
+    return { id, claimed: true }
+  }
+  const existing = await store.get(key)
+  if (existing !== null) {
+    return { id: existing, claimed: false }
+  }
+  if (await store.setIfAbsent(key, id, ttlSec)) {
+    return { id, claimed: true }
+  }
+  const retried = await store.get(key)
+  if (retried !== null) {
+    return { id: retried, claimed: false }
+  }
+  throw new Error(`Telegram update ${updateId} disappeared between setIfAbsent and get twice`)
 }
 
 /** Options of {@link pollTelegramUpdates}. */
