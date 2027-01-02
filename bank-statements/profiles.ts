@@ -7,6 +7,7 @@
 
 import { parseCsv, sniffCsv } from "@spy4x/platform/universal/csv"
 import {
+  currencyDecimals,
   detectNumberFormat,
   isCurrencyCode,
   isDebitCreditPair,
@@ -170,6 +171,14 @@ export function guessProfile(text: string, currency: string): StatementProfile |
   return guessProfileAndDates(text, currency)?.profile ?? null
 }
 
+/** The single ISO 4217 code held by all non-empty cells, or `undefined`. */
+export function uniformCurrency(cells: readonly string[]): string | undefined {
+  const codes = new Set(cells.filter((cell) => cell !== ""))
+  if (codes.size !== 1) return undefined
+  const [code] = codes
+  return isCurrencyCode(code) ? code : undefined
+}
+
 /**
  * {@link guessProfile}, and the date patterns it could not choose between. `datePatterns` is set
  * only when two or more patterns fit every date of the date column but read them differently, as
@@ -242,16 +251,20 @@ export function guessProfileAndDates(
     }
     : undefined
   if (!amount) return null
+  const currencyColumn = header.findIndex((name, column) =>
+    !ORIGINAL_HEADER.test(name) && cells(column).every((cell) => isCurrencyCode(cell))
+  )
+  const decimals = currencyDecimals(
+    (currencyColumn !== -1 ? uniformCurrency(cells(currencyColumn)) : undefined) ?? currency,
+  )
   const amountColumns = "column" in amount ? [amount.column] : [amount.debit, amount.credit]
   const numberFormat = detectNumberFormat(
     [...amountColumns, ...(balance === undefined ? [] : [balance])].flatMap(
       cells,
     ),
+    { decimals },
   )[0]
   if (!numberFormat) return null
-  const currencyColumn = header.findIndex((name, column) =>
-    !ORIGINAL_HEADER.test(name) && cells(column).every((cell) => isCurrencyCode(cell))
-  )
   const amountColumnSet = new Set(amountColumns)
   const originalAmountColumn = numeric.find((column) =>
     !amountColumnSet.has(column) &&

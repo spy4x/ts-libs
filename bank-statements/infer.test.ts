@@ -651,3 +651,138 @@ describe("inferProfile, a date order the file does not settle", () => {
     expect(result.value.statement.datePatterns).toBeUndefined()
   })
 })
+
+describe("inferProfile, currency decimals", () => {
+  const proposal = {
+    delimiter: ";",
+    headerLine: 2,
+    date: { column: 0 },
+    payee: 1,
+    amount: { column: 2 },
+    balance: 3,
+  }
+  const currencyProposal = {
+    ...proposal,
+    currency: { column: 3 },
+    balance: 4,
+  }
+
+  it("reads dot-grouped whole thousands as grouped integers for VND proposals", async () => {
+    const text = [
+      "Statement;Holder",
+      "Datum;Gegenseite;Umsatz;Endwert",
+      "13.01.2026;Coffee;-50.000;100.000",
+      "14.01.2026;Tea;-20.000;80.000",
+      "",
+    ].join("\n")
+    const result = await inferProfile(encode(text), {
+      currency: "VND",
+      propose: recordingPort(proposal).propose,
+    })
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`)
+    expect(result.value.source).toBe("model")
+    if (result.value.source === "standard") throw new Error("no profile")
+    expect(result.value.profile.numberFormat).toEqual({ decimal: ",", group: "." })
+    expect(result.value.statement.rows.map((row) => row.amount)).toEqual([-50000, -20000])
+  })
+
+  it("uses a uniform VND currency column over a 3-decimal currency argument", async () => {
+    const text = [
+      "Statement;Holder",
+      "Datum;Gegenseite;Umsatz;Devise;Endwert",
+      "13.01.2026;Coffee;-50.000;VND;100.000",
+      "14.01.2026;Tea;-20.000;VND;80.000",
+      "",
+    ].join("\n")
+    const result = await inferProfile(encode(text), {
+      currency: "KWD",
+      propose: recordingPort(currencyProposal).propose,
+    })
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`)
+    expect(result.value.source).toBe("model")
+    if (result.value.source === "standard") throw new Error("no profile")
+    expect(result.value.profile.numberFormat).toEqual({ decimal: ",", group: "." })
+    expect(result.value.statement.rows.map((row) => row.amount)).toEqual([-50000, -20000])
+
+    const withBlank = [
+      "Statement;Holder",
+      "Datum;Gegenseite;Umsatz;Devise;Endwert",
+      "13.01.2026;Coffee;-50.000;;100.000",
+      "14.01.2026;Tea;-20.000;VND;80.000",
+      "",
+    ].join("\n")
+    const blankResult = await inferProfile(encode(withBlank), {
+      currency: "KWD",
+      propose: recordingPort(currencyProposal).propose,
+    })
+    expect(blankResult.ok).toBe(false)
+    if (blankResult.ok || blankResult.error.code !== "parse-errors") {
+      throw new Error("expected parse-errors")
+    }
+    expect(blankResult.error.profile.numberFormat).toEqual({ decimal: ",", group: "." })
+  })
+
+  it("falls back to the currency argument when the proposed currency column is mixed", async () => {
+    const text = [
+      "Statement;Holder",
+      "Datum;Gegenseite;Umsatz;Devise;Endwert",
+      "13.01.2026;Coffee;-50.000;VND;100.000",
+      "14.01.2026;Tea;-20.000;USD;80.000",
+      "",
+    ].join("\n")
+    const kwdResult = await inferProfile(encode(text), {
+      currency: "KWD",
+      propose: recordingPort(currencyProposal).propose,
+    })
+    expect(kwdResult.ok).toBe(false)
+    if (kwdResult.ok || kwdResult.error.code === "invalid-reply") {
+      throw new Error("expected profile failure")
+    }
+    expect(kwdResult.error.profile.numberFormat).toEqual({ decimal: ".", group: "" })
+
+    const vndResult = await inferProfile(encode(text), {
+      currency: "VND",
+      propose: recordingPort(currencyProposal).propose,
+    })
+    expect(vndResult.ok).toBe(false)
+    if (vndResult.ok || vndResult.error.code === "invalid-reply") {
+      throw new Error("expected profile failure")
+    }
+    expect(vndResult.error.profile.numberFormat).toEqual({ decimal: ",", group: "." })
+  })
+
+  it("falls back without throwing for non-ISO values in the currency column", async () => {
+    const text = [
+      "Statement;Holder",
+      "Datum;Gegenseite;Umsatz;Note;Endwert",
+      "13.01.2026;Coffee;-50.000;not-a-code;100.000",
+      "14.01.2026;Tea;-20.000;not-a-code;80.000",
+      "",
+    ].join("\n")
+    const result = await inferProfile(encode(text), {
+      currency: "KWD",
+      propose: recordingPort(currencyProposal).propose,
+    })
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error("expected failure")
+    expect(result.error.code).toBe("parse-errors")
+  })
+
+  it("keeps dot-decimal format for 3-decimal proposals with no currency column", async () => {
+    const text = [
+      "Statement;Holder",
+      "Datum;Gegenseite;Umsatz;Endwert",
+      "13.01.2026;Coffee;-50.000;100.000",
+      "14.01.2026;Tea;-20.000;80.000",
+      "",
+    ].join("\n")
+    const result = await inferProfile(encode(text), {
+      currency: "KWD",
+      propose: recordingPort(proposal).propose,
+    })
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`)
+    expect(result.value.source).toBe("model")
+    if (result.value.source === "standard") throw new Error("no profile")
+    expect(result.value.profile.numberFormat).toEqual({ decimal: ".", group: "" })
+  })
+})

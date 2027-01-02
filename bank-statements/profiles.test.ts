@@ -576,4 +576,85 @@ describe("guessProfileAndDates", () => {
     expect(guess?.datePatterns).toEqual(["DD/MM/YYYY", "MM/DD/YYYY"])
     expect(guess?.unsignedAmounts).toBe(true)
   })
+
+  it("reads dot-grouped whole thousands as grouped integers for zero-decimal VND", () => {
+    const source = [
+      "Date,Description,Amount,Balance",
+      "2026-01-15,Coffee,-50.000,100.000",
+      "2026-01-16,Tea,-20.000,80.000",
+      "",
+    ].join("\n")
+    const guess = guessProfileAndDates(source, "VND")
+    expect(guess?.profile.numberFormat).toEqual({ decimal: ",", group: "." })
+    const statement = parseWithProfile(source, guess!.profile)
+    expect(statement.rows.map((row) => row.amount)).toEqual([-50000, -20000])
+    expect(verifyStatement(statement)).toEqual({ status: "verified" })
+  })
+
+  it("uses a uniform VND Currency column over a 3-decimal currency argument", () => {
+    const source = [
+      "Date,Description,Amount,Currency,Balance",
+      "2026-01-15,Coffee,-50.000,VND,100.000",
+      "2026-01-16,Tea,-20.000,VND,80.000",
+      "",
+    ].join("\n")
+    const guess = guessProfileAndDates(source, "KWD")
+    expect(guess?.profile.numberFormat).toEqual({ decimal: ",", group: "." })
+    const statement = parseWithProfile(source, guess!.profile)
+    expect(statement.rows[0].amount).toBe(-50000)
+  })
+
+  it("uses a uniform KWD Currency column over a 0-decimal currency argument", () => {
+    const source = [
+      "Date,Description,Amount,Currency,Balance",
+      "2026-01-15,Coffee,-50.000,KWD,100.000",
+      "2026-01-16,Tea,-20.000,KWD,80.000",
+      "",
+    ].join("\n")
+    const guess = guessProfileAndDates(source, "VND")
+    expect(guess?.profile.numberFormat).toEqual({ decimal: ".", group: "" })
+  })
+
+  it("falls back to the currency argument when the Currency column is mixed", () => {
+    const source = [
+      "Date,Description,Amount,Currency,Balance",
+      "2026-01-15,Coffee,-50.000,VND,100.000",
+      "2026-01-16,Tea,-20.000,USD,80.000",
+      "",
+    ].join("\n")
+    expect(guessProfileAndDates(source, "KWD")?.profile.numberFormat).toEqual({
+      decimal: ".",
+      group: "",
+    })
+    expect(guessProfileAndDates(source, "VND")?.profile.numberFormat).toEqual({
+      decimal: ",",
+      group: ".",
+    })
+  })
+
+  it("keeps dot-decimal format for a 3-decimal currency with no currency column", () => {
+    const source = [
+      "Date,Description,Amount,Balance",
+      "2026-01-15,Coffee,-50.000,100.000",
+      "2026-01-16,Tea,-20.000,80.000",
+      "",
+    ].join("\n")
+    expect(guessProfileAndDates(source, "KWD")?.profile.numberFormat).toEqual({
+      decimal: ".",
+      group: "",
+    })
+  })
+
+  it("reads dot-grouped whole thousands in a VND debit and credit pair", () => {
+    const source = [
+      "Date,Debit,Credit,Balance",
+      "2026-01-15,50.000,,100.000",
+      "2026-01-16,,100.000,200.000",
+      "",
+    ].join("\n")
+    expect(guessProfileAndDates(source, "VND")?.profile.numberFormat).toEqual({
+      decimal: ",",
+      group: ".",
+    })
+  })
 })
