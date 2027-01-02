@@ -1036,6 +1036,20 @@ describe("BridgedSocket", () => {
   })
 })
 
+/** Resolves once `port` refuses a new request, so a shutdown or abort has taken effect. */
+async function refusing(port: number): Promise<void> {
+  const deadline = Date.now() + 5_000
+  const taken = () =>
+    fetch(`http://127.0.0.1:${port}/probe`).then((response) => response.body?.cancel()).then(
+      () => true,
+      () => false,
+    )
+  while (await taken()) {
+    assert(Date.now() < deadline, "the server still took requests after 5 s")
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
 /** Whether this runtime may open a connection: Deno's unit tier runs without `--allow-net`. */
 const NET = typeof Deno === "undefined" ||
   Deno.permissions.querySync({ name: "net", host: "127.0.0.1" }).state === "granted"
@@ -1052,9 +1066,12 @@ describe("serve, over a real connection", () => {
       let port = 0
       let arrived = () => {}
       const handling = new Promise<void>((resolve) => arrived = resolve)
-      const server = await serve(async () => {
+      let release = () => {}
+      const held = new Promise<void>((resolve) => release = resolve)
+      const server = await serve(async (request) => {
+        if (request.url.endsWith("/probe")) return new Response("open")
         arrived()
-        await new Promise((resolve) => setTimeout(resolve, 400))
+        await held
         return new Response("done")
       }, { hostname: "127.0.0.1", port: 0, onListen: (addr) => port = addr.port })
       try {
@@ -1065,7 +1082,11 @@ describe("serve, over a real connection", () => {
           return answer
         })
         await handling
-        await server.shutdown()
+        answer.catch(() => {})
+        const shutdown = server.shutdown()
+        await refusing(port)
+        release()
+        await shutdown
         const stoppedAt = Date.now()
 
         assertEquals(await answer, [200, "done"])
@@ -1074,6 +1095,7 @@ describe("serve, over a real connection", () => {
         // answer; closed, it takes milliseconds, so 2 seconds is slack for a loaded machine.
         assert(lingered < 2000, `shutdown resolved ${lingered} ms after the answer`)
       } finally {
+        release()
         await server.shutdown()
       }
     },

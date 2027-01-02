@@ -82,7 +82,10 @@ function roundRobin(servers: Sql[]): Sql {
   })
 }
 
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+/** Moves every send lock's expiry `ms` earlier, which to the database is `ms` passing. */
+const ageLocks = (sql: Sql, ms: number) =>
+  sql`UPDATE subscriber_send_locks
+    SET expires_at = expires_at - ${ms} * INTERVAL '1 millisecond'`
 
 describeSubscriberStoreContract("createPostgresSubscriberStore", async () => {
   const { sql, close } = await openSchema()
@@ -289,11 +292,10 @@ describe("createPostgresSendLog on a real server", () => {
   it("takes again a lock whose holder never released it, after its time to live", async () => {
     const { sql, close } = await openSchema()
     try {
-      // Long enough that the second call lands inside it even on a loaded host.
-      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 1_000 })
+      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 60_000 })
       expect(await log.lock(`post`)).toBeDefined()
       expect(await log.lock(`post`)).toBeUndefined()
-      await pause(1_200)
+      await ageLocks(sql, 61_000)
       const retaken = await log.lock(`post`)
       expect(retaken).toBeDefined()
       await retaken!.release()
@@ -305,10 +307,10 @@ describe("createPostgresSendLog on a real server", () => {
   it("rejects a release after another run took the expired lock", async () => {
     const { sql, close } = await openSchema()
     try {
-      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 200 })
+      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 60_000 })
       const first = await log.lock(`post`)
       expect(first).toBeDefined()
-      await pause(400)
+      await ageLocks(sql, 61_000)
       const second = await log.lock(`post`)
       expect(second).toBeDefined()
       await expect(first!.release()).rejects.toThrow(`was lost`)
@@ -322,7 +324,7 @@ describe("createPostgresSendLog on a real server", () => {
   it("keeps its send lock across a sendIssue run longer than lockTtlMs", async () => {
     const { sql, close } = await openSchema()
     try {
-      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 1_000 })
+      const log = createPostgresSendLog(sql, { listId: `news`, lockTtlMs: 60_000 })
       const crypto = createSubscriptionCrypto({ secret: `fixture-secret-not-real-0123456789` })
       const letter = renderLetter({
         blocks: [{ html: `<p>Hi</p>`, text: `Hi` }],
@@ -338,7 +340,7 @@ describe("createPostgresSendLog on a real server", () => {
       const probes: boolean[] = []
       const sender: EmailSender = {
         async send(message) {
-          await pause(500)
+          await ageLocks(sql, 40_000)
           probes.push((await log.lock(`post`)) === undefined)
           return { ok: true, accepted: [message.to as string], duplicates: [] }
         },

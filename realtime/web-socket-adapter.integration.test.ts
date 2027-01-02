@@ -84,6 +84,25 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
   }
 }
 
+/**
+ * The system clock, recording the delay of every reconnect timer. `now` stands still, so no socket
+ * ever counts as healthy however late a loaded machine delivers its drop.
+ */
+function backoffRecorder(minHealthyMs: number) {
+  const system = createSystemClock()
+  const delays: number[] = []
+  const clock = {
+    ...system,
+    now: () => 0,
+    setTimeout: (callback: () => void, ms: number) => {
+      // The other timers are the healthy gate and the 10 s and 60 s deadlines.
+      if (ms !== minHealthyMs && ms < 1_000) delays.push(ms)
+      return system.setTimeout(callback, ms)
+    },
+  }
+  return { clock, delays }
+}
+
 describe("the real WebSocket adapter against a real local server", () => {
   it("reports Connecting, then Open, then Closed as a real socket moves through its life cycle", async () => {
     const server = startServer(() => {})
@@ -226,7 +245,7 @@ describe("the real WebSocket adapter against a real local server", () => {
       socket.addEventListener("open", () => socket.close(1001, "dropped immediately"))
     })
 
-    const clock = createSystemClock()
+    const { clock, delays } = backoffRecorder(7)
     const store = new PersistentCursorStore({ storage: new MemoryKeyValueStore(), clock })
 
     const transport = new ClientTransport({
@@ -235,7 +254,8 @@ describe("the real WebSocket adapter against a real local server", () => {
       clock,
       cursors: store,
       pull: () => {},
-      backoff: { baseMs: 30, factor: 2, maxMs: 300, jitterRatio: 0.3 },
+      backoff: { baseMs: 5, factor: 2, maxMs: 40, jitterRatio: 0 },
+      minHealthyMs: 7,
       heartbeatIntervalMs: 60_000,
       pongTimeoutMs: 60_000,
       handshakeAckTimeoutMs: 60_000,
@@ -243,14 +263,11 @@ describe("the real WebSocket adapter against a real local server", () => {
 
     try {
       transport.connect()
-      await new Promise((resolve) => setTimeout(resolve, 800))
+      await waitFor(() => delays.length >= 5)
 
-      // Exponential backoff over an 800ms window with a 30ms base, factor 2 and a 300ms cap yields
-      // on the order of 5-6 attempts (30 + 60 + 120 + 240 + 300 + 300 ≈ 800). A reconnect storm from
-      // resetting the backoff on every open — the bug this finding fixes — would produce dozens in
-      // the same window. The bound below is generous on purpose; it is not a timing assertion.
-      expect(server.sockets.length).toBeGreaterThanOrEqual(2)
-      expect(server.sockets.length).toBeLessThan(15)
+      // Each drop doubles the delay up to the cap. A backoff that resets repeats 5 ms.
+      expect(delays.slice(0, 5)).toEqual([5, 10, 20, 40, 40])
+      expect(server.sockets.length).toBeGreaterThanOrEqual(5)
     } finally {
       transport.stop()
       await server.close()
@@ -269,7 +286,7 @@ describe("the real WebSocket adapter against a real local server", () => {
       })
     })
 
-    const clock = createSystemClock()
+    const { clock, delays } = backoffRecorder(7)
     const store = new PersistentCursorStore({ storage: new MemoryKeyValueStore(), clock })
 
     const transport = new ClientTransport({
@@ -278,7 +295,8 @@ describe("the real WebSocket adapter against a real local server", () => {
       clock,
       cursors: store,
       pull: () => {},
-      backoff: { baseMs: 30, factor: 2, maxMs: 300, jitterRatio: 0.3 },
+      backoff: { baseMs: 5, factor: 2, maxMs: 40, jitterRatio: 0 },
+      minHealthyMs: 7,
       heartbeatIntervalMs: 60_000,
       pongTimeoutMs: 60_000,
       handshakeAckTimeoutMs: 60_000,
@@ -286,13 +304,11 @@ describe("the real WebSocket adapter against a real local server", () => {
 
     try {
       transport.connect()
-      await new Promise((resolve) => setTimeout(resolve, 800))
+      await waitFor(() => delays.length >= 5)
 
-      // Same bound as the silent-drop case above, and for the same reason: this is not a timing
-      // assertion, it is a check that the count stays in the same order of magnitude rather than
-      // storming. Without the `minHealthyMs` gate this reliably exceeds 30 in the same window.
-      expect(server.sockets.length).toBeGreaterThanOrEqual(2)
-      expect(server.sockets.length).toBeLessThan(15)
+      // Each drop doubles the delay up to the cap. A backoff that resets repeats 5 ms.
+      expect(delays.slice(0, 5)).toEqual([5, 10, 20, 40, 40])
+      expect(server.sockets.length).toBeGreaterThanOrEqual(5)
     } finally {
       transport.stop()
       await server.close()
