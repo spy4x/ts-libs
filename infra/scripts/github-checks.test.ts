@@ -146,6 +146,7 @@ function assertGithubWorkflow(workflow: Workflow, raw = source) {
           `curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/bun.zip ` +
           `https://github.com/oven-sh/bun/releases/download/bun-v${bunVersion}/bun-linux-x64.zip`,
           `echo "${bunSha256}  /tmp/bun.zip" | sha256sum -c -`,
+          `mkdir -p "$HOME/.bun/bin"`,
           `unzip -q -o -j /tmp/bun.zip bun-linux-x64/bun -d "$HOME/.bun/bin"`,
           `chmod +x "$HOME/.bun/bin/bun"`,
           `echo "$HOME/.bun/bin" >> "$GITHUB_PATH"`,
