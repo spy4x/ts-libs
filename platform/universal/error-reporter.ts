@@ -201,13 +201,46 @@ const UNSURE = "://@"
 /** An address marked `UNSURE`, with the rest of its word. */
 const UNSURE_TO_END = /:\/\/@\S*/g
 /**
- * Anything named like a secret, then its value: quoted, with escaped quotes inside, to the end of
- * its line when the quote never closes, or else up to the end of its word. The runs around the
- * name are bounded, so that a long run of names such as `otp-otp-…` takes linear time.
+ * Matches a value wrapped in `backslashes` backslashes and `quote` (such as `\"…\"` or
+ * `\\\"…\\\"`), handling inner escaped quotes and backslashes at that nesting depth. The
+ * backslash branches are disjoint on maximal runs so unmatched input stays linear.
+ */
+function escapedQuotedValue(quote: string, backslashes: number): string {
+  const step = (backslashes + 1) * 2
+  const lower = backslashes > 1 ? String.raw`|\\{1,${backslashes - 1}}[^\\\n]` : ""
+  return String.raw`\\{${backslashes}}${quote}` +
+    String.raw`(?:[^\\\n]|\\{${step}}|\\{${backslashes + 1},${step - 1}}[^\\\n]` +
+    String.raw`|\\{${backslashes}}[^${quote}\\\n]${lower})*\\{${backslashes}}${quote}`
+}
+const HEADER_NAME = String.raw`(authorization|proxy-authorization|set-cookie|cookie)`
+/**
+ * A header line is secret to its end (`Cookie: a=1; b=2`, `Authorization: Basic …`), unless both
+ * the header name and its value are quoted or escaped-quoted (as in nested JSON), in which case
+ * `SECRET_VALUE` masks the value and keeps sibling fields.
+ */
+const HEADER_SECRET = new RegExp(
+  String.raw`(?:(\\{0,7}["'])\b${HEADER_NAME}\1\s*[:=](?![ \t]*\\{0,7}["'])` +
+    String.raw`|\b${HEADER_NAME}\s*[:=])[^\n]*`,
+  "gi",
+)
+/**
+ * Anything named like a secret, then its value: quoted (plain or escaped as in nested JSON),
+ * with escaped quotes inside, to the end of its line when the quote never closes, or else up to
+ * the end of its word. The runs around the name and key backslashes are bounded, so that a long
+ * run of names such as `otp-otp-…` or backslashes takes linear time.
  */
 const SECRET_VALUE = new RegExp(
-  String
-    .raw`(["']?[\w-]{0,40}${SECRET_NAME}[\w-]{0,40}["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|["'][^\n]*|\S+)`,
+  String.raw`((?:\\{0,7}["'])?[\w-]{0,40}${SECRET_NAME}[\w-]{0,40}(?:\\{0,7}["'])?\s*[=:]\s*)` +
+    `(${
+      [
+        String.raw`"(?:[^"\\]|\\.)*"`,
+        String.raw`'(?:[^'\\]|\\.)*'`,
+        ...[7, 3, 1].flatMap((n) => [escapedQuotedValue(`"`, n), escapedQuotedValue(`'`, n)]),
+        String.raw`\\{1,7}["'][^\n]*`,
+        String.raw`["'][^\n]*`,
+        String.raw`\S+`,
+      ].join("|")
+    })`,
   "gi",
 )
 
@@ -585,11 +618,13 @@ const RELATIVE_QUERY_OR_FRAGMENT = new RegExp(
  * `#<REDACTED>`), `Bearer` values, and the value of anything named like a password, token, cookie
  * or key.
  *
- * Such a value is masked up to its closing quote when quoted, past any escaped quote (`\"`), to the
+ * Such a value is masked up to its closing quote when quoted (including values with escaped quotes
+ * such as `\"` or `\\\"` in nested JSON strings), past any escaped quote at that level, to the
  * end of its line when the quote never closes, and otherwise up to the end of its word, past a `,`,
  * `;`, `&` or brace: `password=a,b` loses `a,b`. An unquoted value at the end of a JSON object
  * written without spaces takes the closing brace with it. A header written as `authorization=` is
- * masked to the end of its line, as one written with `:`.
+ * masked to the end of its line, as one written with `:`, unless both the quoted header name and
+ * its value are quoted.
  *
  * A URL's credentials go too. Where they end cannot always be told, so a URL is masked with the
  * rest of its word, as `scheme://<REDACTED>`, when a `/`, `?`, `#`, `&`, `=`, `,`, `;`, `\`, quote
@@ -618,8 +653,13 @@ function scrub(text: string, redactPathAfter: string[], command: boolean): strin
     .replace(PEM_PRIVATE_KEY, MASK)
     // A header line is secret to its end: `Cookie: a=1; b=2`, `Authorization: Basic …`.
     .replace(
-      /\b(authorization|proxy-authorization|set-cookie|cookie)\s*[:=][^\n]*/gi,
-      `$1: ${MASK}`,
+      HEADER_SECRET,
+      (
+        _found: string,
+        quote: string | undefined,
+        quoted: string | undefined,
+        plain: string | undefined,
+      ) => quote ? `${quote}${quoted}${quote}: ${MASK}` : `${plain}: ${MASK}`,
     )
     .replace(SPACE_IN_PASSWORD, "$1@")
     // Before the addresses: their unsure marker `://@` reads as credentials without a scheme.
