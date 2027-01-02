@@ -980,6 +980,70 @@ describe("RedisKvStore.take", () => {
   })
 })
 
+describe("RedisKvStore.setIfAbsent", () => {
+  it("sends SET with EX and NX for the prefixed key and returns true on OK", async () => {
+    const { store, conns } = await connectFake()
+    conns[0].reply("+OK")
+
+    assertEquals(await store.setIfAbsent("k", "v", 60), true)
+    const parts = (conns[0].writes.at(-1) as string).split("\r\n").filter((_, i) =>
+      i > 0 && i % 2 === 0
+    )
+    assertEquals(parts, ["SET", "unit_kv:k", "v", "EX", "60", "NX"])
+
+    store.close()
+  })
+
+  it("returns false when Redis replies with null because the key already exists", async () => {
+    const { store, conns } = await connectFake()
+    conns[0].reply("$-1")
+
+    assertEquals(await store.setIfAbsent("k", "v", 60), false)
+
+    store.close()
+  })
+
+  it("rejects non-positive and non-integer ttlSec with RangeError without sending", async () => {
+    const { store, conns } = await connectFake()
+    const writesBefore = conns[0].writes.length
+
+    for (const ttlSec of [0, -1, 1.5, NaN, Infinity, -Infinity]) {
+      await assertRejects(
+        () => store.setIfAbsent("k", "v", ttlSec),
+        RangeError,
+        `ttlSec must be a positive integer, got ${ttlSec}`,
+      )
+    }
+    assertEquals(conns[0].writes.length, writesBefore)
+
+    store.close()
+  })
+
+  it("throws RedisKvStoreClosedError on a closed store", async () => {
+    const { store } = await connectFake()
+    store.close()
+
+    await assertRejects(() => store.setIfAbsent("k", "v", 60), RedisKvStoreClosedError)
+  })
+
+  it("claims a webhook update id mapping with a UUID v7 value and 24-hour TTL", async () => {
+    const { store, conns } = await connectFake()
+    const entryId = "01950f1a-8c2d-7b3e-9a4f-123456789abc"
+    conns[0].reply("+OK")
+    conns[0].reply("$-1")
+
+    assertEquals(await store.setIfAbsent("telegram:update:123456", entryId, 86400), true)
+    const parts = (conns[0].writes.at(-1) as string).split("\r\n").filter((_, i) =>
+      i > 0 && i % 2 === 0
+    )
+    assertEquals(parts, ["SET", "unit_kv:telegram:update:123456", entryId, "EX", "86400", "NX"])
+
+    assertEquals(await store.setIfAbsent("telegram:update:123456", entryId, 86400), false)
+
+    store.close()
+  })
+})
+
 describe("RedisKvStore.eval", () => {
   it("sends EVAL with the key count, prefixed keys and then the arguments", async () => {
     const { store, conns } = await connectFake()
