@@ -41,8 +41,7 @@
     "@dprint/typescript": "0.96.1",
     "dprint": "0.67.2",
     "dprint-plugin-malva": "0.16.2",
-    "dprint-plugin-markup": "0.28.0",
-    "dprint-plugin-yaml": "0.6.0"
+    "dprint-plugin-markup": "0.28.0"
   },
   "packageManager": "bun@1.5.0",
   "trustedDependencies": []

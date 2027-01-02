@@ -12,9 +12,10 @@
  *
  * The cache lives under `.volumes/denodir/`, which is gitignored, excluded from formatting and
  * linting by the root `exclude`, skipped by `type-check.ts`, and kept out of every test run by the
- * root `test.exclude`. The write grant therefore stays as narrow as the integration tier's. The cache is
- * removed in a `finally`, whether the tasks pass or fail; a run killed by a signal leaves it
- * behind, inside the gitignored folder.
+ * root `test.exclude`. `BUN_INSTALL_CACHE_DIR` is placed under `denoDir` so both caches stay inside
+ * that single directory. The write grant therefore stays as narrow as the integration tier's. The
+ * cache is removed in a `finally`, whether the tasks pass or fail; a run killed by a signal leaves
+ * it behind, inside the gitignored folder.
  *
  * What it does not emulate: `$HOME` stays the developer's, and with several tasks named the later
  * ones see the cache the earlier ones filled, where CI gives each step a fresh container.
@@ -22,19 +23,22 @@
  * Usage: `deno task check:cold` runs `check`; `deno task check:cold check:all`, or any list of
  * task names, runs each in order against the same empty cache and stops at the first failure.
  *
- * `install:frozen` is the one task retried, up to three attempts (`install-retry.ts`, #392): it
- * only downloads, and a dropped connection fails it. The others are not retried, since a retry
- * would hide a real failure.
+ * `install:frozen` and `install:frozen:bun` are the tasks retried, up to three attempts
+ * (`install-retry.ts`, #392): they only download, and a dropped connection fails them. The others
+ * are not retried, since a retry would hide a real failure.
  */
 
 import { type RetryOptions, runDenoTask, withRetry } from "./install-retry.ts"
 
-/** The task `runTasks` retries: a download, which a network blip can fail. */
+/** The Deno frozen-install task `runTasks` retries: a download, which a network blip can fail. */
 export const retriedTask = "install:frozen"
+
+/** The tasks `runTasks` retries: downloads, which a network blip can fail. */
+export const retriedTasks = new Set(["install:frozen", "install:frozen:bun"])
 
 /**
  * Runs `tasks` in order through `runTask`, stops at the first failure and returns its exit code,
- * or 0. Only `retriedTask` goes through `withRetry`.
+ * or 0. Only tasks in `retriedTasks` go through `withRetry`.
  */
 export async function runTasks(
   tasks: string[],
@@ -42,7 +46,7 @@ export async function runTasks(
   retry: RetryOptions = {},
 ): Promise<number> {
   for (const task of tasks) {
-    const code = task === retriedTask
+    const code = retriedTasks.has(task)
       ? await withRetry(`cold ${task}`, () => runTask(task), retry)
       : await runTask(task)
     console.log(`cold ${task}: exit=${code}`)

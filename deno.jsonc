@@ -71,10 +71,12 @@
     // under `.volumes/denodir/`, removed afterwards. A task rather than a shell block so that
     // nobody runs `rm` on a shell variable — see `infra/scripts/cold-check.ts`.
     "check:cold": "deno run --allow-read=.volumes,deno.lock,bun.lock --allow-write=.volumes --allow-run=deno infra/scripts/cold-check.ts",
-    // Installs every dependency without touching `deno.lock` or `bun.lock`, and fails when a
-    // lockfile misses an entry (#916). Tasks run by `check` may never resolve such an entry, so CI
-    // runs this first in its cold cache: `deno task check:cold install:frozen check publish:dry`.
-    "install:frozen": "deno install --frozen && bun install --frozen-lockfile",
+    // Installs every dependency without touching `deno.lock` and fails when it misses an entry
+    // (#916). Tasks run by `check` may never resolve such an entry, so CI runs both frozen installs
+    // first in its cold cache: `deno task check:cold install:frozen install:frozen:bun check publish:dry`.
+    "install:frozen": "deno install --frozen",
+    // Installs Bun's npm/dprint dependencies without touching `bun.lock`.
+    "install:frozen:bun": "bun install --frozen-lockfile",
     // `install:frozen` up to three attempts, ten seconds apart (#392): every Deno step in
     // `.woodpecker.yml` runs it first, so a dropped download no longer fails the step.
     "install:retry": "deno run --allow-run=deno infra/scripts/install-retry.ts",

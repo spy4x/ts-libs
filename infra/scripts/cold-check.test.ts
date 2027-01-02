@@ -36,6 +36,14 @@ describe("runTasks", () => {
     expect(lines).toEqual(["cold install:frozen: exit=0", "cold check: exit=0"])
   })
 
+  it("retries a failed install:frozen:bun and goes on to the next task", async () => {
+    const s = scripted({ "install:frozen:bun": [1, 0], check: [0] })
+    const { code, lines } = await run(["install:frozen:bun", "check"], s.runTask)
+    expect(code).toBe(0)
+    expect(s.calls).toEqual(["install:frozen:bun", "install:frozen:bun", "check"])
+    expect(lines).toEqual(["cold install:frozen:bun: exit=0", "cold check: exit=0"])
+  })
+
   it("does not retry a failed check and stops with its exit code", async () => {
     const s = scripted({ check: [5, 0], "publish:dry": [0] })
     const { code, lines } = await run(["check", "publish:dry"], s.runTask)

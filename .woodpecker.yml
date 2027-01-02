@@ -225,8 +225,8 @@ steps:
       # publishing catches, such as two packages importing each other, then fails the PR instead of
       # the tag. `install:frozen` (#916) runs first: it installs every dependency and fails on a
       # lockfile entry that no task in `check` resolves, which the before-and-after compare cannot
-      # see. It is the one task `check:cold` retries (#392).
-      - deno task check:cold install:frozen check publish:dry
+      # see. Both `install:frozen` and `install:frozen:bun` are retried by `check:cold` (#392).
+      - deno task check:cold install:frozen install:frozen:bun check publish:dry
 
   # The unit tier on Node and Bun (#1052): `deno task test:runtimes`, which `docs/testing.md`
   # describes. It waits for `added-lines`, as `check` does, so the two share a stage: `check`
@@ -246,8 +246,8 @@ steps:
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/deno.zip https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-unknown-linux-gnu.zip
           echo "c6527f24f4b16031d3ae4fa9f658d5f11534c8d84ce7dc8502420280919c3490  /tmp/deno.zip" | sha256sum -c -
           unzip -q -o /tmp/deno.zip -d /usr/local/bin
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
-          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  /tmp/bun.zip" | sha256sum -c -
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip
+          echo "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e  /tmp/bun.zip" | sha256sum -c -
           unzip -q -o -j /tmp/bun.zip bun-linux-x64/bun -d /usr/local/bin
           chmod +x /usr/local/bin/deno /usr/local/bin/bun
       - deno --version && node --version && bun --version

@@ -18,7 +18,6 @@ export const DEV_DEPENDENCIES: Record<string, string> = {
   "dprint": "0.67.2",
   "dprint-plugin-malva": "0.16.2",
   "dprint-plugin-markup": "0.28.0",
-  "dprint-plugin-yaml": "0.6.0",
 }
 
 export interface GeneratedPackageJson {

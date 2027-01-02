@@ -86,9 +86,9 @@ tests): a new member is optional, or it waits for 2.0 (#565).
 
 1. One PR sets the new version in every `<dir>/deno.json` and regenerates `llms.txt` at it with
    `deno task release:bump <version>`, and passes
-   `deno task check:cold install:frozen check publish:dry`. The background lead cuts
-   releases from `.ringmaster/release.json`: that bump, those checks, the tag `v{version}` and the
-   JSR package list.
+   `deno task check:cold install:frozen install:frozen:bun check publish:dry`. The background lead
+   cuts releases from `.ringmaster/release.json`: that bump, those checks, the tag `v{version}` and
+   the JSR package list.
    Every upgrade note goes in its own file, `changelog.d/<slug>.md`, as a bullet list, never by
    hand in `CHANGELOG.md`: only `release:bump` writes that file (#1935). A change to any
    `*_POSTGRES_*` SQL export needs a note naming it in backticks, saying what an app must run
@@ -163,8 +163,8 @@ Exit code `75` means no slot came free in time; nothing ran.
 when the run rewrote `deno.lock` or `bun.lock` (`infra/scripts/cold-check.ts`). Use it instead of a
 hand-written cache block. A cold run that wants to rewrite a lockfile is a failure: run the task
 that needs the new dependency once with network access and commit `deno.lock` and `bun.lock`. CI
-runs `deno task check:cold install:frozen check publish:dry`: `install:frozen` fails on a lockfile
-entry that no task in `check` resolves.
+runs `deno task check:cold install:frozen install:frozen:bun check publish:dry`: `install:frozen`
+fails on a lockfile entry that no task in `check` resolves.
 
 ## Tests
 

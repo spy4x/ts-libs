@@ -38,6 +38,10 @@ describe("parseJsonc", () => {
       quote: 'say "hi" // still string',
     })
   })
+
+  it("throws on an unterminated block comment", () => {
+    expect(() => parseJsonc(`{ "a": 1 /* never closed }`)).toThrow(/unterminated block comment/i)
+  })
 })
 
 describe("buildPackageJson", () => {
@@ -78,6 +82,16 @@ describe("buildPackageJson", () => {
     ])
 
     const pkg = buildPackageJson(rootConfig, members)
+    expect(Object.keys(pkg)).toEqual([
+      "name",
+      "private",
+      "type",
+      "scripts",
+      "dependencies",
+      "devDependencies",
+      "packageManager",
+      "trustedDependencies",
+    ])
     expect(pkg).toEqual({
       name: "ts-libs",
       private: true,
@@ -113,6 +127,21 @@ describe("buildPackageJson", () => {
     expect(pkg.dependencies).toEqual({ foo: "1.2.3" })
   })
 
+  it("maps scoped npm packages", () => {
+    const rootConfig = `{
+      "workspace": [],
+      "imports": {
+        "@scope/pkg": "npm:@scope/pkg@1.2.3",
+        "@scope/sub/path": "npm:@scope/sub@2.0.0/path"
+      }
+    }`
+    const pkg = buildPackageJson(rootConfig, new Map())
+    expect(pkg.dependencies).toEqual({
+      "@scope/pkg": "1.2.3",
+      "@scope/sub": "2.0.0",
+    })
+  })
+
   it("sorts dependencies and formats with 2-space indent and trailing newline", () => {
     const rootConfig = `{
       "workspace": [],
@@ -141,6 +170,17 @@ describe("buildPackageJson", () => {
     expect(() => buildPackageJson(rootConfig, members)).toThrow(/conflict/i)
   })
 
+  it("throws on conflicting versions across npm subpaths", () => {
+    const rootConfig = `{
+      "workspace": [],
+      "imports": {
+        "foo/a": "npm:foo@1.2.3/a",
+        "foo/b": "npm:foo@1.2.4/b"
+      }
+    }`
+    expect(() => buildPackageJson(rootConfig, new Map())).toThrow(/conflict/i)
+  })
+
   it("throws on conflicting versions across jsr subpaths", () => {
     const rootConfig = `{
       "workspace": [],
@@ -150,6 +190,21 @@ describe("buildPackageJson", () => {
       }
     }`
     expect(() => buildPackageJson(rootConfig, new Map())).toThrow(/conflict/i)
+  })
+
+  it("throws on invalid npm or jsr specifiers", () => {
+    for (
+      const spec of [
+        "npm:@scope-only",
+        "npm:",
+        "jsr:unscoped@1.0.0",
+        "jsr:@scope-only",
+        "jsr:",
+      ]
+    ) {
+      const rootConfig = JSON.stringify({ workspace: [], imports: { x: spec } })
+      expect(() => buildPackageJson(rootConfig, new Map()), spec).toThrow(/invalid/i)
+    }
   })
 
   it("throws on unpinned or missing versions", () => {

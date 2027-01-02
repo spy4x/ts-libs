@@ -105,14 +105,28 @@ function assertGithubWorkflow(workflow: Workflow, raw = source) {
     expect(job["timeout-minutes"]).toBeGreaterThan(0)
   }
 
+  const denoInstallPattern = new RegExp(
+    "https://github\\.com/denoland/deno/releases/download/v([\\d.]+)/" +
+      "deno-x86_64-unknown-linux-gnu\\.zip\\n" +
+      'echo "([a-f0-9]{64}) {2}/tmp/deno\\.zip" \\| sha256sum -c -',
+  )
+  const bunInstallPattern = new RegExp(
+    "https://github\\.com/oven-sh/bun/releases/download/bun-v([\\d.]+)/" +
+      "bun-linux-x64\\.zip\\n" +
+      'echo "([a-f0-9]{64}) {2}/tmp/bun\\.zip" \\| sha256sum -c -',
+  )
   const checkCommands = commands(woodpecker.steps.check)
   const checkInstall = checkCommands[0]
-  const denoVersion =
-    checkInstall.match(/download\/v([\d.]+)\/deno-x86_64-unknown-linux-gnu\.zip/)![1]
-  const bunMatch = checkInstall.match(
-    /download\/bun-v([\d.]+)\/bun-linux-x64\.zip\necho "([a-f0-9]{64}) {2}\/tmp\/bun\.zip"/,
-  )!
+  const denoMatch = checkInstall.match(denoInstallPattern)!
+  expect(denoMatch).not.toBeNull()
+  const [, denoVersion] = denoMatch
+  const bunMatch = checkInstall.match(bunInstallPattern)!
+  expect(bunMatch).not.toBeNull()
   const [, bunVersion, bunSha256] = bunMatch
+  const runtimesInstall = commands(woodpecker.steps.runtimes)[0]
+  const runtimesBunMatch = runtimesInstall.match(bunInstallPattern)!
+  expect(runtimesBunMatch).not.toBeNull()
+  expect([runtimesBunMatch[1], runtimesBunMatch[2]]).toEqual([bunVersion, bunSha256])
   expect(normalizeJob(jobs.check)).toEqual({
     outputs: { mode: "${{ steps.scope.outputs.mode }}" },
     "runs-on": "ubuntu-latest",

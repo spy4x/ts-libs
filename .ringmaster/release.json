@@ -1,6 +1,8 @@
 {
   "bump": ["deno", "task", "release:bump", "{version}"],
-  "checks": [["deno", "task", "check:cold", "install:frozen", "check", "publish:dry"]],
+  "checks": [
+    ["deno", "task", "check:cold", "install:frozen", "install:frozen:bun", "check", "publish:dry"]
+  ],
   "readiness": ["deno", "task", "release:ready", "{commit}"],
   "tag": "v{version}",
   "jsr": [
