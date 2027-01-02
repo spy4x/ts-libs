@@ -127,7 +127,8 @@ function readBalance(
 /**
  * A `:61:` statement line: value date `YYMMDD`, optional entry date `MMDD`, mark (`C`, `D`, or
  * `RC`/`RD` for a reversal), optional funds code, amount `1234,56`, transaction type, the
- * customer's reference and, after `//`, the bank's. Read by position, without a regular expression.
+ * customer's reference and, after `//`, the bank's (preferred when present and not `NONREF`). Read
+ * by position, without a regular expression.
  */
 function readRow(
   value: string,
@@ -159,13 +160,18 @@ function readRow(
   while (at < main.length && /[\d,]/.test(main[at])) at++
   const amount = readDecimal(main.slice(amountStart, at), currency)
   if (!amount.ok) return err(amount.error)
-  const [customer = "", bank = ""] = main.slice(at + 4).split("//")
+  const tail = main.slice(at + 4)
+  const sep = tail.indexOf("//")
+  const customer = (sep === -1 ? tail : tail.slice(0, sep)).trim()
+  const bank = sep === -1 ? "" : tail.slice(sep + 2).trim()
+  const bankRef = bank === "NONREF" ? "" : bank
+  const customerRef = customer === "NONREF" ? "" : customer
   return ok(definedOnly({
     line,
     date,
     amount: negative ? 0 - amount.value : amount.value,
     currency,
-    reference: customer.trim() && customer.trim() !== "NONREF" ? customer.trim() : bank.trim(),
+    reference: bankRef || customerRef,
   }))
 }
 
