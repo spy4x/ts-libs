@@ -250,8 +250,9 @@ interface OpenedConnection {
  * connection, so a Redis restart no longer costs the first call after it. A
  * resend is not free when the first send did reach Redis: `GET`, `SCAN` and
  * `CLIENT ID` only read, but a resent `SET … EX` or `DEL` can overwrite a write
- * another client made in between, and a resent `GETDEL` finds the key already gone,
- * so the caller gets `null` and the value is lost. Each call reconnects at most once:
+ * another client made in between, a resent `SET … EX … NX` (`setIfAbsent`) finds
+ * the key already written and returns `false`, and a resent `GETDEL` finds the key
+ * already gone, so the caller gets `null` and the value is lost. Each call reconnects at most once:
  * a call that already reconnected before its first send, or whose one reconnect fails, throws
  * {@link RedisKvStoreConnectionError}, so while Redis stays unreachable every call
  * fails after one bounded attempt, never a loop. A command that got no reply within
@@ -644,6 +645,33 @@ export class RedisKvStore {
       throw new RangeError(`ttlSec must be a positive integer, got ${ttlSec}`)
     }
     await this.#send(["SET", this.#prefixed(key), value, "EX", ttlSec])
+  }
+
+  /**
+   * Sets a key with an expiration time only when the key does not already exist
+   * (`SET … EX … NX`). Returns `true` when this call stored the value, or `false` when
+   * another write already held the key.
+   *
+   * `ttlSec` must be a positive integer, rejected up front with `RangeError` for the
+   * same reason as {@link set}.
+   *
+   * On a dead connection (see {@link RedisKvStore}), if the lost first send already
+   * wrote the key, the resend gets `null` from Redis and returns `false`. Callers that
+   * need the winning value should follow up with {@link get}.
+   */
+  public async setIfAbsent(key: string, value: string, ttlSec: number): Promise<boolean> {
+    if (!Number.isInteger(ttlSec) || ttlSec <= 0) {
+      throw new RangeError(`ttlSec must be a positive integer, got ${ttlSec}`)
+    }
+    const reply = await this.#send<string | null>([
+      "SET",
+      this.#prefixed(key),
+      value,
+      "EX",
+      ttlSec,
+      "NX",
+    ])
+    return reply === "OK"
   }
 
   /**

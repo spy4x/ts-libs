@@ -195,6 +195,7 @@ describe("RedisKvStore against a real server", () => {
     // original crashed the whole process here instead of rejecting.
     await assertRejects(() => store.get("k"), RedisKvStoreClosedError)
     await assertRejects(() => store.set("k", "v", 60), RedisKvStoreClosedError)
+    await assertRejects(() => store.setIfAbsent("k", "v", 60), RedisKvStoreClosedError)
     await assertRejects(() => store.del("k"), RedisKvStoreClosedError)
     await assertRejects(() => store.reset(), RedisKvStoreClosedError)
   })
@@ -307,6 +308,22 @@ describe("RedisKvStore against a real server", () => {
       assertEquals(await store.take("flow"), "pending")
       assertEquals(await store.take("flow"), null)
       assertEquals(await store.get("flow"), null)
+    } finally {
+      await store.reset()
+      store.close()
+    }
+  })
+
+  it("setIfAbsent() stores only when absent and preserves the original value", async () => {
+    const settings = redisSettings()
+    await requireReachable(settings.address)
+
+    const prefix = uniqueKeyPrefix("it_kv_set_nx")
+    const store = await RedisKvStore.connect(settings.hostname, settings.port, prefix)
+    try {
+      assertEquals(await store.setIfAbsent("once", "first", 60), true)
+      assertEquals(await store.setIfAbsent("once", "second", 60), false)
+      assertEquals(await store.get("once"), "first")
     } finally {
       await store.reset()
       store.close()

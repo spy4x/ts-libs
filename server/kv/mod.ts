@@ -3,8 +3,9 @@
  * key prefix.
  *
  * `RedisKvStore`. A small wrapper over `@iuioiua/redis`'s `RedisClient`: `get`, `set` with a TTL,
- * `take`, `del`, `eval`, `reset`, `close`. It runs on Deno, Node and Bun: the socket comes from
- * `@spy4x/platform/server/tcp`'s `connectTcp` (`Deno.connect` on Deno, `node:net` on Node and Bun).
+ * `setIfAbsent`, `take`, `del`, `eval`, `reset`, `close`. It runs on Deno, Node and Bun: the socket
+ * comes from `@spy4x/platform/server/tcp`'s `connectTcp` (`Deno.connect` on Deno, `node:net` on
+ * Node and Bun).
  *
  * **Password and ACL user.**
  * `RedisKvStore.connect({ hostname, port, keyPrefix, username?, password? })` sends `AUTH` before
@@ -113,7 +114,8 @@
  * dead connection (not an error reply from Redis) reconnects and sends its command once more on the
  * fresh connection, so a Redis restart no longer costs the first call after it. A resend is not free
  * when the first send did reach Redis before the socket died: `GET`, `SCAN` and `CLIENT ID` only read,
- * but a resent `SET … EX` or `DEL` can overwrite a write another client made in between, and a resent
+ * but a resent `SET … EX` or `DEL` can overwrite a write another client made in between, a resent
+ * `SET … EX … NX` (`setIfAbsent`) finds the key already written and returns `false`, and a resent
  * `GETDEL` finds the key already gone, so `take` returns `null` and the value is lost.
  * Each call reconnects at most once: a call that already reconnected before its first send, a call
  * whose one reconnect fails, and a resend that fails again all throw `RedisKvStoreConnectionError`,
