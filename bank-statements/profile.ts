@@ -298,10 +298,7 @@ export function parseWithProfile(
   profile: StatementProfile,
   limits: StatementLimits = {},
 ): ParsedStatement {
-  const checked = statementProfile(profile)
-  if (checked instanceof type.errors) {
-    throw new TypeError(`bad profile: ${checked.summary}`)
-  }
+  checkProfile(profile)
   checkTextSize(text, limits.maxBytes)
   const [header, ...records] = csvRecords(text, profile.headerLine, profile.delimiter)
   checkHeader(header, profile)
@@ -326,17 +323,28 @@ export function parseWithProfile(
   return { format: "csv", rows, rowErrors }
 }
 
+/** Validate a supplied profile before reading the file. */
+export function checkProfile(profile: StatementProfile): void {
+  const checked = statementProfile(profile)
+  if (checked instanceof type.errors) {
+    throw new TypeError(`bad profile: ${checked.summary}`)
+  }
+}
+
 /** Throws a `malformed` {@link StatementError} unless `header` is what the fingerprint expects. */
-function checkHeader(
-  header: { line: number; text: string } | undefined,
+export function checkHeader(
+  header: { line: number; text: string } | { line: number; fields: string[] } | undefined,
   { headerLine, delimiter, fingerprint }: StatementProfile,
 ): void {
   if (header === undefined) {
     throw new StatementError("malformed", `the file has no header on line ${headerLine}`)
   }
-  const parsed = parseCsv(header.text, { delimiter })
-  // A file with CR-only line endings parses as several records in one "line".
-  const cells = parsed.ok && parsed.value.length === 1 ? parsed.value[0] : []
+  let cells: string[]
+  if ("text" in header) {
+    const parsed = parseCsv(header.text, { delimiter })
+    // A file with CR-only line endings parses as several records in one "line".
+    cells = parsed.ok && parsed.value.length === 1 ? parsed.value[0] : []
+  } else cells = header.fields
   if (cells.length !== fingerprint.columns) {
     throw new StatementError(
       "malformed",
