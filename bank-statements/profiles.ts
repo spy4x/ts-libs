@@ -11,6 +11,7 @@ import {
   isCurrencyCode,
   isDebitCreditPair,
   NEGATIVE_STYLES,
+  parseAmount,
 } from "@spy4x/platform/universal/money-core"
 import { uuidV7 } from "@spy4x/platform/universal/uuid"
 import { type DatePattern, detectDatePatterns } from "@spy4x/time/date"
@@ -176,11 +177,16 @@ export function guessProfile(text: string, currency: string): StatementProfile |
  * is judged from the first 60 lines only. It lists one pattern for each different reading, the
  * profile's own `date.pattern` first. An app asks the person which is right, then sets
  * `profile.date.pattern` to that pattern before reading the file.
+ *
+ * `unsignedAmounts` is `true` when the guessed profile uses a single amount column and no
+ * non-empty sampled amount cell parses as negative (for example, when signs live in a separate
+ * direction column or purchases are positive). It is omitted otherwise, including for debit/credit
+ * pairs.
  */
 export function guessProfileAndDates(
   text: string,
   currency: string,
-): { profile: StatementProfile; datePatterns?: DatePattern[] } | null {
+): { profile: StatementProfile; datePatterns?: DatePattern[]; unsignedAmounts?: boolean } | null {
   if (!isCurrencyCode(currency)) {
     throw new RangeError(`unknown currency ${quote(currency)}`)
   }
@@ -299,6 +305,16 @@ export function guessProfileAndDates(
   ) {
     if (profile[key] === undefined) delete profile[key]
   }
+  const hasNegative = "column" in amount && cells(amount.column).some((cell) => {
+    if (cell === "") return false
+    const read = parseAmount(cell, "CLF", numberFormat, { negatives: NEGATIVE_STYLES })
+    return read.ok && read.value < 0
+  })
+  const unsignedAmounts = "column" in amount && !hasNegative ? true : undefined
   const rivals = differentReadings(cells(dateColumn), datePatterns)
-  return rivals.length > 1 ? { profile, datePatterns: rivals } : { profile }
+  return {
+    profile,
+    ...(rivals.length > 1 ? { datePatterns: rivals } : {}),
+    ...(unsignedAmounts ? { unsignedAmounts } : {}),
+  }
 }
