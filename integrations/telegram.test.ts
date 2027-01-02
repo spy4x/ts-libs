@@ -3,12 +3,14 @@ import { expect } from "@std/expect"
 import { FakeTime } from "@std/testing/time"
 import { withProperties } from "@integration-testing"
 import {
+  claimTelegramUpdateId,
   createTelegramWebhookHandler,
   pollTelegramUpdates,
   TelegramBot,
   TelegramClient,
   type TelegramConversationStore,
   type TelegramUpdate,
+  type TelegramUpdateStore,
 } from "./telegram.ts"
 
 const TOKEN = `123456:TEST-token_not-real`
@@ -1028,5 +1030,186 @@ describe(`pollTelegramUpdates`, () => {
         2 ** 53 - 1
       }`,
     ])
+  })
+})
+
+function updateMemoryStore() {
+  const values = new Map<string, string>()
+  const setCalls: Array<{ key: string; value: string; ttlSec: number }> = []
+  const getCalls: string[] = []
+  const store: TelegramUpdateStore = {
+    get(key) {
+      getCalls.push(key)
+      return Promise.resolve(values.get(key) ?? null)
+    },
+    setIfAbsent(key, value, ttlSec) {
+      setCalls.push({ key, value, ttlSec })
+      if (values.has(key)) return Promise.resolve(false)
+      values.set(key, value)
+      return Promise.resolve(true)
+    },
+  }
+  return { store, values, setCalls, getCalls }
+}
+
+describe("claimTelegramUpdateId", () => {
+  it("claims a new update with default keyPrefix and 24-hour ttlSec", async () => {
+    const { store, setCalls, getCalls } = updateMemoryStore()
+    const id = "0195f1a2-3b4c-7d8e-9f0a-1b2c3d4e5f60"
+    const claim = await claimTelegramUpdateId(store, 987654321, id)
+    expect(claim).toEqual({ id, claimed: true })
+    expect(setCalls).toEqual([{ key: "telegram:update:987654321", value: id, ttlSec: 86_400 }])
+    expect(getCalls).toEqual([])
+  })
+
+  it("returns the original id and claimed false on repeat delivery", async () => {
+    const { store, setCalls, getCalls } = updateMemoryStore()
+    const originalId = "0195f1a2-3b4c-7d8e-9f0a-1b2c3d4e5f60"
+    const duplicateId = "0195f1a2-3b4c-7d8e-9f0a-1b2c3d4e5f61"
+    const first = await claimTelegramUpdateId(store, 123, originalId)
+    const second = await claimTelegramUpdateId(store, 123, duplicateId)
+    expect(first).toEqual({ id: originalId, claimed: true })
+    expect(second).toEqual({ id: originalId, claimed: false })
+    expect(setCalls).toHaveLength(2)
+    expect(getCalls).toEqual(["telegram:update:123"])
+  })
+
+  it("resolves concurrent claims to one winner with the same id", async () => {
+    const { store } = updateMemoryStore()
+    const idA = "0195f1a2-3b4c-7d8e-9f0a-1b2c3d4e5f60"
+    const idB = "0195f1a2-3b4c-7d8e-9f0a-1b2c3d4e5f61"
+    const [a, b] = await Promise.all([
+      claimTelegramUpdateId(store, 555, idA),
+      claimTelegramUpdateId(store, 555, idB),
+    ])
+    const claimedCount = Number(a.claimed) + Number(b.claimed)
+    expect(claimedCount).toBe(1)
+    expect(a.id).toBe(b.id)
+    expect([idA, idB]).toContain(a.id)
+  })
+
+  it("retries setIfAbsent once when the key expires before get and wins", async () => {
+    const setResults = [false, true]
+    const getResults: Array<string | null> = [null]
+    const store: TelegramUpdateStore = {
+      setIfAbsent: () => Promise.resolve(setResults.shift() ?? false),
+      get: () => Promise.resolve(getResults.shift() ?? null),
+    }
+    const id = "0195f1a2-3b4c-7d8e-9f0a-1b2c3d4e5f60"
+    const claim = await claimTelegramUpdateId(store, 42, id)
+    expect(claim).toEqual({ id, claimed: true })
+    expect(setResults).toEqual([])
+    expect(getResults).toEqual([])
+  })
+
+  it("returns the new winner when retry loses to another writer", async () => {
+    const winnerId = "0195f1a2-3b4c-7d8e-9f0a-1b2c3d4e5f99"
+    const setResults = [false, false]
+    const getResults: Array<string | null> = [null, winnerId]
+    const store: TelegramUpdateStore = {
+      setIfAbsent: () => Promise.resolve(setResults.shift() ?? false),
+      get: () => Promise.resolve(getResults.shift() ?? null),
+    }
+    const claim = await claimTelegramUpdateId(store, 42, "0195f1a2-3b4c-7d8e-9f0a-1b2c3d4e5f60")
+    expect(claim).toEqual({ id: winnerId, claimed: false })
+    expect(setResults).toEqual([])
+    expect(getResults).toEqual([])
+  })
+
+  it("throws after two attempts when the key disappears twice", async () => {
+    let setCalls = 0
+    let getCalls = 0
+    const store: TelegramUpdateStore = {
+      setIfAbsent: () => {
+        setCalls++
+        return Promise.resolve(false)
+      },
+      get: () => {
+        getCalls++
+        return Promise.resolve(null)
+      },
+    }
+    await expect(
+      claimTelegramUpdateId(store, 42, "0195f1a2-3b4c-7d8e-9f0a-1b2c3d4e5f60"),
+    ).rejects.toThrow(Error)
+    expect(setCalls).toBe(2)
+    expect(getCalls).toBe(2)
+  })
+
+  it("propagates errors from setIfAbsent and get", async () => {
+    const setError = new Error("redis write failed")
+    const getError = new Error("redis read failed")
+    const failingSetStore: TelegramUpdateStore = {
+      setIfAbsent: () => Promise.reject(setError),
+      get: () => Promise.resolve(null),
+    }
+    const failingGetStore: TelegramUpdateStore = {
+      setIfAbsent: () => Promise.resolve(false),
+      get: () => Promise.reject(getError),
+    }
+    await expect(claimTelegramUpdateId(failingSetStore, 1, "id-1")).rejects.toBe(setError)
+    await expect(claimTelegramUpdateId(failingGetStore, 1, "id-1")).rejects.toBe(getError)
+  })
+
+  it("passes custom keyPrefix and ttlSec verbatim to setIfAbsent and get", async () => {
+    const { store, setCalls, getCalls } = updateMemoryStore()
+    const id = "0195f1a2-3b4c-7d8e-9f0a-1b2c3d4e5f60"
+    await claimTelegramUpdateId(store, 7, id, { keyPrefix: "", ttlSec: 120 })
+    await claimTelegramUpdateId(store, 7, "other", { keyPrefix: "", ttlSec: 120 })
+    await claimTelegramUpdateId(store, 8, id, {
+      keyPrefix: "pursekin:telegram:update:",
+      ttlSec: 3600,
+    })
+    await claimTelegramUpdateId(store, 8, "other", {
+      keyPrefix: "pursekin:telegram:update:",
+      ttlSec: 3600,
+    })
+    expect(setCalls).toEqual([
+      { key: "7", value: id, ttlSec: 120 },
+      { key: "7", value: "other", ttlSec: 120 },
+      { key: "pursekin:telegram:update:8", value: id, ttlSec: 3600 },
+      { key: "pursekin:telegram:update:8", value: "other", ttlSec: 3600 },
+    ])
+    expect(getCalls).toEqual(["7", "pursekin:telegram:update:8"])
+  })
+
+  it("accepts boundary valid updateId and ttlSec values", async () => {
+    const { store, setCalls } = updateMemoryStore()
+    const id = "0195f1a2-3b4c-7d8e-9f0a-1b2c3d4e5f60"
+    const zero = await claimTelegramUpdateId(store, 0, id, { ttlSec: 1 })
+    const max = await claimTelegramUpdateId(store, Number.MAX_SAFE_INTEGER, id, { ttlSec: 1 })
+    expect(zero).toEqual({ id, claimed: true })
+    expect(max).toEqual({ id, claimed: true })
+    expect(setCalls).toEqual([
+      { key: "telegram:update:0", value: id, ttlSec: 1 },
+      { key: `telegram:update:${Number.MAX_SAFE_INTEGER}`, value: id, ttlSec: 1 },
+    ])
+  })
+
+  it("rejects invalid updateId without calling the store", async () => {
+    const { store, setCalls, getCalls } = updateMemoryStore()
+    for (const bad of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(claimTelegramUpdateId(store, bad, "id-1")).rejects.toThrow(RangeError)
+    }
+    expect(setCalls).toEqual([])
+    expect(getCalls).toEqual([])
+  })
+
+  it("rejects empty id without calling the store", async () => {
+    const { store, setCalls, getCalls } = updateMemoryStore()
+    await expect(claimTelegramUpdateId(store, 1, "")).rejects.toThrow(RangeError)
+    expect(setCalls).toEqual([])
+    expect(getCalls).toEqual([])
+  })
+
+  it("rejects invalid ttlSec without calling the store", async () => {
+    const { store, setCalls, getCalls } = updateMemoryStore()
+    for (const bad of [0, -10, 1.5, NaN, Infinity]) {
+      await expect(claimTelegramUpdateId(store, 1, "id-1", { ttlSec: bad })).rejects.toThrow(
+        RangeError,
+      )
+    }
+    expect(setCalls).toEqual([])
+    expect(getCalls).toEqual([])
   })
 })
