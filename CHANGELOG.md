@@ -6,6 +6,21 @@ writes it. A change to any `*_POSTGRES_*` export needs a note naming it (`deno t
 
 ## Unreleased
 
+## 1.186.1
+
+### Upgrade
+
+- `@spy4x/server/auth/oauth-google`: `readGoogleProfile` now sets `emailVerified: true` only when
+  `email_verified` is boolean `true`, `email` is a valid address, and either the address ends in
+  `@gmail.com` or `@googlemail.com` or `hd` is a non-empty string. `email` is still returned when
+  present, and existing links matched by `sub` continue to sign in.
+- `@spy4x/server/lockout`: `createLockout` accepts an optional `normalizeSubject` option applied
+  before validation, store access, and device-token binding. The sign-in example now normalises
+  addresses with `normalizeEmail` from `@spy4x/server/auth` before calling `begin`. Callers keyed
+  by user-supplied strings should pass the normalised subject (or configure `normalizeSubject`)
+  and reject empty or overlong inputs before `begin`, which throws `TypeError` for empty strings,
+  strings over 255 characters, or non-safe integers.
+
 ## 1.181.0
 
 ### Upgrade
