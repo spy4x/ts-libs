@@ -6,7 +6,7 @@
 
 import { join } from "@std/path"
 
-import { checkOffset, checkRange, readUpTo } from "./_read-range.ts"
+import { checkOffset, checkRange, checkTempFileOptions, readUpTo } from "./_read-range.ts"
 // `isFsError` itself lives in `runtime-fs.ts`, which imports this file.
 import { matchesFsError as isFsError } from "./_runtime-host.ts"
 import type {
@@ -86,6 +86,7 @@ export const denoFileSystem: FileSystemPort = {
           name: entry.name,
           isDirectory: entry.isDirectory,
           isFile: entry.isFile,
+          ...(entry.isSymlink ? { isSymlink: true } : {}),
         })
       }
     } catch (error) {
@@ -249,6 +250,39 @@ export const denoFileSystem: FileSystemPort = {
       throw error
     }
     return { size: info.size, mtimeMs: info.mtime?.getTime() ?? null, body: file.readable, close }
+  },
+
+  async makeTempFile(dir, options) {
+    const { prefix, suffix } = checkTempFileOptions(options)
+    return await Deno.makeTempFile({
+      dir,
+      ...(prefix !== "" ? { prefix } : {}),
+      ...(suffix !== "" ? { suffix } : {}),
+    })
+  },
+
+  chmod(path, mode) {
+    return Deno.chmod(path, mode)
+  },
+
+  link(existingPath, newPath) {
+    return Deno.link(existingPath, newPath)
+  },
+
+  async lstat(path) {
+    try {
+      const info = await Deno.lstat(path)
+      return {
+        isDirectory: info.isDirectory,
+        isFile: info.isFile,
+        isSymlink: info.isSymlink,
+        size: info.size,
+        mtimeMs: info.mtime?.getTime() ?? 0,
+      }
+    } catch (error) {
+      if (isFsError(error, "NotFound")) return null
+      throw error
+    }
   },
 
   async lock(path): Promise<LockHandle | null> {

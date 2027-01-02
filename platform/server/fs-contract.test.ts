@@ -23,6 +23,12 @@ async function expectNotFound(pending: Promise<unknown>): Promise<void> {
   expect(isFsError(error, "NotFound")).toBe(true)
 }
 
+async function expectAlreadyExists(pending: Promise<unknown>): Promise<void> {
+  const error = await pending.then(() => undefined, (reason: unknown) => reason)
+  expect(error).toBeInstanceOf(Error)
+  expect(isFsError(error, "AlreadyExists")).toBe(true)
+}
+
 /** A port, an existing empty folder to work in, and how to dispose of both. */
 export interface FileSystemFixture {
   fs: FileSystemPort
@@ -540,5 +546,107 @@ export function describeFileSystemContract(
         handle!.close()
       })
     })
+
+    it(
+      "makeTempFile creates distinct 0o600 files with prefix and suffix, and rejects bad args",
+      async () => {
+        await withFixture(open, async (fs, root, modeOf) => {
+          const first = await fs.makeTempFile!(root, { prefix: "pre-", suffix: ".tmp" })
+          const second = await fs.makeTempFile!(root, { prefix: "pre-", suffix: ".tmp" })
+          const plain = await fs.makeTempFile!(root)
+          expect(first).not.toBe(second)
+          for (const path of [first, second]) {
+            expect(path.startsWith(`${root}/pre-`)).toBe(true)
+            expect(path.endsWith(".tmp")).toBe(true)
+            expect(await modeOf(path)).toBe(0o600)
+            expect(await fs.readBytes!(path)).toEqual(new Uint8Array())
+          }
+          expect(plain.startsWith(`${root}/`)).toBe(true)
+          expect(await modeOf(plain)).toBe(0o600)
+          await expectNotFound(fs.makeTempFile!(`${root}/missing`))
+          for (const bad of ["a/b", "a\\b", "a\0b"]) {
+            await expect(fs.makeTempFile!(root, { prefix: bad })).rejects.toBeInstanceOf(RangeError)
+            await expect(fs.makeTempFile!(root, { suffix: bad })).rejects.toBeInstanceOf(RangeError)
+          }
+        })
+      },
+    )
+
+    it(
+      "chmod sets exact permission bits ignoring umask, and rejects missing paths with NotFound",
+      async () => {
+        await withFixture(open, async (fs, root, modeOf) => {
+          const file = `${root}/mode.txt`
+          await fs.writeText(file, "x", { mode: 0o600 })
+          expect(await modeOf(file)).toBe(0o600)
+          await fs.chmod!(file, 0o644)
+          expect(await modeOf(file)).toBe(0o644)
+          // `0o660` keeps group write even under umask `0o022`, proving umask does not mask chmod.
+          await fs.chmod!(file, 0o660)
+          expect(await modeOf(file)).toBe(0o660)
+          await fs.chmod!(file, 0o600)
+          expect(await modeOf(file)).toBe(0o600)
+          const dir = `${root}/dir`
+          await fs.mkdirp(dir, { mode: 0o700 })
+          await fs.chmod!(dir, 0o750)
+          expect(await modeOf(dir)).toBe(0o750)
+          await expectNotFound(fs.chmod!(`${root}/absent`, 0o600))
+        })
+      },
+    )
+
+    it(
+      "link creates a hard link atomically and leaves one winner under concurrent calls",
+      async () => {
+        await withFixture(open, async (fs, root) => {
+          const src = `${root}/src.txt`
+          const dst = `${root}/dst.txt`
+          await fs.writeText(src, "secret")
+          await fs.link!(src, dst)
+          expect(await fs.readText(dst)).toBe("secret")
+          expect(await fs.readText(src)).toBe("secret")
+          await expectAlreadyExists(fs.link!(src, dst))
+          await expectNotFound(fs.link!(`${root}/missing.txt`, `${root}/out.txt`))
+          await expectNotFound(fs.link!(src, `${root}/missing/out.txt`))
+
+          const raceDst = `${root}/race.txt`
+          const results = await Promise.allSettled(
+            Array.from({ length: 16 }, () => fs.link!(src, raceDst)),
+          )
+          const winners = results.filter((result) => result.status === "fulfilled")
+          const losers = results.filter((result) => result.status === "rejected")
+          expect(winners).toHaveLength(1)
+          expect(losers).toHaveLength(15)
+          for (const loser of losers) {
+            expect(isFsError(loser.reason, "AlreadyExists")).toBe(true)
+          }
+          expect(await fs.readText(raceDst)).toBe("secret")
+        })
+      },
+    )
+
+    it(
+      "lstat reports regular files and directories with isSymlink false, and null when absent",
+      async () => {
+        await withFixture(open, async (fs, root) => {
+          await fs.writeText(`${root}/a.txt`, "ü€")
+          await fs.mkdirp(`${root}/sub`)
+          const file = await fs.lstat!(`${root}/a.txt`)
+          expect(file).toMatchObject({
+            isFile: true,
+            isDirectory: false,
+            isSymlink: false,
+            size: 5,
+          })
+          expect(Number.isInteger(file!.mtimeMs)).toBe(true)
+          expect(await fs.lstat!(`${root}/sub`)).toMatchObject({
+            isFile: false,
+            isDirectory: true,
+            isSymlink: false,
+          })
+          expect(await fs.lstat!(`${root}/absent`)).toBeNull()
+        })
+      },
+    )
   })
 }

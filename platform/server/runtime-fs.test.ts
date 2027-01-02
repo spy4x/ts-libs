@@ -48,6 +48,11 @@ describe("fileSystemOver", () => {
       new Uint8Array([2]),
     )
     handle!.close()
+    const tempFile = await fs.makeTempFile!(dir, { prefix: "k-", suffix: ".tmp" })
+    await fs.chmod!(tempFile, 0o644)
+    expect(both.node.modes.get(tempFile)).toBe(0o644)
+    await fs.link!(tempFile, `${dir}/linked.tmp`)
+    expect(await fs.lstat!(`${dir}/linked.tmp`)).toMatchObject({ isFile: true, isSymlink: false })
     await fs.removeTree!("/job")
     expect(both.node.calls.map((call) => call.op)).toEqual([
       "mkdirp",
@@ -58,6 +63,10 @@ describe("fileSystemOver", () => {
       "sync",
       "realPath",
       "openRead",
+      "makeTempFile",
+      "chmod",
+      "link",
+      "lstat",
       "removeTree",
     ])
     expect(both.deno.calls).toEqual([])
@@ -80,6 +89,18 @@ describe("fileSystemOver", () => {
       "unsupported runtime",
     )
     expect(() => fileSystemOver(() => ({}), ports()).openRead!("/a.txt")).toThrow(
+      "unsupported runtime",
+    )
+    expect(() => fileSystemOver(() => ({}), ports()).makeTempFile!("/tmp")).toThrow(
+      "unsupported runtime",
+    )
+    expect(() => fileSystemOver(() => ({}), ports()).chmod!("/a.txt", 0o600)).toThrow(
+      "unsupported runtime",
+    )
+    expect(() => fileSystemOver(() => ({}), ports()).link!("/a.txt", "/b.txt")).toThrow(
+      "unsupported runtime",
+    )
+    expect(() => fileSystemOver(() => ({}), ports()).lstat!("/a.txt")).toThrow(
       "unsupported runtime",
     )
   })
@@ -114,6 +135,34 @@ describe("nodeFileSystem", () => {
       afterCancel!.close()
     },
   )
+
+  it("lstat and readDir identify a symlink without following it and rethrow ENOTDIR", async () => {
+    const symlinkDir = decodeURIComponent(
+      new URL("../../server/env-age64/__fixtures__/symlink-discovery", import.meta.url).pathname,
+    )
+    const thisFile = decodeURIComponent(new URL(import.meta.url).pathname)
+    expect(await nodeFileSystem.lstat!(`${symlinkDir}/.env`)).toMatchObject({
+      isDirectory: false,
+      isFile: false,
+      isSymlink: true,
+    })
+    expect(await nodeFileSystem.lstat!(thisFile)).toMatchObject({
+      isDirectory: false,
+      isFile: true,
+      isSymlink: false,
+    })
+    expect(await nodeFileSystem.lstat!(`${symlinkDir}/missing`)).toBeNull()
+    const error = await nodeFileSystem.lstat!(`${thisFile}/nested`).catch(
+      (thrown: unknown) => thrown,
+    )
+    expect(isFsError(error, "NotADirectory")).toBe(true)
+
+    const entries = await nodeFileSystem.readDir(symlinkDir)
+    const link = entries.find((entry) => entry.name === ".env")
+    const target = entries.find((entry) => entry.name === "real-target.env")
+    expect(link).toEqual({ name: ".env", isDirectory: false, isFile: false, isSymlink: true })
+    expect("isSymlink" in target!).toBe(false)
+  })
 })
 
 describe("fsErrorOver", () => {
