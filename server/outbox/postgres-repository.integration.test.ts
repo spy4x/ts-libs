@@ -1867,7 +1867,7 @@ describe("lease renewal against a real server", () => {
                 await publishGate
               },
             },
-            { leaseSeconds: 0.4, leaseRenewIntervalMs: 120 },
+            { leaseSeconds: 60, leaseRenewIntervalMs: 20 },
           )
           const processorB = new OutboxProcessor(
             repoB,
@@ -1877,13 +1877,24 @@ describe("lease renewal against a real server", () => {
                 return Promise.resolve()
               },
             },
-            { leaseSeconds: 0.4 },
+            { leaseSeconds: 60 },
           )
 
           const drainingA = processorA.drainOnce()
           await publishStarted
-          // Wait well past one 0.4s lease so renewal must keep the row claimed.
-          await new Promise((resolve) => setTimeout(resolve, 650))
+          // To the database the lease has now run out, so only a renewal keeps the row claimed.
+          await secondSql`
+            UPDATE outbox_events SET available_at = now() - INTERVAL '1 second' WHERE id = ${ROW_A}
+          `
+          const deadline = Date.now() + 5_000
+          for (;;) {
+            const [row] = await secondSql<{ renewed: boolean }[]>`
+              SELECT available_at > now() AS "renewed" FROM outbox_events WHERE id = ${ROW_A}
+            `
+            if (row.renewed) break
+            assert(Date.now() < deadline, "the lease was not renewed within 5 s")
+            await new Promise((resolve) => setTimeout(resolve, 10))
+          }
 
           const resultB = await processorB.drainOnce()
           assertEquals(resultB, { claimed: 0, published: 0, failed: 0 })
@@ -1897,8 +1908,8 @@ describe("lease renewal against a real server", () => {
         `
           assertEquals(mid.isStillFuture, true)
           assert(
-            Math.abs(mid.leaseSecs - 0.4) < 0.001,
-            `expected lease ~0.4s, got ${mid.leaseSecs}`,
+            Math.abs(mid.leaseSecs - 60) < 0.001,
+            `expected lease ~60s, got ${mid.leaseSecs}`,
           )
 
           resolvePublish()

@@ -15,23 +15,45 @@ const SILENT_HANDSHAKE = [
   ``,
 ].join("\r\n")
 
+/** Resolves once `port` refuses a new request, so a shutdown or abort has taken effect. */
+async function refusing(port: number): Promise<void> {
+  const deadline = Date.now() + 5_000
+  const taken = () =>
+    fetch(`http://127.0.0.1:${port}/probe`).then((response) => response.body?.cancel()).then(
+      () => true,
+      () => false,
+    )
+  while (await taken()) {
+    assert(Date.now() < deadline, "the server still took requests after 5 s")
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
 /** Calls `shutdown()` while a request is being handled, and returns the client's answer. */
 async function shutDownMidRequest(host: ServeHost): Promise<unknown[]> {
   let port = 0
   let arrived = () => {}
   const handling = new Promise<void>((resolve) => arrived = resolve)
-  const server = await serveOver(host)(async () => {
+  let release = () => {}
+  const held = new Promise<void>((resolve) => release = resolve)
+  const server = await serveOver(host)(async (request) => {
+    if (request.url.endsWith("/probe")) return new Response("open")
     arrived()
-    await new Promise((resolve) => setTimeout(resolve, 400))
+    await held
     return new Response("done")
   }, { hostname: "127.0.0.1", port: 0, onListen: (addr) => port = addr.port })
   try {
     const read = async (response: Response) => [response.status, await response.text()]
     const answer = fetch(`http://127.0.0.1:${port}/`).then(read)
     await handling
-    await server.shutdown()
+    answer.catch(() => {})
+    const shutdown = server.shutdown()
+    await refusing(port)
+    release()
+    await shutdown
     return await answer
   } finally {
+    release()
     await server.shutdown()
   }
 }
@@ -56,9 +78,12 @@ describe("serve's shutdown, over a real connection", () => {
     let port = 0
     let arrived = () => {}
     const handling = new Promise<void>((resolve) => arrived = resolve)
-    const server = await serveOver(host)(async () => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => release = resolve)
+    const server = await serveOver(host)(async (request) => {
+      if (request.url.endsWith("/probe")) return new Response("open")
       arrived()
-      await new Promise((resolve) => setTimeout(resolve, 400))
+      await held
       order.push("answered")
       return new Response("done")
     }, {
@@ -73,13 +98,17 @@ describe("serve's shutdown, over a real connection", () => {
         return [response.status, await response.text()]
       })
       await handling
+      answer.catch(() => {})
       controller.abort()
+      await refusing(port)
+      release()
       const result = await answer
       await finished
 
       assertEquals(result, [200, "done"])
       assertEquals(order, ["answered", "finished"])
     } finally {
+      release()
       await server.shutdown()
     }
   })

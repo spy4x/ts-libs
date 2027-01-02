@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertThrows } from "@std/assert"
 import { describe, it } from "@std/testing/bdd"
+import { FakeTime } from "@std/testing/time"
 import { withProperties } from "@integration-testing"
 import {
   createCoinGeckoRates,
@@ -999,8 +1000,7 @@ describe("the checks on a request and its reply", () => {
             drip = setInterval(() => controller.enqueue(new TextEncoder().encode(" ")), 10)
             // The body ends 250 ms after the headers: past the call's 400 ms, but before a fresh
             // timeoutMs from the headers would run out, which would read it and fail otherwise
-            // than "timeout". So the outcome tells them apart, not a time budget: timers fire in
-            // order however late a loaded machine runs them.
+            // than "timeout". So the outcome tells them apart.
             end = setTimeout(() => {
               clearInterval(drip)
               controller.enqueue(new TextEncoder().encode("[]"))
@@ -1015,9 +1015,13 @@ describe("the checks on a request and its reply", () => {
       )
     })
     const source = createFrankfurterRates({ fetch: fetcher, timeoutMs: 400 })
+    using time = new FakeTime()
 
     try {
-      const result = await within(5_000, source.daily("2026-10-30", "EUR", ["USD"]))
+      const pending = within(5_000, source.daily("2026-10-30", "EUR", ["USD"]))
+      // Past the body's end at 550 ms, one drip at a time: the reader must get to run between them.
+      for (let elapsed = 0; elapsed < 600; elapsed += 10) await time.tickAsync(10)
+      const result = await pending
       assertEquals(result.success ? null : result.error.code, "timeout")
     } finally {
       clearInterval(drip)
