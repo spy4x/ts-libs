@@ -53,6 +53,9 @@ export interface HistoryItem {
   groupId?: string
 }
 
+/** The special role of an entry that sets or corrects a balance rather than recording cashflow. */
+export type HistoryEntryKind = "opening-balance" | "adjustment"
+
 /** Money in or out of one account. Amounts are whole numbers of the currency's minor unit. */
 export interface HistoryEntry extends HistoryItem {
   /** The name of the account the money moved on. */
@@ -67,6 +70,8 @@ export interface HistoryEntry extends HistoryItem {
   foreignCurrency?: string
   /** The other side: who was paid, or who paid. */
   payee?: string
+  /** Whether the entry sets an opening balance or adjusts a balance; omitted otherwise. */
+  kind?: HistoryEntryKind
 }
 
 /** Money moved between two of the household's accounts. Amounts are positive minor units. */

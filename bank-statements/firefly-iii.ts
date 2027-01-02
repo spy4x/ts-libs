@@ -10,6 +10,7 @@ import type {
   HistoryAccount,
   HistoryAccountKind,
   HistoryEntry,
+  HistoryEntryKind,
   HistoryItem,
   HistoryTransfer,
   ParsedHistory,
@@ -81,8 +82,9 @@ function accountKind(type: string): HistoryAccountKind {
  * destination account, transfers become transfers, withdrawals to a liability and deposits from a
  * liability between asset or liability accounts become transfers, and opening balances,
  * reconciliations and liability credits become entries on the real account, signed as that account
- * sees them. Each split is its own entry; the rows of a split share `groupId`. Dates are the local
- * date as written, never shifted by the offset.
+ * sees them; opening balances and liability credits carry `kind: "opening-balance"` and
+ * reconciliations carry `kind: "adjustment"`. Each split is its own entry; the rows of a split
+ * share `groupId`. Dates are the local date as written, never shifted by the offset.
  *
  * Throws a {@link StatementError}: `"too-large"` over `maxBytes` or `maxRows`, `"malformed"` when
  * the header lacks a required column. A row that does not read (an unknown type, a bad date,
@@ -328,12 +330,14 @@ function readRow(
   let account = source
   let payee: string | undefined = destination
   let sign = -1
+  let entryKind: HistoryEntryKind | undefined
   if (kind === "deposit") {
     account = destination
     payee = source
     sign = 1
   } else if (kind !== "withdrawal") {
     payee = undefined
+    entryKind = kind === "reconciliation" ? "adjustment" : "opening-balance"
     if (BOOKKEEPING_ACCOUNTS.has(cell("source_type").toLowerCase())) {
       account = destination
       sign = 1
@@ -349,6 +353,7 @@ function readRow(
     currency,
   }
   if (payee) entry.payee = payee
+  if (entryKind) entry.kind = entryKind
   if (foreign) {
     entry.foreignAmount = sign * foreign.amount || 0
     entry.foreignCurrency = foreign.currency

@@ -20,6 +20,7 @@ import {
 import type {
   HistoryAccount,
   HistoryEntry,
+  HistoryEntryKind,
   HistoryItem,
   HistoryTransfer,
   ParsedHistory,
@@ -252,6 +253,7 @@ interface RegisterRow {
   /** The other account, when the row is a transfer. */
   target?: string
   payee?: string
+  kind?: HistoryEntryKind
   split?: { part: number; parts: number }
 }
 
@@ -273,7 +275,8 @@ interface RegisterRow {
  *   entry or transfer with the prefix gone from its notes; the parts of one split (consecutive rows
  *   on one account and date, counting 1 to the last) share a `groupId` made up here, `split:<line>`.
  * - `description` is the payee, else the memo; `notes` the memo; `tags` the flag, as `flag:red`.
- *   A `Starting Balance` row is an entry without a payee. The `Cleared` column is not read.
+ *   A `Starting Balance` row is an entry without a payee and with `kind: "opening-balance"`. The
+ *   `Cleared` column is not read.
  *
  * Throws a {@link StatementError}: `"too-large"` over `maxBytes` (the zip, or its register before
  * and while it inflates) or `maxRows`, `"malformed"` for a broken or unsupported zip, a zip without
@@ -451,6 +454,7 @@ function entryOf(row: RegisterRow, currency: string): HistoryEntry {
     currency,
   }
   if (row.payee) entry.payee = row.payee
+  if (row.kind) entry.kind = row.kind
   return entry
 }
 
@@ -514,7 +518,8 @@ function readRow(
   if (split) row.split = { part: split.part, parts: split.parts }
   const target = payee.startsWith(TRANSFER_PREFIX) ? payee.slice(TRANSFER_PREFIX.length).trim() : ""
   if (target) row.target = target
-  else if (payee && payee !== STARTING_BALANCE) row.payee = payee
+  else if (payee === STARTING_BALANCE) row.kind = "opening-balance"
+  else if (payee) row.payee = payee
   return row
 }
 

@@ -1260,3 +1260,38 @@ Deno.test("the main entry imports no sql.js and no Actual Budget reader, and app
   assertEquals(seen.has(new URL("./actual-budget.ts", import.meta.url).href), true)
   assertEquals([...seen].filter((name) => name.startsWith("sql.js")), [])
 })
+
+Deno.test("starting_balance_flag marks opening balances and keeps transfers", async () => {
+  const history = await parseActualBudget(
+    await exportOf(
+      BUDGET + `
+      INSERT INTO transactions
+        (id, isParent, isChild, acct, category, amount, description, notes, date,
+         starting_balance_flag, transferred_id, tombstone) VALUES
+        ('sb-pos', 0, 0, 'a1', NULL, 25000, 'p1', NULL, 20240305, 1, NULL, 0),
+        ('sb-neg', 0, 0, 'a2', NULL, -10000, 'p1', NULL, 20240306, 1, NULL, 0),
+        ('sb-zero', 0, 0, 'a1', 'c1', -500, 'p1', NULL, 20240307, 0, NULL, 0),
+        ('sb-null', 0, 0, 'a1', 'c1', -600, 'p1', NULL, 20240308, NULL, NULL, 0),
+        ('sb-tr1', 0, 0, 'a1', NULL, -4000, 'pt1', NULL, 20240309, 1, 'sb-tr2', 0),
+        ('sb-tr2', 0, 0, 'a2', NULL, 4000, 'pt2', NULL, 20240309, 1, 'sb-tr1', 0);
+    `,
+    ),
+  )
+  const byId = new Map(history.entries.map((entry) => [entry.sourceId, entry]))
+  for (const id of ["sb-pos", "sb-neg"]) {
+    const entry = byId.get(id)!
+    assertEquals(entry.kind, "opening-balance")
+  }
+  assertEquals(byId.get("sb-pos")?.amount, 25000)
+  assertEquals(byId.get("sb-neg")?.amount, -10000)
+  for (const id of ["sb-zero", "sb-null", "t1"]) {
+    const entry = byId.get(id)!
+    assertEquals("kind" in entry, false)
+  }
+  assertEquals(byId.has("sb-tr1"), false)
+  assertEquals(byId.has("sb-tr2"), false)
+  const transfer = history.transfers.find((t) => t.sourceId === "sb-tr1")
+  assertEquals(transfer?.from, "Checking")
+  assertEquals(transfer?.to, "Savings")
+  assertEquals(transfer?.amount, 4000)
+})

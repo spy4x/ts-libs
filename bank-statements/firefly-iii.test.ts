@@ -222,10 +222,13 @@ Deno.test("an opening balance is an entry on the asset account, signed as the as
     },
   ]))
   assertEquals(history.rowErrors, [])
-  assertEquals(history.entries.map(({ account, amount, payee }) => ({ account, amount, payee })), [
-    { account: "Checking", amount: 50000, payee: undefined },
-    { account: "Wallet", amount: -7500, payee: undefined },
-  ])
+  assertEquals(
+    history.entries.map(({ account, amount, payee, kind }) => ({ account, amount, payee, kind })),
+    [
+      { account: "Checking", amount: 50000, payee: undefined, kind: "opening-balance" },
+      { account: "Wallet", amount: -7500, payee: undefined, kind: "opening-balance" },
+    ],
+  )
   assertEquals(history.accounts.map(({ name }) => name), ["Checking", "Wallet"])
 })
 
@@ -253,28 +256,117 @@ Deno.test("a reconciliation is signed by which side the asset is on, though the 
     },
   ]))
   assertEquals(history.rowErrors, [])
-  assertEquals(history.entries.map(({ account, amount }) => ({ account, amount })), [
-    { account: "Checking", amount: -310 },
-    { account: "Checking", amount: 310 },
-  ])
+  assertEquals(
+    history.entries.map(({ account, amount, payee, kind }) => ({ account, amount, payee, kind })),
+    [
+      { account: "Checking", amount: -310, payee: undefined, kind: "adjustment" },
+      { account: "Checking", amount: 310, payee: undefined, kind: "adjustment" },
+    ],
+  )
   assertEquals(history.accounts.map(({ name }) => name), ["Checking"])
 })
 
 Deno.test("a liability credit is an entry on the liability, and liabilities keep their kind", () => {
-  const history = parseFireflyIii(exportOf([{
-    type: "Liability credit",
-    currency_code: "EUR",
-    amount: "1000.00",
-    description: "Car loan",
-    date: "2024-02-01T00:00:00+01:00",
-    source_name: "Car loan credit",
-    source_type: "Liability credit account",
-    destination_name: "Car loan",
-    destination_type: "Loan",
-  }]))
+  const history = parseFireflyIii(exportOf([
+    {
+      type: "Liability credit",
+      currency_code: "EUR",
+      amount: "1000.00",
+      description: "Car loan",
+      date: "2024-02-01T00:00:00+01:00",
+      source_name: "Car loan credit",
+      source_type: "Liability credit account",
+      destination_name: "Car loan",
+      destination_type: "Loan",
+    },
+    {
+      type: "Liability credit",
+      currency_code: "EUR",
+      amount: "'-200.00",
+      description: "Car loan correction",
+      date: "2024-02-02T00:00:00+01:00",
+      source_name: "Car loan",
+      source_type: "Loan",
+      destination_name: "Car loan credit",
+      destination_type: "Liability credit account",
+    },
+  ]))
   assertEquals(history.rowErrors, [])
-  assertEquals(history.entries[0].amount, 100000)
+  assertEquals(
+    history.entries.map(({ account, amount, payee, kind }) => ({ account, amount, payee, kind })),
+    [
+      { account: "Car loan", amount: 100000, payee: undefined, kind: "opening-balance" },
+      { account: "Car loan", amount: -20000, payee: undefined, kind: "opening-balance" },
+    ],
+  )
   assertEquals(history.accounts, [{ name: "Car loan", kind: "liability", currency: "EUR" }])
+})
+
+Deno.test("regular withdrawals and deposits omit kind in buffered and batched reads", async () => {
+  const csv = exportOf([
+    withdrawal,
+    {
+      ...withdrawal,
+      type: "Deposit",
+      amount: "50.00",
+      source_name: "Employer",
+      source_type: "Revenue account",
+      destination_name: "Checking",
+      destination_type: "Asset account",
+    },
+    {
+      type: "Opening balance",
+      currency_code: "EUR",
+      amount: "500.00",
+      description: "Initial balance",
+      date: "2024-01-01T00:00:00+01:00",
+      source_name: "Checking initial balance",
+      source_type: "Initial balance account",
+      destination_name: "Checking",
+      destination_type: "Asset account",
+    },
+    {
+      type: "Liability credit",
+      currency_code: "EUR",
+      amount: "1000.00",
+      description: "Car loan",
+      date: "2024-02-01T00:00:00+01:00",
+      source_name: "Car loan credit",
+      source_type: "Liability credit account",
+      destination_name: "Car loan",
+      destination_type: "Loan",
+    },
+    {
+      type: "Reconciliation",
+      currency_code: "EUR",
+      amount: "3.10",
+      description: "Reconciliation",
+      date: "2024-05-31T00:00:00+02:00",
+      ...checking,
+      destination_name: "Checking reconciliation",
+      destination_type: "Reconciliation account",
+    },
+  ])
+  const expected = [
+    { hasKind: false, kind: undefined },
+    { hasKind: false, kind: undefined },
+    { hasKind: true, kind: "opening-balance" },
+    { hasKind: true, kind: "opening-balance" },
+    { hasKind: true, kind: "adjustment" },
+  ]
+  const buffered = parseFireflyIii(csv)
+  assertEquals(
+    buffered.entries.map((entry) => ({ hasKind: "kind" in entry, kind: entry.kind })),
+    expected,
+  )
+  const batched = []
+  for await (const batch of batches(csv)) {
+    batched.push(...batch.entries)
+  }
+  assertEquals(
+    batched.map((entry) => ({ hasKind: "kind" in entry, kind: entry.kind })),
+    expected,
+  )
 })
 
 Deno.test("a withdrawal from an asset to a liability becomes a transfer", () => {

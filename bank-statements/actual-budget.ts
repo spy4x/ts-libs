@@ -96,7 +96,8 @@ const QUERIES = {
   transactions: `SELECT ${boundedText("id")}, ${flag("isParent")}, ${flag("isChild")}, ` +
     `${boundedText("acct")}, ${boundedText("category")}, ${BOUNDED_AMOUNT}, ` +
     `${boundedText("description")}, ${boundedText("notes")}, ${BOUNDED_DATE}, ` +
-    `${boundedText("parent_id")}, ${boundedText("transferred_id")} FROM transactions ` +
+    `${boundedText("parent_id")}, ${boundedText("transferred_id")}, ` +
+    `${flag("starting_balance_flag")} FROM transactions ` +
     `WHERE typeof(tombstone) = 'null' ` +
     `OR (typeof(tombstone) IN ('integer', 'real') AND tombstone = 0)`,
 } as const
@@ -176,6 +177,7 @@ function loadSqlJs() {
  * suffix (or `(2)` when empty), skipping any name already taken, so entries and transfers tell
  * them apart. Every category is listed, with its group.
  * Each transaction becomes an entry on its account, its payee as both `payee` and `description`;
+ * rows with `starting_balance_flag = 1` carry `kind: "opening-balance"`;
  * the parent of a split is left out and its parts are entries sharing `groupId`, the parent's id.
  * The two sides of a transfer become one transfer, from the account the money left. A transfer
  * whose other side is gone is an entry, so its account still adds up. Merged payees and categories
@@ -437,7 +439,20 @@ function readTransactions(
   history: ParsedHistory,
 ) {
   const transactions = transactionRows.map((
-    [id, isParent, isChild, account, category, amount, payee, notes, date, parent, transfer],
+    [
+      id,
+      isParent,
+      isChild,
+      account,
+      category,
+      amount,
+      payee,
+      notes,
+      date,
+      parent,
+      transfer,
+      startingBalance,
+    ],
     index,
   ) => ({
     line: index + 1,
@@ -452,6 +467,7 @@ function readTransactions(
     date: text(date),
     parent: text(parent),
     transfer: text(transfer),
+    startingBalance: startingBalance === 1,
   }))
   const byId = new Map(transactions.map((row) => [row.id, row]))
   type Row = typeof transactions[number]
@@ -536,6 +552,7 @@ function readTransactions(
       entry.payee = payeeName
       entry.description = payeeName
     }
+    if (row.startingBalance) entry.kind = "opening-balance"
     history.entries.push(entry)
   }
 }

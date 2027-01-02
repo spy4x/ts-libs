@@ -199,6 +199,7 @@ Deno.test("a zip with two accounts, a transfer and a split reads into accounts, 
         account: "Checking",
         amount: 100000,
         currency: "USD",
+        kind: "opening-balance",
       },
       {
         line: 3,
@@ -208,6 +209,7 @@ Deno.test("a zip with two accounts, a transfer and a split reads into accounts, 
         account: "Savings",
         amount: 50000,
         currency: "USD",
+        kind: "opening-balance",
       },
       {
         line: 5,
@@ -445,20 +447,90 @@ Deno.test("a starting balance has no payee and the inflow category is no categor
       category: "Ready to Assign",
       Inflow: "$10.00",
     }),
+    row("Card", "2026-01-05", "Starting Balance", {
+      Outflow: "$250.00",
+    }),
+    row("Empty", "2026-01-05", "Starting Balance", {}),
     row("Checking", "2026-01-06", "Employer", {
       "Category Group/Category": "Inflow: To be Budgeted",
       Inflow: "$5.00",
     }),
+    row("Checking", "2026-01-07", "", { Memo: "Cash", Outflow: "$2.00" }),
+    row("Checking", "2026-01-08", "Starting Balance Fee", { Outflow: "$1.00" }),
+    row("Checking", "2026-01-09", "Transfer : Savings", { Outflow: "$20.00" }),
   ])
   const history = await parseYnab(csv, { currency: "USD" })
   assertEquals(history.categories, [])
   assertEquals(
-    history.entries.map(({ payee, category, description }) => ({ payee, category, description })),
+    history.entries.map((entry) => ({
+      account: entry.account,
+      amount: entry.amount,
+      payee: entry.payee,
+      category: entry.category,
+      description: entry.description,
+      hasKind: "kind" in entry,
+      kind: entry.kind,
+    })),
     [
-      { payee: undefined, category: undefined, description: "Starting Balance" },
-      { payee: "Employer", category: undefined, description: "Employer" },
+      {
+        account: "Checking",
+        amount: 1000,
+        payee: undefined,
+        category: undefined,
+        description: "Starting Balance",
+        hasKind: true,
+        kind: "opening-balance",
+      },
+      {
+        account: "Card",
+        amount: -25000,
+        payee: undefined,
+        category: undefined,
+        description: "Starting Balance",
+        hasKind: true,
+        kind: "opening-balance",
+      },
+      {
+        account: "Empty",
+        amount: 0,
+        payee: undefined,
+        category: undefined,
+        description: "Starting Balance",
+        hasKind: true,
+        kind: "opening-balance",
+      },
+      {
+        account: "Checking",
+        amount: 500,
+        payee: "Employer",
+        category: undefined,
+        description: "Employer",
+        hasKind: false,
+        kind: undefined,
+      },
+      {
+        account: "Checking",
+        amount: -200,
+        payee: undefined,
+        category: undefined,
+        description: "Cash",
+        hasKind: false,
+        kind: undefined,
+      },
+      {
+        account: "Checking",
+        amount: -100,
+        payee: "Starting Balance Fee",
+        category: undefined,
+        description: "Starting Balance Fee",
+        hasKind: false,
+        kind: undefined,
+      },
     ],
   )
+  assertEquals(history.transfers.length, 1)
+  assertEquals(history.transfers[0].from, "Checking")
+  assertEquals(history.transfers[0].to, "Savings")
 })
 
 Deno.test("without the combined column the category is group and category, or category alone", async () => {
