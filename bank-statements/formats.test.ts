@@ -588,7 +588,7 @@ describe("parseMt940", () => {
         date: "2026-01-05",
         amount: -3550,
         currency: "EUR",
-        reference: "CARD-0002",
+        reference: "BANK-0002",
         memo: "Example Supermarket",
       },
       {
@@ -626,6 +626,51 @@ describe("parseMt940", () => {
   it("does not read a statement-level :86: after :62F: as the memo of a row without one", () => {
     expect(memos(":62F:D260102EUR1,00\n:86:Statement info: interest rate changes\n"))
       .toEqual([undefined])
+  })
+
+  /** The first row of a one-row statement whose `:61:` line ends with `refTail`. */
+  function rowWithRef(refTail: string) {
+    const source = `:20:X\n:25:A\n:60F:C260101EUR0,00\n:61:2601020102D1,00NTRF${refTail}\n` +
+      ":62F:D260102EUR1,00\n"
+    return parseMt940(source).rows[0]
+  }
+
+  it("distinguishes rows that share a customer reference by their bank reference", () => {
+    expect(rowWithRef("RENT//BANK-JAN-01").reference).toBe("BANK-JAN-01")
+    expect(rowWithRef("RENT//BANK-FEB-01").reference).toBe("BANK-FEB-01")
+  })
+
+  it("falls back to the customer reference when there is no bank reference separator", () => {
+    expect(rowWithRef("RENT").reference).toBe("RENT")
+  })
+
+  it("falls back to the customer reference when the bank reference is empty or whitespace", () => {
+    expect(rowWithRef("RENT//").reference).toBe("RENT")
+    expect(rowWithRef("RENT//   ").reference).toBe("RENT")
+  })
+
+  it("falls back to the customer reference when the bank reference is NONREF", () => {
+    expect(rowWithRef("RENT//NONREF").reference).toBe("RENT")
+  })
+
+  it("omits reference when both customer and bank references are absent or NONREF", () => {
+    for (const tail of ["NONREF", "NONREF//NONREF", "//", ""]) {
+      const row = rowWithRef(tail)
+      expect("reference" in row).toBe(false)
+    }
+  })
+
+  it("preserves // inside the bank reference", () => {
+    expect(rowWithRef("RENT//BANK//0001").reference).toBe("BANK//0001")
+  })
+
+  it("trims leading and trailing spaces from both references", () => {
+    expect(rowWithRef("  RENT  //  BANK-0001  ").reference).toBe("BANK-0001")
+    expect(rowWithRef("  RENT  //   ").reference).toBe("RENT")
+  })
+
+  it("reads the bank reference from the first line of a multi-line :61:", () => {
+    expect(rowWithRef("RENT//BANK-0001\nSUPP INFO").reference).toBe("BANK-0001")
   })
 })
 
