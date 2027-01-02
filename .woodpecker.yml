@@ -201,7 +201,7 @@ steps:
       - git -c core.quotePath=false diff --no-color --no-ext-diff -M -U0 "$$(cat .volumes/added-lines.base)" > .volumes/added-lines.diff
 
   check:
-    image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
+    image: docker.io/library/node:26.13.0-bookworm@sha256:fa52d1669505e29b58c042875b1d65c229e0787a3610fd52869b22b68e480853
     depends_on: [added-lines]
     when:
       - event: [push, tag, cron]
@@ -209,15 +209,23 @@ steps:
       LINE_WIDTH_DIFF: .volumes/added-lines.diff
     commands:
       - *skip_duplicate
-      - deno --version
-      # `check:cold` (#112), not `check`: `CI=true` alone does not freeze `deno.lock` — a task
-      # that resolves an import missing from the lockfile rewrites it and still exits 0. The
-      # cold script compares the lockfile before and after and fails the run when it changed.
-      # `publish:dry` (#190) runs in the same cold cache on every PR: a failure only publishing
-      # catches, such as two packages importing each other, then fails the PR instead of the tag.
-      # `install:frozen` (#916) runs first: it installs every dependency and fails on a lockfile
-      # entry that no task in `check` resolves, which the before-and-after compare cannot see.
-      # It is the one task `check:cold` retries (#392).
+      - |
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/deno.zip https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-unknown-linux-gnu.zip
+          echo "c6527f24f4b16031d3ae4fa9f658d5f11534c8d84ce7dc8502420280919c3490  /tmp/deno.zip" | sha256sum -c -
+          unzip -q -o /tmp/deno.zip -d /usr/local/bin
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip
+          echo "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e  /tmp/bun.zip" | sha256sum -c -
+          unzip -q -o -j /tmp/bun.zip bun-linux-x64/bun -d /usr/local/bin
+          chmod +x /usr/local/bin/deno /usr/local/bin/bun
+      - deno --version && bun --version
+      # `check:cold` (#112), not `check`: `CI=true` alone does not freeze `deno.lock` or
+      # `bun.lock` — a task that resolves an import missing from a lockfile rewrites it and still
+      # exits 0. The cold script compares both lockfiles before and after and fails when either
+      # changed. `publish:dry` (#190) runs in the same cold cache on every PR: a failure only
+      # publishing catches, such as two packages importing each other, then fails the PR instead of
+      # the tag. `install:frozen` (#916) runs first: it installs every dependency and fails on a
+      # lockfile entry that no task in `check` resolves, which the before-and-after compare cannot
+      # see. It is the one task `check:cold` retries (#392).
       - deno task check:cold install:frozen check publish:dry
 
   # The unit tier on Node and Bun (#1052): `deno task test:runtimes`, which `docs/testing.md`

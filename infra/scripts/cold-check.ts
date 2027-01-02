@@ -6,9 +6,9 @@
  * makes an agent harness stop and ask a person, and an agent that lost the variable leaves the cache
  * behind.
  *
- * `CI=true` does not freeze the lockfile: a task that resolves a dependency missing from
- * `deno.lock` downloads it, rewrites the file and still exits 0. So the script compares
- * `deno.lock` before and after, and a run that changed it fails.
+ * `CI=true` does not freeze the lockfiles: a task that resolves a dependency missing from
+ * `deno.lock` or `bun.lock` downloads it, rewrites the file and still exits 0. So the script
+ * compares both lockfiles before and after, and a run that changed either fails.
  *
  * The cache lives under `.volumes/denodir/`, which is gitignored, excluded from formatting and
  * linting by the root `exclude`, skipped by `type-check.ts`, and kept out of every test run by the
@@ -51,33 +51,65 @@ export async function runTasks(
   return 0
 }
 
+/** Lockfiles checked before and after a cold run. */
+export const LOCKFILES = ["deno.lock", "bun.lock"]
+
+/** Returns every lockfile whose contents changed compared to `before`. */
+export function changedLockfiles(
+  before: Record<string, string>,
+  after: Record<string, string>,
+): string[] {
+  return LOCKFILES.filter((file) => before[file] !== after[file])
+}
+
+/** Reads every tracked lockfile's text using `readTextFile`. */
+export async function readLockfiles(
+  readTextFile: (path: string) => Promise<string> = Deno.readTextFile,
+): Promise<Record<string, string>> {
+  const result: Record<string, string> = {}
+  for (const file of LOCKFILES) {
+    result[file] = await readTextFile(file)
+  }
+  return result
+}
+
 if (import.meta.main) {
   const tasks = Deno.args.length > 0 ? Deno.args : ["check"]
 
-  const lockfile = "deno.lock"
-  const lockfileBefore = await Deno.readTextFile(lockfile)
+  const lockfilesBefore = await readLockfiles()
 
   const cacheRoot = ".volumes/denodir"
   await Deno.mkdir(cacheRoot, { recursive: true })
   const cacheDirectory = await Deno.makeTempDir({ dir: cacheRoot, prefix: "cold." })
   // An absolute path, because `deno task` may change directory for a workspace member.
   const denoDir = await Deno.realPath(cacheDirectory)
+  const bunCacheDir = `${denoDir}/bun-cache`
 
   let exitCode = 0
   try {
     exitCode = await runTasks(
       tasks,
-      (task) => runDenoTask(task, { CI: "true", DENO_DIR: denoDir }),
+      (task) =>
+        runDenoTask(task, {
+          CI: "true",
+          DENO_DIR: denoDir,
+          BUN_INSTALL_CACHE_DIR: bunCacheDir,
+        }),
     )
   } finally {
     await Deno.remove(denoDir, { recursive: true })
   }
 
-  if (exitCode === 0 && await Deno.readTextFile(lockfile) !== lockfileBefore) {
-    console.error(
-      `cold: ${lockfile} was rewritten by the run. Commit the update or fix the import.`,
-    )
-    exitCode = 1
+  if (exitCode === 0) {
+    const changed = changedLockfiles(lockfilesBefore, await readLockfiles())
+    if (changed.length > 0) {
+      for (const file of changed) {
+        console.error(
+          `cold: ${file} was rewritten by the run. Commit the update or fix the import.`,
+        )
+      }
+      exitCode = 1
+    }
   }
 
   Deno.exit(exitCode)

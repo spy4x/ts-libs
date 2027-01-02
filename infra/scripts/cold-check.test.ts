@@ -2,7 +2,7 @@ import { describe, it } from "@std/testing/bdd"
 import { expect } from "@std/expect"
 
 import { withProperties } from "@integration-testing"
-import { runTasks } from "./cold-check.ts"
+import { changedLockfiles, runTasks } from "./cold-check.ts"
 
 /** A task runner that returns each task's scripted codes in order, and records every call. */
 function scripted(codes: Record<string, number[]>) {
@@ -42,5 +42,30 @@ describe("runTasks", () => {
     expect(code).toBe(5)
     expect(s.calls).toEqual(["check"])
     expect(lines).toEqual(["cold check: exit=5"])
+  })
+})
+
+describe("changedLockfiles", () => {
+  it("returns empty when neither lockfile changes", () => {
+    const state = { "deno.lock": "d1", "bun.lock": "b1" }
+    expect(changedLockfiles(state, { ...state })).toEqual([])
+  })
+
+  it("reports deno.lock when it changes", () => {
+    expect(
+      changedLockfiles(
+        { "deno.lock": "d1", "bun.lock": "b1" },
+        { "deno.lock": "d2", "bun.lock": "b1" },
+      ),
+    ).toEqual(["deno.lock"])
+  })
+
+  it("reports bun.lock when it changes", () => {
+    expect(
+      changedLockfiles(
+        { "deno.lock": "d1", "bun.lock": "b1" },
+        { "deno.lock": "d1", "bun.lock": "b2" },
+      ),
+    ).toEqual(["bun.lock"])
   })
 })

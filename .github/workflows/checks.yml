@@ -33,6 +33,12 @@ jobs:
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: v2.9.7
+      - run: |
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip
+          echo "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e  /tmp/bun.zip" | sha256sum -c -
+          unzip -q -o -j /tmp/bun.zip bun-linux-x64/bun -d "$HOME/.bun/bin"
+          chmod +x "$HOME/.bun/bin/bun"
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
       - id: scope
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -42,7 +48,7 @@ jobs:
           git diff --no-renames --name-only -z "$base" "$HEAD_SHA" > "$RUNNER_TEMP/paths"
           mode=$(deno run --no-config --allow-read infra/scripts/pr-mode.ts "$RUNNER_TEMP/paths")
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
-      - run: deno --version
+      - run: deno --version && bun --version
       - run: deno task check:cold install:frozen check publish:dry
 
   # The Woodpecker step's image and script, so Node, Deno and Bun are the same builds.

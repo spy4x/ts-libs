@@ -1,0 +1,49 @@
+{
+  "name": "ts-libs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fmt": "dprint fmt",
+    "fmt:check": "dprint check"
+  },
+  "dependencies": {
+    "@age/age-encryption": "npm:@jsr/age__age-encryption@0.3.1",
+    "@iuioiua/redis": "npm:@jsr/iuioiua__redis@1.1.10",
+    "@negrel/http-ece": "npm:@jsr/negrel__http-ece@0.7.0",
+    "@negrel/webpush": "npm:@jsr/negrel__webpush@0.5.0",
+    "@simplewebauthn/server": "npm:@jsr/simplewebauthn__server@14.0.3",
+    "@std/assert": "npm:@jsr/std__assert@1.0.19",
+    "@std/crypto": "npm:@jsr/std__crypto@1.1.0",
+    "@std/csv": "npm:@jsr/std__csv@1.0.6",
+    "@std/encoding": "npm:@jsr/std__encoding@1.0.11",
+    "@std/expect": "npm:@jsr/std__expect@1.0.20",
+    "@std/html": "npm:@jsr/std__html@1.0.7",
+    "@std/path": "npm:@jsr/std__path@1.1.6",
+    "@std/testing": "npm:@jsr/std__testing@1.0.20",
+    "@std/ulid": "npm:@jsr/std__ulid@1.0.0",
+    "@std/uuid": "npm:@jsr/std__uuid@1.1.2",
+    "@std/yaml": "npm:@jsr/std__yaml@1.3.0",
+    "arktype": "2.2.3",
+    "hono": "npm:@jsr/hono__hono@4.13.8",
+    "marked": "18.1.1",
+    "minisearch": "7.2.0",
+    "nodemailer": "10.6.1",
+    "otpauth": "npm:@jsr/hectorm__otpauth@9.5.2",
+    "postgres": "4.3.0",
+    "qrcode": "npm:@jsr/libs__qrcode@3.1.0",
+    "sql.js": "1.16.0",
+    "unpdf": "2.1.0",
+    "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "@dprint/json": "0.28.4",
+    "@dprint/markdown": "0.21.1",
+    "@dprint/typescript": "0.96.1",
+    "dprint": "0.67.2",
+    "dprint-plugin-malva": "0.16.2",
+    "dprint-plugin-markup": "0.28.0",
+    "dprint-plugin-yaml": "0.6.0"
+  },
+  "packageManager": "bun@1.5.0",
+  "trustedDependencies": []
+}

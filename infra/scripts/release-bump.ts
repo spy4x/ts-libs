@@ -16,6 +16,7 @@
  */
 import { workspaceDirs } from "./contract.ts"
 import { buildLlms } from "./llms.ts"
+import { buildPackageJson, formatPackageJson } from "./package-json.ts"
 import {
   assertNotes,
   discoverSchemas,
@@ -119,6 +120,7 @@ export function planBumps(version: string, configs: Map<string, string>): Map<st
  */
 export interface ReleasePlan {
   configs: Map<string, string>
+  packageJson?: string
   llms: string
   snapshot: string
   changelog: string
@@ -145,11 +147,15 @@ export async function planRelease(
   configs: Map<string, string>,
   render: (version: string) => Promise<string>,
   { current, snapshot, changelog }: SchemaState,
+  rootConfigText?: string,
 ): Promise<ReleasePlan> {
   const planned = planBumps(version, configs)
   assertNotes(current, snapshot, changelog)
   return {
     configs: planned,
+    ...(rootConfigText !== undefined
+      ? { packageJson: formatPackageJson(buildPackageJson(rootConfigText, planned)) }
+      : {}),
     llms: await render(version),
     snapshot: snapshotText(current),
     changelog: releaseChangelog(changelog, version),
@@ -181,12 +187,13 @@ export async function readRelease(
   current: Map<string, string>,
   files: ReadFiles = Deno,
 ): Promise<Release> {
+  const rootConfigText = await files.readTextFile(new URL("deno.jsonc", root))
   const configs = new Map<string, string>()
-  for (const dir of workspaceDirs(await files.readTextFile(new URL("deno.jsonc", root)))) {
+  for (const dir of workspaceDirs(rootConfigText)) {
     configs.set(dir, await files.readTextFile(new URL(`${dir}/deno.json`, root)))
   }
   const state = await readSchemaState(root, current, files)
-  const plan = await planRelease(version, configs, render, state)
+  const plan = await planRelease(version, configs, render, state, rootConfigText)
   return { plan, fragments: state.fragments }
 }
 
@@ -198,6 +205,9 @@ export async function writeRelease(
 ): Promise<void> {
   for (const [dir, text] of plan.configs) {
     await files.writeTextFile(new URL(`${dir}/deno.json`, root), text)
+  }
+  if (plan.packageJson !== undefined) {
+    await files.writeTextFile(new URL("package.json", root), plan.packageJson)
   }
   await files.writeTextFile(new URL("llms.txt", root), plan.llms)
   await files.writeTextFile(new URL(SNAPSHOT, root), plan.snapshot)
@@ -223,7 +233,7 @@ if (import.meta.main) {
   }
   await writeRelease(root, release)
   console.log(
-    `Set ${version} in all ${release.plan.configs.size} packages and regenerated llms.txt, ` +
-      `${SNAPSHOT} and CHANGELOG.md.`,
+    `Set ${version} in all ${release.plan.configs.size} packages and regenerated package.json, ` +
+      `llms.txt, ${SNAPSHOT} and CHANGELOG.md.`,
   )
 }

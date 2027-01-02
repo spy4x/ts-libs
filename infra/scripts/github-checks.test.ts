@@ -105,7 +105,14 @@ function assertGithubWorkflow(workflow: Workflow, raw = source) {
     expect(job["timeout-minutes"]).toBeGreaterThan(0)
   }
 
-  const version = woodpecker.steps.check.image.match(/^denoland\/deno:([\d.]+)@/)![1]
+  const checkCommands = commands(woodpecker.steps.check)
+  const checkInstall = checkCommands[0]
+  const denoVersion =
+    checkInstall.match(/download\/v([\d.]+)\/deno-x86_64-unknown-linux-gnu\.zip/)![1]
+  const bunMatch = checkInstall.match(
+    /download\/bun-v([\d.]+)\/bun-linux-x64\.zip\necho "([a-f0-9]{64}) {2}\/tmp\/bun\.zip"/,
+  )!
+  const [, bunVersion, bunSha256] = bunMatch
   expect(normalizeJob(jobs.check)).toEqual({
     outputs: { mode: "${{ steps.scope.outputs.mode }}" },
     "runs-on": "ubuntu-latest",
@@ -118,7 +125,17 @@ function assertGithubWorkflow(workflow: Workflow, raw = source) {
       },
       {
         uses: expect.stringMatching(/^denoland\/setup-deno@[0-9a-f]{40}$/),
-        with: { "deno-version": `v${version}` },
+        with: { "deno-version": `v${denoVersion}` },
+      },
+      {
+        run: [
+          `curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/bun.zip ` +
+          `https://github.com/oven-sh/bun/releases/download/bun-v${bunVersion}/bun-linux-x64.zip`,
+          `echo "${bunSha256}  /tmp/bun.zip" | sha256sum -c -`,
+          `unzip -q -o -j /tmp/bun.zip bun-linux-x64/bun -d "$HOME/.bun/bin"`,
+          `chmod +x "$HOME/.bun/bin/bun"`,
+          `echo "$HOME/.bun/bin" >> "$GITHUB_PATH"`,
+        ].join("\n"),
       },
       {
         id: "scope",
@@ -133,7 +150,7 @@ function assertGithubWorkflow(workflow: Workflow, raw = source) {
           'echo "mode=$mode" >> "$GITHUB_OUTPUT"',
         ].join("\n"),
       },
-      ...commands(woodpecker.steps.check).map((run) => ({ run })),
+      ...checkCommands.slice(1).map((run) => ({ run })),
     ],
   })
 
