@@ -1157,20 +1157,20 @@ describe("claimTelegramUpdateId", () => {
     await claimTelegramUpdateId(store, 7, id, { keyPrefix: "", ttlSec: 120 })
     await claimTelegramUpdateId(store, 7, "other", { keyPrefix: "", ttlSec: 120 })
     await claimTelegramUpdateId(store, 8, id, {
-      keyPrefix: "pursekin:telegram:update:",
+      keyPrefix: "app:telegram:update:",
       ttlSec: 3600,
     })
     await claimTelegramUpdateId(store, 8, "other", {
-      keyPrefix: "pursekin:telegram:update:",
+      keyPrefix: "app:telegram:update:",
       ttlSec: 3600,
     })
     expect(setCalls).toEqual([
       { key: "7", value: id, ttlSec: 120 },
       { key: "7", value: "other", ttlSec: 120 },
-      { key: "pursekin:telegram:update:8", value: id, ttlSec: 3600 },
-      { key: "pursekin:telegram:update:8", value: "other", ttlSec: 3600 },
+      { key: "app:telegram:update:8", value: id, ttlSec: 3600 },
+      { key: "app:telegram:update:8", value: "other", ttlSec: 3600 },
     ])
-    expect(getCalls).toEqual(["7", "pursekin:telegram:update:8"])
+    expect(getCalls).toEqual(["7", "app:telegram:update:8"])
   })
 
   it("accepts boundary valid updateId and ttlSec values", async () => {
