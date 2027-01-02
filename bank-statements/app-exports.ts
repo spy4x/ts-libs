@@ -102,6 +102,7 @@ export type {
   HistoryAccountKind,
   HistoryCategory,
   HistoryEntry,
+  HistoryEntryKind,
   HistoryItem,
   HistoryTransfer,
   ParsedHistory,

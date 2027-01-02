@@ -176,3 +176,15 @@ Deno.test("a slow consumer bounds reads and output above 5 MiB and 20,000 rows",
   }
   assertEquals(seen, count)
 })
+
+Deno.test("batches mark Starting Balance and omit kind on regular entries", async () => {
+  const text = header +
+    "A,2024-01-01,Starting Balance,,100,,Inflow: Ready to Assign\r\n" +
+    entry
+  const history = await collect(text)
+  assertEquals(history.entries.map((e) => ({ hasKind: "kind" in e, kind: e.kind })), [
+    { hasKind: true, kind: "opening-balance" },
+    { hasKind: false, kind: undefined },
+  ])
+  assertEquals(history, await parseYnab(text, options()))
+})
