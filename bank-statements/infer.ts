@@ -43,6 +43,7 @@
 import { type Type, type } from "arktype"
 import { decodeTextFile, parseCsv, sniffCsv } from "@spy4x/platform/universal/csv"
 import {
+  currencyDecimals,
   detectNumberFormat,
   NEGATIVE_STYLES,
   NUMBER_FORMATS,
@@ -55,7 +56,7 @@ import { detectFormat, readStatement } from "./detect.ts"
 import { parsePdfStatement, type PdfLine, type PdfPage } from "./pdf-read.ts"
 import { csvRecords, foldHeader, type StatementProfile, statementProfile } from "./profile.ts"
 import { isHeaderWord } from "./header-words.ts"
-import { builtInProfiles, guessProfileAndDates, matchProfile } from "./profiles.ts"
+import { builtInProfiles, guessProfileAndDates, matchProfile, uniformCurrency } from "./profiles.ts"
 import {
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_ROWS,
@@ -267,10 +268,17 @@ export async function inferProfile(
     headerLine: proposal.headerLine as number,
     fingerprint: { headers: names.map(foldHeader), columns: names.length, delimiter: delimiterOf },
   })
+  const effectiveCurrency = "code" in profile.currency
+    ? profile.currency.code
+    : uniformCurrency(cells(profile.currency.column)) ?? currency
+  const decimals = currencyDecimals(effectiveCurrency)
   return tryFormats(
     profile,
     fitting(detectDatePatterns, cells(proposal.date.column)),
-    fitting(detectNumberFormat, [...amountColumns, proposal.balance].flatMap(cells)),
+    fitting(
+      (sample) => detectNumberFormat(sample, { decimals }),
+      [...amountColumns, proposal.balance].flatMap(cells),
+    ),
     read,
   )
 }
