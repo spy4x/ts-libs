@@ -43,6 +43,7 @@ export const RUNTIME_TEST_ROOTS = [
  */
 export const RUNTIME_INTEGRATION_TESTS = [
   "platform/server/serve-message-limit.integration.test.ts",
+  "server/static-runtime.integration.test.ts",
 ]
 
 /**

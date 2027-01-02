@@ -1,6 +1,7 @@
 import { assertEquals, assertRejects, assertStrictEquals, assertStringIncludes } from "@std/assert"
 import { withProperties } from "@integration-testing"
 import {
+  bunStaticFs,
   contentTypeFor,
   denoStaticFs,
   isPathInsideRoot,
@@ -1185,4 +1186,178 @@ Deno.test("static: HEAD on SPA fallback carries fallbackCacheControl and no body
   })
   assertEquals(response?.body, null)
   assertEquals(response?.headers.get("cache-control"), "no-store")
+})
+
+Deno.test("serveStatic: uses handle.blob() on GET, closes once, and skips it on HEAD", async () => {
+  let blobCalls = 0
+  let closeCalls = 0
+  let bodyAccessed = false
+  const payload = "blob-payload"
+  const fs: StaticFs = {
+    open: () =>
+      Promise.resolve({
+        size: payload.length,
+        get body(): ReadableStream<Uint8Array> {
+          bodyAccessed = true
+          throw new Error("body must not be read when blob is present")
+        },
+        blob: () => {
+          blobCalls++
+          return new Blob([payload])
+        },
+        close: () => {
+          closeCalls++
+        },
+      }),
+    stat: () => Promise.resolve({ isFile: true }),
+    realPath: (path) => Promise.resolve(path),
+  }
+
+  const getRes = await serveStatic("/data.txt", { root: ROOT, fs })
+  assertEquals(getRes!.status, 200)
+  assertEquals(getRes!.headers.get("content-length"), String(payload.length))
+  assertEquals(await getRes!.text(), payload)
+  assertEquals(blobCalls, 1)
+  assertEquals(closeCalls, 1)
+  assertEquals(bodyAccessed, false)
+
+  const headRes = await serveStatic("/data.txt", { root: ROOT, fs, method: "HEAD" })
+  assertEquals(headRes!.status, 200)
+  assertEquals(headRes!.body, null)
+  assertEquals(blobCalls, 1)
+  assertEquals(closeCalls, 2)
+  assertEquals(bodyAccessed, false)
+})
+
+Deno.test("serveStatic: closes handle once when handle.blob() throws", async () => {
+  let closeCalls = 0
+  const fs: StaticFs = {
+    open: () =>
+      Promise.resolve({
+        size: 10,
+        body: new ReadableStream<Uint8Array>(),
+        blob: () => {
+          throw new Error("blob boom")
+        },
+        close: () => {
+          closeCalls++
+        },
+      }),
+    stat: () => Promise.resolve({ isFile: true }),
+    realPath: (path) => Promise.resolve(path),
+  }
+  await assertRejects(() => serveStatic("/boom.txt", { root: ROOT, fs }), Error, "blob boom")
+  assertEquals(closeCalls, 1)
+})
+
+Deno.test("serveFile: uses blob on 200, slice on 206, skips on HEAD/304/416", async () => {
+  const mtime = new Date("2026-11-05T10:00:00.000Z")
+  const text = "0123456789"
+  let blobCalls = 0
+  const sliceCalls: [number | undefined, number | undefined][] = []
+  let closeCalls = 0
+  let openAtCalls = 0
+  const fs: StaticFs = {
+    open: () =>
+      Promise.resolve({
+        size: text.length,
+        mtime,
+        get body(): ReadableStream<Uint8Array> {
+          throw new Error("body must not be read when blob is present")
+        },
+        blob: () => {
+          blobCalls++
+          const real = new Blob([text])
+          const realSlice = real.slice.bind(real)
+          return Object.assign(real, {
+            slice(start?: number, end?: number, contentType?: string) {
+              sliceCalls.push([start, end])
+              return realSlice(start, end, contentType)
+            },
+          })
+        },
+        close: () => {
+          closeCalls++
+        },
+      }),
+    openAt: () => {
+      openAtCalls++
+      throw new Error("openAt must not be called when blob is present")
+    },
+    stat: () => Promise.resolve({ isFile: true }),
+    realPath: (path) => Promise.resolve(path),
+  }
+
+  const whole = await serveFile(get(), "/v.mp4", { fs })
+  assertEquals(whole!.status, 200)
+  assertEquals(whole!.headers.get("content-length"), "10")
+  assertEquals(await whole!.text(), text)
+  assertEquals(blobCalls, 1)
+  assertEquals(sliceCalls, [])
+  assertEquals(closeCalls, 1)
+  assertEquals(openAtCalls, 0)
+
+  const partial = await serveFile(get({ Range: "bytes=2-5" }), "/v.mp4", { fs })
+  assertEquals(partial!.status, 206)
+  assertEquals(partial!.headers.get("content-length"), "4")
+  assertEquals(partial!.headers.get("content-range"), "bytes 2-5/10")
+  assertEquals(await partial!.text(), "2345")
+  assertEquals(blobCalls, 2)
+  assertEquals(sliceCalls, [[2, 6]])
+  assertEquals(closeCalls, 2)
+  assertEquals(openAtCalls, 0)
+
+  const head = await serveFile(get({}, "HEAD"), "/v.mp4", { fs })
+  assertEquals(head!.status, 200)
+  assertEquals(head!.body, null)
+  assertEquals(blobCalls, 2)
+  assertEquals(closeCalls, 3)
+
+  const notMod = await serveFile(get({ "If-Modified-Since": mtime.toUTCString() }), "/v.mp4", {
+    fs,
+  })
+  assertEquals(notMod!.status, 304)
+  assertEquals(blobCalls, 2)
+  assertEquals(closeCalls, 4)
+
+  const past = await serveFile(get({ Range: "bytes=99-" }), "/v.mp4", { fs })
+  assertEquals(past!.status, 416)
+  assertEquals(blobCalls, 2)
+  assertEquals(closeCalls, 5)
+})
+
+Deno.test("serveFile: closes handle once when handle.blob() throws on 200 or 206", async () => {
+  let closeCalls = 0
+  const fs: StaticFs = {
+    open: () =>
+      Promise.resolve({
+        size: 10,
+        body: new ReadableStream<Uint8Array>(),
+        blob: () => {
+          throw new Error("file blob boom")
+        },
+        close: () => {
+          closeCalls++
+        },
+      }),
+    stat: () => Promise.resolve({ isFile: true }),
+    realPath: (path) => Promise.resolve(path),
+  }
+
+  await assertRejects(() => serveFile(get(), "/v.mp4", { fs }), Error, "file blob boom")
+  assertEquals(closeCalls, 1)
+  await assertRejects(
+    () => serveFile(get({ Range: "bytes=0-3" }), "/v.mp4", { fs }),
+    Error,
+    "file blob boom",
+  )
+  assertEquals(closeCalls, 2)
+})
+
+Deno.test("bunStaticFs.open throws clearly when Bun.file is unavailable", async () => {
+  await assertRejects(
+    () => bunStaticFs.open(`${FIXTURE_ROOT}/index.html`),
+    Error,
+    "Bun.file",
+  )
 })
