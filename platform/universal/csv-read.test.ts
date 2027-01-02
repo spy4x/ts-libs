@@ -11,6 +11,44 @@ async function* bytes(input: Uint8Array) {
 }
 
 describe("readCsvStream", () => {
+  it("skips whitespace before a header across split CRLF and keeps quoted data", async () => {
+    const input = bytes(encode('  \r\n\t\t\r\nA\tB\r\n" "\t""\r\n" a\r\n \r\nb"\t c \r\n '))
+    const rows = readCsvStream(input, { delimiter: "\t", skipWhitespaceRecords: true })
+    expect(await Array.fromAsync(rows)).toEqual([
+      { ok: true, value: { line: 3, fields: ["A", "B"] } },
+      { ok: true, value: { line: 4, fields: [" ", ""] } },
+      { ok: true, value: { line: 5, fields: [" a\n \nb", " c "] } },
+    ])
+  })
+
+  it("keeps spaces and tab separators by default and when skipping is disabled", async () => {
+    for (const options of [{}, { skipWhitespaceRecords: false }]) {
+      const rows = readCsvStream(bytes(encode("  \n\t")), { delimiter: "\t", ...options })
+      expect(await Array.fromAsync(rows)).toEqual([
+        { ok: true, value: { line: 1, fields: ["  "] } },
+        { ok: true, value: { line: 2, fields: ["", ""] } },
+      ])
+    }
+  })
+
+  it("charges skipped whitespace against limits and reports malformed data", async () => {
+    for (
+      const [suffix, limits, type] of [
+        ["x", { maxRows: 1 }, "too-many-rows"],
+        ["  ", { maxFieldLength: 1 }, "field-too-long"],
+        ["\t", { maxColumns: 1 }, "too-many-columns"],
+        ['a"b', {}, "malformed"],
+      ] as const
+    ) {
+      const rows = readCsvStream(bytes(encode(" \n" + suffix)), {
+        delimiter: "\t",
+        skipWhitespaceRecords: true,
+        ...limits,
+      })
+      expect(await Array.fromAsync(rows)).toMatchObject([{ ok: false, error: { type, line: 2 } }])
+    }
+  })
+
   it("drops only the file BOM and keeps later BOM characters as field data", async () => {
     const input = bytes(encode("\uFEFFa\n\uFEFFdata,b\n\uFEFF\n"))
     expect(await Array.fromAsync(readCsvStream(input))).toEqual([

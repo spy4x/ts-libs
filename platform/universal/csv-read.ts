@@ -418,6 +418,8 @@ export interface CsvRow {
 export interface ReadCsvStreamOptions extends ParseCsvOptions {
   /** Strict UTF-8 by default. For legacy files select the encoding before reading. */
   encoding?: TextFileEncoding
+  /** Skip records whose raw text trims to empty, including tab separators. Limits still apply. */
+  skipWhitespaceRecords?: boolean
 }
 
 /**
@@ -472,8 +474,8 @@ export async function* readCsvStream(
         break
       }
       const { fields, line, end } = step.value
-      if (fields) {
-        record += text.slice(start, end)
+      record += text.slice(start, end)
+      if (fields && !(options.skipWhitespaceRecords && record.trim() === "")) {
         // TextDecoder removed the file BOM. A blank line keeps @std/csv from stripping data.
         if (record.startsWith("\uFEFF")) record = "\n" + record
         let row: string[]
