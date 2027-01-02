@@ -219,7 +219,7 @@ const HEADER_NAME = String.raw`(authorization|proxy-authorization|set-cookie|coo
  * `SECRET_VALUE` masks the value and keeps sibling fields.
  */
 const HEADER_SECRET = new RegExp(
-  String.raw`(?:(\\{0,7}["'])\b${HEADER_NAME}\1\s*[:=](?![ \t]*\\{0,7}["'])` +
+  String.raw`(?:(\\{0,7}["'])\b${HEADER_NAME}\1\s*[:=](?!\s*\\{0,7}["'])` +
     String.raw`|\b${HEADER_NAME}\s*[:=])[^\n]*`,
   "gi",
 )

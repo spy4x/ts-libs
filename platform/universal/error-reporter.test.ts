@@ -752,6 +752,19 @@ describe("scrubText", () => {
     )
   })
 
+  it("masks twice-escaped JSON secret values containing shorter backslash escapes", () => {
+    expect(
+      scrubText(
+        String.raw`{\"body\":\"{\\\"password\\\":\\\"a\\nb\\\",\\\"user\\\":\\\"bob\\\"}\"}`,
+      ),
+    ).toBe(String.raw`{\"body\":\"{\\\"password\\\":<REDACTED>,\\\"user\\\":\\\"bob\\\"}\"}`)
+    expect(
+      scrubText(
+        String.raw`{\"body\":\"{\\\"password\\\":\\\"a\nb\\\",\\\"user\\\":\\\"bob\\\"}\"}`,
+      ),
+    ).toBe(String.raw`{\"body\":\"{\\\"password\\\":<REDACTED>,\\\"user\\\":\\\"bob\\\"}\"}`)
+  })
+
   it("masks an unclosed escaped-quoted secret to the end of its line", () => {
     expect(scrubText(String.raw`\"password\":\"example value`)).toBe(
       String.raw`\"password\":<REDACTED>`,
@@ -819,8 +832,26 @@ describe("scrubText", () => {
     }
     expect(scrubText(`"authorization": Basic abc123`)).toBe(`"authorization": <REDACTED>`)
     expect(scrubText(`Authorization: "Basic abc" extra`)).toBe(`Authorization: <REDACTED>`)
+  })
+
+  it("masks quoted and escaped-quoted headers separated by a newline from a quoted secret", () => {
+    for (
+      const [header, value] of [
+        ["authorization", "Basic abc123"],
+        ["proxy-authorization", "Basic abc123"],
+        ["cookie", "a=1; b=2"],
+        ["set-cookie", "sid=abc; Path=/"],
+      ]
+    ) {
+      for (const sep of ["\n", "\r\n"]) {
+        expect(scrubText(`"${header}":${sep}"${value}"`)).toBe(`"${header}":${sep}<REDACTED>`)
+        expect(scrubText(`\\"${header}\\":${sep}\\"${value}\\"`)).toBe(
+          `\\"${header}\\":${sep}<REDACTED>`,
+        )
+      }
+    }
     expect(scrubText(String.raw`\"authorization\":` + `\n"next"`)).toBe(
-      String.raw`\"authorization\": <REDACTED>` + `\n"next"`,
+      String.raw`\"authorization\":` + `\n<REDACTED>`,
     )
   })
 
