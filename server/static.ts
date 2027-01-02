@@ -3,8 +3,8 @@
  *
  * Exports {@link serveStatic}, {@link serveFile}, {@link resolveStaticPath},
  * {@link isPathInsideRoot}, {@link contentTypeFor}, {@link KNOWN_EXTENSIONS}, the filesystems
- * {@link denoStaticFs}, {@link nodeStaticFs} and {@link runtimeStaticFs}, and the types of their
- * options and results.
+ * {@link denoStaticFs}, {@link nodeStaticFs}, {@link bunStaticFs} and {@link runtimeStaticFs}, and
+ * the types of their options and results.
  *
  * **`serveStatic`** serves a request path from a root directory. The path is percent-decoded
  * **once**, then every segment is checked: `..`, a backslash, an absolute path, a NUL byte and an
@@ -30,6 +30,18 @@
  * garbage collection, which is exactly what a framework does to a `HEAD` response it builds fresh
  * and discards unread. A `HEAD` request (`method: "HEAD"` for `serveStatic`) gets the same headers
  * with no body, the handle closed before the function returns.
+ *
+ * On Bun, wrapping a file in a JS `ReadableStream` makes Bun drop `Content-Length` and send
+ * `Transfer-Encoding: chunked` (https://github.com/oven-sh/bun/issues/10507). {@link bunStaticFs}
+ * attaches `blob` (`Bun.file(path)`), which {@link serveStatic} and {@link serveFile} pass to
+ * `Response` directly so Bun keeps `Content-Length` without buffering. Three Bun differences apply:
+ * 1. Bun opens the file a second time by path when sending the response (a TOCTOU window if an
+ *    untrusted party can write to the served folder; a smaller window already exists between
+ *    `realPath` and `open`).
+ * 2. A `Range` request to `serveStatic` gets a `206` because Bun handles `Range` on `Bun.file`
+ *    itself, instead of `200` with the whole file.
+ * 3. `application/octet-stream` responses get `Content-Disposition: inline` with the filename
+ *    unless `Content-Disposition` is already set.
  *
  * @module
  */
@@ -195,6 +207,13 @@ export interface StaticFileHandle {
   /** File contents, read lazily as the response body is consumed. */
   body: ReadableStream<Uint8Array>
   /**
+   * Returns the file as a `Blob`. Used by {@link bunStaticFs} so Bun sends `Content-Length`
+   * without buffering (https://github.com/oven-sh/bun/issues/10507). Custom {@link StaticFs}
+   * implementations need not set it; {@link serveStatic} and {@link serveFile} fall back to
+   * {@link body} when absent.
+   */
+  blob?: () => Blob
+  /**
    * When the file was last modified, or `null` when the platform cannot tell. {@link serveFile}
    * builds its `ETag` and `Last-Modified` from it. Optional: a `StaticFs` written before it was
    * added may leave it out, and {@link serveFile} then sends neither header.
@@ -301,9 +320,13 @@ const SPA_REASONS: ReadonlySet<StaticRejection> = new Set(["empty_path", "encode
  * @returns A `200` response with the same content type and `Content-Length`
  * (taken from the file's own size, never from a buffer) whatever the method: a
  * streamed body for `GET`, no body at all for `HEAD` — with the handle already
- * closed in that case. Resolves to `undefined` when the path is refused or the
- * file does not exist. Callers turn `undefined` into their own `404` (or into
- * an SPA route).
+ * closed in that case. On Bun, {@link bunStaticFs} provides a `Blob` so Bun
+ * keeps `Content-Length` (https://github.com/oven-sh/bun/issues/10507); Bun then
+ * handles `Range` itself (returning `206` instead of `200`), re-opens the file
+ * by path when sending (TOCTOU if untrusted writers share the folder), and adds
+ * `Content-Disposition: inline` for `application/octet-stream` unless already
+ * set. Resolves to `undefined` when the path is refused or the file does not
+ * exist. Callers turn `undefined` into their own `404` (or into an SPA route).
  */
 export async function serveStatic(
   requestPath: string,
@@ -362,6 +385,14 @@ export async function serveStatic(
   if (options.method === "HEAD") {
     handle.close()
     return new Response(null, { headers })
+  }
+
+  if (handle.blob) {
+    try {
+      return new Response(handle.blob(), { headers })
+    } finally {
+      handle.close()
+    }
   }
 
   try {
@@ -569,12 +600,61 @@ async function openNode(path: string, start: number): Promise<StaticFileHandle |
   return { size: info.size, mtime: info.mtime, body, close }
 }
 
-/** {@link denoStaticFs} on Deno, {@link nodeStaticFs} elsewhere, chosen on each call. */
-const currentStaticFs = (): StaticFs => "Deno" in globalThis ? denoStaticFs : nodeStaticFs
+/** The subset of Bun's global API used by {@link bunStaticFs}. */
+interface BunGlobal {
+  file(path: string): Blob
+}
 
 /**
- * The files of the running runtime: {@link denoStaticFs} on Deno, {@link nodeStaticFs} on Node and
- * Bun. The default of {@link serveStatic}.
+ * Open `path` on Bun, attaching `blob: () => Bun.file(path)` so responses keep `Content-Length`
+ * without buffering (https://github.com/oven-sh/bun/issues/10507). Throws if `Bun.file` is absent.
+ */
+async function openBun(path: string, start: number): Promise<StaticFileHandle | null> {
+  const bun = (globalThis as { Bun?: BunGlobal }).Bun
+  if (typeof bun?.file !== "function") {
+    throw new Error("bunStaticFs requires Bun.file, which is unavailable in this runtime")
+  }
+  const handle = await openNode(path, start)
+  if (!handle) return null
+  return { ...handle, blob: () => bun.file(path) }
+}
+
+/**
+ * Filesystem implementation for Bun. Reuses `node:fs/promises` for `stat`, `realPath` and the
+ * underlying handle, and attaches `blob: () => Bun.file(path)` so Bun keeps `Content-Length`
+ * instead of sending `Transfer-Encoding: chunked` (https://github.com/oven-sh/bun/issues/10507).
+ *
+ * Three Bun differences apply:
+ * 1. Bun opens the file a second time by path when sending the response (a TOCTOU window if an
+ *    untrusted party can write to the served folder; a smaller window already exists between
+ *    `realPath` and `open`).
+ * 2. A `Range` request to {@link serveStatic} gets a `206` because Bun handles `Range` on
+ *    `Bun.file` itself, instead of `200` with the whole file.
+ * 3. `application/octet-stream` responses get `Content-Disposition: inline` with the filename
+ *    unless `Content-Disposition` is already set.
+ */
+export const bunStaticFs: StaticFs = {
+  open: (path) => openBun(path, 0),
+  openAt: openBun,
+  stat: nodeStaticFs.stat,
+  realPath: nodeStaticFs.realPath,
+}
+
+/**
+ * {@link denoStaticFs} on Deno, {@link bunStaticFs} on Bun, {@link nodeStaticFs} elsewhere,
+ * chosen on each call.
+ */
+const currentStaticFs = (): StaticFs => {
+  if ("Deno" in globalThis) return denoStaticFs
+  if (typeof (globalThis as { Bun?: { file?: unknown } }).Bun?.file === "function") {
+    return bunStaticFs
+  }
+  return nodeStaticFs
+}
+
+/**
+ * The files of the running runtime: {@link denoStaticFs} on Deno, {@link bunStaticFs} on Bun,
+ * {@link nodeStaticFs} on Node. The default of {@link serveStatic}.
  */
 export const runtimeStaticFs: StaticFs = {
   open: (path) => currentStaticFs().open(path),
@@ -612,6 +692,10 @@ function noneMatchHits(header: string, etag: string): boolean {
  *   `If-Modified-Since` no older than the file, is answered `304` with no body.
  * - `Content-Type` comes from the extension ({@link contentTypeFor}), with `nosniff`, and
  *   `Accept-Ranges: bytes`. A `HEAD` request gets the same headers and no body.
+ * - On Bun, {@link bunStaticFs} provides a `Blob` (`Bun.file(path)`) so Bun keeps `Content-Length`
+ *   (https://github.com/oven-sh/bun/issues/10507). Bun opens the file a second time by path when
+ *   sending (TOCTOU if untrusted writers share the folder), and adds
+ *   `Content-Disposition: inline` for `application/octet-stream` unless already set.
  *
  * `path` is used as given: no root, no traversal or symlink check. Pass only a path the caller
  * built itself, or use {@link serveStatic} for a request path. Never put a request value into
@@ -688,12 +772,29 @@ export async function serveFile(
       handle.close()
       return new Response(null, { headers })
     }
+    if (handle.blob) {
+      try {
+        return new Response(handle.blob(), { headers })
+      } finally {
+        handle.close()
+      }
+    }
     return new Response(closingStream(handle), { headers })
   }
 
   const length = range.end - range.start + 1
   headers.set("Content-Length", String(length))
   headers.set("Content-Range", `bytes ${range.start}-${range.end}/${size}`)
+  if (handle.blob) {
+    try {
+      return new Response(handle.blob().slice(range.start, range.end + 1), {
+        status: 206,
+        headers,
+      })
+    } finally {
+      handle.close()
+    }
+  }
   let source = handle
   let skip = range.start
   if (range.start > 0 && fs.openAt) {
