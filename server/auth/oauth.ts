@@ -115,8 +115,8 @@
  * An address the provider does not vouch for is not stored on the key at all; the app still sees it
  * in `result.profile`. A deleted user is refused as `user-deleted`, both on sign-in and as a link
  * target. When a parallel callback or a proof changes what the resolution read, it reads again once; a
- * second conflict is thrown. `readGoogleProfile` counts only the boolean `email_verified: true`, with
- * an address present, as vouched for.
+ * second conflict is thrown. `readGoogleProfile` counts only the boolean `email_verified: true` for
+ * a valid `@gmail.com` / `@googlemail.com` address or with a non-empty `hd` claim as vouched for.
  *
  * **The person's name and picture, for display only.** A profile may carry `name` and `avatarUrl`, so
  * an app can show them, for example on its "Create a new account?" page. Google's are `name` and
