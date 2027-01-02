@@ -93,6 +93,23 @@ export type StatementPdfLayout =
   & PdfLayoutOptions
 
 /**
+ * A direction column that gives a single unsigned amount column its sign, such as `"Debit"` and
+ * `"Credit"`. Words are compared trimmed and case-insensitively through {@link foldHeader}.
+ */
+export interface AmountDirection {
+  /** The 0-based column holding the direction word. */
+  column: number
+  /** Words meaning money out. */
+  debit: string[]
+  /**
+   * Words meaning money in. When set, any cell matching neither `debit` nor `credit` is a row
+   * error; when omitted, any non-empty cell not in `debit` is money in, and an empty cell is still
+   * a row error.
+   */
+  credit?: string[]
+}
+
+/**
  * One bank's CSV export format. Columns are 0-based indexes into a row, so a file with two columns
  * of the same name stays unambiguous. A profile with a `pdf` layout reads the bank's PDF
  * statements too: the layout turns each PDF line into the same columns.
@@ -112,6 +129,10 @@ export interface StatementProfile {
   date: { column: number; pattern: DatePattern }
   /** One signed column, or a debit and a credit column of which one is filled per row. */
   amount: { column: number } | { debit: number; credit: number }
+  /** Direction column giving sign to a single `amount.column`. Cannot combine with `invertSign`. */
+  direction?: AmountDirection
+  /** Invert the sign of a single `amount.column` (for statements with positive purchases). */
+  invertSign?: boolean
   /** How amounts and balances are written. */
   numberFormat: NumberFormatGuess
   /** Which ways of writing a negative amount to accept. Default `["minus"]`. */
@@ -174,6 +195,27 @@ const pdfLayout = type({
   ...pdfLayoutOptions,
 })
 
+/** Most words a direction list may hold, so a profile cannot drive unbounded work. */
+const MAX_DIRECTION_WORDS = 32
+
+const directionWord = type("string <= 100").narrow((word, ctx) =>
+  word.trim().length > 0 || ctx.mustBe("a non-blank direction word")
+)
+
+const directionWords = directionWord.array().moreThanLength(0).atMostLength(MAX_DIRECTION_WORDS)
+
+const amountDirection = type({
+  "+": "reject",
+  column,
+  debit: directionWords,
+  "credit?": directionWords,
+}).narrow((direction, ctx) => {
+  if (!direction.credit) return true
+  const debitWords = new Set(direction.debit.map(foldHeader))
+  return direction.credit.every((word) => !debitWords.has(foldHeader(word))) ||
+    ctx.mustBe("a direction whose debit and credit words do not overlap")
+})
+
 /** The arktype schema of {@link StatementProfile}, for a profile read from storage or an AI. */
 export const statementProfile: Type<StatementProfile> = type({
   id: "string > 0",
@@ -188,6 +230,8 @@ export const statementProfile: Type<StatementProfile> = type({
   headerLine: "number.integer >= 1",
   date: { column, pattern: type.enumerated(...DATE_PATTERNS) },
   amount: type({ column }).or({ debit: column, credit: column }),
+  "direction?": amountDirection,
+  "invertSign?": "boolean",
   numberFormat: {
     decimal: "'.' | ','",
     group: "'' | ',' | '.' | ' ' | \"'\"",
@@ -207,6 +251,15 @@ export const statementProfile: Type<StatementProfile> = type({
   },
   "pdf?": pdfLayout,
 }).narrow((profile, ctx) => {
+  if (profile.direction !== undefined && !("column" in profile.amount)) {
+    return ctx.mustBe("a profile with a single amount column when direction is set")
+  }
+  if (profile.invertSign === true && !("column" in profile.amount)) {
+    return ctx.mustBe("a profile with a single amount column when invertSign is true")
+  }
+  if (profile.direction !== undefined && profile.invertSign === true) {
+    return ctx.mustBe("a profile that sets direction or invertSign, not both")
+  }
   if (profile.pdf?.wrappedDescriptions && profile.description === undefined) {
     return ctx.mustBe("a profile with a description column when its pdf wraps descriptions")
   }
@@ -218,11 +271,13 @@ export const statementProfile: Type<StatementProfile> = type({
     ...("column" in profile.amount
       ? [profile.amount.column]
       : [profile.amount.debit, profile.amount.credit]),
+    ...(profile.direction === undefined ? [] : [profile.direction.column]),
     ...(profile.balance === undefined ? [] : [profile.balance]),
   ]
   return used.every((index) => index < ranges) ||
     ctx.mustBe(
-      `a profile whose date, amount and balance columns are below its ${ranges} pdf columns`,
+      `a profile whose date, amount, direction and balance columns are below its ${ranges} pdf ` +
+        `columns`,
     )
 }) as Type<StatementProfile>
 
@@ -328,7 +383,26 @@ export function readRow(
     if (!read.ok) {
       return `amount ${quote(cell(profile.amount.column))} is not a number`
     }
-    amount = read.value
+    if (profile.direction) {
+      const directionText = cell(profile.direction.column)
+      const folded = foldHeader(directionText)
+      const matches = (words: string[]) =>
+        folded !== "" && words.some((word) => foldHeader(word) === folded)
+      if (matches(profile.direction.debit)) {
+        amount = read.value === 0 ? 0 : -Math.abs(read.value)
+      } else if (profile.direction.credit) {
+        if (matches(profile.direction.credit)) amount = read.value
+        else return `unknown direction ${quote(directionText)}`
+      } else if (folded === "") {
+        return `unknown direction ${quote(directionText)}`
+      } else {
+        amount = read.value
+      }
+    } else if (profile.invertSign) {
+      amount = read.value === 0 ? 0 : -read.value
+    } else {
+      amount = read.value
+    }
   } else {
     const debitText = cell(profile.amount.debit)
     const creditText = cell(profile.amount.credit)

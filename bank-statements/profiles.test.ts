@@ -532,4 +532,48 @@ describe("guessProfileAndDates", () => {
     expect(Object.keys(guess!)).not.toContain("datePatterns")
     expect(guess).toEqual({ ...guessProfileAndDates(source, "USD")!.profile, id: guess!.id })
   })
+
+  it("sets unsignedAmounts true when a single-column file has no negative amounts", () => {
+    const source = [
+      "Date,Description,Amount",
+      "2026-01-15,Coffee,4.50",
+      "2026-01-16,Lunch,12.00",
+      "",
+    ].join("\n")
+    expect(guessProfileAndDates(source, "USD")?.unsignedAmounts).toBe(true)
+  })
+
+  it("omits unsignedAmounts when a single-column file has a negative amount", () => {
+    for (const negative of ["-4.50", "(4.50)", "4.50-"]) {
+      const source = [
+        "Date,Description,Amount",
+        `2026-01-15,Coffee,${negative}`,
+        "2026-01-16,Lunch,12.00",
+        "",
+      ].join("\n")
+      expect(guessProfileAndDates(source, "USD")?.unsignedAmounts).toBeUndefined()
+    }
+  })
+
+  it("omits unsignedAmounts for a debit and credit pair", () => {
+    const source = [
+      "Date,Debit,Credit",
+      "2026-01-15,4.50,",
+      "2026-01-16,,12.00",
+      "",
+    ].join("\n")
+    expect(guessProfileAndDates(source, "USD")?.unsignedAmounts).toBeUndefined()
+  })
+
+  it("returns both datePatterns and unsignedAmounts when both apply", () => {
+    const source = [
+      "Date,Description,Amount",
+      "03/05/2026,Coffee,4.50",
+      "03/07/2026,Lunch,12.00",
+      "",
+    ].join("\n")
+    const guess = guessProfileAndDates(source, "USD")
+    expect(guess?.datePatterns).toEqual(["DD/MM/YYYY", "MM/DD/YYYY"])
+    expect(guess?.unsignedAmounts).toBe(true)
+  })
 })

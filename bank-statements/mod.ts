@@ -47,6 +47,7 @@ export { parseMt940 } from "./mt940.ts"
 export { parseOfx } from "./ofx.ts"
 export { payeeKey } from "./payee.ts"
 export {
+  type AmountDirection,
   foldHeader,
   parseWithProfile,
   type PdfColumnRange,
