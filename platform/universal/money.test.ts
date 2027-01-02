@@ -1016,6 +1016,84 @@ describe("detectNumberFormat", () => {
     first.group = ","
     expect(NUMBER_FORMATS[0]).toEqual({ decimal: ".", group: "" })
   })
+
+  it("prefers the dot-grouped format for whole thousands when decimals < 3", () => {
+    const dotGroupedFirst = [
+      { decimal: ",", group: "." },
+      { decimal: ".", group: "" },
+      { decimal: ".", group: "," },
+      { decimal: ".", group: " " },
+      { decimal: ".", group: "'" },
+    ]
+    expect(detectNumberFormat(["-50.000"], { decimals: 0 })).toEqual(dotGroupedFirst)
+    expect(detectNumberFormat(["-50.000", "0"], { decimals: 0 })).toEqual(dotGroupedFirst)
+    expect(detectNumberFormat(["-50.000", "12.500"], { decimals: 0 })).toEqual(dotGroupedFirst)
+    expect(detectNumberFormat(["1.234"], { decimals: 2 })).toEqual(dotGroupedFirst)
+    expect(detectNumberFormat(["(50.000)", "10.000-"], { decimals: 0 })).toEqual(dotGroupedFirst)
+  })
+
+  it("keeps comma-grouped first for comma thousands when decimals is 0", () => {
+    expect(detectNumberFormat(["-50,000"], { decimals: 0 })).toEqual([
+      { decimal: ".", group: "," },
+      { decimal: ",", group: "" },
+      { decimal: ",", group: "." },
+      { decimal: ",", group: " " },
+    ])
+  })
+
+  it("keeps NUMBER_FORMATS order for decimals >= 3, omitted options, or clear samples", () => {
+    const dotDecimalFirst = [
+      { decimal: ".", group: "" },
+      { decimal: ".", group: "," },
+      { decimal: ".", group: " " },
+      { decimal: ".", group: "'" },
+      { decimal: ",", group: "." },
+    ]
+    expect(detectNumberFormat(["1.234"], { decimals: 3 })).toEqual(dotDecimalFirst)
+    expect(detectNumberFormat(["1.234"])).toEqual(dotDecimalFirst)
+    expect(detectNumberFormat(["1.234"], {})).toEqual(dotDecimalFirst)
+    expect(detectNumberFormat(["50", "100"], { decimals: 0 })[0]).toEqual({
+      decimal: ".",
+      group: "",
+    })
+    expect(detectNumberFormat(["12.50", "1.000"], { decimals: 2 })[0]).toEqual({
+      decimal: ".",
+      group: "",
+    })
+  })
+
+  it("returns nothing for malformed or blank samples even with decimals", () => {
+    expect(detectNumberFormat(["-50.000", "n/a"], { decimals: 0 })).toEqual([])
+    expect(detectNumberFormat(["", " "], { decimals: 0 })).toEqual([])
+  })
+
+  it("throws when decimals is not a whole number from 0 to 20, even for empty samples", () => {
+    for (const decimals of [-1, 1.5, 21, NaN]) {
+      expect(() => detectNumberFormat(["-50.000"], { decimals })).toThrow(
+        /whole number from 0 to 20/,
+      )
+      expect(() => detectNumberFormat([], { decimals })).toThrow(/whole number from 0 to 20/)
+    }
+  })
+
+  it("hands out copies when reordering grouped matches", () => {
+    const [first] = detectNumberFormat(["-50.000"], { decimals: 0 })
+    expect(first).toEqual({ decimal: ",", group: "." })
+    first.decimal = "."
+    expect(NUMBER_FORMATS[5]).toEqual({ decimal: ",", group: "." })
+  })
+
+  it("parses -50.000 VND as -50000 using the top detected format", () => {
+    const [format] = detectNumberFormat(["-50.000"], { decimals: currencyDecimals("VND") })
+    expect(parseAmount("-50.000", "VND", format)).toEqual({ ok: true, value: -50000 })
+  })
+
+  it("handles 10,000 samples of -50.000 with decimals 0", () => {
+    const samples = Array.from({ length: 10_000 }, () => "-50.000")
+    const result = detectNumberFormat(samples, { decimals: 0 })
+    expect(result[0]).toEqual({ decimal: ",", group: "." })
+    expect(result.length).toBe(5)
+  })
 })
 
 describe("isDebitCreditPair", () => {

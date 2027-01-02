@@ -672,18 +672,66 @@ export function parseAmount(
   return ok(Number(magnitude) * (negative ? -1 : 1))
 }
 
+/** Optional settings for {@link detectNumberFormat}. */
+export interface DetectNumberFormatOptions {
+  /**
+   * How many fraction digits the currency uses (a whole number from 0 to 20). When fewer than 3
+   * and multiple formats fit `samples`, a format that reads them as grouped integers comes ahead
+   * of formats that read the same separators as 3-digit fractions.
+   */
+  decimals?: number
+}
+
 /**
  * Every format in {@link NUMBER_FORMATS} that reads all `samples` as numbers, negatives in any
  * {@link NegativeStyle} included. More than one means the column is ambiguous and a person picks:
- * `["1.234"]` reads as 1.234 with a `.` decimal and as 1234 with a `.` group. Blank samples are
- * skipped; with none left the answer is empty, since nothing was seen.
+ * `["1.234"]` reads as 1.234 with a `.` decimal and as 1234 with a `.` group. When
+ * `options.decimals` is below 3 and some matches read the samples as 3-digit fractions while
+ * another reads them as grouped integers, the grouped-integer match comes first; all matches are
+ * still returned. Blank samples are skipped; with none left the answer is empty, since nothing was
+ * seen.
  */
-export function detectNumberFormat(samples: readonly string[]): NumberFormatGuess[] {
-  const filled = samples.filter((sample) => sample.trim() !== ``)
+export function detectNumberFormat(
+  samples: readonly string[],
+  options?: DetectNumberFormatOptions,
+): NumberFormatGuess[] {
+  const decimals = options?.decimals
+  if (decimals !== undefined) checkedDecimals(decimals)
+  const filled = samples.filter((sample) => sample.trim() !== "")
   if (filled.length === 0) return []
-  return NUMBER_FORMATS
-    .filter((format) => filled.every((sample) => readNumber(sample, format, NEGATIVE_STYLES).ok))
-    .map((format) => ({ ...format }))
+  const matches: { format: Readonly<NumberFormatGuess>; reads: NumberParts[] }[] = []
+  for (const format of NUMBER_FORMATS) {
+    const reads: NumberParts[] = []
+    let allOk = true
+    for (const sample of filled) {
+      const read = readNumber(sample, format, NEGATIVE_STYLES)
+      if (!read.ok) {
+        allOk = false
+        break
+      }
+      reads.push(read.value)
+    }
+    if (allOk) matches.push({ format, reads })
+  }
+  if (decimals !== undefined && decimals < 3 && matches.length > 1) {
+    const hasThreeDigitFraction = matches.some(({ reads }) =>
+      reads.some((r) => r.fraction.length === 3) &&
+      reads.every((r) => r.fraction === "" || r.fraction.length === 3)
+    )
+    if (hasThreeDigitFraction) {
+      const grouped: NumberFormatGuess[] = []
+      const rest: NumberFormatGuess[] = []
+      for (const { format, reads } of matches) {
+        if (format.group !== "" && reads.every((r) => r.fraction === "")) {
+          grouped.push({ ...format })
+        } else {
+          rest.push({ ...format })
+        }
+      }
+      if (grouped.length > 0) return [...grouped, ...rest]
+    }
+  }
+  return matches.map(({ format }) => ({ ...format }))
 }
 
 /**
