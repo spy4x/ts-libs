@@ -8,7 +8,7 @@
  * @module
  */
 
-import { checkOffset, checkRange } from "./_read-range.ts"
+import { checkOffset, checkRange, checkTempFileOptions } from "./_read-range.ts"
 import { fsError } from "./runtime-fs.ts"
 import type { FileSystemPort, LockHandle, WalkEntry } from "./ports.ts"
 
@@ -32,6 +32,8 @@ export interface MemoryFileSystem extends FileSystemPort {
   now: () => number
   /** Paths known to be directories. */
   readonly dirs: Set<string>
+  /** Symbolic links keyed by path, mapping each link path to its target. */
+  readonly symlinks: Map<string, string>
   /** Every call, in order. */
   readonly calls: FileSystemCall[]
   /** Paths whose write should reject, to exercise failure paths. */
@@ -100,6 +102,7 @@ function parentOf(path: string): string | null {
 export function memoryFileSystem(initial: Record<string, string> = {}): MemoryFileSystem {
   const files = new Map<string, string>(Object.entries(initial))
   const dirs = new Set<string>(Object.keys(initial).flatMap((path) => withAncestors(path).slice(1)))
+  const symlinks = new Map<string, string>()
   const modes = new Map<string, number>()
   const created = Date.now()
   const mtimes = new Map<string, number>([...files.keys(), ...dirs].map((path) => [path, created]))
@@ -144,6 +147,7 @@ export function memoryFileSystem(initial: Record<string, string> = {}): MemoryFi
     mtimes,
     now: Date.now,
     dirs,
+    symlinks,
     calls,
     locks,
     failWrites: new Set(),
@@ -219,13 +223,14 @@ export function memoryFileSystem(initial: Record<string, string> = {}): MemoryFi
       const root = path === "/"
       if (root || dirs.has(path)) {
         const inside = (candidate: string) => root || candidate.startsWith(`${path}/`)
-        if ([...files.keys(), ...dirs].some(inside)) {
+        if ([...files.keys(), ...dirs, ...symlinks.keys()].some(inside)) {
           return Promise.reject(new Error(`directory not empty: ${path}`))
         }
         dirs.delete(path)
       }
       files.delete(path)
       bytes.delete(path)
+      symlinks.delete(path)
       modes.delete(path)
       mtimes.delete(path)
       return Promise.resolve()
@@ -267,6 +272,12 @@ export function memoryFileSystem(initial: Record<string, string> = {}): MemoryFi
           isFile: true,
           size: bytes.get(name)?.byteLength ?? encoder.encode(content).byteLength,
         })
+      }
+      for (const name of symlinks.keys()) {
+        const child = childOf(name)
+        if (child !== null) {
+          entries.push({ name: child, isDirectory: false, isFile: false, isSymlink: true })
+        }
       }
       return Promise.resolve(entries)
     },
@@ -373,6 +384,11 @@ export function memoryFileSystem(initial: Record<string, string> = {}): MemoryFi
         modes.delete(name)
         mtimes.delete(name)
       }
+      for (const name of [...symlinks.keys()].filter(inside)) {
+        symlinks.delete(name)
+        modes.delete(name)
+        mtimes.delete(name)
+      }
       return Promise.resolve()
     },
 
@@ -418,6 +434,88 @@ export function memoryFileSystem(initial: Record<string, string> = {}): MemoryFi
         mtimeMs: mtimes.get(path) ?? 0,
         body: ReadableStream.from(slice.byteLength > 0 ? [slice] : []),
         close: () => {},
+      })
+    },
+
+    makeTempFile(dir, options) {
+      calls.push({ op: "makeTempFile", path: dir })
+      let affixes: { prefix: string; suffix: string }
+      try {
+        affixes = checkTempFileOptions(options)
+      } catch (error) {
+        return Promise.reject(error)
+      }
+      const folder = dir.replace(/\/+$/, "")
+      if (!dirs.has(folder)) {
+        return Promise.reject(fsError("NotFound", `no such directory: ${dir}`))
+      }
+      let path: string
+      do path = `${folder}/${affixes.prefix}tmp-${nextTemp++}${affixes.suffix}`
+      while (dirs.has(path) || files.has(path) || symlinks.has(path))
+      files.set(path, "")
+      modes.set(path, 0o600)
+      touch(path)
+      return Promise.resolve(path)
+    },
+
+    chmod(path, mode) {
+      calls.push({ op: "chmod", path })
+      const normalized = path.replace(/(.)\/+$/, "$1")
+      if (files.has(normalized) || dirs.has(normalized)) {
+        modes.set(normalized, mode)
+        return Promise.resolve()
+      }
+      return Promise.reject(fsError("NotFound", `no such file or directory: ${path}`))
+    },
+
+    link(existingPath, newPath) {
+      calls.push({ op: "link", path: existingPath, extra: newPath })
+      if (!files.has(existingPath)) {
+        return Promise.reject(fsError("NotFound", `no such file: ${existingPath}`))
+      }
+      const missing = missingParent(newPath)
+      if (missing) return missing
+      if (files.has(newPath) || dirs.has(newPath) || symlinks.has(newPath)) {
+        return Promise.reject(fsError("AlreadyExists", `file exists: ${newPath}`))
+      }
+      files.set(newPath, files.get(existingPath)!)
+      const raw = bytes.get(existingPath)
+      if (raw) bytes.set(newPath, raw.slice())
+      const mode = modes.get(existingPath)
+      if (mode !== undefined) modes.set(newPath, mode)
+      mtimes.set(newPath, mtimes.get(existingPath)!)
+      return Promise.resolve()
+    },
+
+    lstat(path) {
+      calls.push({ op: "lstat", path })
+      const mtimeMs = mtimes.get(path) ?? 0
+      if (symlinks.has(path)) {
+        return Promise.resolve({
+          isDirectory: false,
+          isFile: false,
+          isSymlink: true,
+          size: 0,
+          mtimeMs,
+        })
+      }
+      if (dirs.has(path)) {
+        return Promise.resolve({
+          isDirectory: true,
+          isFile: false,
+          isSymlink: false,
+          size: 0,
+          mtimeMs,
+        })
+      }
+      const content = bytesOf(path)
+      if (content === undefined) return Promise.resolve(null)
+      return Promise.resolve({
+        isDirectory: false,
+        isFile: true,
+        isSymlink: false,
+        size: content.byteLength,
+        mtimeMs,
       })
     },
   }

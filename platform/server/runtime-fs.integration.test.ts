@@ -74,3 +74,24 @@ Deno.test("nodeFileSystem realPath resolves a symlink to its target canonical pa
     await Deno.realPath(`${dir}/real-target.env`),
   )
 })
+
+Deno.test("nodeFileSystem and runtimeFileSystem lstat and readDir identify a symlink", async () => {
+  const dir = decodeURIComponent(
+    new URL("../../server/env-age64/__fixtures__/symlink-discovery", import.meta.url).pathname,
+  )
+  for (const fs of [nodeFileSystem, runtimeFileSystem]) {
+    expect(await fs.lstat!(`${dir}/.env`)).toMatchObject({
+      isDirectory: false,
+      isFile: false,
+      isSymlink: true,
+    })
+    const entries = await fs.readDir(dir)
+    expect(entries.find((entry) => entry.name === ".env")).toEqual({
+      name: ".env",
+      isDirectory: false,
+      isFile: false,
+      isSymlink: true,
+    })
+    expect("isSymlink" in entries.find((entry) => entry.name === "real-target.env")!).toBe(false)
+  }
+})

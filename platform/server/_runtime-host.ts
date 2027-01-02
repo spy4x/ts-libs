@@ -342,6 +342,10 @@ export function fileSystemOver(
     sync: (path) => pick().sync!(path),
     realPath: (path) => pick().realPath!(path),
     openRead: (path, options) => pick().openRead!(path, options),
+    makeTempFile: (dir, options) => pick().makeTempFile!(dir, options),
+    chmod: (path, mode) => pick().chmod!(path, mode),
+    link: (existingPath, newPath) => pick().link!(existingPath, newPath),
+    lstat: (path) => pick().lstat!(path),
   }
 }
 

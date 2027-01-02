@@ -13,9 +13,10 @@
  *
  * `FileSystemPort` also has four optional methods for binary files: `readBytes` and `writeBytes` for
  * a whole file or a byte range, `readStream` and `writeStream` for one too large to hold in memory;
- * two for scratch folders: `makeTempDir` and `removeTree`; plus `stat`, `sync`, `realPath` and
- * `openRead`. They are optional so a port written before them still compiles; `denoFileSystem`,
- * `nodeFileSystem` and the in-memory fake have all ten.
+ * two for scratch folders: `makeTempDir` and `removeTree`; plus `stat`, `sync`, `realPath`,
+ * `openRead`, `makeTempFile`, `chmod`, `link` and `lstat`. They are optional so a port written
+ * before them still compiles; `denoFileSystem`, `nodeFileSystem` and the in-memory fake have all
+ * fourteen.
  *
  * `writeText` and `atomicWriteJson` take an optional `mode` (such as `0o600`): the permission bits a
  * file is created with, for one that holds keys. An existing file keeps its bits. `mkdirp` takes one
@@ -34,6 +35,8 @@ export interface WalkEntry {
   isDirectory: boolean
   /** Whether the entry is a regular file. */
   isFile: boolean
+  /** Whether the entry is a symbolic link; `true` when it is, omitted or `false` otherwise. */
+  isSymlink?: boolean
   /** Size in bytes; required only for files. */
   size?: number
 }
@@ -53,12 +56,17 @@ export type ClockPort = Clock
  */
 export const systemClockPort: ClockPort = systemClock
 
-/** What {@link FileSystemPort.stat} reports about a path, following symbolic links. */
+/** What {@link FileSystemPort.stat} and {@link FileSystemPort.lstat} report about a path. */
 export interface FileStat {
   /** Whether the path is a directory. */
   isDirectory: boolean
   /** Whether the path is a regular file. */
   isFile: boolean
+  /**
+   * Whether the path is a symbolic link: `true` for a link and `false` otherwise from `lstat`;
+   * omitted from `stat`, which follows symbolic links.
+   */
+  isSymlink?: boolean
   /** Size in bytes. */
   size: number
   /** Last modification time in whole milliseconds since the epoch; `0` where the platform has none. */
@@ -71,6 +79,14 @@ export interface ReadBytesOptions {
   offset?: number
   /** The most bytes to read; default all of them up to the end of the file. */
   length?: number
+}
+
+/** Options of {@link FileSystemPort.makeTempFile}: optional filename prefix and suffix. */
+export interface MakeTempFileOptions {
+  /** Leading text for the filename; must not contain `/`, `\` or `\0`. */
+  prefix?: string
+  /** Trailing text for the filename; must not contain `/`, `\` or `\0`. */
+  suffix?: string
 }
 
 /** Options of {@link FileSystemPort.openRead}: where to start streaming. */
@@ -203,6 +219,34 @@ export interface FileSystemPort {
    * Optional, as {@link FileSystemPort.readBytes} is.
    */
   openRead?(path: string, options?: OpenReadOptions): Promise<ReadableFileHandle | null>
+  /**
+   * Create a new private temporary file inside the existing folder `dir` with mode `0o600` from
+   * creation and exclusive creation (fails or retries on collision, never overwrites an existing
+   * file or follows a symlink), and resolve to its path. Rejects with `NotFound` when `dir` is
+   * missing, and `RangeError` when `prefix` or `suffix` contains `/`, `\` or `\0`.
+   * Optional, as {@link FileSystemPort.readBytes} is.
+   */
+  makeTempFile?(dir: string, options?: MakeTempFileOptions): Promise<string>
+  /**
+   * Set the permission bits of the existing file or folder `path` to `mode` directly, not masked
+   * by the process umask. Rejects with `NotFound` when `path` is missing. A platform without POSIX
+   * permissions ignores the value. Optional, as {@link FileSystemPort.readBytes} is.
+   */
+  chmod?(path: string, mode: number): Promise<void>
+  /**
+   * Create a hard link at `newPath` pointing to `existingPath`. Rejects atomically with
+   * `AlreadyExists` when `newPath` already exists (including a symbolic link), and `NotFound` when
+   * `existingPath` or `newPath`'s parent folder is missing.
+   * Optional, as {@link FileSystemPort.readBytes} is.
+   */
+  link?(existingPath: string, newPath: string): Promise<void>
+  /**
+   * Like {@link FileSystemPort.stat}, without following a symbolic link at `path`: sets
+   * `isSymlink` to `true` for a link (`isFile` and `isDirectory` both `false`) and `false`
+   * otherwise, and returns `null` when `path` is absent. Rethrows other errors such as
+   * `NotADirectory`. Optional, as {@link FileSystemPort.readBytes} is.
+   */
+  lstat?(path: string): Promise<FileStat | null>
 }
 
 /** A held file lock. Releasing twice is a no-op. */

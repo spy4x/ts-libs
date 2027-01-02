@@ -1,7 +1,20 @@
-// The byte-range read every `FileSystemPort` implementation shares: one checks the range, the other
-// fills it from a file a chunk at a time. Not exported from the package.
+// Shared option validation and byte-range reading for every `FileSystemPort` implementation.
+// Not exported from the package.
 
-import type { OpenReadOptions, ReadBytesOptions } from "./ports.ts"
+import type { MakeTempFileOptions, OpenReadOptions, ReadBytesOptions } from "./ports.ts"
+
+/** `options` with defaults filled in, or a `RangeError` for separators or null bytes. */
+export function checkTempFileOptions(
+  options: MakeTempFileOptions = {},
+): { prefix: string; suffix: string } {
+  const { prefix = "", suffix = "" } = options
+  for (const [name, value] of [["prefix", prefix], ["suffix", suffix]] as const) {
+    if (value.includes("/") || value.includes("\\") || value.includes("\0")) {
+      throw new RangeError(`makeTempFile: ${name} must not contain path separators or null bytes`)
+    }
+  }
+  return { prefix, suffix }
+}
 
 /** `options.offset` (default `0`), or a `RangeError` when not a non-negative safe integer. */
 export function checkOffset(options: OpenReadOptions = {}): number {

@@ -23,6 +23,10 @@ const THIS_FILE = decodeURIComponent(new URL("./deno-fs.test.ts", import.meta.ur
 const ABSENT = decodeURIComponent(
   new URL("./definitely-absent-fixture.txt", import.meta.url).pathname,
 )
+const SYMLINK_DIR = decodeURIComponent(
+  new URL("../../server/env-age64/__fixtures__/symlink-discovery", import.meta.url).pathname,
+)
+const SYMLINK_PATH = `${SYMLINK_DIR}/.env`
 
 describe("denoFileSystem.exists", () => {
   it("reports true for a path that exists", async () => {
@@ -171,6 +175,45 @@ describe("denoFileSystem.readDir", () => {
     // difference between "no files here" and "this is not a directory at all".
     const error = await denoFileSystem.readDir(THIS_FILE).catch((thrown: unknown) => thrown)
     expect(error).not.toEqual([])
+    expect((error as Error).name).toBe("NotADirectory")
+  })
+
+  it("marks a symlink entry with isSymlink true and omits it on regular entries", async () => {
+    const entries = await denoFileSystem.readDir(SYMLINK_DIR)
+    const link = entries.find((entry) => entry.name === ".env")
+    const target = entries.find((entry) => entry.name === "real-target.env")
+    expect(link).toEqual({ name: ".env", isDirectory: false, isFile: false, isSymlink: true })
+    expect(target?.isFile).toBe(true)
+    expect(target?.isDirectory).toBe(false)
+    expect("isSymlink" in target!).toBe(false)
+  })
+})
+
+describe("denoFileSystem.lstat", () => {
+  it("identifies a symlink without following it, regular entries, and absent paths", async () => {
+    expect(await denoFileSystem.lstat!(SYMLINK_PATH)).toMatchObject({
+      isDirectory: false,
+      isFile: false,
+      isSymlink: true,
+    })
+    expect(await denoFileSystem.lstat!(THIS_FILE)).toMatchObject({
+      isDirectory: false,
+      isFile: true,
+      isSymlink: false,
+    })
+    expect(await denoFileSystem.lstat!(SERVER_DIR_PATH)).toMatchObject({
+      isDirectory: true,
+      isFile: false,
+      isSymlink: false,
+    })
+    expect(await denoFileSystem.lstat!(ABSENT)).toBeNull()
+  })
+
+  it("rethrows a non-NotFound error for a path through a regular file", async () => {
+    const error = await denoFileSystem.lstat!(`${THIS_FILE}/nested`).catch(
+      (thrown: unknown) => thrown,
+    )
+    expect(error).toBeInstanceOf(Error)
     expect((error as Error).name).toBe("NotADirectory")
   })
 })

@@ -30,7 +30,7 @@ import {
   fsErrorOver,
   matchesFsError,
 } from "./_runtime-host.ts"
-import { checkOffset, checkRange, readUpTo } from "./_read-range.ts"
+import { checkOffset, checkRange, checkTempFileOptions, readUpTo } from "./_read-range.ts"
 import { type ChunkWriter, writeChunks } from "./_write-chunks.ts"
 import { denoFileSystem } from "./deno-fs.ts"
 import type { FileSystemPort, ReadableFileHandle, WalkEntry } from "./ports.ts"
@@ -53,12 +53,22 @@ interface NodeFs {
   stat(path: string): Promise<
     { size: number; mtimeMs: number; isFile(): boolean; isDirectory(): boolean }
   >
+  lstat(path: string): Promise<
+    {
+      size: number
+      mtimeMs: number
+      isFile(): boolean
+      isDirectory(): boolean
+      isSymbolicLink(): boolean
+    }
+  >
   realpath(path: string): Promise<string>
   readFile(path: string, encoding: "utf8"): Promise<string>
   readFile(path: string): Promise<Uint8Array>
   writeFile(path: string, data: string | Uint8Array, options: { mode?: number }): Promise<void>
   appendFile(path: string, data: string): Promise<void>
   rename(from: string, to: string): Promise<void>
+  link(existingPath: string, newPath: string): Promise<void>
   rm(path: string, options: { force?: boolean; recursive?: boolean }): Promise<void>
   rmdir(path: string): Promise<void>
   mkdir(path: string, options: { recursive: true; mode?: number }): Promise<unknown>
@@ -66,7 +76,9 @@ interface NodeFs {
   readdir(
     path: string,
     options: { withFileTypes: true },
-  ): Promise<{ name: string; isFile(): boolean; isDirectory(): boolean }[]>
+  ): Promise<
+    { name: string; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }[]
+  >
   open(path: string, flags: string, mode?: number): Promise<NodeFileHandle>
   mkdtemp(prefix: string): Promise<string>
 }
@@ -160,7 +172,12 @@ export const nodeFileSystem: FileSystemPort = {
     const entries = await orNull(() => fs.readdir(path, { withFileTypes: true }))
     if (entries === null) return []
     return await Promise.all(entries.map(async (entry): Promise<WalkEntry> => {
-      const listed = { name: entry.name, isDirectory: entry.isDirectory(), isFile: entry.isFile() }
+      const listed: WalkEntry = {
+        name: entry.name,
+        isDirectory: entry.isDirectory(),
+        isFile: entry.isFile(),
+        ...(entry.isSymbolicLink() ? { isSymlink: true } : {}),
+      }
       if (!listed.isFile) return listed
       // An entry that vanished mid-listing keeps no size, as in `denoFileSystem`.
       const stat = await fs.stat(join(path, entry.name)).catch(() => null)
@@ -334,6 +351,49 @@ export const nodeFileSystem: FileSystemPort = {
       },
     })
     return { size: info.size, mtimeMs: Math.trunc(info.mtimeMs), body, close }
+  },
+
+  async makeTempFile(dir, options) {
+    const { prefix, suffix } = checkTempFileOptions(options)
+    const fs = await nodeFs()
+    const bytes = new Uint8Array(12)
+    for (let attempt = 0; attempt < 16; attempt++) {
+      crypto.getRandomValues(bytes)
+      const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+      const candidate = join(dir, `${prefix}${hex}${suffix}`)
+      let handle: NodeFileHandle
+      try {
+        handle = await fs.open(candidate, "wx", 0o600)
+      } catch (error) {
+        if (isFsError(error, "AlreadyExists")) continue
+        throw error
+      }
+      await handle.close()
+      return candidate
+    }
+    throw fsError("AlreadyExists", `could not create unique temp file in ${dir}`)
+  },
+
+  async chmod(path, mode) {
+    await (await nodeFs()).chmod(path, mode)
+  },
+
+  async link(existingPath, newPath) {
+    await (await nodeFs()).link(existingPath, newPath)
+  },
+
+  async lstat(path) {
+    const fs = await nodeFs()
+    const info = await orNull(() => fs.lstat(path))
+    if (info === null) return null
+    return {
+      isDirectory: info.isDirectory(),
+      isFile: info.isFile(),
+      isSymlink: info.isSymbolicLink(),
+      size: info.size,
+      // Whole milliseconds, as Deno's `Date` gives them; Node adds a fraction.
+      mtimeMs: Math.trunc(info.mtimeMs),
+    }
   },
 }
 

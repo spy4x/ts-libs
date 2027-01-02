@@ -4,6 +4,7 @@
 import { expect } from "@std/expect"
 import { fakeFs } from "./_fake-fs.ts"
 import { describeFileSystemContract } from "./fs-contract.test.ts"
+import { isFsError } from "./runtime-fs.ts"
 
 describeFileSystemContract("fakeFs", () => {
   const fs = fakeFs()
@@ -96,4 +97,43 @@ Deno.test("fakeFs stat reports the time of the last write, and a rename keeps it
   await fs.rename("/data/a.txt", "/data/b.txt")
   expect((await fs.stat!("/data/b.txt"))?.mtimeMs).toBe(2_000)
   expect(await fs.stat!("/data/a.txt")).toBeNull()
+})
+
+Deno.test("fakeFs lstat and readDir identify symlinks without following them", async () => {
+  const fs = fakeFs({ "/data/real.txt": "hello" })
+  fs.symlinks.set("/data/link", "/data/real.txt")
+  expect(await fs.lstat!("/data/link")).toEqual({
+    isDirectory: false,
+    isFile: false,
+    isSymlink: true,
+    size: 0,
+    mtimeMs: 0,
+  })
+  expect(await fs.lstat!("/data/real.txt")).toMatchObject({
+    isDirectory: false,
+    isFile: true,
+    isSymlink: false,
+    size: 5,
+  })
+  const entries = await fs.readDir("/data")
+  entries.sort((left, right) => left.name.localeCompare(right.name))
+  expect(entries).toEqual([
+    { name: "link", isDirectory: false, isFile: false, isSymlink: true },
+    { name: "real.txt", isDirectory: false, isFile: true, size: 5 },
+  ])
+})
+
+Deno.test("fakeFs link refuses an existing symlink and remove deletes symlinks", async () => {
+  const fs = fakeFs({ "/data/real.txt": "hello" })
+  await fs.mkdirp("/data/nested")
+  fs.symlinks.set("/data/link", "/data/target")
+  fs.symlinks.set("/data/nested/inner", "/data/target")
+  const error = await fs.link!("/data/real.txt", "/data/link").catch((reason: unknown) => reason)
+  expect(isFsError(error, "AlreadyExists")).toBe(true)
+  expect(fs.symlinks.get("/data/link")).toBe("/data/target")
+  await expect(fs.remove("/data/nested")).rejects.toThrow()
+  await fs.remove("/data/link")
+  expect(await fs.lstat!("/data/link")).toBeNull()
+  await fs.removeTree!("/data/nested")
+  expect(fs.symlinks.has("/data/nested/inner")).toBe(false)
 })
