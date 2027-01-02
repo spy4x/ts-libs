@@ -2,6 +2,7 @@ import { expect } from "@std/expect"
 import { describe, it } from "@std/testing/bdd"
 import { workspaceDirs } from "./contract.ts"
 import { FAKE_ROOT, fakeFiles } from "./_fake-files.ts"
+import { checkPackageJson } from "./package-json.ts"
 import { snapshotText } from "./postgres-schemas.ts"
 import {
   isGreater,
@@ -192,12 +193,14 @@ describe("a release with note files", () => {
     expect(repo.files.get("net/deno.json")).toBe(config("net", "1.131.0"))
     expect(repo.log).toEqual([
       "write net/deno.json",
+      "write package.json",
       "write llms.txt",
       "write infra/postgres-schemas.json",
       "write CHANGELOG.md",
       "remove changelog.d/b.md",
       "remove changelog.d/a.md",
     ])
+    await expect(checkPackageJson(FAKE_ROOT, repo.port)).resolves.toBeUndefined()
   })
 
   it("writes and deletes nothing when the version is refused", async () => {

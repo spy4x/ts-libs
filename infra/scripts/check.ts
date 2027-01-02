@@ -9,6 +9,7 @@
 
 const TASKS = [
   "fmt:check",
+  "package:check",
   "lint",
   "lines:check",
   "ts:check",

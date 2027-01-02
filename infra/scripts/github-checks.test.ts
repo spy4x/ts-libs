@@ -105,7 +105,28 @@ function assertGithubWorkflow(workflow: Workflow, raw = source) {
     expect(job["timeout-minutes"]).toBeGreaterThan(0)
   }
 
-  const version = woodpecker.steps.check.image.match(/^denoland\/deno:([\d.]+)@/)![1]
+  const denoInstallPattern = new RegExp(
+    "https://github\\.com/denoland/deno/releases/download/v([\\d.]+)/" +
+      "deno-x86_64-unknown-linux-gnu\\.zip\\n" +
+      'echo "([a-f0-9]{64}) {2}/tmp/deno\\.zip" \\| sha256sum -c -',
+  )
+  const bunInstallPattern = new RegExp(
+    "https://github\\.com/oven-sh/bun/releases/download/bun-v([\\d.]+)/" +
+      "bun-linux-x64\\.zip\\n" +
+      'echo "([a-f0-9]{64}) {2}/tmp/bun\\.zip" \\| sha256sum -c -',
+  )
+  const checkCommands = commands(woodpecker.steps.check)
+  const checkInstall = checkCommands[0]
+  const denoMatch = checkInstall.match(denoInstallPattern)!
+  expect(denoMatch).not.toBeNull()
+  const [, denoVersion] = denoMatch
+  const bunMatch = checkInstall.match(bunInstallPattern)!
+  expect(bunMatch).not.toBeNull()
+  const [, bunVersion, bunSha256] = bunMatch
+  const runtimesInstall = commands(woodpecker.steps.runtimes)[0]
+  const runtimesBunMatch = runtimesInstall.match(bunInstallPattern)!
+  expect(runtimesBunMatch).not.toBeNull()
+  expect([runtimesBunMatch[1], runtimesBunMatch[2]]).toEqual([bunVersion, bunSha256])
   expect(normalizeJob(jobs.check)).toEqual({
     outputs: { mode: "${{ steps.scope.outputs.mode }}" },
     "runs-on": "ubuntu-latest",
@@ -118,7 +139,18 @@ function assertGithubWorkflow(workflow: Workflow, raw = source) {
       },
       {
         uses: expect.stringMatching(/^denoland\/setup-deno@[0-9a-f]{40}$/),
-        with: { "deno-version": `v${version}` },
+        with: { "deno-version": `v${denoVersion}` },
+      },
+      {
+        run: [
+          `curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/bun.zip ` +
+          `https://github.com/oven-sh/bun/releases/download/bun-v${bunVersion}/bun-linux-x64.zip`,
+          `echo "${bunSha256}  /tmp/bun.zip" | sha256sum -c -`,
+          `mkdir -p "$HOME/.bun/bin"`,
+          `unzip -q -o -j /tmp/bun.zip bun-linux-x64/bun -d "$HOME/.bun/bin"`,
+          `chmod +x "$HOME/.bun/bin/bun"`,
+          `echo "$HOME/.bun/bin" >> "$GITHUB_PATH"`,
+        ].join("\n"),
       },
       {
         id: "scope",
@@ -133,7 +165,7 @@ function assertGithubWorkflow(workflow: Workflow, raw = source) {
           'echo "mode=$mode" >> "$GITHUB_OUTPUT"',
         ].join("\n"),
       },
-      ...commands(woodpecker.steps.check).map((run) => ({ run })),
+      ...checkCommands.slice(1).map((run) => ({ run })),
     ],
   })
 

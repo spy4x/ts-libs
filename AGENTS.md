@@ -86,9 +86,9 @@ tests): a new member is optional, or it waits for 2.0 (#565).
 
 1. One PR sets the new version in every `<dir>/deno.json` and regenerates `llms.txt` at it with
    `deno task release:bump <version>`, and passes
-   `deno task check:cold install:frozen check publish:dry`. The background lead cuts
-   releases from `.ringmaster/release.json`: that bump, those checks, the tag `v{version}` and the
-   JSR package list.
+   `deno task check:cold install:frozen install:frozen:bun check publish:dry`. The background lead
+   cuts releases from `.ringmaster/release.json`: that bump, those checks, the tag `v{version}` and
+   the JSR package list.
    Every upgrade note goes in its own file, `changelog.d/<slug>.md`, as a bullet list, never by
    hand in `CHANGELOG.md`: only `release:bump` writes that file (#1935). A change to any
    `*_POSTGRES_*` SQL export needs a note naming it in backticks, saying what an app must run
@@ -135,10 +135,13 @@ export as of the last release, which `schemas:check` compares the code with.
 
 For hourly setup and rollback, see [CONTRIBUTING.md](CONTRIBUTING.md#hourly-main).
 
-`deno task check` runs `fmt:check`, `lint`, `lines:check`, `ts:check`, `doc:examples`, `doc:lint`,
-`llms:check`, `schemas:check`, `test`, `test:bundle` and `test:heavy` in parallel and prints one
-line per task; a failing task also prints its errors (`infra/scripts/check.ts`). It needs no
-containers, so a package PR can be verified anywhere.
+`deno task check` runs `fmt:check`, `package:check`, `lint`, `lines:check`, `ts:check`,
+`doc:examples`, `doc:lint`, `llms:check`, `schemas:check`, `test`, `test:bundle` and `test:heavy`
+in parallel and prints one line per task; a failing task also prints its errors
+(`infra/scripts/check.ts`). It needs no containers, so a package PR can be verified anywhere. `fmt`
+and `fmt:check` run `dprint` through Bun (`dprint.json`), and `package:check` verifies that
+`package.json` matches `deno.jsonc` and every member's `deno.json` (`deno task package:sync`
+regenerates it).
 
 On a pull request GitHub runs `check` and Woodpecker runs `jsr-exists` and `pr-scan`. Full runs
 add GitHub's `runtimes` and `vips` and both Woodpecker integration suites. See
@@ -156,11 +159,12 @@ is executable (`HEAVY_SH` overrides the path) and runs the command plainly elsew
 Exit code `75` means no slot came free in time; nothing ran.
 
 `deno task check:cold [task…]` runs the named tasks (default `check`) with `CI=true` and an empty
-`DENO_DIR` under `.volumes/denodir/`, removed afterwards, and fails when the run rewrote
-`deno.lock` (`infra/scripts/cold-check.ts`). Use it instead of a hand-written cache block. A cold
-run that wants to rewrite the lockfile is a failure: run the task that needs the new dependency
-once with network access and commit `deno.lock`. CI runs `deno task check:cold install:frozen check
-publish:dry`: `install:frozen` fails on a lockfile entry that no task in `check` resolves.
+`DENO_DIR` and `BUN_INSTALL_CACHE_DIR` under `.volumes/denodir/`, removed afterwards, and fails
+when the run rewrote `deno.lock` or `bun.lock` (`infra/scripts/cold-check.ts`). Use it instead of a
+hand-written cache block. A cold run that wants to rewrite a lockfile is a failure: run the task
+that needs the new dependency once with network access and commit `deno.lock` and `bun.lock`. CI
+runs `deno task check:cold install:frozen install:frozen:bun check publish:dry`: `install:frozen`
+fails on a lockfile entry that no task in `check` resolves.
 
 ## Tests
 
@@ -172,8 +176,8 @@ skipping, takes a unique name for every schema, key and mail recipient, and clea
 
 The global TS style applies, with two overrides: double quotes by default, backticks for
 interpolated or multi-line strings (this overrides the global "backticks for strings" rule); and an
-explicit `throw` on any missing required value, not only a missing env value. `deno fmt` is the
-arbiter.
+explicit `throw` on any missing required value, not only a missing env value. `dprint` (`bun run
+fmt`) is the arbiter.
 
 ## Dependencies
 

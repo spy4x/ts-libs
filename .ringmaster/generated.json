@@ -1,0 +1,4 @@
+{
+  "files": ["package.json"],
+  "run": [["deno", "task", "package:sync"]]
+}

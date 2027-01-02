@@ -31,7 +31,29 @@
     "jsr:@std/ulid@1.0.0": "1.0.0",
     "jsr:@std/uuid@1.1.2": "1.1.2",
     "jsr:@std/yaml@1.3.0": "1.3.0",
+    "npm:@dprint/json@0.28.4": "0.28.4",
+    "npm:@dprint/markdown@0.21.1": "0.21.1",
+    "npm:@dprint/typescript@0.96.1": "0.96.1",
     "npm:@hexagon/base64@^1.1.27": "1.1.28",
+    "npm:@jsr/age__age-encryption@0.3.1": "0.3.1",
+    "npm:@jsr/hectorm__otpauth@9.5.2": "9.5.2",
+    "npm:@jsr/hono__hono@4.13.8": "4.13.8",
+    "npm:@jsr/iuioiua__redis@1.1.10": "1.1.10",
+    "npm:@jsr/libs__qrcode@3.1.0": "3.1.0",
+    "npm:@jsr/negrel__http-ece@0.7.0": "0.7.0",
+    "npm:@jsr/negrel__webpush@0.5.0": "0.5.0",
+    "npm:@jsr/simplewebauthn__server@14.0.3": "14.0.3",
+    "npm:@jsr/std__assert@1.0.19": "1.0.19",
+    "npm:@jsr/std__crypto@1.1.0": "1.1.0",
+    "npm:@jsr/std__csv@1.0.6": "1.0.6",
+    "npm:@jsr/std__encoding@1.0.11": "1.0.11",
+    "npm:@jsr/std__expect@1.0.20": "1.0.20",
+    "npm:@jsr/std__html@1.0.7": "1.0.7",
+    "npm:@jsr/std__path@1.1.6": "1.1.6",
+    "npm:@jsr/std__testing@1.0.20": "1.0.20",
+    "npm:@jsr/std__ulid@1.0.0": "1.0.0",
+    "npm:@jsr/std__uuid@1.1.2": "1.1.2",
+    "npm:@jsr/std__yaml@1.3.0": "1.3.0",
     "npm:@levischuck/tiny-cbor@~0.2.2": "0.2.11",
     "npm:@noble/ciphers@^2.1.1": "2.4.0",
     "npm:@noble/curves@^2.0.1": "2.0.1",
@@ -46,6 +68,9 @@
     "npm:@peculiar/x509@^2.1.0": "2.2.0",
     "npm:@scure/base@2": "2.4.0",
     "npm:arktype@2.2.3": "2.2.3",
+    "npm:dprint-plugin-malva@0.16.2": "0.16.2",
+    "npm:dprint-plugin-markup@0.28.0": "0.28.0",
+    "npm:dprint@0.67.2": "0.67.2",
     "npm:fake-indexeddb@6.2.5": "6.2.5",
     "npm:marked@18.1.1": "18.1.1",
     "npm:minisearch@7.2.0": "7.2.0",
@@ -195,8 +220,279 @@
     "@ark/util@0.56.2": {
       "integrity": "sha512-9kU2sUE38FZEGG7l3hamYMBieLYEJh2L1mrYD2eXpT+78EnQSV1bhjxJhnxGBMSTbtwpBSDNSK+K60WvaI/DTQ=="
     },
+    "@dprint/android-arm64@0.67.2": {
+      "integrity": "sha512-HSZBWn91ygBEbQlzNjwVeWM8zCME5lWeSfhQcoaaGcy6Y37AoLDvN3AuetYtX2o9mURCU4r/W8wpCf9BlEDr/A==",
+      "os": ["android"],
+      "cpu": ["arm64"]
+    },
+    "@dprint/android-x64@0.67.2": {
+      "integrity": "sha512-XM0gJZU4+D8jKIOcs8JQEHzFg8LrIvV+DIMa649W2Fuakh18DxzLCfQzaQkWAfia1u43NkaJfwrk4QShazSbAg==",
+      "os": ["android"],
+      "cpu": ["x64"]
+    },
+    "@dprint/darwin-arm64@0.67.2": {
+      "integrity": "sha512-MYUJ69E8HaP9YyQ9lnztRbxpBHHeIYtOXcZWaf2h4S34wrIS/GgVPIvatFykESMClvqgJ9zrY2vDUzavM4WjOw==",
+      "os": ["darwin"],
+      "cpu": ["arm64"]
+    },
+    "@dprint/darwin-x64@0.67.2": {
+      "integrity": "sha512-lfzj5a82XU2pXihac6l2w8x5zf5A5ayXYxuH0ZKo93QAeJ3Mvfjq+L08NKZN8FUau2HQ7aVCuZJOwpMTHlQ7Kg==",
+      "os": ["darwin"],
+      "cpu": ["x64"]
+    },
+    "@dprint/freebsd-arm64@0.67.2": {
+      "integrity": "sha512-S1paEP7jvERBYbELxNfiZigaS4q5LWTA6MlcMZbPi2eiZJc5XmHZXgllbbOc5bfNmx2GgeLbhung2Cc3KSU3xA==",
+      "os": ["freebsd"],
+      "cpu": ["arm64"]
+    },
+    "@dprint/freebsd-x64@0.67.2": {
+      "integrity": "sha512-1lGopIYfynLCtsF5FbFw6IcsuoYqgpdIwZcvbz9RLxd77axLmGPzm35xAuPim1N9ULGARSXyvoqNfqCJxdvIHg==",
+      "os": ["freebsd"],
+      "cpu": ["x64"]
+    },
+    "@dprint/json@0.28.4": {
+      "integrity": "sha512-i8vrZc7YnZUbLjNn1ZM5sCCwmhixuapYFi9FUcxN6zAGZcl42w6cOJaR2uz0MvM6fSS4ORDl9zGahPnY7Aivqg=="
+    },
+    "@dprint/linux-arm64-glibc@0.67.2": {
+      "integrity": "sha512-dvLeZ59HC7rG7cpRK/KjCizQXdNfE7pdRaEzGFbDjS7RUchcYR37N7Ps7CVSmhppdAHmDFIe5hZ9rQiBMCVWGg==",
+      "os": ["linux"],
+      "cpu": ["arm64"]
+    },
+    "@dprint/linux-arm64-musl@0.67.2": {
+      "integrity": "sha512-lx1QYAr35Rw6Lz5QbZ1cBigb+iCtRRx442Y1y3d3fFBeoBg3u7DTnqxBH+qeZpiz0jXUoZyY5wMDxxN3kIqCHA==",
+      "os": ["linux"],
+      "cpu": ["arm64"]
+    },
+    "@dprint/linux-loong64-glibc@0.67.2": {
+      "integrity": "sha512-FyeYAUuGy3dXVdg5NyyT+IzQHEbrjdwZXt1U1MA6CCpLK4TpmlynumZ1qPtsv/H6dk+TNwKT7MCVdz6ibhFJ9Q==",
+      "os": ["linux"],
+      "cpu": ["loong64"]
+    },
+    "@dprint/linux-loong64-musl@0.67.2": {
+      "integrity": "sha512-n1tvf4N2/KV42r0TIfcT3uEPDyKZCTZjeHXUEG28cbZietynabNSVuU9KuS4naEgT1ET1DguWMdfnJwa+TRdtg==",
+      "os": ["linux"],
+      "cpu": ["loong64"]
+    },
+    "@dprint/linux-ppc64-glibc@0.67.2": {
+      "integrity": "sha512-EFuS3dJJ3V1nq2fasiYY2V4hRf9SZ3RJTBhXlFKRsPqkD19vI3QISx7xHGzcEZyOSB1HPkrm+VF79o+rdgSBbQ==",
+      "os": ["linux"],
+      "cpu": ["ppc64"]
+    },
+    "@dprint/linux-ppc64-musl@0.67.2": {
+      "integrity": "sha512-/YcZfJ0whvVdP8kGRH/UTfsYR52PsmFzp0BTxlSTlUdFXlNmPFrio5rOVKrG6+9BE4pvaE7QfFCOaBiJBzgH+g==",
+      "os": ["linux"],
+      "cpu": ["ppc64"]
+    },
+    "@dprint/linux-riscv64-glibc@0.67.2": {
+      "integrity": "sha512-rZs5DhtbI4wffGgAqJexVCZ0SSKSJYbQob1kGoLVpdVdEg8gmLtg0BUskZUvkhihBbcfEnBl9EOAmGDvMmjgyQ==",
+      "os": ["linux"],
+      "cpu": ["riscv64"]
+    },
+    "@dprint/linux-riscv64-musl@0.67.2": {
+      "integrity": "sha512-KqaXdnQ/+4O6NVNv1OcvXa03E/oM4L24YFOAsnahKjMITzKvtf1L9hraOl3SD4qEnKwaTJOVIFslSnr9h+rssQ==",
+      "os": ["linux"],
+      "cpu": ["riscv64"]
+    },
+    "@dprint/linux-s390x-glibc@0.67.2": {
+      "integrity": "sha512-EQravQ7VCjucPLQtz/8z7hj3/KnMJtHjya7H0rGi/1oDcziuyBhJojdegL0d/RqZKjWGDSvWVXYMvEM4kokFhg==",
+      "os": ["linux"],
+      "cpu": ["s390x"]
+    },
+    "@dprint/linux-x64-glibc@0.67.2": {
+      "integrity": "sha512-vvd613NDki6AuGB8deHBKkZ/TV6MCMZxi5MLqAd1exQqu0HFJZO5PPjnZ3QkWCGnPa4cpRdxozRV03y7hwAxfA==",
+      "os": ["linux"],
+      "cpu": ["x64"]
+    },
+    "@dprint/linux-x64-musl@0.67.2": {
+      "integrity": "sha512-iiA4ocoG8iWiHy3+Uh3ReUmHHqgiEvk/XeEJgDQ7kXwMXYCsKgNmPTCKOZOE8jy9kHFJETFGp3JeE7RKvuiqVw==",
+      "os": ["linux"],
+      "cpu": ["x64"]
+    },
+    "@dprint/markdown@0.21.1": {
+      "integrity": "sha512-XbZ/R7vRrBaZFYXG6vAvLvtaMVXHu8XB+xwie7OYrG+dPoGDP8UADGirIbzUyX8TmrAZcl6QBmalipTGlpzRmQ=="
+    },
+    "@dprint/typescript@0.96.1": {
+      "integrity": "sha512-mz/nINSFQh1R5i2Qy90SWOCCK4SgNGRkNhCZba7LYmUkE4Zi8/45p8l8pqc9yN1fb4XY5Muhrzdh5Q3jFsYimw=="
+    },
+    "@dprint/win32-arm64@0.67.2": {
+      "integrity": "sha512-GM6HV3SOPp15Pg0e/NNqmPSWyHn95pPy5lIVcmz5eSYbjiuo/rzEoSuhS1aiNxCcpulRh9/qbrPJil7mpOtehA==",
+      "os": ["win32"],
+      "cpu": ["arm64"]
+    },
+    "@dprint/win32-x64@0.67.2": {
+      "integrity": "sha512-fCZ77zXoTyx6fGjQ/x+v+i+X9YAaC5aQpeZXrF0KDSAvSR/D42KpxtZrcGDLMqt7RNiiXUHuKdyVjLtG/zQvTg==",
+      "os": ["win32"],
+      "cpu": ["x64"]
+    },
     "@hexagon/base64@1.1.28": {
       "integrity": "sha512-lhqDEAvWixy3bZ+UOYbPwUbBkwBq5C1LAJ/xPC8Oi+lL54oyakv/npbA0aU2hgCsx/1NUd4IBvV03+aUBWxerw=="
+    },
+    "@jsr/age__age-encryption@0.3.1": {
+      "integrity": "sha512-vEZzZQqevtroCdx8fGlfJPYLrHkUagJmjr9wDLOmf6C1FgL6iLk2ITYh6/HNY2n2MEnYai7Ox9i82lXvdeTcIg==",
+      "dependencies": [
+        "@noble/ciphers",
+        "@noble/curves",
+        "@noble/hashes",
+        "@noble/post-quantum",
+        "@scure/base"
+      ],
+      "tarball": "https://npm.jsr.io/@jsr/age__age-encryption/-/age__age-encryption-0.3.1.tgz"
+    },
+    "@jsr/hectorm__otpauth@9.5.2": {
+      "integrity": "sha512-xQeRCThrKDjL8Q5OeFbra28LX6ZHSMsaAKLo1Bex9NBqVFK1H9SexER+pTWrDvcrtdKgvvxTnRCgtr99LqyLnw==",
+      "tarball": "https://npm.jsr.io/@jsr/hectorm__otpauth/-/hectorm__otpauth-9.5.2.tgz"
+    },
+    "@jsr/hono__hono@4.13.8": {
+      "integrity": "sha512-NDcQrUA81sKAXAYHoKeMvhqFJcTqheNQ+cgCDi4A+8rHHVDi85dwOflP0kci6XvhhMQZtmo1nPVhjDbu4hMOaw==",
+      "tarball": "https://npm.jsr.io/@jsr/hono__hono/-/hono__hono-4.13.8.tgz"
+    },
+    "@jsr/iuioiua__redis@1.1.10": {
+      "integrity": "sha512-bR08vlyuT5Z7Pl71MPtCBKujRGN6QawK/FNfQWr4NLGVSZljMgp88DAhIFyU+tBsozAbYR47C6DWnInL9sQ7Vw==",
+      "tarball": "https://npm.jsr.io/@jsr/iuioiua__redis/-/iuioiua__redis-1.1.10.tgz"
+    },
+    "@jsr/libs__qrcode@3.1.0": {
+      "integrity": "sha512-jV8EkorFvHmT0KGkemSBzql8ZeW3yaZnBRD9fjLS880yga1NUp51QA7DCMwLiaBn7DMcMw+baHyfhj6qJGAEFQ==",
+      "tarball": "https://npm.jsr.io/@jsr/libs__qrcode/-/libs__qrcode-3.1.0.tgz"
+    },
+    "@jsr/negrel__http-ece@0.7.0": {
+      "integrity": "sha512-Hpfe2f8ShuLXmZB3fY1GawDqCGr4CRuTPaevNbCHmz33C5IsNJmOyzqTDfpKM6KqVT9QBHTLPjIwrmo9kUNlvA==",
+      "dependencies": [
+        "@jsr/std__bytes",
+        "@jsr/std__encoding"
+      ],
+      "tarball": "https://npm.jsr.io/@jsr/negrel__http-ece/-/negrel__http-ece-0.7.0.tgz"
+    },
+    "@jsr/negrel__webpush@0.5.0": {
+      "integrity": "sha512-OT4vxtM5n0skTTcVNyyZAhM49NaWJAgToZEZc9hz2iH6MSpWxLohj1dtq3QKweN/+3QzHNAFm1Yi9GmCfHZ+hA==",
+      "dependencies": [
+        "@jsr/negrel__http-ece",
+        "@jsr/std__bytes",
+        "@jsr/std__encoding"
+      ],
+      "tarball": "https://npm.jsr.io/@jsr/negrel__webpush/-/negrel__webpush-0.5.0.tgz"
+    },
+    "@jsr/simplewebauthn__server@14.0.3": {
+      "integrity": "sha512-y6bO8Wpu46S+pvTyjNBpm6Ueb77JEi47TWQv4WXRzHIt3vMZqfpm8JiWbUnL9LXlmKYF78PKKbsr2hs1Y9Yv8Q==",
+      "dependencies": [
+        "@hexagon/base64",
+        "@levischuck/tiny-cbor",
+        "@peculiar/asn1-android",
+        "@peculiar/asn1-ecc",
+        "@peculiar/asn1-rsa",
+        "@peculiar/asn1-schema",
+        "@peculiar/asn1-x509",
+        "@peculiar/asn1-x509-post-quantum",
+        "@peculiar/x509",
+        "reflect-metadata"
+      ],
+      "tarball": "https://npm.jsr.io/@jsr/simplewebauthn__server/-/simplewebauthn__server-14.0.3.tgz"
+    },
+    "@jsr/std__assert@1.0.19": {
+      "integrity": "sha512-VEQTJ4bjk7Vn4T0AUKwdfBvyhNBxR1vw1ONF+sE0RNZk97I5mGaSuRJthN60wnKshexNpHB6WUoFWISZ4FBZVw==",
+      "dependencies": [
+        "@jsr/std__internal"
+      ],
+      "tarball": "https://npm.jsr.io/@jsr/std__assert/-/std__assert-1.0.19.tgz"
+    },
+    "@jsr/std__async@1.5.1": {
+      "integrity": "sha512-CnOi0uPCTdgy34sxRNcU9TJl3tnxI4V9C6N9JtZWh4xCFFRDx5m42yW+KhAg233TFIFY1zXk6OHfdBc3NultKw==",
+      "dependencies": [
+        "@jsr/std__data-structures"
+      ],
+      "tarball": "https://npm.jsr.io/@jsr/std__async/-/std__async-1.5.1.tgz"
+    },
+    "@jsr/std__bytes@1.0.6": {
+      "integrity": "sha512-St6yKggjFGhxS52IFLJWvkchRFbAKg2Xh8UxA4S1EGz7GJ2Ui+ssDDldj/w2c8vCxvl6qgR0HaYbKeFJNqujmA==",
+      "tarball": "https://npm.jsr.io/~/11/@jsr/std__bytes/1.0.6.tgz"
+    },
+    "@jsr/std__crypto@1.1.0": {
+      "integrity": "sha512-9K1BhyqARcwIkyElDfofH0oCeQ768gqbBc7L0tARA7nZ3I8aDqkR+OBIi7nkqb3bhF9Dkxiy8Gbkz68mDN3PXg==",
+      "tarball": "https://npm.jsr.io/@jsr/std__crypto/-/std__crypto-1.1.0.tgz"
+    },
+    "@jsr/std__csv@1.0.6": {
+      "integrity": "sha512-9n/SZzjolPQ907gUPksQU3EFURwRl4GA9V6MylA8hpSkpxhcj6J98zDpn9EmDqgE2A4L9MnlUvFhRpeWl+Y/ZQ==",
+      "dependencies": [
+        "@jsr/std__streams"
+      ],
+      "tarball": "https://npm.jsr.io/~/11/@jsr/std__csv/1.0.6.tgz"
+    },
+    "@jsr/std__data-structures@1.1.3": {
+      "integrity": "sha512-QV5nH08XAHmE+DQgbWuFiMhIdCzDQdPZG5WFTQK+NWpPNrGelsTRulwSNM0jLha+aC/He4uaG2hmnGRbqhxegQ==",
+      "dependencies": [
+        "@jsr/std__assert"
+      ],
+      "tarball": "https://npm.jsr.io/@jsr/std__data-structures/-/std__data-structures-1.1.3.tgz"
+    },
+    "@jsr/std__encoding@1.0.11": {
+      "integrity": "sha512-T8HDXAHhlxZsuFbVkN0waN9A71dt9cSVbIudRdXvtJ8wLcktbc0glipvAcsOwEF07/QwmQ6wQE0Ru+yKFvFd1A==",
+      "tarball": "https://npm.jsr.io/@jsr/std__encoding/-/std__encoding-1.0.11.tgz"
+    },
+    "@jsr/std__expect@1.0.20": {
+      "integrity": "sha512-rBUPn4LT4yIg0+v7HugYSwFkC6EDPHOtoN+fCYy6sMm17szm1CgjPHyiKTV1xHV4Vd8VqJa3+yopyFo8MOIZZA==",
+      "dependencies": [
+        "@jsr/std__assert",
+        "@jsr/std__internal",
+        "@jsr/std__path"
+      ],
+      "tarball": "https://npm.jsr.io/@jsr/std__expect/-/std__expect-1.0.20.tgz"
+    },
+    "@jsr/std__fs@1.0.24": {
+      "integrity": "sha512-YwFtDU2mmJ2f7GauVjnhsgQaj1WqRx9MQlGrPJCs9bE/5NG4ekOcd+9kqIovvMWs31lZoNVoKaVE6cy2xf2/Kw==",
+      "dependencies": [
+        "@jsr/std__internal",
+        "@jsr/std__path"
+      ],
+      "tarball": "https://npm.jsr.io/@jsr/std__fs/-/std__fs-1.0.24.tgz"
+    },
+    "@jsr/std__html@1.0.7": {
+      "integrity": "sha512-GtiN92YolMLr3YGtuqkejQCclff+tSYvnHhJorSjw/C9OG+ua+zwpRA/Xcsvfe+otI/dCT4PcNEub6XzBTUNsA==",
+      "tarball": "https://npm.jsr.io/~/11/@jsr/std__html/1.0.7.tgz"
+    },
+    "@jsr/std__internal@1.0.14": {
+      "integrity": "sha512-JT8b/t40WcR9q0GDwRZUooY7aXeXnFal8iidE/5TckdAFtvpVAsaJ71/Xgf1SfoChs41s6CZkuCYM8toaNgdvA==",
+      "tarball": "https://npm.jsr.io/~/11/@jsr/std__internal/1.0.14.tgz"
+    },
+    "@jsr/std__path@1.1.6": {
+      "integrity": "sha512-pV8Hs8dYZOJL3QhcivOkMn61pPuN0+1nRFDtjhTGOq7e2z325xAWeUlSWVJW40HhN30iibhGGQ3WgC9VHkkxjg==",
+      "dependencies": [
+        "@jsr/std__internal"
+      ],
+      "tarball": "https://npm.jsr.io/@jsr/std__path/-/std__path-1.1.6.tgz"
+    },
+    "@jsr/std__streams@1.2.0": {
+      "integrity": "sha512-fG39fRuddaBVcFddLtdxwcIdmfE4Xay2cjzQGl54Z0n4mzFgL3YVhCWgTzv2hxYK/y0fQ6lj5Jc7Tgqjnux4BA==",
+      "dependencies": [
+        "@jsr/std__bytes"
+      ],
+      "tarball": "https://npm.jsr.io/@jsr/std__streams/-/std__streams-1.2.0.tgz"
+    },
+    "@jsr/std__testing@1.0.20": {
+      "integrity": "sha512-JqRxgWk2mckoWxtc5hDpYsmyl81APD6Yh58yBR6Nb4I9R0z8L4xngFccMSxFbJWS4tVi4V4VONRfkETRFGXAuQ==",
+      "dependencies": [
+        "@jsr/std__assert",
+        "@jsr/std__async",
+        "@jsr/std__data-structures",
+        "@jsr/std__fs",
+        "@jsr/std__internal",
+        "@jsr/std__path"
+      ],
+      "tarball": "https://npm.jsr.io/@jsr/std__testing/-/std__testing-1.0.20.tgz"
+    },
+    "@jsr/std__ulid@1.0.0": {
+      "integrity": "sha512-RwC0KrSRqbz/hexPNDDuNhUAVeR6CBgFxCJlQRU82F/VNdq8/y0oMKCBOho2CJ2PxgPuhpdrCkrnA0YpWkzaxg==",
+      "tarball": "https://npm.jsr.io/@jsr/std__ulid/-/std__ulid-1.0.0.tgz"
+    },
+    "@jsr/std__uuid@1.1.2": {
+      "integrity": "sha512-7s7l/gBzq85btrBUZ4wK6e2PR46mheEdADzUQbWQeRlSkz4hc9MyyQXUxb1OQ3j2xyahPPuOeyjbscsD1cbstg==",
+      "dependencies": [
+        "@jsr/std__bytes",
+        "@jsr/std__crypto"
+      ],
+      "tarball": "https://npm.jsr.io/~/11/@jsr/std__uuid/1.1.2.tgz"
+    },
+    "@jsr/std__yaml@1.3.0": {
+      "integrity": "sha512-OnVZZYF1MmkE9kGxZS9Muj4OvfzHQ6sLGAHBx9yurnSEkZsd1TndygXYwtB0Or3FqgczSpInrCWcw3T7cI5TIw==",
+      "tarball": "https://npm.jsr.io/@jsr/std__yaml/-/std__yaml-1.3.0.tgz"
     },
     "@levischuck/tiny-cbor@0.2.11": {
       "integrity": "sha512-llBRm4dT4Z89aRsm6u2oEZ8tfwL/2l6BwpZ7JcyieouniDECM5AqNgr/y08zalEIvW3RSK4upYyybDcmjXqAow=="
@@ -391,6 +687,38 @@
         "tslib@2.8.1"
       ]
     },
+    "dprint-plugin-malva@0.16.2": {
+      "integrity": "sha512-Tj57NtSX0D1jgyScT/XZsd2nXgp7m4wYNo/wIkLrjmca+FnvKurNkDkO1sZThlYS94vcATHlR9sS+T4gN4nWPQ=="
+    },
+    "dprint-plugin-markup@0.28.0": {
+      "integrity": "sha512-iL+Bc3BSukiYKLLQcFNns/6uBSVoEZ7V3JXFwmlu3ivLyS4HFGtzqeQJrodwebWtRFg9h4nrR3mAukGePfQ4rw=="
+    },
+    "dprint@0.67.2": {
+      "integrity": "sha512-xWthQhbV0mAruwPIMX0tlUUfTXLrQGagsYI6AbYAzybqnV9VY5u25v//jR9rLe7UDRDb/xoTJzLOat/HCvVjzQ==",
+      "optionalDependencies": [
+        "@dprint/android-arm64",
+        "@dprint/android-x64",
+        "@dprint/darwin-arm64",
+        "@dprint/darwin-x64",
+        "@dprint/freebsd-arm64",
+        "@dprint/freebsd-x64",
+        "@dprint/linux-arm64-glibc",
+        "@dprint/linux-arm64-musl",
+        "@dprint/linux-loong64-glibc",
+        "@dprint/linux-loong64-musl",
+        "@dprint/linux-ppc64-glibc",
+        "@dprint/linux-ppc64-musl",
+        "@dprint/linux-riscv64-glibc",
+        "@dprint/linux-riscv64-musl",
+        "@dprint/linux-s390x-glibc",
+        "@dprint/linux-x64-glibc",
+        "@dprint/linux-x64-musl",
+        "@dprint/win32-arm64",
+        "@dprint/win32-x64"
+      ],
+      "scripts": true,
+      "bin": true
+    },
     "fake-indexeddb@6.2.5": {
       "integrity": "sha512-CGnyrvbhPlWYMngksqrSSUT1BAVP49dZocrHuK0SvtR0D5TMs5wP0o3j7jexDJW01KSadjBp1M/71o/KR3nD1w=="
     },
@@ -470,6 +798,43 @@
       "npm:unpdf@2.1.0",
       "npm:ws@8.23.4"
     ],
+    "packageJson": {
+      "dependencies": [
+        "npm:@dprint/json@0.28.4",
+        "npm:@dprint/markdown@0.21.1",
+        "npm:@dprint/typescript@0.96.1",
+        "npm:@jsr/age__age-encryption@0.3.1",
+        "npm:@jsr/hectorm__otpauth@9.5.2",
+        "npm:@jsr/hono__hono@4.13.8",
+        "npm:@jsr/iuioiua__redis@1.1.10",
+        "npm:@jsr/libs__qrcode@3.1.0",
+        "npm:@jsr/negrel__http-ece@0.7.0",
+        "npm:@jsr/negrel__webpush@0.5.0",
+        "npm:@jsr/simplewebauthn__server@14.0.3",
+        "npm:@jsr/std__assert@1.0.19",
+        "npm:@jsr/std__crypto@1.1.0",
+        "npm:@jsr/std__csv@1.0.6",
+        "npm:@jsr/std__encoding@1.0.11",
+        "npm:@jsr/std__expect@1.0.20",
+        "npm:@jsr/std__html@1.0.7",
+        "npm:@jsr/std__path@1.1.6",
+        "npm:@jsr/std__testing@1.0.20",
+        "npm:@jsr/std__ulid@1.0.0",
+        "npm:@jsr/std__uuid@1.1.2",
+        "npm:@jsr/std__yaml@1.3.0",
+        "npm:arktype@2.2.3",
+        "npm:dprint-plugin-malva@0.16.2",
+        "npm:dprint-plugin-markup@0.28.0",
+        "npm:dprint@0.67.2",
+        "npm:marked@18.1.1",
+        "npm:minisearch@7.2.0",
+        "npm:nodemailer@10.6.1",
+        "npm:postgres@4.3.0",
+        "npm:sql.js@1.16.0",
+        "npm:unpdf@2.1.0",
+        "npm:ws@8.23.4"
+      ]
+    },
     "members": {
       "email": {
         "dependencies": [
