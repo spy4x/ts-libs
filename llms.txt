@@ -1,12 +1,13 @@
-# ts-libs 1.186.1: the exports of the @spy4x/* packages on JSR, one per line.
+# ts-libs 1.187.0: the exports of the @spy4x/* packages on JSR, one per line.
 # Columns, separated by one tab: name, kind, import specifier, summary.
 # Each entry point has a line of kind module, named by its import specifier, saying what it is for.
 # Search: git grep -n -i '<word>' origin/main -- llms.txt
 # Use: deno add jsr:<package>, then import { <name> } from "<import specifier>".
-# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.186.1 after the package>, e.g. jsr:@spy4x/net@1.186.1/ip
+# Signature: NO_COLOR=1 deno doc --filter <name> jsr:<import specifier with @1.187.0 after the package>, e.g. jsr:@spy4x/net@1.187.0/ip
 # Left out: a type or interface that describes the parameters of a listed function or class Foo, foo or createFoo and is named Foo plus Props, Labels, Options, Config, Deps, Input. Its signature: https://jsr.io/<package>/doc
 # Usage: each entry point's module doc, https://jsr.io/<package>/doc/<entry>
 @spy4x/bank-statements	module	@spy4x/bank-statements	Bank statements read into dated, signed amounts in minor units, and checked against their own balances.
+AmountDirection	interface	@spy4x/bank-statements	A direction column that gives a single unsigned amount column its sign, such as `"Debit"` and `"Credit"`.
 BalanceFailure	type	@spy4x/bank-statements	One reason a statement did not verify.
 DEFAULT_MAX_BYTES	constant	@spy4x/bank-statements	The default `maxBytes`: 10 MiB.
 DEFAULT_MAX_ROWS	constant	@spy4x/bank-statements	The default `maxRows`.
@@ -51,6 +52,7 @@ HistoryAccount	interface	@spy4x/bank-statements/app-exports	One account the file
 HistoryAccountKind	type	@spy4x/bank-statements/app-exports	What an account is for.
 HistoryCategory	interface	@spy4x/bank-statements/app-exports	One category the file names.
 HistoryEntry	interface	@spy4x/bank-statements/app-exports	Money in or out of one account.
+HistoryEntryKind	type	@spy4x/bank-statements/app-exports	The special role of an entry that sets or corrects a balance rather than recording cashflow.
 HistoryItem	interface	@spy4x/bank-statements/app-exports	What an entry and a transfer both carry.
 HistoryTransfer	interface	@spy4x/bank-statements/app-exports	Money moved between two of the household's accounts.
 ParsedHistory	interface	@spy4x/bank-statements/app-exports	What a reader got from one export file.
@@ -602,9 +604,13 @@ TelegramStepHandler	type	@spy4x/integrations/telegram	Handles one answer inside 
 TelegramStepResult	type	@spy4x/integrations/telegram	What a step returns: the next step and the data so far, `{ done: true }`, or nothing to stay.
 TelegramSuccess	interface	@spy4x/integrations/telegram	Telegram accepted the call.
 TelegramUpdate	interface	@spy4x/integrations/telegram	One update.
+TelegramUpdateIdClaim	interface	@spy4x/integrations/telegram	Result of claimTelegramUpdateId.
+TelegramUpdateIdOptions	interface	@spy4x/integrations/telegram	Options for claimTelegramUpdateId.
+TelegramUpdateStore	interface	@spy4x/integrations/telegram	Where claimed Telegram update IDs live: `get` and atomic `setIfAbsent` with expiry.
 TelegramUser	interface	@spy4x/integrations/telegram	A Telegram user or bot.
 TelegramVoice	interface	@spy4x/integrations/telegram	A voice note.
 TelegramWebhookOptions	interface	@spy4x/integrations/telegram	Options of createTelegramWebhookHandler.
+claimTelegramUpdateId	function	@spy4x/integrations/telegram	Atomically claims a downstream id for a Telegram `update_id` so retried webhook deliveries reuse the same id instead of creating duplicate entries.
 createTelegramWebhookHandler	function	@spy4x/integrations/telegram	Builds a webhook endpoint: `(request) => response`, for any server that speaks `Request`.
 parseTelegramUpdate	function	@spy4x/integrations/telegram	Checks an untrusted value against TelegramUpdate.
 pollTelegramUpdates	function	@spy4x/integrations/telegram	Long polling for development, where Telegram cannot reach a webhook.
